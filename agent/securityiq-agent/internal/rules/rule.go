@@ -73,7 +73,7 @@ type Scope struct {
 }
 
 type Refs struct {
-	CIS       string   `json:"cis,omitempty"`
+	CIS        string   `json:"cis,omitempty"`
 	Frameworks []string `json:"frameworks,omitempty"`
 }
 
@@ -96,7 +96,7 @@ type Assertion struct {
 	// Require controls quantification over the selected rows.
 	Require string `json:"require"` // all | any | none
 	// WhenEmpty decides the verdict if no row matches Where.
-	WhenEmpty State `json:"when_empty,omitempty"`
+	WhenEmpty  State       `json:"when_empty,omitempty"`
 	Conditions []Condition `json:"conditions"`
 }
 
@@ -135,17 +135,17 @@ func LoadBundle(path string) (*Bundle, error) {
 
 // Result is what the agent reports upstream for one rule.
 type Result struct {
-	RuleID      string      `json:"rule_id"`
-	RuleVersion string      `json:"rule_version"`
-	Name        string      `json:"name"`
-	Severity    Severity    `json:"severity"`
-	Domain      string      `json:"domain"`
-	Status      Lifecycle   `json:"rule_status"`
-	State       State       `json:"state"`
-	Reason      string      `json:"reason"`
-	Evidence    []Evidence  `json:"evidence"`
-	EvaluatedAt time.Time   `json:"evaluated_at"`
-	DurationMs  int64       `json:"duration_ms"`
+	RuleID      string     `json:"rule_id"`
+	RuleVersion string     `json:"rule_version"`
+	Name        string     `json:"name"`
+	Severity    Severity   `json:"severity"`
+	Domain      string     `json:"domain"`
+	Status      Lifecycle  `json:"rule_status"`
+	State       State      `json:"state"`
+	Reason      string     `json:"reason"`
+	Evidence    []Evidence `json:"evidence"`
+	EvaluatedAt time.Time  `json:"evaluated_at"`
+	DurationMs  int64      `json:"duration_ms"`
 	// Shadow results are reported for measurement but must not drive action.
 	Actionable bool `json:"actionable"`
 }

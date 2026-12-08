@@ -25,7 +25,7 @@ func ruleFor(assertions ...Assertion) Rule {
 	return Rule{
 		RuleID: "T-001", Name: "test rule", Version: "1.0",
 		Status: Active, Severity: SevHigh, Domain: "D1",
-		Platforms: []string{"darwin", "linux", "windows"},
+		Platforms:  []string{"darwin", "linux", "windows"},
 		Assertions: assertions,
 	}
 }
@@ -43,7 +43,7 @@ func evaluate(t *testing.T, rule Rule, snap *collect.Snapshot) Result {
 func TestPassWhenConditionHolds(t *testing.T) {
 	rule := ruleFor(Assertion{
 		Table: "disk_encryption", Where: map[string]interface{}{"mount": "/"},
-		Require: "all",
+		Require:    "all",
 		Conditions: []Condition{{Field: "protected", Op: "eq", Value: true}},
 	})
 	snap := snapshot("darwin", map[string]*collect.Table{
@@ -114,7 +114,7 @@ func TestPlatformScopingSkipsRule(t *testing.T) {
 func TestRequireNoneCatchesProhibitedRows(t *testing.T) {
 	rule := ruleFor(Assertion{
 		Table: "listening_ports", Require: "none",
-		WhenEmpty: StatePass,
+		WhenEmpty:  StatePass,
 		Conditions: []Condition{{Field: "port", Op: "in", Value: []interface{}{float64(23), float64(21)}}},
 	})
 	snap := snapshot("linux", map[string]*collect.Table{

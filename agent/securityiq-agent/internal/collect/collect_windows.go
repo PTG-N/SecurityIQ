@@ -44,9 +44,9 @@ func ps(expr string, out interface{}) error {
 
 func winSystemInfo() ([]Row, error) {
 	var res []struct {
-		Caption      string `json:"Caption"`
-		Version      string `json:"Version"`
-		BuildNumber  string `json:"BuildNumber"`
+		Caption        string `json:"Caption"`
+		Version        string `json:"Version"`
+		BuildNumber    string `json:"BuildNumber"`
 		OSArchitecture string `json:"OSArchitecture"`
 	}
 	if err := ps("Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture", &res); err != nil {
@@ -84,7 +84,7 @@ func winDiskEncryption() ([]Row, error) {
 
 func winFirewall() ([]Row, error) {
 	var res []struct {
-		Name    string `json:"Name"`
+		Name    string      `json:"Name"`
 		Enabled interface{} `json:"Enabled"`
 	}
 	if err := ps("Get-NetFirewallProfile | Select-Object Name,Enabled", &res); err != nil {
@@ -110,7 +110,7 @@ func winIntegrity() ([]Row, error) {
 func winSecurityProducts() ([]Row, error) {
 	rows := []Row{}
 	var av []struct {
-		DisplayName string `json:"displayName"`
+		DisplayName  string  `json:"displayName"`
 		ProductState float64 `json:"productState"`
 	}
 	// SecurityCenter2 is the authoritative registry of registered AV products.
@@ -126,7 +126,7 @@ func winSecurityProducts() ([]Row, error) {
 		})
 	}
 	var def []struct {
-		RealTimeProtectionEnabled bool   `json:"RealTimeProtectionEnabled"`
+		RealTimeProtectionEnabled bool    `json:"RealTimeProtectionEnabled"`
 		AntivirusSignatureAge     float64 `json:"AntivirusSignatureAge"`
 	}
 	if err := ps("Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,AntivirusSignatureAge", &def); err == nil {
@@ -143,7 +143,7 @@ func winSecurityProducts() ([]Row, error) {
 
 func winPatch() ([]Row, error) {
 	var res []struct {
-		HotFixID  string `json:"HotFixID"`
+		HotFixID    string      `json:"HotFixID"`
 		InstalledOn interface{} `json:"InstalledOn"`
 	}
 	if err := ps("Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10 HotFixID,InstalledOn", &res); err != nil {
@@ -165,9 +165,9 @@ func winScreenLock() ([]Row, error) {
 func winMDM() ([]Row, error) {
 	out, _ := run("dsregcmd.exe", "/status")
 	return []Row{{
-		"enrolled":     contains(out, "AzureAdJoined : YES"),
+		"enrolled":      contains(out, "AzureAdJoined : YES"),
 		"domain_joined": contains(out, "DomainJoined : YES"),
-		"vendor":       "Intune",
+		"vendor":        "Intune",
 	}}, nil
 }
 
@@ -187,8 +187,8 @@ func winLocalAdmins() ([]Row, error) {
 
 func winListeningPorts() ([]Row, error) {
 	var res []struct {
-		LocalAddress string  `json:"LocalAddress"`
-		LocalPort    float64 `json:"LocalPort"`
+		LocalAddress  string  `json:"LocalAddress"`
+		LocalPort     float64 `json:"LocalPort"`
 		OwningProcess float64 `json:"OwningProcess"`
 	}
 	if err := ps("Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess", &res); err != nil {

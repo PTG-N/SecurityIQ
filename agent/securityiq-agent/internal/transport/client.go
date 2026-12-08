@@ -39,12 +39,12 @@ func New(baseURL string, id *identity.Identity, insecure bool) *Client {
 }
 
 type EnrolRequest struct {
-	DeviceID  string `json:"device_id"`
-	PublicKey string `json:"public_key"`
-	Hostname  string `json:"hostname"`
-	Platform  string `json:"platform"`
-	AgentVer  string `json:"agent_version"`
-	Token     string `json:"enrolment_token"`
+	DeviceID   string `json:"device_id"`
+	PublicKey  string `json:"public_key"`
+	Hostname   string `json:"hostname"`
+	Platform   string `json:"platform"`
+	AgentVer   string `json:"agent_version"`
+	Token      string `json:"enrolment_token"`
 	KeyBackend string `json:"key_backend"`
 }
 

@@ -50,8 +50,8 @@ type funcCollector struct {
 	fn   func() ([]Row, error)
 }
 
-func (f funcCollector) Name() string             { return f.name }
-func (f funcCollector) Collect() ([]Row, error)  { return f.fn() }
+func (f funcCollector) Name() string            { return f.name }
+func (f funcCollector) Collect() ([]Row, error) { return f.fn() }
 
 func collector(name string, fn func() ([]Row, error)) Collector {
 	return funcCollector{name: name, fn: fn}

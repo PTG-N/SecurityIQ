@@ -110,12 +110,12 @@ func darwinIntegrity() ([]Row, error) {
 // so an unknown product still shows up as an unclassified security agent.
 func darwinSecurityProducts() ([]Row, error) {
 	known := map[string]string{
-		"CrowdStrike":      "com.crowdstrike.falcon.Agent",
+		"CrowdStrike":        "com.crowdstrike.falcon.Agent",
 		"Microsoft Defender": "com.microsoft.wdav",
-		"SentinelOne":      "com.sentinelone.sentineld",
-		"Sophos":           "com.sophos.endpoint",
-		"Carbon Black":     "com.vmware.carbonblack",
-		"Jamf Protect":     "com.jamf.protect.daemon",
+		"SentinelOne":        "com.sentinelone.sentineld",
+		"Sophos":             "com.sophos.endpoint",
+		"Carbon Black":       "com.vmware.carbonblack",
+		"Jamf Protect":       "com.jamf.protect.daemon",
 	}
 	procs, _ := run("/bin/ps", "-axo", "comm")
 	ext, _ := run("/usr/bin/systemextensionsctl", "list")

@@ -94,7 +94,7 @@ func darwinLoggedInUsers() ([]Row, error) {
 		}
 		rows = append(rows, Row{
 			"user": f[0], "tty": f[1],
-			"login_time": strings.Join(f[2:min(len(f), 5)], " "),
+			"login_time":  strings.Join(f[2:min(len(f), 5)], " "),
 			"remote_host": remote,
 			"type":        sessionType(f[1], remote),
 		})

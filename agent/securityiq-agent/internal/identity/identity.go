@@ -49,9 +49,9 @@ type Identity struct {
 	priv ed25519.PrivateKey
 }
 
-func (i *Identity) Public() ed25519.PublicKey  { return i.priv.Public().(ed25519.PublicKey) }
-func (i *Identity) Sign(msg []byte) []byte     { return ed25519.Sign(i.priv, msg) }
-func (i *Identity) KeyBackend() string         { return i.Backend }
+func (i *Identity) Public() ed25519.PublicKey { return i.priv.Public().(ed25519.PublicKey) }
+func (i *Identity) Sign(msg []byte) []byte    { return ed25519.Sign(i.priv, msg) }
+func (i *Identity) KeyBackend() string        { return i.Backend }
 
 // Load returns the device identity, creating one on first run.
 func Load(stateDir string) (*Identity, error) {
