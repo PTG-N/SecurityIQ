@@ -1,0 +1,160 @@
+package linux
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"sort"
+	"strings"
+)
+
+// IsolationTable is the only nftables table the agent creates or deletes.
+const IsolationTable = "securityiq_isolation"
+
+// maxIsolationAllow bounds the ruleset size.
+const maxIsolationAllow = 1024
+
+// IsolationRuleset returns an nft(8) script that atomically (re)creates the
+// isolation table. Loaded with `nft -f`, the whole file is one transaction:
+// either every rule is in place or none is.
+//
+// What stays reachable:
+//   - loopback;
+//   - every address in allow, both directions (control plane, IR hosts);
+//   - DNS (udp/tcp 53) out, and its replies in;
+//   - DHCPv4 and DHCPv6, so the lease is not lost while isolated;
+//   - ICMPv6 neighbour discovery, without which IPv6 to allowed hosts fails.
+//
+// Deliberately NOT allowed: "ct state established" for everything. A blanket
+// established rule would keep an attacker's existing C2 session alive through
+// isolation. Established traffic is accepted only when it belongs to one of
+// the flows above.
+//
+// The table's chains run at priority -10, ahead of the usual filter tables,
+// with policy drop. Other tables can still drop more; nothing can widen what
+// this table drops, because a packet dropped in any base chain is gone.
+func IsolationRuleset(allow []netip.Prefix) (string, error) {
+	v4, v6, err := splitAllow(allow)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	// Declaring then deleting makes the script idempotent: it works whether
+	// or not the table exists, and replaces any previous version wholesale.
+	fmt.Fprintf(&b, "table inet %s\n", IsolationTable)
+	fmt.Fprintf(&b, "delete table inet %s\n", IsolationTable)
+	fmt.Fprintf(&b, "table inet %s {\n", IsolationTable)
+	writeSet(&b, "allow_v4", "ipv4_addr", v4)
+	writeSet(&b, "allow_v6", "ipv6_addr", v6)
+	b.WriteString(`	chain input {
+		type filter hook input priority -10; policy drop;
+		iif "lo" accept
+		ip saddr @allow_v4 accept
+		ip6 saddr @allow_v6 accept
+		udp sport 53 ct state established accept
+		tcp sport 53 ct state established accept
+		udp sport 67 udp dport 68 accept
+		udp sport 547 udp dport 546 accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-redirect } accept
+	}
+	chain output {
+		type filter hook output priority -10; policy drop;
+		oif "lo" accept
+		ip daddr @allow_v4 accept
+		ip6 daddr @allow_v6 accept
+		udp dport 53 accept
+		tcp dport 53 accept
+		udp sport 68 udp dport 67 accept
+		udp sport 546 udp dport 547 accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
+	}
+	chain forward {
+		type filter hook forward priority -10; policy drop;
+	}
+}
+`)
+	return b.String(), nil
+}
+
+// ReleaseRuleset removes the isolation table and nothing else. It succeeds
+// whether or not the table exists.
+func ReleaseRuleset() string {
+	return fmt.Sprintf("table inet %s\ndelete table inet %s\n", IsolationTable, IsolationTable)
+}
+
+func writeSet(b *strings.Builder, name, typ string, elems []string) {
+	fmt.Fprintf(b, "\tset %s {\n\t\ttype %s\n\t\tflags interval\n", name, typ)
+	if len(elems) > 0 {
+		fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(elems, ", "))
+	}
+	b.WriteString("\t}\n")
+}
+
+// splitAllow validates, normalises and de-duplicates the allow list. It
+// fails closed: an empty list, a /0 or an unparsable entry refuses the
+// whole isolation rather than producing a ruleset nobody asked for.
+func splitAllow(allow []netip.Prefix) (v4, v6 []string, err error) {
+	if len(allow) == 0 {
+		return nil, nil, errors.New("isolation needs at least one allowed address (the control plane)")
+	}
+	if len(allow) > maxIsolationAllow {
+		return nil, nil, fmt.Errorf("at most %d allowed prefixes", maxIsolationAllow)
+	}
+	var p4, p6 []netip.Prefix
+	for _, p := range allow {
+		if !p.IsValid() {
+			return nil, nil, fmt.Errorf("invalid prefix %v", p)
+		}
+		a := p.Addr()
+		if a.Zone() != "" {
+			return nil, nil, fmt.Errorf("prefix %v has a zone", p)
+		}
+		bits := p.Bits()
+		if a.Is4In6() && bits >= 96 {
+			a, bits = a.Unmap(), bits-96
+		}
+		p = netip.PrefixFrom(a, bits).Masked()
+		if p.Bits() == 0 {
+			return nil, nil, fmt.Errorf("prefix %v would allow every address", p)
+		}
+		if a.Is4() {
+			p4 = append(p4, p)
+		} else {
+			p6 = append(p6, p)
+		}
+	}
+	return mergePrefixes(p4), mergePrefixes(p6), nil
+}
+
+// mergePrefixes sorts and drops prefixes contained in another one: nft
+// rejects overlapping elements in an interval set.
+func mergePrefixes(ps []netip.Prefix) []string {
+	sort.Slice(ps, func(i, j int) bool {
+		if c := ps[i].Addr().Compare(ps[j].Addr()); c != 0 {
+			return c < 0
+		}
+		return ps[i].Bits() < ps[j].Bits()
+	})
+	var kept []netip.Prefix
+	for _, p := range ps {
+		covered := false
+		for _, k := range kept {
+			if k.Bits() <= p.Bits() && k.Contains(p.Addr()) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			kept = append(kept, p)
+		}
+	}
+	out := make([]string, len(kept))
+	for i, p := range kept {
+		if p.IsSingleIP() {
+			out[i] = p.Addr().String()
+		} else {
+			out[i] = p.String()
+		}
+	}
+	return out
+}
