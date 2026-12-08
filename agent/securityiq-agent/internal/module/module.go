@@ -46,7 +46,10 @@ type Health struct {
 type Runtime interface {
 	DeviceID() string
 	Hostname() string
-	// Emit validates and queues an event. It never blocks for long: when the
+	// Emit stamps the event with this module's name, the device id, the
+	// hostname (if empty) and a new event id (if empty), then validates and
+	// queues it. Modules cannot emit on behalf of another module or device.
+	// It never blocks for long: when the
 	// queue is full or the governor is over budget the event is dropped,
 	// counted, and Emit returns an error the module may log and ignore.
 	Emit(e events.Event) error
