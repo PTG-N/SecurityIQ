@@ -1,0 +1,488 @@
+package prevent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/module"
+)
+
+// Verdict is the outcome for one file.
+type Verdict string
+
+const (
+	VerdictClean      Verdict = "clean"
+	VerdictAllowed    Verdict = "allowlisted"
+	VerdictSuspicious Verdict = "suspicious" // matched a rule below high severity
+	VerdictMalicious  Verdict = "malicious"  // blocklisted hash or rule of high/critical severity
+	VerdictSkipped    Verdict = "skipped"
+	VerdictError      Verdict = "error"
+)
+
+// Finding is one reason for a verdict.
+type Finding struct {
+	Source      string          `json:"source"` // "hash" or "yara"
+	Rule        string          `json:"rule"`
+	Description string          `json:"description,omitempty"`
+	Severity    events.Severity `json:"severity"`
+	Technique   string          `json:"mitre_technique,omitempty"`
+	Tactic      string          `json:"mitre_tactic,omitempty"`
+	Strings     []string        `json:"strings,omitempty"`
+}
+
+// FileResult is the outcome of scanning one file.
+type FileResult struct {
+	Path     string          `json:"path"`
+	SHA256   string          `json:"sha256,omitempty"`
+	Size     int64           `json:"size"`
+	Verdict  Verdict         `json:"verdict"`
+	Severity events.Severity `json:"severity,omitempty"`
+	Findings []Finding       `json:"findings,omitempty"`
+	// ContentTruncated: rules saw only the first Limits.MaxScanBytes bytes.
+	ContentTruncated bool   `json:"content_truncated,omitempty"`
+	Reason           string `json:"reason,omitempty"` // why skipped or errored
+}
+
+// Engine is an immutable pair of verified signature sets. A nil *Engine
+// means nothing verified is loaded, and every scan is refused.
+type Engine struct {
+	Rules    *RuleSet
+	Hashes   *HashSet
+	Versions []string // artefact versions, for reporting
+}
+
+// Limits bound one scan. Zero values are replaced by DefaultLimits.
+type Limits struct {
+	MaxFiles       int
+	MaxDepth       int
+	MaxFileSize    int64 // larger files are skipped (not even hashed)
+	MaxScanBytes   int64 // content inspected by rules per file
+	MaxDuration    time.Duration
+	MaxFindings    int           // per-file events emitted per scan
+	BudgetWait     time.Duration // how long to wait for the governor before giving up
+	FollowSymlinks bool
+	Exclusions     []string
+}
+
+// DefaultLimits are used for any zero field.
+var DefaultLimits = Limits{
+	MaxFiles:     200000,
+	MaxDepth:     64,
+	MaxFileSize:  256 << 20,
+	MaxScanBytes: 16 << 20,
+	MaxDuration:  2 * time.Hour,
+	MaxFindings:  500,
+	BudgetWait:   5 * time.Minute,
+}
+
+func (l Limits) withDefaults() Limits {
+	d := DefaultLimits
+	if l.MaxFiles <= 0 {
+		l.MaxFiles = d.MaxFiles
+	}
+	if l.MaxDepth <= 0 {
+		l.MaxDepth = d.MaxDepth
+	}
+	if l.MaxFileSize <= 0 {
+		l.MaxFileSize = d.MaxFileSize
+	}
+	if l.MaxScanBytes <= 0 {
+		l.MaxScanBytes = d.MaxScanBytes
+	}
+	if l.MaxScanBytes > l.MaxFileSize {
+		l.MaxScanBytes = l.MaxFileSize
+	}
+	if l.MaxDuration <= 0 {
+		l.MaxDuration = d.MaxDuration
+	}
+	if l.MaxFindings <= 0 {
+		l.MaxFindings = d.MaxFindings
+	}
+	if l.BudgetWait <= 0 {
+		l.BudgetWait = d.BudgetWait
+	}
+	return l
+}
+
+// systemExclusions are pseudo file systems that must never be walked.
+func systemExclusions() []string {
+	switch runtime.GOOS {
+	case "linux":
+		return []string{"/proc", "/sys", "/dev"}
+	case "darwin":
+		return []string{"/dev", "/System/Volumes/Data/.Spotlight-V100"}
+	}
+	return nil
+}
+
+// excluded reports whether path matches an exclusion. Entries containing a
+// glob meta character are matched with filepath.Match against the base name
+// and the full path; other entries are path prefixes.
+func excluded(path string, exclusions []string) bool {
+	norm := func(s string) string {
+		s = filepath.Clean(s)
+		if runtime.GOOS == "windows" {
+			s = strings.ToLower(s)
+		}
+		return s
+	}
+	p := norm(path)
+	base := filepath.Base(p)
+	for _, ex := range exclusions {
+		if ex == "" {
+			continue
+		}
+		if strings.ContainsAny(ex, "*?[") {
+			pat := ex
+			if runtime.GOOS == "windows" {
+				pat = strings.ToLower(pat)
+			}
+			if ok, _ := filepath.Match(pat, base); ok {
+				return true
+			}
+			if ok, _ := filepath.Match(pat, p); ok {
+				return true
+			}
+			continue
+		}
+		e := norm(ex)
+		if p == e || strings.HasPrefix(p, strings.TrimSuffix(e, string(filepath.Separator))+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanBuffer is reused across files of one scan to avoid re-allocating up to
+// MaxScanBytes per file.
+type scanBuffer struct {
+	content []byte
+	chunk   []byte
+}
+
+// ScanFile hashes and inspects one regular file.
+func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
+	lim = lim.withDefaults()
+	if sb == nil {
+		sb = &scanBuffer{}
+	}
+	res := FileResult{Path: path}
+	f, err := openRegular(path)
+	if err != nil {
+		res.Verdict, res.Reason = VerdictError, err.Error()
+		if errors.Is(err, errNotRegular) {
+			res.Verdict = VerdictSkipped
+		}
+		return res
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		res.Verdict, res.Reason = VerdictError, err.Error()
+		return res
+	}
+	res.Size = fi.Size()
+	if res.Size > lim.MaxFileSize {
+		res.Verdict, res.Reason = VerdictSkipped, fmt.Sprintf("larger than max_file_size (%d bytes)", lim.MaxFileSize)
+		return res
+	}
+	if sb.chunk == nil {
+		sb.chunk = make([]byte, 256<<10)
+	}
+	sb.content = sb.content[:0]
+	h := sha256.New()
+	var total int64
+	for {
+		n, rerr := f.Read(sb.chunk)
+		if n > 0 {
+			h.Write(sb.chunk[:n])
+			if room := lim.MaxScanBytes - int64(len(sb.content)); room > 0 {
+				take := int64(n)
+				if take > room {
+					take = room
+					res.ContentTruncated = true
+				}
+				sb.content = append(sb.content, sb.chunk[:take]...)
+			} else {
+				res.ContentTruncated = true
+			}
+			total += int64(n)
+			if total > lim.MaxFileSize {
+				res.Verdict, res.Reason = VerdictSkipped, "file grew beyond max_file_size while reading"
+				return res
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			res.Verdict, res.Reason = VerdictError, rerr.Error()
+			return res
+		}
+	}
+	res.Size = total
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	res.SHA256 = hex.EncodeToString(sum[:])
+	e.judge(&res, sum, sb.content)
+	return res
+}
+
+// ScanBytes inspects an in-memory buffer as if it were a file of that size.
+func (e *Engine) ScanBytes(name string, data []byte) FileResult {
+	sum := sha256.Sum256(data)
+	res := FileResult{Path: name, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
+	e.judge(&res, sum, data)
+	return res
+}
+
+func (e *Engine) judge(res *FileResult, sum [32]byte, content []byte) {
+	allowed, blocked := e.Hashes.Lookup(sum)
+	if allowed {
+		res.Verdict = VerdictAllowed
+		return
+	}
+	if blocked != nil {
+		name := blocked.name
+		if name == "" {
+			name = "blocklisted hash"
+		}
+		res.Findings = append(res.Findings, Finding{Source: "hash", Rule: blocked.source,
+			Description: name, Severity: blocked.severity})
+	}
+	if e.Rules != nil {
+		for _, m := range e.Rules.Scan(content, res.Size) {
+			res.Findings = append(res.Findings, Finding{Source: "yara", Rule: m.Rule.Name,
+				Description: m.Rule.Description, Severity: m.Rule.Severity,
+				Technique: m.Rule.Technique, Tactic: m.Rule.Tactic, Strings: m.Strings})
+		}
+	}
+	res.Verdict = VerdictClean
+	for _, f := range res.Findings {
+		if sevRank(f.Severity) > sevRank(res.Severity) {
+			res.Severity = f.Severity
+		}
+	}
+	switch {
+	case sevRank(res.Severity) >= sevRank(events.SevHigh):
+		res.Verdict = VerdictMalicious
+	case len(res.Findings) > 0:
+		res.Verdict = VerdictSuspicious
+	}
+}
+
+// Summary describes one completed (or stopped) scan.
+type Summary struct {
+	Root         string        `json:"root"`
+	FilesScanned int           `json:"files_scanned"`
+	FilesSkipped int           `json:"files_skipped"`
+	DirsSkipped  int           `json:"dirs_skipped"`
+	Errors       int           `json:"errors"`
+	BytesScanned int64         `json:"bytes_scanned"`
+	Malicious    int           `json:"malicious"`
+	Suspicious   int           `json:"suspicious"`
+	Allowlisted  int           `json:"allowlisted"`
+	Truncated    bool          `json:"truncated"`
+	StopReason   string        `json:"stop_reason,omitempty"`
+	Duration     time.Duration `json:"-"`
+	Findings     []FileResult  `json:"-"` // malicious and suspicious files, capped at MaxFindings
+}
+
+var errStop = errors.New("scan stopped")
+
+type walker struct {
+	ctx      context.Context
+	eng      *Engine
+	lim      Limits
+	budget   module.Budget
+	deadline time.Time
+	sum      *Summary
+	visited  map[string]bool
+	sb       scanBuffer
+	onFile   func(FileResult)
+	sleep    func(time.Duration)
+}
+
+// ScanTree walks root (a file or a directory) and scans every regular file
+// within the limits. onFinding is called for each malicious or suspicious
+// file, up to lim.MaxFindings. The scan never mutates the files it reads.
+func (e *Engine) ScanTree(ctx context.Context, root string, lim Limits, budget module.Budget, onFinding func(FileResult)) Summary {
+	lim = lim.withDefaults()
+	start := time.Now()
+	sum := Summary{Root: root}
+	w := &walker{ctx: ctx, eng: e, lim: lim, budget: budget, sum: &sum,
+		deadline: start.Add(lim.MaxDuration), visited: map[string]bool{}, onFile: onFinding,
+		sleep: time.Sleep}
+	excl := append(append([]string(nil), lim.Exclusions...), systemExclusions()...)
+	w.lim.Exclusions = excl
+
+	root = filepath.Clean(root)
+	fi, err := os.Stat(root) // the root itself is followed even if it is a link
+	switch {
+	case err != nil:
+		sum.Errors++
+		sum.StopReason = "cannot stat root: " + err.Error()
+	case excluded(root, excl):
+		sum.StopReason = "root is excluded by policy"
+	case fi.IsDir():
+		if real, err := filepath.EvalSymlinks(root); err == nil {
+			w.visited[real] = true
+		}
+		if err := w.walkDir(root, 0); err != nil && !errors.Is(err, errStop) {
+			sum.StopReason = err.Error()
+		}
+	default:
+		_ = w.file(root)
+	}
+	sum.Duration = time.Since(start)
+	return sum
+}
+
+func (w *walker) stop(reason string) error {
+	w.sum.Truncated = true
+	if w.sum.StopReason == "" {
+		w.sum.StopReason = reason
+	}
+	return errStop
+}
+
+// gate runs before every file: cancellation, deadline, file cap, and the
+// resource governor.
+func (w *walker) gate() error {
+	if err := w.ctx.Err(); err != nil {
+		return w.stop("cancelled")
+	}
+	if time.Now().After(w.deadline) {
+		return w.stop("max_duration reached")
+	}
+	if w.sum.FilesScanned+w.sum.FilesSkipped+w.sum.Errors >= w.lim.MaxFiles {
+		return w.stop("max_files reached")
+	}
+	if w.budget == nil || w.budget.Allow() {
+		return nil
+	}
+	waitUntil := time.Now().Add(w.lim.BudgetWait)
+	backoff := 50 * time.Millisecond
+	for !w.budget.Allow() {
+		if time.Now().After(waitUntil) {
+			return w.stop("resource budget unavailable")
+		}
+		if err := w.ctx.Err(); err != nil {
+			return w.stop("cancelled")
+		}
+		w.sleep(backoff)
+		if backoff < time.Second {
+			backoff *= 2
+		}
+	}
+	return nil
+}
+
+func (w *walker) walkDir(dir string, depth int) error {
+	if depth > w.lim.MaxDepth {
+		w.sum.DirsSkipped++
+		return nil
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		w.sum.Errors++
+		if len(ents) == 0 {
+			return nil
+		}
+	}
+	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+	for _, ent := range ents {
+		p := filepath.Join(dir, ent.Name())
+		if excluded(p, w.lim.Exclusions) {
+			if ent.IsDir() {
+				w.sum.DirsSkipped++
+			} else {
+				w.sum.FilesSkipped++
+			}
+			continue
+		}
+		mode := ent.Type()
+		if mode&os.ModeSymlink != 0 {
+			if !w.lim.FollowSymlinks {
+				w.sum.FilesSkipped++
+				continue
+			}
+			fi, err := os.Stat(p)
+			if err != nil {
+				w.sum.Errors++ // dangling link or loop
+				continue
+			}
+			mode = fi.Mode().Type()
+		}
+		switch {
+		case mode.IsDir():
+			real, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				w.sum.Errors++
+				continue
+			}
+			if w.visited[real] {
+				w.sum.DirsSkipped++ // symlink loop or second path to the same directory
+				continue
+			}
+			w.visited[real] = true
+			if err := w.walkDir(p, depth+1); err != nil {
+				return err
+			}
+		case mode.IsRegular():
+			if err := w.file(p); err != nil {
+				return err
+			}
+		default:
+			w.sum.FilesSkipped++ // devices, sockets, fifos
+		}
+	}
+	return nil
+}
+
+func (w *walker) file(p string) error {
+	if err := w.gate(); err != nil {
+		return err
+	}
+	r := w.eng.ScanFile(p, w.lim, &w.sb)
+	switch r.Verdict {
+	case VerdictSkipped:
+		w.sum.FilesSkipped++
+		return nil
+	case VerdictError:
+		w.sum.Errors++
+		return nil
+	}
+	w.sum.FilesScanned++
+	w.sum.BytesScanned += r.Size
+	switch r.Verdict {
+	case VerdictAllowed:
+		w.sum.Allowlisted++
+	case VerdictMalicious:
+		w.sum.Malicious++
+	case VerdictSuspicious:
+		w.sum.Suspicious++
+	}
+	if r.Verdict == VerdictMalicious || r.Verdict == VerdictSuspicious {
+		if len(w.sum.Findings) < w.lim.MaxFindings {
+			w.sum.Findings = append(w.sum.Findings, r)
+			if w.onFile != nil {
+				w.onFile(r)
+			}
+		} else {
+			w.sum.Truncated = true
+		}
+	}
+	return nil
+}
