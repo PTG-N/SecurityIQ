@@ -203,7 +203,7 @@ func keyBackend(b string) string {
 		return "KEY_BACKEND_TPM2"
 	case "secure_enclave":
 		return "KEY_BACKEND_SECURE_ENCLAVE"
-	case "os_keystore":
+	case "os_keystore", "dpapi_machine":
 		return "KEY_BACKEND_OS_KEYSTORE"
 	default:
 		return "KEY_BACKEND_SOFTWARE"
