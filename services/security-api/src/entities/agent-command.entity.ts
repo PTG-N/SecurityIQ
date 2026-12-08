@@ -1,0 +1,61 @@
+import { Column, Entity, Index } from 'typeorm';
+import { TenantEntity } from './base.entity';
+
+export type AgentCommandStatus =
+  | 'queued' | 'delivered' | 'succeeded' | 'failed' | 'rejected' | 'unsupported' | 'expired';
+
+/**
+ * One signed instruction for one device, from the closed agent catalogue.
+ *
+ * `id` IS the command id the agent sees and signs over, so the row and the
+ * signature cannot disagree about which command they describe. `signature`
+ * is stored so a delivered command can be shown, byte for byte, as it was
+ * sent — and re-sent unchanged under at-least-once delivery.
+ */
+@Entity('agent_command')
+@Index(['tenantId', 'deviceId', 'status'])
+export class AgentCommand extends TenantEntity {
+  @Column({ name: 'device_id', type: 'text' })
+  deviceId: string;
+
+  @Column({ type: 'text' })
+  type: string;
+
+  @Column({ type: 'jsonb', default: () => "'{}'" })
+  params: Record<string, string>;
+
+  /** decision_gate_evaluation id for response actions; '' when not required. */
+  @Column({ name: 'approval_ref', type: 'text', default: '' })
+  approvalRef: string;
+
+  @Column({ name: 'response_action_id', type: 'uuid', nullable: true })
+  responseActionId: string | null;
+
+  @Column({ name: 'issued_by', type: 'text' })
+  issuedBy: string;
+
+  @Column({ name: 'issued_at', type: 'timestamptz' })
+  issuedAt: Date;
+
+  @Column({ name: 'expires_at', type: 'timestamptz' })
+  expiresAt: Date;
+
+  /** Base64 Ed25519 over the canonical signing bytes. */
+  @Column({ type: 'text' })
+  signature: string;
+
+  @Column({ type: 'text', default: 'queued' })
+  status: AgentCommandStatus;
+
+  @Column({ type: 'jsonb', nullable: true })
+  result: Record<string, unknown> | null;
+
+  @Column({ name: 'delivered_at', type: 'timestamptz', nullable: true })
+  deliveredAt: Date | null;
+
+  @Column({ name: 'delivery_count', type: 'int', default: 0 })
+  deliveryCount: number;
+
+  @Column({ name: 'finished_at', type: 'timestamptz', nullable: true })
+  finishedAt: Date | null;
+}
