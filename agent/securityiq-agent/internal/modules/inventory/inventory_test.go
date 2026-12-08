@@ -46,7 +46,7 @@ func start(t *testing.T, fs *fakeSweeps) (*Module, *moduletest.Runtime) {
 	t.Helper()
 	m := NewWithSweep(fs.sweep)
 	m.firstDelay = time.Hour // tests drive sweeps directly
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Module: "inventory", Dir: t.TempDir()}
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := m.Start(ctx, rt); err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestDisabledAndScheduledLoop(t *testing.T) {
 	if err := m.ApplyPolicy(json.RawMessage(`{"jitter":"1ms"}`)); err != nil {
 		t.Fatal(err)
 	}
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Module: "inventory", Dir: t.TempDir()}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := m.Start(ctx, rt); err != nil {
@@ -306,7 +306,7 @@ func TestBudgetDeferral(t *testing.T) {
 	m.firstDelay = 0
 	m.budgetRetry = time.Hour
 	_ = m.ApplyPolicy(json.RawMessage(`{"jitter":"1ms"}`))
-	rt := &moduletest.Runtime{Dir: t.TempDir(), Deny: true}
+	rt := &moduletest.Runtime{Module: "inventory", Dir: t.TempDir(), Deny: true}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := m.Start(ctx, rt); err != nil {

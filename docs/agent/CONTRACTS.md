@@ -10,7 +10,7 @@ code wins and this file is the bug.
 | Name | Lane | Purpose | Handles commands |
 | --- | --- | --- | --- |
 | `inventory` | prevent | Hardware, software, users, services; replaces osquery/Fleet snapshot queries | — |
-| `telemetry` | windows / linux / macos | Streamed process, file, network, registry, logon events; FIM; detection rules | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` |
+| `telemetry` | windows / linux / macos | Streamed process, file, network, registry, logon events; FIM | none yet (`RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` unclaimed) |
 | `respond` | windows / linux / macos | Kill, block, quarantine, isolate, and their reversals | `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `UNBLOCK_PROCESS`, `QUARANTINE_FILE`, `RESTORE_FILE`, `BLOCK_HASH`, `UNBLOCK_HASH`, `ISOLATE_ENDPOINT`, `RELEASE_ISOLATION` |
 | `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries | `SCAN_PATH` |
 | `patch` | patch | OS and third-party patching with maintenance windows | `INSTALL_PATCHES` |

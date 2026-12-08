@@ -1,10 +1,28 @@
 package main
 
-import "github.com/securityiq/agent/internal/module"
+import (
+	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/inventory"
+	"github.com/securityiq/agent/internal/modules/patch"
+	"github.com/securityiq/agent/internal/modules/prevent"
+	"github.com/securityiq/agent/internal/modules/respond"
+	"github.com/securityiq/agent/internal/modules/software"
+	"github.com/securityiq/agent/internal/modules/telemetry"
+)
 
 // laneModules lists the capability modules built by the lanes. The core lane
 // adds each one here when its lane branch is merged into
 // feature/endpoint-agent; a lane never edits this file.
+//
+// A module whose platform implementation is missing reports `unsupported`
+// at start-up instead of failing the agent.
 func laneModules() []module.Module {
-	return []module.Module{}
+	return []module.Module{
+		telemetry.New(), // windows + linux lanes
+		respond.New(),   // windows + linux lanes
+		prevent.New(),   // prevent lane
+		inventory.New(), // prevent lane
+		patch.New(),     // patch lane
+		software.New(),  // patch lane
+	}
 }

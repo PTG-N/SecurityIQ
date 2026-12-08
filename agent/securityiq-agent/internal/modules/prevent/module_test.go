@@ -32,7 +32,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pub, priv := newKey(t)
-	f := &fixture{t: t, m: New(), rt: &moduletest.Runtime{Dir: t.TempDir()}, pub: pub, priv: priv,
+	f := &fixture{t: t, m: New(), rt: &moduletest.Runtime{Module: "prevent", Dir: t.TempDir()}, pub: pub, priv: priv,
 		bad: []byte("pretend-malware-sample-for-hash-test")}
 	f.m.firstRunDelay = 0
 	ctx, cancel := context.WithCancel(context.Background())
@@ -278,7 +278,7 @@ func TestDisabledPolicy(t *testing.T) {
 
 func TestPolicyBeforeStart(t *testing.T) {
 	pub, priv := newKey(t)
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Module: "prevent", Dir: t.TempDir()}
 	writeFile(t, filepath.Join(rt.Dir, "h.json"), sign(t, priv, KindHashSet, "v1", []byte(`{"block":[]}`)))
 	m := New()
 	sec := `{"signing_public_keys":["` + base64.StdEncoding.EncodeToString(pub) + `"],"hash_sets":["h.json"]}`
