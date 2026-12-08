@@ -8,6 +8,7 @@ import { ConnectorsService } from '../connectors/connectors.service';
 import { AwxConnector } from '../connectors/adapters/awx.connector';
 import { ACTION_CATALOGUE, ActionType } from './action-catalogue';
 import { EdrResponseService } from '../endpoint-security/edr-response.service';
+import { AgentCommandService } from '../agent-control/agent-command.service';
 
 export interface DispatchResult {
   dispatched: boolean;
@@ -63,6 +64,11 @@ export class DispatcherService {
      * happens when there is no execution path.
      */
     @Optional() private readonly edr?: EdrResponseService,
+    /**
+     * The in-house SecurityIQ agent (agent-control). Also OPTIONAL, for the
+     * same reason: without it, edr_delegate behaves exactly as before.
+     */
+    @Optional() private readonly agentCommands?: AgentCommandService,
   ) {}
 
   /**
@@ -138,13 +144,24 @@ export class DispatcherService {
       case 'mdm_delegate':
         return this.dispatchToAwx(action, spec.label);
 
-      case 'edr_delegate':
-        // Wazuh Active Response, when this deployment has enabled it. The
-        // service itself returns the same not-enforced outcome as below when it
-        // has not, so the honest failure mode survives.
+      case 'edr_delegate': {
+        // 1. The SecurityIQ agent, when the device has one enrolled whose last
+        //    heartbeat reports the `respond` module healthy. It returns null
+        //    when no agent can take the action, so the paths below — and the
+        //    honest "not enforced" default — are unchanged in that case. The
+        //    command is signed, bound to the device and to the decision-gate
+        //    evaluation that approved it, and expires within 15 minutes.
+        if (this.agentCommands) {
+          const viaAgent = await this.agentCommands.dispatchResponseAction(action);
+          if (viaAgent) return viaAgent;
+        }
+        // 2. Wazuh Active Response, when this deployment has enabled it. The
+        //    service itself returns the same not-enforced outcome as below when
+        //    it has not, so the honest failure mode survives.
         if (this.edr) return this.edr.dispatch(action);
         return { dispatched: false, target: spec.mode, reference: null,
           detail: `${spec.label} requires a '${spec.mode}' connector, which is not configured. The action is approved and recorded but has NOT been enforced.` };
+      }
 
       case 'network_delegate':
       case 'policy_enforce':
