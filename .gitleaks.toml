@@ -1,0 +1,16 @@
+title = "SecurityIQ secret scanning"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documented development values and public certificates"
+paths = [
+  '''\.env\.example$''',
+  '''\.env\.integrations\.example$''',
+  '''\.crt$''',
+]
+regexes = [
+  # The development-only server enrolment secret used by scripts/demo-start.sh.
+  '''dev-enrolment-secret''',
+]
