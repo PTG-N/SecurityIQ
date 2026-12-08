@@ -127,3 +127,20 @@ bytes exactly as sent (base64-decoded).
 The command key never leaves the KMS in production. Development may use a
 key file referenced by `AGENT_COMMAND_KEY_FILE`, refused when
 `NODE_ENV=production`.
+
+## Posture reports (transition)
+
+The `posture` module still delivers full posture reports to the existing v1
+endpoint `POST /api/v1/agent/report`, so server-side compliance and identity
+scoring keep working unchanged. **Control-plane lane:** that endpoint must
+accept devices enrolled through `agent-control` (same device id and public
+key, recorded in `device_agent`); until it does, posture reports stay queued
+in the agent's spool and the `posture` module reports `degraded`.
+
+## Agent implementation
+
+`agent/securityiq-agent/internal/controlplane` (client and message types) and
+`internal/agent` (session loop, command verification and dispatch, policy,
+event upload). `internal/agent/agent_e2e_test.go` runs the whole protocol
+against a fake control plane over real mTLS and is the executable reference
+for this document.

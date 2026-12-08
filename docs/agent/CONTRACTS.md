@@ -15,8 +15,8 @@ code wins and this file is the bug.
 | `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries | `SCAN_PATH` |
 | `patch` | patch | OS and third-party patching with maintenance windows | `INSTALL_PATCHES` |
 | `software` | patch | Approved software install and uninstall | (needs catalogue entries) |
-| `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules` | — |
-| (core) | core | Policy refresh | `REFRESH_POLICY` |
+| `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
+| `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
 
@@ -61,6 +61,7 @@ by module name. Lanes add their section schema here when they implement it.
 
 | Section | Owner | Schema |
 | --- | --- | --- |
+| `posture` | core | `{"interval_minutes": 60}` (minimum 5) |
 | `telemetry` | windows lane | _to be defined_ |
 | `respond` | windows lane | _to be defined_ |
 | `prevent` | prevent lane | _to be defined_ |
