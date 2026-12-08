@@ -40,7 +40,14 @@ func serve(cfg config.Config, caFile string) {
 	}
 	mods := []module.Module{
 		&posture.Module{
-			Bundle: func() (*rules.Bundle, error) { return rules.LoadBundle(cfg.RuleBundlePath) },
+			// A signed bundle pushed by the control plane wins over the
+			// bundle shipped with the installer.
+			Bundle: func() (*rules.Bundle, error) {
+				if p := agent.ArtifactPath(cfg.StateDir, "ARTIFACT_KIND_RULE_BUNDLE"); fileExists(p) {
+					return rules.LoadBundle(p)
+				}
+				return rules.LoadBundle(cfg.RuleBundlePath)
+			},
 			Deliver: func(snap *collect.Snapshot, results []rules.Result) error {
 				_, err := sup.Deliver(snap, results)
 				return err
@@ -67,4 +74,9 @@ func serve(cfg config.Config, caFile string) {
 	if err := a.Run(ctx); err != nil {
 		fatal("%v", err)
 	}
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
 }

@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -215,4 +217,47 @@ func (c *Client) do(ctx context.Context, method, path string, body, out interfac
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+// FetchArtifact downloads a signed artefact and returns its bytes and the
+// Ed25519 signature from X-SecurityIQ-Artifact-Signature. The caller verifies.
+func (c *Client) FetchArtifact(ctx context.Context, kind, version, platform, arch string, maxBytes int64) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	c.mu.Lock()
+	base := strings.TrimRight(c.opts.BaseURL, "/") + apiPrefix
+	hc := c.http
+	c.mu.Unlock()
+	path := "artifacts/" + url.PathEscape(kind) + "/" + url.PathEscape(version) +
+		"?platform=" + url.QueryEscape(platform) + "&arch=" + url.QueryEscape(arch)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	signed := apiPrefix + path
+	req.Header.Set("User-Agent", "securityiq-agent")
+	req.Header.Set("X-SecurityIQ-Device", c.opts.DeviceID)
+	req.Header.Set("X-SecurityIQ-PublicKey", hex.EncodeToString(c.opts.Key.Public()))
+	req.Header.Set("X-SecurityIQ-Signature", hex.EncodeToString(c.opts.Key.Sign([]byte(signed))))
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, nil, &HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, nil, fmt.Errorf("artifact exceeds %d bytes", maxBytes)
+	}
+	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get("X-SecurityIQ-Artifact-Signature"))
+	if err != nil || len(sig) == 0 {
+		return nil, nil, errors.New("artifact carries no valid signature header")
+	}
+	return data, sig, nil
 }

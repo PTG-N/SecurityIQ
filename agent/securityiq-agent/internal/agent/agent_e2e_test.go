@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -16,6 +18,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +48,7 @@ type fakeCP struct {
 	acks     []controlplane.PolicyAck
 	hellos   []controlplane.Hello
 	batches  []events.Batch
+	updates  []controlplane.UpdateStatus
 	deviceID string
 }
 
@@ -151,6 +155,20 @@ func (f *fakeCP) authed(next func(http.ResponseWriter, []byte)) http.HandlerFunc
 	}
 }
 
+// authedGet checks mTLS and the signature over the request path and query.
+func (f *fakeCP) authedGet(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pub, _ := hex.DecodeString(r.Header.Get("X-SecurityIQ-PublicKey"))
+		sig, _ := hex.DecodeString(r.Header.Get("X-SecurityIQ-Signature"))
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(pub) != ed25519.PublicKeySize ||
+			!ed25519.Verify(pub, []byte(r.URL.RequestURI()), sig) {
+			http.Error(w, "unauthorised", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (f *fakeCP) session(w http.ResponseWriter, body []byte) {
 	var req controlplane.SessionRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -165,6 +183,7 @@ func (f *fakeCP) session(w http.ResponseWriter, body []byte) {
 	if req.PolicyAck != nil {
 		f.acks = append(f.acks, *req.PolicyAck)
 	}
+	f.updates = append(f.updates, req.UpdateStatus...)
 	msgs := f.queue
 	f.queue = nil
 	f.mu.Unlock()
@@ -405,4 +424,50 @@ func contains(xs []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestSignedRuleBundleUpdate(t *testing.T) {
+	cp := newFakeCP(t)
+	bundle := []byte(`{"bundle_id":"pushed","version":"2","rules":[{"rule_id":"X-1","version":"1","name":"x","severity":"low","status":"active","assert":[]}]}`)
+	sum := sha256.Sum256(bundle)
+	var tamper bool
+	cp.srv.Config.Handler.(*http.ServeMux).HandleFunc("/api/v1/agent-control/artifacts/", cp.authedGet(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-SecurityIQ-Artifact-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(cp.cmdPriv, bundle)))
+		if tamper {
+			w.Write(append([]byte(nil), bytes.Replace(bundle, []byte("low"), []byte("high"), 1)...))
+			return
+		}
+		w.Write(bundle)
+	}))
+	state := t.TempDir()
+	a, err := New(Config{ServerURL: cp.srv.URL, StateDir: state, EnrolmentToken: "single-use-token",
+		RootCAs: cp.rootCAs(), Logger: log.New(io.Discard, "", 0), MaxBackoff: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	cp.waitFor(t, "hello", func() bool { return len(cp.hellos) == 1 })
+
+	cp.push(controlplane.ServerMessage{Update: &controlplane.UpdateNotice{Kind: kindRuleBundle, Version: "2", SHA256: sum[:]}})
+	cp.waitFor(t, "update status", func() bool { return len(cp.updates) == 1 })
+	if s := cp.updates[0]; s.State != "applied" {
+		t.Fatalf("status = %+v", s)
+	}
+	got, _ := os.ReadFile(ArtifactPath(state, kindRuleBundle))
+	if !bytes.Equal(got, bundle) {
+		t.Fatal("bundle not installed at ArtifactPath")
+	}
+
+	tamper = true
+	cp.push(controlplane.ServerMessage{Update: &controlplane.UpdateNotice{Kind: kindRuleBundle, Version: "3", SHA256: sum[:]}})
+	cp.waitFor(t, "tamper status", func() bool { return len(cp.updates) == 2 })
+	if s := cp.updates[1]; s.State != "failed" {
+		t.Fatalf("tampered artifact accepted: %+v", s)
+	}
+	if got, _ := os.ReadFile(ArtifactPath(state, kindRuleBundle)); !bytes.Equal(got, bundle) {
+		t.Fatal("tampered artifact replaced the current bundle")
+	}
 }

@@ -20,8 +20,9 @@ Every request after enrolment carries both:
    the API accepts that header only from the proxy's address.
 2. **Request signature** (already used by the v1 agent): headers
    `X-SecurityIQ-Device`, `X-SecurityIQ-PublicKey` (hex Ed25519) and
-   `X-SecurityIQ-Signature` (hex Ed25519 over the raw request body; over the
-   path for GET). The public key must match the one recorded at enrolment.
+   `X-SecurityIQ-Signature` (hex Ed25519 over the raw request body; for GET,
+   over the request URI: path plus query string exactly as sent, e.g.
+   `/api/v1/agent-control/artifacts/ARTIFACT_KIND_RULE_BUNDLE/2?platform=linux&arch=amd64`). The public key must match the one recorded at enrolment.
 
 A request failing either check gets `401` with no detail beyond a request id.
 
@@ -33,7 +34,7 @@ A request failing either check gets `401` with no detail beyond a request id.
 | `POST renew` | `RenewRequest` | `RenewResponse` | Renew when less than 30% of the certificate lifetime remains. |
 | `POST session` | `SessionRequest` | `SessionResponse` | Long poll, see below. |
 | `POST events` | `EventBatch` | `UploadAck` | Up to 1,000 events or 5 MB per batch. Validates every event against the closed type list; invalid events are counted in `rejected`, never stored. |
-| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 Ed25519 over the bytes by the command key. |
+| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 Ed25519 over the bytes by the command key. The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are placed at `<state>/artifacts/<KIND>/current` for their module; agent binaries are staged for the service wrapper (release lane). |
 
 ### Session long poll
 

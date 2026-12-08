@@ -375,13 +375,7 @@ func (a *Agent) handleMessage(ctx context.Context, m controlplane.ServerMessage)
 	case m.Policy != nil:
 		a.handlePolicy(m.Policy.Document())
 	case m.Update != nil:
-		// Self-update is the release lane's work; report honestly until then.
-		a.mu.Lock()
-		a.updates = append(a.updates, controlplane.UpdateStatus{
-			Kind: m.Update.Kind, Version: m.Update.Version, State: "failed",
-			Detail: "self-update is not implemented in this agent build",
-		})
-		a.mu.Unlock()
+		a.handleUpdate(ctx, *m.Update)
 	}
 }
 
