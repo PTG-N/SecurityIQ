@@ -94,7 +94,12 @@ func (s *Supervisor) Sweep() (*Report, error) {
 	}
 	snap := collect.Sweep(s.id.DeviceID)
 	results := s.engine.Evaluate(snap)
+	return s.Deliver(snap, results)
+}
 
+// Deliver builds a posture report from a sweep that already ran, spools it and
+// attempts delivery. The posture module calls it so a sweep runs only once.
+func (s *Supervisor) Deliver(snap *collect.Snapshot, results []rules.Result) (*Report, error) {
 	report := &Report{
 		DeviceID:    s.id.DeviceID,
 		TenantID:    s.id.TenantID,

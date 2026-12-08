@@ -37,7 +37,7 @@ A lane that needs a contract change writes the proposal in
 
 | Lane | Branch | Owns (may edit) | Module names |
 | --- | --- | --- | --- |
-| core | `feature/endpoint-agent` | `internal/{module,events,command,identity,transport,spool,supervisor,config}`, `cmd/agent`, `proto/`, `docs/agent/` | — |
+| core | `feature/endpoint-agent` | `internal/{module,events,command,agentrt,policy,identity,transport,spool,supervisor,config}`, `internal/modules/posture/`, `cmd/agent`, `proto/`, `docs/agent/` | `posture` |
 | windows | `lane/windows` | `internal/modules/telemetry/*_windows.go`, `internal/modules/respond/*_windows.go`, `internal/sensors/etw/` | `telemetry`, `respond` |
 | linux | `lane/linux` | `internal/modules/telemetry/*_linux.go`, `internal/modules/respond/*_linux.go`, `internal/sensors/ebpf/` | `telemetry`, `respond` |
 | macos | `lane/macos` | `internal/modules/telemetry/*_darwin.go`, `internal/modules/respond/*_darwin.go`, `internal/sensors/esf/` | `telemetry`, `respond` |
