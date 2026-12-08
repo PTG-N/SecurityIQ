@@ -88,7 +88,9 @@ func TestFIMDirectoryCreateModifyRenameDelete(t *testing.T) {
 		t.Errorf("rename old path %q", ren.File.OldPath)
 	}
 	os.Chmod(q, 0o644)
-	waitFor(t, rt, 3*time.Second, func(e events.Event) bool { return e.File != nil && e.File.Path == q && fimAction(e) == "attributes_changed" })
+	waitFor(t, rt, 3*time.Second, func(e events.Event) bool {
+		return e.File != nil && e.File.Path == q && fimAction(e) == "attributes_changed"
+	})
 	os.Remove(q)
 	waitFor(t, rt, 3*time.Second, func(e events.Event) bool { return e.File != nil && e.File.Path == q && fimAction(e) == "deleted" })
 	if bad := rt.Invalid(); len(bad) > 0 {
