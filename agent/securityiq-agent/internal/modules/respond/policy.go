@@ -1,0 +1,172 @@
+package respond
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Config is the module's policy section ("respond"). The JSON schema is
+// proposed in docs/agent/proposals/windows-respond-policy.md.
+type Config struct {
+	// AllowHosts stay reachable while the endpoint is isolated: the control
+	// plane, and anything else the SOC needs (IR jump host, log relay).
+	// Each entry is an IP address, a CIDR prefix or a DNS host name (resolved
+	// when ISOLATE_ENDPOINT runs). Empty means ISOLATE_ENDPOINT is refused.
+	AllowHosts []string `json:"allow_hosts"`
+	// EnforceBlocklist enables user-mode enforcement of BLOCK_PROCESS and
+	// BLOCK_HASH entries (terminate matching new processes).
+	EnforceBlocklist bool `json:"enforce_blocklist"`
+	// QuarantineMaxBytes refuses to quarantine larger files (disk budget).
+	QuarantineMaxBytes int64 `json:"quarantine_max_bytes"`
+	// HashMaxBytes: process images larger than this are not hashed for
+	// BLOCK_HASH enforcement.
+	HashMaxBytes int64 `json:"hash_max_bytes"`
+}
+
+// DefaultConfig applies when the policy has no respond section.
+func DefaultConfig() Config {
+	return Config{
+		EnforceBlocklist:   true,
+		QuarantineMaxBytes: 512 << 20,
+		HashMaxBytes:       256 << 20,
+	}
+}
+
+var hostnameRe = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\.?$`)
+
+const maxAllowHosts = 64
+
+// ParseConfig parses the respond policy section. Missing or null means
+// DefaultConfig(); invalid values are an error and the old policy stays.
+func ParseConfig(section json.RawMessage) (Config, error) {
+	cfg := DefaultConfig()
+	trimmed := bytes.TrimSpace(section)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return cfg, nil
+	}
+	var raw struct {
+		AllowHosts         []string `json:"allow_hosts"`
+		EnforceBlocklist   *bool    `json:"enforce_blocklist"`
+		QuarantineMaxBytes *int64   `json:"quarantine_max_bytes"`
+		HashMaxBytes       *int64   `json:"hash_max_bytes"`
+	}
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return Config{}, fmt.Errorf("respond policy: %w", err)
+	}
+	if len(raw.AllowHosts) > maxAllowHosts {
+		return Config{}, fmt.Errorf("respond policy: at most %d allow_hosts", maxAllowHosts)
+	}
+	for _, h := range raw.AllowHosts {
+		if err := validateAllowHost(h); err != nil {
+			return Config{}, fmt.Errorf("respond policy: allow_hosts: %w", err)
+		}
+	}
+	cfg.AllowHosts = append([]string(nil), raw.AllowHosts...)
+	if raw.EnforceBlocklist != nil {
+		cfg.EnforceBlocklist = *raw.EnforceBlocklist
+	}
+	if raw.QuarantineMaxBytes != nil {
+		if *raw.QuarantineMaxBytes < 1 || *raw.QuarantineMaxBytes > 8<<30 {
+			return Config{}, errors.New("respond policy: quarantine_max_bytes must be 1..8589934592")
+		}
+		cfg.QuarantineMaxBytes = *raw.QuarantineMaxBytes
+	}
+	if raw.HashMaxBytes != nil {
+		if *raw.HashMaxBytes < 1 || *raw.HashMaxBytes > 4<<30 {
+			return Config{}, errors.New("respond policy: hash_max_bytes must be 1..4294967296")
+		}
+		cfg.HashMaxBytes = *raw.HashMaxBytes
+	}
+	return cfg, nil
+}
+
+func validateAllowHost(h string) error {
+	if h == "" {
+		return errors.New("empty entry")
+	}
+	if p, err := parsePrefix(h); err == nil {
+		if p.Bits() == 0 {
+			return fmt.Errorf("%q would allow every address", h)
+		}
+		return nil
+	}
+	if strings.ContainsAny(h, "/:") {
+		return fmt.Errorf("%q is not a valid IP, CIDR or host name", h)
+	}
+	if len(h) > 253 || !hostnameRe.MatchString(h) {
+		return fmt.Errorf("%q is not a valid IP, CIDR or host name", h)
+	}
+	return nil
+}
+
+// parsePrefix accepts "10.1.2.3", "10.0.0.0/8", "fd00::1", "fd00::/8".
+func parsePrefix(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return netip.Prefix{}, err
+		}
+		return p.Masked(), nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	a = a.Unmap().WithZone("")
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+// resolver is replaceable in tests.
+type resolver func(ctx context.Context, host string) ([]netip.Addr, error)
+
+func defaultResolver(ctx context.Context, host string) ([]netip.Addr, error) {
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	return ips, nil
+}
+
+// resolveAllowHosts turns policy entries into prefixes. Every entry must
+// resolve: a partially applied allow list could lock the device away from
+// its control plane, so any failure refuses the isolation.
+func resolveAllowHosts(ctx context.Context, hosts []string, lookup resolver) ([]netip.Prefix, error) {
+	if len(hosts) == 0 {
+		return nil, errors.New("policy respond.allow_hosts is empty; refusing to isolate a device that could not reach its control plane")
+	}
+	seen := map[netip.Prefix]bool{}
+	var out []netip.Prefix
+	add := func(p netip.Prefix) {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, h := range hosts {
+		if p, err := parsePrefix(h); err == nil {
+			add(p)
+			continue
+		}
+		addrs, err := lookup(ctx, h)
+		if err != nil {
+			return nil, fmt.Errorf("resolve allow host %q: %w", h, err)
+		}
+		if len(addrs) == 0 {
+			return nil, fmt.Errorf("allow host %q resolved to no addresses", h)
+		}
+		for _, a := range addrs {
+			a = a.Unmap().WithZone("")
+			add(netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out, nil
+}
