@@ -20,11 +20,11 @@ package command
 
 import (
 	"crypto/ed25519"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -135,13 +135,46 @@ type Command struct {
 	Signature   []byte            `json:"signature,omitempty"`
 }
 
-// SigningBytes is the canonical byte string the control plane signs: the
-// command as JSON with the signature field empty. encoding/json writes struct
-// fields in declaration order and map keys sorted, so it is deterministic.
+// SigningDomain separates command signatures from every other use of the key.
+const SigningDomain = "securityiq-command-v1"
+
+// SigningBytes is the canonical byte string the control plane signs. It is a
+// sequence of length-prefixed fields, `<decimal byte length>:<bytes>\n`, in
+// this order:
+//
+//	SigningDomain, id, type, device_id, approval_ref,
+//	issued_at (Unix seconds), expires_at (Unix seconds),
+//	number of params, then for each param sorted by key: key, value
+//
+// JSON is deliberately not used: Go and TypeScript serialise it differently
+// (HTML escaping, timestamp precision), and a signature must not depend on
+// which language produced it. docs/agent/WIRE.md has a worked example.
 func (c Command) SigningBytes() []byte {
-	c.Signature = nil
-	b, _ := json.Marshal(c)
-	return b
+	var b strings.Builder
+	field := func(s string) {
+		b.WriteString(strconv.Itoa(len(s)))
+		b.WriteByte(':')
+		b.WriteString(s)
+		b.WriteByte('\n')
+	}
+	field(SigningDomain)
+	field(c.ID)
+	field(string(c.Type))
+	field(c.DeviceID)
+	field(c.ApprovalRef)
+	field(strconv.FormatInt(c.IssuedAt.Unix(), 10))
+	field(strconv.FormatInt(c.ExpiresAt.Unix(), 10))
+	keys := make([]string, 0, len(c.Params))
+	for k := range c.Params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	field(strconv.Itoa(len(keys)))
+	for _, k := range keys {
+		field(k)
+		field(c.Params[k])
+	}
+	return []byte(b.String())
 }
 
 // Status is the outcome reported back for a command.
@@ -275,7 +308,7 @@ func checkKind(k ParamKind, v string) error {
 			return errors.New("must be a bare executable name")
 		}
 	case KindPath:
-		if !(filepath.IsAbs(v) || isWindowsAbs(v)) || strings.Contains(v, "\x00") {
+		if !(filepath.IsAbs(v) || isWindowsAbs(v)) || strings.ContainsAny(v, "\x00\r\n") {
 			return errors.New("must be an absolute path")
 		}
 		if strings.Contains(v, ".."+string(filepath.Separator)) || strings.Contains(v, `..\`) || strings.Contains(v, "../") {

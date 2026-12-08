@@ -15,8 +15,8 @@ code wins and this file is the bug.
 | `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries | `SCAN_PATH` |
 | `patch` | patch | OS and third-party patching with maintenance windows | `INSTALL_PATCHES` |
 | `software` | patch | Approved software install and uninstall | (needs catalogue entries) |
-| `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules` | — |
-| (core) | core | Policy refresh | `REFRESH_POLICY` |
+| `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
+| `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
 
@@ -44,7 +44,8 @@ MITRE techniques look like `T1059` or `T1059.001`.
 ## Command rules
 
 - Signed with Ed25519 by the control-plane command key over
-  `Command.SigningBytes()`.
+  `Command.SigningBytes()`, a length-prefixed encoding (not JSON) defined in
+  `docs/agent/WIRE.md`.
 - Lifetime at most 15 minutes; issued no more than 2 minutes in the future.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate
@@ -60,6 +61,7 @@ by module name. Lanes add their section schema here when they implement it.
 
 | Section | Owner | Schema |
 | --- | --- | --- |
+| `posture` | core | `{"interval_minutes": 60}` (minimum 5) |
 | `telemetry` | windows lane | _to be defined_ |
 | `respond` | windows lane | _to be defined_ |
 | `prevent` | prevent lane | _to be defined_ |

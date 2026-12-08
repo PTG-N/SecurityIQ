@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
@@ -19,7 +20,8 @@ type Runtime struct {
 	Device  string
 	Host    string
 	Dir     string
-	Deny    bool // when true, Budget().Allow() returns false
+	Module  string // module name stamped on events; default "test-module"
+	Deny    bool   // when true, Budget().Allow() returns false
 	mu      sync.Mutex
 	events  []events.Event
 	invalid []error
@@ -32,6 +34,14 @@ func (r *Runtime) DeviceID() string {
 	return r.Device
 }
 
+// ModuleName is the name stamped on emitted events.
+func (r *Runtime) ModuleName() string {
+	if r.Module == "" {
+		return "test-module"
+	}
+	return r.Module
+}
+
 func (r *Runtime) Hostname() string {
 	if r.Host == "" {
 		return "test-host"
@@ -39,7 +49,17 @@ func (r *Runtime) Hostname() string {
 	return r.Host
 }
 
+// Emit stamps and validates exactly like the production runtime
+// (internal/agentrt): module, device id, hostname and event id are filled in.
 func (r *Runtime) Emit(e events.Event) error {
+	e.Module = r.ModuleName()
+	e.DeviceID = r.DeviceID()
+	if e.Hostname == "" {
+		e.Hostname = r.Hostname()
+	}
+	if e.ID == "" {
+		e.ID = events.NewID(time.Now())
+	}
 	if err := e.Validate(); err != nil {
 		r.mu.Lock()
 		r.invalid = append(r.invalid, err)

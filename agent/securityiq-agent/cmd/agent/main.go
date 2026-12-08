@@ -34,7 +34,8 @@ Usage:
   securityiq-agent <command> [flags]
 
 Commands:
-  run         Run the agent loops (add --once for a single sweep)
+  serve       Run the v2 agent: modules, signed commands, telemetry over mTLS
+  run         Run the legacy posture loops (add --once for a single sweep)
   collect     Collect posture facts and print them; no rules, no network
   validate    Collect facts, evaluate the rule bundle, print a report
   enrol       Register this device with the SecurityIQ server
@@ -50,6 +51,7 @@ Flags:
   --once             run: perform one sweep and exit
   --json             collect/validate: emit raw JSON
   --insecure         Skip TLS verification (development only)
+  --ca <path>        serve: PEM file pinning the control-plane CA
 `
 
 func main() {
@@ -67,6 +69,7 @@ func main() {
 	once := fs.Bool("once", false, "single sweep then exit")
 	asJSON := fs.Bool("json", false, "emit raw JSON")
 	insecure := fs.Bool("insecure", false, "skip TLS verification (dev only)")
+	caFile := fs.String("ca", "", "serve: PEM file pinning the control-plane CA")
 	_ = fs.Parse(os.Args[2:])
 
 	cfg, err := config.Load(*configPath)
@@ -147,6 +150,9 @@ func main() {
 		if err := sup.Enrol(); err != nil {
 			fatal("enrolment: %v", err)
 		}
+
+	case "serve":
+		serve(cfg, *caFile)
 
 	case "run":
 		sup, err := supervisor.New(cfg)

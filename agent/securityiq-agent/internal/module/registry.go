@@ -210,3 +210,22 @@ func (r *Registry) guard(name string, fn func() error) (err error) {
 	}()
 	return fn()
 }
+
+// Names lists registered modules in registration order.
+func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string(nil), r.order...)
+}
+
+// Commands lists the command types some registered module handles.
+func (r *Registry) Commands() []command.Type {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]command.Type, 0, len(r.handlers))
+	for t := range r.handlers {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
