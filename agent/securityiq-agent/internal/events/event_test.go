@@ -1,0 +1,85 @@
+package events
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func valid() Event {
+	now := time.Now().UTC()
+	return Event{
+		ID: NewID(now), Type: ProcessStart, Severity: SevInfo, OccurredAt: now,
+		DeviceID: "DEV-AAAA", Module: "telemetry",
+		Process: &Process{PID: 100, Name: "cmd.exe"},
+	}
+}
+
+func TestValidEventPasses(t *testing.T) {
+	e := valid()
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestValidateRejects(t *testing.T) {
+	cases := map[string]func(*Event){
+		"unknown type":      func(e *Event) { e.Type = "proc_start" },
+		"bad severity":      func(e *Event) { e.Severity = "urgent" },
+		"no device":         func(e *Event) { e.DeviceID = "" },
+		"no module":         func(e *Event) { e.Module = "" },
+		"no time":           func(e *Event) { e.OccurredAt = time.Time{} },
+		"process missing":   func(e *Event) { e.Process = nil },
+		"upper-case hash":   func(e *Event) { e.Process.SHA256 = strings.Repeat("A", 64) },
+		"bad technique":     func(e *Event) { e.Rule = &Rule{MitreTechnique: "1059"} },
+		"response, no cmd":  func(e *Event) { e.Type = ResponseAction },
+		"file without path": func(e *Event) { e.Type = FileCreate; e.File = &File{} },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := valid()
+			mutate(&e)
+			if err := e.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+// The server's security_event columns that agent telemetry must be able to
+// fill. If one of these JSON keys disappears, the server mapping breaks.
+func TestJSONKeysMatchServerColumns(t *testing.T) {
+	e := valid()
+	e.Hostname, e.User = "h", "u"
+	e.Process.Path, e.Process.CmdLine = "/bin/x", "x -y"
+	e.Network = &Network{SrcIP: "10.0.0.1", SrcPort: 1, DstIP: "10.0.0.2", DstPort: 2}
+	e.File = &File{Path: "/tmp/x", SHA256: strings.Repeat("a", 64)}
+	e.Registry = &Registry{Key: "HKLM\\x", Value: "v"}
+	e.Rule = &Rule{ID: "r", Description: "d", MitreTechnique: "T1059", MitreTactic: "execution"}
+	e.ResponseStatus = RespBlocked
+	raw, _ := json.Marshal(e)
+	s := string(raw)
+	for _, col := range []string{
+		"event_key", "event_type", "severity", "occurred_at", "device_id", "hostname", "user_name",
+		"source_ip", "destination_ip", "source_port", "destination_port",
+		"process_name", "process_path", "command_line", "file_path", "file_hash",
+		"rule_id", "rule_description", "mitre_technique", "mitre_tactic",
+		"registry_key", "registry_value", "response_status",
+	} {
+		if !strings.Contains(s, `"`+col+`"`) {
+			t.Errorf("JSON is missing server column %q", col)
+		}
+	}
+}
+
+func TestIDsAreSortableAndUnique(t *testing.T) {
+	a := NewID(time.Unix(1, 0))
+	b := NewID(time.Unix(2, 0))
+	if !(a < b) {
+		t.Fatalf("ids not time-sortable: %s >= %s", a, b)
+	}
+	if NewID(time.Unix(1, 0)) == a {
+		t.Fatal("ids collide for the same instant")
+	}
+}

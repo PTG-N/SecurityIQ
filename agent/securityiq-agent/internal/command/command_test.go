@@ -1,0 +1,161 @@
+package command
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+func fixture(t *testing.T) (ed25519.PrivateKey, *Verifier, map[string]bool) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	v := &Verifier{
+		DeviceID:  "DEV-AAAA",
+		ServerKey: pub,
+		Now:       func() time.Time { return t0 },
+		Seen: func(id string) bool {
+			if seen[id] {
+				return true
+			}
+			seen[id] = true
+			return false
+		},
+	}
+	return priv, v, seen
+}
+
+func signed(priv ed25519.PrivateKey, c Command) Command {
+	c.Signature = ed25519.Sign(priv, c.SigningBytes())
+	return c
+}
+
+func base() Command {
+	return Command{
+		ID: "cmd-1", Type: TerminateProcess, DeviceID: "DEV-AAAA",
+		Params:      map[string]string{"pid": "4242", "processName": "evil.exe"},
+		ApprovalRef: "gate-eval-9",
+		IssuedAt:    t0.Add(-time.Minute), ExpiresAt: t0.Add(5 * time.Minute),
+	}
+}
+
+func TestVerifyAcceptsValidCommand(t *testing.T) {
+	priv, v, _ := fixture(t)
+	if err := v.Verify(signed(priv, base())); err != nil {
+		t.Fatalf("expected valid, got %v", err)
+	}
+}
+
+func TestVerifyRejects(t *testing.T) {
+	cases := map[string]func(*Command){
+		"wrong device":      func(c *Command) { c.DeviceID = "DEV-BBBB" },
+		"unknown type":      func(c *Command) { c.Type = "RUN_COMMAND" },
+		"expired":           func(c *Command) { c.IssuedAt, c.ExpiresAt = t0.Add(-10*time.Minute), t0.Add(-time.Minute) },
+		"lifetime too long": func(c *Command) { c.ExpiresAt = c.IssuedAt.Add(2 * time.Hour) },
+		"future issue":      func(c *Command) { c.IssuedAt = t0.Add(10 * time.Minute); c.ExpiresAt = t0.Add(12 * time.Minute) },
+		"missing approval":  func(c *Command) { c.ApprovalRef = "" },
+		"missing param":     func(c *Command) { delete(c.Params, "pid") },
+		"undeclared param":  func(c *Command) { c.Params["shell"] = "cmd.exe /c whoami" },
+		"system pid":        func(c *Command) { c.Params["pid"] = "4" },
+		"path in name":      func(c *Command) { c.Params["processName"] = `C:\evil.exe` },
+		"missing id":        func(c *Command) { c.ID = "" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			priv, v, _ := fixture(t)
+			c := base()
+			c.Params = map[string]string{"pid": "4242", "processName": "evil.exe"}
+			mutate(&c)
+			err := v.Verify(signed(priv, c))
+			if !errors.Is(err, ErrRejected) {
+				t.Fatalf("expected rejection, got %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifyRejectsTamperedCommand(t *testing.T) {
+	priv, v, _ := fixture(t)
+	c := signed(priv, base())
+	c.Params["pid"] = "5555" // changed after signing
+	if err := v.Verify(c); err == nil || !strings.Contains(err.Error(), "bad signature") {
+		t.Fatalf("expected bad signature, got %v", err)
+	}
+}
+
+func TestVerifyRejectsReplay(t *testing.T) {
+	priv, v, _ := fixture(t)
+	c := signed(priv, base())
+	if err := v.Verify(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Verify(c); err == nil || !strings.Contains(err.Error(), "already executed") {
+		t.Fatalf("expected replay rejection, got %v", err)
+	}
+}
+
+func TestVerifyWithoutServerKeyFailsClosed(t *testing.T) {
+	priv, v, _ := fixture(t)
+	v.ServerKey = nil
+	if err := v.Verify(signed(priv, base())); !errors.Is(err, ErrRejected) {
+		t.Fatalf("expected rejection without key, got %v", err)
+	}
+}
+
+func TestParamKinds(t *testing.T) {
+	good := map[ParamKind][]string{
+		KindPath:      {"/usr/bin/x", `C:\Users\a\x.exe`, `\\srv\share\x.dll`},
+		KindSHA256:    {strings.Repeat("a", 64)},
+		KindCatalogID: {"proc-open-sockets", "kb5031234"},
+		KindIDList:    {"kb1,kb2"},
+	}
+	bad := map[ParamKind][]string{
+		KindPath:      {"relative/x", `C:\a\..\windows\x`, "/tmp/../etc/shadow"},
+		KindSHA256:    {strings.Repeat("A", 64), "abc"},
+		KindCatalogID: {"select * from processes", ""},
+		KindIDList:    {"kb1,;rm -rf /"},
+	}
+	for k, vs := range good {
+		for _, v := range vs {
+			if err := checkKind(k, v); err != nil {
+				t.Errorf("%s %q: unexpected %v", k, v, err)
+			}
+		}
+	}
+	for k, vs := range bad {
+		for _, v := range vs {
+			if err := checkKind(k, v); err == nil {
+				t.Errorf("%s %q: expected rejection", k, v)
+			}
+		}
+	}
+}
+
+func TestReversalsExist(t *testing.T) {
+	for _, typ := range Types() {
+		s, _ := Lookup(typ)
+		if s.Reversible {
+			if _, ok := Lookup(s.ReversedBy); !ok {
+				t.Errorf("%s is reversible but %q is not in the catalogue", typ, s.ReversedBy)
+			}
+		}
+	}
+}
+
+func TestNoGenericExecution(t *testing.T) {
+	for _, typ := range Types() {
+		n := strings.ToUpper(string(typ))
+		for _, banned := range []string{"RUN_COMMAND", "EXECUTE", "SHELL", "SCRIPT"} {
+			if strings.Contains(n, banned) {
+				t.Errorf("catalogue contains generic execution command %s", typ)
+			}
+		}
+	}
+}

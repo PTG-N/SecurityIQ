@@ -1,0 +1,212 @@
+package module
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"runtime/debug"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/securityiq/agent/internal/command"
+)
+
+// Registry owns the set of modules and routes commands and policy to them.
+type Registry struct {
+	mu       sync.RWMutex
+	modules  map[string]Module
+	order    []string
+	handlers map[command.Type]string
+	status   map[string]Health // overrides for modules the registry stopped
+	log      *log.Logger
+}
+
+// NewRegistry returns an empty registry.
+func NewRegistry(logger *log.Logger) *Registry {
+	if logger == nil {
+		logger = log.Default()
+	}
+	return &Registry{
+		modules:  map[string]Module{},
+		handlers: map[command.Type]string{},
+		status:   map[string]Health{},
+		log:      logger,
+	}
+}
+
+// Register adds a module. It fails on a duplicate name, a command type owned
+// by another module, or a command type missing from the catalogue.
+func (r *Registry) Register(m Module) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	name := m.Name()
+	if name == "" {
+		return errors.New("module name is empty")
+	}
+	if _, dup := r.modules[name]; dup {
+		return fmt.Errorf("module %q registered twice", name)
+	}
+	if h, ok := m.(CommandHandler); ok {
+		for _, t := range h.Handles() {
+			if _, known := command.Lookup(t); !known {
+				return fmt.Errorf("module %q handles %q, which is not in the command catalogue", name, t)
+			}
+			if owner, taken := r.handlers[t]; taken {
+				return fmt.Errorf("command %q is handled by both %q and %q", t, owner, name)
+			}
+		}
+		for _, t := range h.Handles() {
+			r.handlers[t] = name
+		}
+	}
+	r.modules[name] = m
+	r.order = append(r.order, name)
+	return nil
+}
+
+// StartAll starts every supported module. A module that fails or panics on
+// start is recorded as failed; the others still start.
+func (r *Registry) StartAll(ctx context.Context, rtFor func(Module) Runtime) {
+	r.mu.RLock()
+	names := append([]string(nil), r.order...)
+	r.mu.RUnlock()
+	for _, name := range names {
+		m := r.get(name)
+		if err := m.Supported(); err != nil {
+			r.setStatus(name, Unsupported, err.Error())
+			continue
+		}
+		err := r.guard(name, func() error { return m.Start(ctx, rtFor(m)) })
+		if err != nil {
+			r.setStatus(name, Failed, "start: "+err.Error())
+			r.log.Printf("module %s failed to start: %v", name, err)
+		}
+	}
+}
+
+// StopAll stops modules in reverse registration order.
+func (r *Registry) StopAll(ctx context.Context) {
+	r.mu.RLock()
+	names := append([]string(nil), r.order...)
+	r.mu.RUnlock()
+	for i := len(names) - 1; i >= 0; i-- {
+		name := names[i]
+		m := r.get(name)
+		stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if err := r.guard(name, func() error { return m.Stop(stopCtx) }); err != nil {
+			r.log.Printf("module %s stop: %v", name, err)
+		}
+		cancel()
+	}
+}
+
+// Dispatch routes a verified command to its owning module. The caller must
+// have run command.Verifier first; Dispatch does not re-check signatures.
+func (r *Registry) Dispatch(ctx context.Context, c command.Command) command.Result {
+	r.mu.RLock()
+	owner, ok := r.handlers[c.Type]
+	r.mu.RUnlock()
+	res := command.Result{CommandID: c.ID, Type: c.Type, FinishedAt: time.Now().UTC()}
+	if !ok {
+		res.Status, res.Detail = command.Unsupported, "no module on this device handles "+string(c.Type)
+		return res
+	}
+	res.Module = owner
+	if st := r.statusOf(owner); st == Failed || st == Unsupported || st == Disabled {
+		res.Status, res.Detail = command.Unsupported, fmt.Sprintf("module %s is %s", owner, st)
+		return res
+	}
+	h := r.get(owner).(CommandHandler)
+	var out command.Result
+	err := r.guard(owner, func() error { out = h.Execute(ctx, c); return nil })
+	if err != nil {
+		res.Status, res.Detail = command.Failed, err.Error()
+		r.setStatus(owner, Failed, err.Error())
+		return res
+	}
+	out.CommandID, out.Type, out.Module = c.ID, c.Type, owner
+	if out.FinishedAt.IsZero() {
+		out.FinishedAt = time.Now().UTC()
+	}
+	return out
+}
+
+// ApplyPolicy hands each PolicyConsumer its section of the policy document,
+// keyed by module name. A missing section means "use defaults".
+func (r *Registry) ApplyPolicy(sections map[string]json.RawMessage) map[string]error {
+	errs := map[string]error{}
+	r.mu.RLock()
+	names := append([]string(nil), r.order...)
+	r.mu.RUnlock()
+	for _, name := range names {
+		pc, ok := r.get(name).(PolicyConsumer)
+		if !ok {
+			continue
+		}
+		sec := sections[name]
+		if err := r.guard(name, func() error { return pc.ApplyPolicy(sec) }); err != nil {
+			errs[name] = err
+		}
+	}
+	return errs
+}
+
+// HealthReport returns every module's health, sorted by name.
+func (r *Registry) HealthReport() map[string]Health {
+	r.mu.RLock()
+	names := append([]string(nil), r.order...)
+	r.mu.RUnlock()
+	sort.Strings(names)
+	out := make(map[string]Health, len(names))
+	for _, name := range names {
+		r.mu.RLock()
+		override, has := r.status[name]
+		r.mu.RUnlock()
+		if has {
+			out[name] = override
+			continue
+		}
+		var h Health
+		if err := r.guard(name, func() error { h = r.get(name).Health(); return nil }); err != nil {
+			h = Health{State: Failed, Detail: err.Error(), Since: time.Now().UTC()}
+		}
+		out[name] = h
+	}
+	return out
+}
+
+func (r *Registry) get(name string) Module {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.modules[name]
+}
+
+func (r *Registry) setStatus(name string, s HealthState, detail string) {
+	r.mu.Lock()
+	r.status[name] = Health{State: s, Detail: detail, Since: time.Now().UTC()}
+	r.mu.Unlock()
+}
+
+func (r *Registry) statusOf(name string) HealthState {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if h, ok := r.status[name]; ok {
+		return h.State
+	}
+	return Healthy
+}
+
+// guard runs fn and converts a panic into an error, so one module's bug
+// cannot take the agent down.
+func (r *Registry) guard(name string, fn func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic in module %s: %v", name, p)
+			r.log.Printf("%v\n%s", err, debug.Stack())
+		}
+	}()
+	return fn()
+}

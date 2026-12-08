@@ -1,0 +1,275 @@
+// Package events defines the streamed telemetry contract between agent
+// modules and the control plane.
+//
+// CONTRACT — owned by the core lane. Every module emits this type and nothing
+// else. Field names and JSON tags map one-to-one onto the server's canonical
+// `security_event` columns (services/security-api/src/entities/
+// security-event.entity.ts), so the existing detection, hunting and
+// correlation engines read agent telemetry without a new model.
+//
+// Rules for changing this file:
+//   - Add fields; never rename or remove one. Old agents stay in the fleet
+//     for weeks after a release.
+//   - A new Type constant needs a matching entry in docs/agent/CONTRACTS.md.
+//   - Bump SchemaVersion on any change, and add the field to the proto
+//     contract (proto/securityiq/agent/v1/agent.proto) in the same commit.
+package events
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// SchemaVersion versions the event contract. Recorded on every batch.
+const SchemaVersion = "2.0.0"
+
+// Source is the value written to security_event.source for agent telemetry.
+const Source = "AGENT"
+
+// Type names what happened. A closed set: unknown types are rejected by
+// Validate, so a typo in one module cannot create a silent new category.
+type Type string
+
+const (
+	// Process
+	ProcessStart Type = "process_start"
+	ProcessExit  Type = "process_exit"
+	ImageLoad    Type = "image_load"
+
+	// File
+	FileCreate Type = "file_create"
+	FileModify Type = "file_modify"
+	FileDelete Type = "file_delete"
+	FileRename Type = "file_rename"
+	FIMChange  Type = "fim_change"
+
+	// Network
+	NetConnect Type = "network_connect"
+	NetListen  Type = "network_listen"
+	DNSQuery   Type = "dns_query"
+
+	// Registry (Windows)
+	RegistrySet    Type = "registry_set"
+	RegistryDelete Type = "registry_delete"
+
+	// Identity
+	Logon  Type = "logon"
+	Logoff Type = "logoff"
+
+	// Devices
+	DeviceConnect Type = "device_connect"
+	DeviceBlocked Type = "device_blocked"
+
+	// Agent verdicts and actions
+	Detection      Type = "detection"
+	ScanResult     Type = "scan_result"
+	ResponseAction Type = "response_action"
+	PatchStatus    Type = "patch_status"
+	PolicyDrift    Type = "policy_drift"
+
+	// Agent self-reporting
+	AgentHealth Type = "agent_health"
+	AgentTamper Type = "agent_tamper"
+)
+
+var knownTypes = map[Type]bool{
+	ProcessStart: true, ProcessExit: true, ImageLoad: true,
+	FileCreate: true, FileModify: true, FileDelete: true, FileRename: true, FIMChange: true,
+	NetConnect: true, NetListen: true, DNSQuery: true,
+	RegistrySet: true, RegistryDelete: true,
+	Logon: true, Logoff: true,
+	DeviceConnect: true, DeviceBlocked: true,
+	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true,
+	AgentHealth: true, AgentTamper: true,
+}
+
+// Known reports whether t is part of the contract.
+func Known(t Type) bool { return knownTypes[t] }
+
+// Severity matches the server's Severity union.
+type Severity string
+
+const (
+	SevCritical Severity = "critical"
+	SevHigh     Severity = "high"
+	SevMedium   Severity = "medium"
+	SevLow      Severity = "low"
+	SevInfo     Severity = "info"
+)
+
+// ResponseStatus matches the server's EventResponseStatus union. Empty means
+// no response layer was consulted, which is different from "none".
+type ResponseStatus string
+
+const (
+	RespNone        ResponseStatus = "none"
+	RespDetected    ResponseStatus = "detected"
+	RespBlocked     ResponseStatus = "blocked"
+	RespQuarantined ResponseStatus = "quarantined"
+	RespIsolated    ResponseStatus = "isolated"
+	RespAllowed     ResponseStatus = "allowed"
+	RespFailed      ResponseStatus = "failed"
+)
+
+// Process describes the acting process. Zero values mean "not observed",
+// never "observed as empty".
+type Process struct {
+	PID        int64     `json:"pid,omitempty"`
+	PPID       int64     `json:"ppid,omitempty"`
+	Name       string    `json:"process_name,omitempty"`
+	Path       string    `json:"process_path,omitempty"`
+	CmdLine    string    `json:"command_line,omitempty"`
+	SHA256     string    `json:"process_sha256,omitempty"`
+	ParentName string    `json:"parent_name,omitempty"`
+	ParentPath string    `json:"parent_path,omitempty"`
+	StartTime  time.Time `json:"process_start_time,omitempty"`
+	Signer     string    `json:"signer,omitempty"`
+}
+
+// Network describes one connection or lookup.
+type Network struct {
+	Protocol  string `json:"protocol,omitempty"`
+	Direction string `json:"direction,omitempty"` // inbound | outbound
+	SrcIP     string `json:"source_ip,omitempty"`
+	SrcPort   int    `json:"source_port,omitempty"`
+	DstIP     string `json:"destination_ip,omitempty"`
+	DstPort   int    `json:"destination_port,omitempty"`
+	Domain    string `json:"domain,omitempty"`
+}
+
+// File describes the file acted on.
+type File struct {
+	Path    string `json:"file_path,omitempty"`
+	OldPath string `json:"old_file_path,omitempty"`
+	SHA256  string `json:"file_hash,omitempty"`
+	Size    int64  `json:"file_size,omitempty"`
+}
+
+// Registry describes a Windows registry change.
+type Registry struct {
+	Key   string `json:"registry_key,omitempty"`
+	Value string `json:"registry_value,omitempty"`
+	Data  string `json:"registry_data,omitempty"`
+}
+
+// Rule attributes an event to the rule that raised it, where one did.
+type Rule struct {
+	ID             string `json:"rule_id,omitempty"`
+	Description    string `json:"rule_description,omitempty"`
+	MitreTechnique string `json:"mitre_technique,omitempty"`
+	MitreTactic    string `json:"mitre_tactic,omitempty"`
+}
+
+// Event is one observation from one device.
+type Event struct {
+	ID         string    `json:"event_key"`
+	Type       Type      `json:"event_type"`
+	Severity   Severity  `json:"severity"`
+	OccurredAt time.Time `json:"occurred_at"`
+	DeviceID   string    `json:"device_id"`
+	Hostname   string    `json:"hostname,omitempty"`
+	User       string    `json:"user_name,omitempty"`
+	Module     string    `json:"module"`
+
+	Process  *Process  `json:"process,omitempty"`
+	Network  *Network  `json:"network,omitempty"`
+	File     *File     `json:"file,omitempty"`
+	Registry *Registry `json:"registry,omitempty"`
+	Rule     *Rule     `json:"rule,omitempty"`
+
+	ResponseStatus ResponseStatus `json:"response_status,omitempty"`
+	// CommandID links a response_action event to the command that caused it.
+	CommandID string `json:"command_id,omitempty"`
+
+	// Raw keeps the sensor's own payload so nothing is lost in translation.
+	Raw map[string]interface{} `json:"raw_event,omitempty"`
+}
+
+// NewID returns a sortable, collision-resistant event key:
+// 16 hex chars of nanosecond time + 16 hex chars of randomness.
+func NewID(now time.Time) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%016x%s", uint64(now.UnixNano()), hex.EncodeToString(b[:]))
+}
+
+var (
+	sha256Re    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	techniqueRe = regexp.MustCompile(`^T\d{4}(\.\d{3})?$`)
+)
+
+// Validate enforces the contract before an event leaves the device. A module
+// that emits an invalid event has a bug; the runtime drops the event and
+// reports the module as degraded rather than shipping bad evidence.
+func (e *Event) Validate() error {
+	var errs []string
+	if e.ID == "" {
+		errs = append(errs, "event_key is required")
+	}
+	if !Known(e.Type) {
+		errs = append(errs, fmt.Sprintf("unknown event_type %q", e.Type))
+	}
+	switch e.Severity {
+	case SevCritical, SevHigh, SevMedium, SevLow, SevInfo:
+	default:
+		errs = append(errs, fmt.Sprintf("invalid severity %q", e.Severity))
+	}
+	if e.OccurredAt.IsZero() {
+		errs = append(errs, "occurred_at is required")
+	}
+	if e.DeviceID == "" {
+		errs = append(errs, "device_id is required")
+	}
+	if e.Module == "" {
+		errs = append(errs, "module is required")
+	}
+	if e.File != nil && e.File.SHA256 != "" && !sha256Re.MatchString(e.File.SHA256) {
+		errs = append(errs, "file_hash must be lowercase hex SHA-256")
+	}
+	if e.Process != nil && e.Process.SHA256 != "" && !sha256Re.MatchString(e.Process.SHA256) {
+		errs = append(errs, "process_sha256 must be lowercase hex SHA-256")
+	}
+	if e.Rule != nil && e.Rule.MitreTechnique != "" && !techniqueRe.MatchString(e.Rule.MitreTechnique) {
+		errs = append(errs, "mitre_technique must look like T1059 or T1059.001")
+	}
+	if e.Type == ResponseAction && e.CommandID == "" {
+		errs = append(errs, "response_action events must carry command_id")
+	}
+	// Type-specific payload requirements.
+	switch e.Type {
+	case ProcessStart, ProcessExit, ImageLoad:
+		if e.Process == nil {
+			errs = append(errs, string(e.Type)+" requires process")
+		}
+	case FileCreate, FileModify, FileDelete, FileRename, FIMChange:
+		if e.File == nil || e.File.Path == "" {
+			errs = append(errs, string(e.Type)+" requires file.file_path")
+		}
+	case NetConnect, NetListen, DNSQuery:
+		if e.Network == nil {
+			errs = append(errs, string(e.Type)+" requires network")
+		}
+	case RegistrySet, RegistryDelete:
+		if e.Registry == nil || e.Registry.Key == "" {
+			errs = append(errs, string(e.Type)+" requires registry.registry_key")
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// Batch is the unit shipped to the control plane.
+type Batch struct {
+	DeviceID      string  `json:"device_id"`
+	SchemaVersion string  `json:"schema_version"`
+	AgentVersion  string  `json:"agent_version"`
+	Events        []Event `json:"events"`
+	Dropped       int     `json:"dropped,omitempty"` // events discarded by the governor or validation
+}

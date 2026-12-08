@@ -1,0 +1,326 @@
+// SecurityIQ agent ↔ control-plane contract, version 1.
+//
+// CONTRACT — owned by the core lane. Mirrors the Go types in
+// agent/securityiq-agent/internal/{events,command,module}. A change here and
+// the matching Go change land in the same commit.
+//
+// Transport: gRPC over mTLS. The client certificate is issued at enrolment and
+// its private key lives in the TPM, Secure Enclave or OS keystore. Commands are
+// additionally signed with the control-plane command key (Ed25519), so a
+// compromised TLS terminator still cannot make an agent act.
+//
+// Compatibility: fields are only ever added. Never renumber, never reuse a
+// removed field number (mark it `reserved`).
+
+syntax = "proto3";
+
+package securityiq.agent.v1;
+
+option go_package = "github.com/securityiq/agent/gen/securityiq/agent/v1;agentv1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/struct.proto";
+
+service AgentControl {
+  // One-time enrolment with a single-use token from the MDM install. Returns
+  // the signed client certificate the agent uses for every later call.
+  rpc Enrol(EnrolRequest) returns (EnrolResponse);
+
+  // Renews the client certificate before expiry. Called over mTLS.
+  rpc RenewCertificate(RenewRequest) returns (RenewResponse);
+
+  // The long-lived session. The agent opens it and keeps it open; the server
+  // pushes commands, policy and update notices down it. Reconnects use
+  // jittered exponential backoff (1s → 5min).
+  rpc Session(stream AgentMessage) returns (stream ServerMessage);
+
+  // Bulk telemetry upload, separate from Session so a large backlog after a
+  // week offline never delays commands.
+  rpc UploadEvents(stream EventBatch) returns (UploadAck);
+
+  // Downloads a signed artefact: agent binary, rule bundle, YARA set,
+  // patch catalogue. The agent verifies the signature before use.
+  rpc FetchArtifact(ArtifactRequest) returns (stream ArtifactChunk);
+}
+
+// ── Enrolment ────────────────────────────────────────────────────────────
+
+enum KeyBackend {
+  KEY_BACKEND_UNSPECIFIED = 0;
+  KEY_BACKEND_SOFTWARE = 1;        // development only; scored low by the server
+  KEY_BACKEND_TPM2 = 2;
+  KEY_BACKEND_SECURE_ENCLAVE = 3;
+  KEY_BACKEND_OS_KEYSTORE = 4;
+}
+
+message EnrolRequest {
+  string device_id = 1;            // DEV-<16 hex>, derived from the public key
+  bytes public_key = 2;            // Ed25519
+  bytes csr = 3;                   // PKCS#10 for the mTLS client certificate
+  string hostname = 4;
+  string platform = 5;             // windows | darwin | linux
+  string os_version = 6;
+  string agent_version = 7;
+  string enrolment_token = 8;      // single use; never persisted by the agent
+  KeyBackend key_backend = 9;
+  string hardware_serial = 10;
+}
+
+message EnrolResponse {
+  bool accepted = 1;
+  string message = 2;
+  string tenant_id = 3;
+  bytes client_certificate = 4;    // PEM chain
+  bytes command_public_key = 5;    // Ed25519 key that signs every Command
+  google.protobuf.Timestamp certificate_expires_at = 6;
+}
+
+message RenewRequest { bytes csr = 1; }
+message RenewResponse {
+  bytes client_certificate = 1;
+  google.protobuf.Timestamp certificate_expires_at = 2;
+}
+
+// ── Session ──────────────────────────────────────────────────────────────
+
+message AgentMessage {
+  oneof body {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    CommandResult command_result = 3;
+    PolicyAck policy_ack = 4;
+    UpdateStatus update_status = 5;
+  }
+}
+
+message ServerMessage {
+  oneof body {
+    Command command = 1;
+    Policy policy = 2;
+    UpdateNotice update = 3;
+    Ping ping = 4;
+  }
+}
+
+message Hello {
+  string device_id = 1;
+  string agent_version = 2;
+  string event_schema_version = 3; // events.SchemaVersion
+  string policy_version = 4;       // last applied
+  repeated string modules = 5;     // registered module names
+  repeated string supported_commands = 6;
+}
+
+enum HealthState {
+  HEALTH_STATE_UNSPECIFIED = 0;
+  HEALTH_STATE_HEALTHY = 1;
+  HEALTH_STATE_DEGRADED = 2;
+  HEALTH_STATE_FAILED = 3;
+  HEALTH_STATE_DISABLED = 4;
+  HEALTH_STATE_UNSUPPORTED = 5;
+}
+
+message ModuleHealth {
+  string module = 1;
+  HealthState state = 2;
+  string detail = 3;
+  google.protobuf.Timestamp since = 4;
+}
+
+message Heartbeat {
+  google.protobuf.Timestamp sent_at = 1;
+  repeated ModuleHealth modules = 2;
+  uint32 spool_depth = 3;
+  uint64 events_dropped = 4;
+  double cpu_percent = 5;          // agent's own, averaged since last heartbeat
+  uint64 rss_bytes = 6;
+  bool isolated = 7;
+  int64 clock_skew_ms = 8;
+}
+
+message Ping { google.protobuf.Timestamp sent_at = 1; }
+
+// ── Commands ─────────────────────────────────────────────────────────────
+// The closed catalogue. Values match command.Type in Go and ActionType in
+// services/security-api/src/modules/response/action-catalogue.ts.
+
+enum CommandType {
+  COMMAND_TYPE_UNSPECIFIED = 0;
+  TERMINATE_PROCESS = 1;
+  BLOCK_PROCESS = 2;
+  QUARANTINE_FILE = 3;
+  BLOCK_HASH = 4;
+  ISOLATE_ENDPOINT = 5;
+  UNBLOCK_PROCESS = 6;
+  RESTORE_FILE = 7;
+  UNBLOCK_HASH = 8;
+  RELEASE_ISOLATION = 9;
+  RUN_APPROVED_QUERY = 10;
+  COLLECT_ARTEFACT = 11;
+  SCAN_PATH = 12;
+  INSTALL_PATCHES = 13;
+  REFRESH_POLICY = 14;
+}
+
+message Command {
+  string id = 1;
+  CommandType type = 2;
+  string device_id = 3;
+  map<string, string> params = 4;
+  string approval_ref = 5;         // decision-gate evaluation id
+  google.protobuf.Timestamp issued_at = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  // Ed25519 over the canonical JSON form (see command.SigningBytes in Go).
+  bytes signature = 8;
+}
+
+enum CommandStatus {
+  COMMAND_STATUS_UNSPECIFIED = 0;
+  COMMAND_STATUS_SUCCEEDED = 1;
+  COMMAND_STATUS_FAILED = 2;
+  COMMAND_STATUS_REJECTED = 3;
+  COMMAND_STATUS_UNSUPPORTED = 4;
+}
+
+message CommandResult {
+  string command_id = 1;
+  CommandType type = 2;
+  CommandStatus status = 3;
+  string detail = 4;
+  string module = 5;
+  google.protobuf.Timestamp finished_at = 6;
+  google.protobuf.Struct output = 7;
+}
+
+// ── Policy ───────────────────────────────────────────────────────────────
+
+message Policy {
+  string version = 1;              // monotonically increasing; older ones are ignored
+  // Per-module configuration, keyed by module name, as JSON. Each module
+  // owns the schema of its own section.
+  map<string, bytes> sections = 2;
+  bytes signature = 3;             // Ed25519 by the command key over version + sections
+}
+
+message PolicyAck {
+  string version = 1;
+  map<string, string> module_errors = 2; // empty when every module accepted it
+}
+
+// ── Updates ──────────────────────────────────────────────────────────────
+
+enum ArtifactKind {
+  ARTIFACT_KIND_UNSPECIFIED = 0;
+  ARTIFACT_KIND_AGENT_BINARY = 1;
+  ARTIFACT_KIND_RULE_BUNDLE = 2;
+  ARTIFACT_KIND_YARA_SET = 3;
+  ARTIFACT_KIND_PATCH_CATALOGUE = 4;
+  ARTIFACT_KIND_QUERY_CATALOGUE = 5;
+}
+
+message UpdateNotice {
+  ArtifactKind kind = 1;
+  string version = 2;
+  string ring = 3;                 // it | pilot | broad
+  bytes sha256 = 4;
+  google.protobuf.Timestamp not_before = 5; // jittered per device by the server
+}
+
+message UpdateStatus {
+  ArtifactKind kind = 1;
+  string version = 2;
+  string state = 3;                // downloaded | applied | rolled_back | failed
+  string detail = 4;
+}
+
+message ArtifactRequest {
+  ArtifactKind kind = 1;
+  string version = 2;
+  string platform = 3;
+  string arch = 4;
+}
+
+message ArtifactChunk {
+  bytes data = 1;
+  // Present on the final chunk only.
+  bytes signature = 2;
+}
+
+// ── Telemetry ────────────────────────────────────────────────────────────
+// Mirrors events.Event. JSON names in Go match these field names.
+
+message Process {
+  int64 pid = 1;
+  int64 ppid = 2;
+  string process_name = 3;
+  string process_path = 4;
+  string command_line = 5;
+  string process_sha256 = 6;
+  string parent_name = 7;
+  string parent_path = 8;
+  google.protobuf.Timestamp process_start_time = 9;
+  string signer = 10;
+}
+
+message Network {
+  string protocol = 1;
+  string direction = 2;
+  string source_ip = 3;
+  int32 source_port = 4;
+  string destination_ip = 5;
+  int32 destination_port = 6;
+  string domain = 7;
+}
+
+message File {
+  string file_path = 1;
+  string old_file_path = 2;
+  string file_hash = 3;
+  int64 file_size = 4;
+}
+
+message Registry {
+  string registry_key = 1;
+  string registry_value = 2;
+  string registry_data = 3;
+}
+
+message Rule {
+  string rule_id = 1;
+  string rule_description = 2;
+  string mitre_technique = 3;
+  string mitre_tactic = 4;
+}
+
+message Event {
+  string event_key = 1;
+  string event_type = 2;           // events.Type; closed set, validated on both ends
+  string severity = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+  string device_id = 5;
+  string hostname = 6;
+  string user_name = 7;
+  string module = 8;
+  Process process = 9;
+  Network network = 10;
+  File file = 11;
+  Registry registry = 12;
+  Rule rule = 13;
+  string response_status = 14;
+  string command_id = 15;
+  google.protobuf.Struct raw_event = 16;
+}
+
+message EventBatch {
+  string device_id = 1;
+  string schema_version = 2;
+  string agent_version = 3;
+  repeated Event events = 4;
+  uint32 dropped = 5;
+}
+
+message UploadAck {
+  uint32 accepted = 1;
+  uint32 rejected = 2;
+  repeated string rejection_reasons = 3;
+}

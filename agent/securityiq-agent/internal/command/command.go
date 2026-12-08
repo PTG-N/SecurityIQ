@@ -1,0 +1,312 @@
+// Package command defines the closed set of actions the control plane may ask
+// an agent to perform, and how the agent verifies a request before acting.
+//
+// CONTRACT — owned by the core lane.
+//
+// There is no RUN_COMMAND, no EXECUTE_SCRIPT and no shell. This mirrors the
+// server's ACTION_CATALOGUE (services/security-api/src/modules/response/
+// action-catalogue.ts): an agent with a generic execution primitive is a
+// fleet-wide remote-code-execution platform, whatever controls sit in front.
+//
+// Every command is:
+//   - one of the Types below, with parameters checked against its Spec;
+//   - signed by the control-plane command key (Ed25519), separate from TLS;
+//   - bound to this device and to a decision-gate approval reference;
+//   - short-lived (ExpiresAt), and executed at most once (ID replay check).
+//
+// Adding a Type: add the Spec here, the matching entry in the server
+// catalogue, the proto enum value, and a test. All in one commit.
+package command
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Type is a command name. Names that exist in the server catalogue keep the
+// server's spelling exactly.
+type Type string
+
+const (
+	// Response actions — server catalogue, mode edr_delegate.
+	TerminateProcess Type = "TERMINATE_PROCESS"
+	BlockProcess     Type = "BLOCK_PROCESS"
+	QuarantineFile   Type = "QUARANTINE_FILE"
+	BlockHash        Type = "BLOCK_HASH"
+	IsolateEndpoint  Type = "ISOLATE_ENDPOINT"
+
+	// Reversals of the reversible response actions above.
+	UnblockProcess   Type = "UNBLOCK_PROCESS"
+	RestoreFile      Type = "RESTORE_FILE"
+	UnblockHash      Type = "UNBLOCK_HASH"
+	ReleaseIsolation Type = "RELEASE_ISOLATION"
+
+	// Agent operations — need server catalogue entries before first use.
+	RunApprovedQuery Type = "RUN_APPROVED_QUERY" // query id from the approved catalogue, never SQL text
+	CollectArtefact  Type = "COLLECT_ARTEFACT"   // artefact id from the approved catalogue
+	ScanPath         Type = "SCAN_PATH"
+	InstallPatches   Type = "INSTALL_PATCHES" // patch ids from the approved catalogue
+	RefreshPolicy    Type = "REFRESH_POLICY"
+)
+
+// ParamKind constrains a parameter value.
+type ParamKind string
+
+const (
+	KindPID       ParamKind = "pid"
+	KindName      ParamKind = "process_name"
+	KindPath      ParamKind = "abs_path"
+	KindSHA256    ParamKind = "sha256"
+	KindCatalogID ParamKind = "catalog_id"
+	KindIDList    ParamKind = "catalog_id_list"
+)
+
+// Param declares one parameter.
+type Param struct {
+	Name     string
+	Kind     ParamKind
+	Required bool
+}
+
+// Spec declares what a command needs and how dangerous it is.
+type Spec struct {
+	Type       Type
+	Params     []Param
+	Reversible bool
+	ReversedBy Type
+	// NeedsApproval: the command must carry a decision-gate approval reference.
+	NeedsApproval bool
+}
+
+var catalogue = map[Type]Spec{
+	TerminateProcess: {Type: TerminateProcess, NeedsApproval: true,
+		Params: []Param{{"pid", KindPID, true}, {"processName", KindName, true}}},
+	BlockProcess: {Type: BlockProcess, NeedsApproval: true, Reversible: true, ReversedBy: UnblockProcess,
+		Params: []Param{{"processName", KindName, true}}},
+	QuarantineFile: {Type: QuarantineFile, NeedsApproval: true, Reversible: true, ReversedBy: RestoreFile,
+		Params: []Param{{"path", KindPath, true}, {"sha256", KindSHA256, false}}},
+	BlockHash: {Type: BlockHash, NeedsApproval: true, Reversible: true, ReversedBy: UnblockHash,
+		Params: []Param{{"sha256", KindSHA256, true}}},
+	IsolateEndpoint: {Type: IsolateEndpoint, NeedsApproval: true, Reversible: true, ReversedBy: ReleaseIsolation},
+
+	UnblockProcess:   {Type: UnblockProcess, NeedsApproval: true, Params: []Param{{"processName", KindName, true}}},
+	RestoreFile:      {Type: RestoreFile, NeedsApproval: true, Params: []Param{{"quarantineId", KindCatalogID, true}}},
+	UnblockHash:      {Type: UnblockHash, NeedsApproval: true, Params: []Param{{"sha256", KindSHA256, true}}},
+	ReleaseIsolation: {Type: ReleaseIsolation, NeedsApproval: true},
+
+	RunApprovedQuery: {Type: RunApprovedQuery, Params: []Param{{"queryId", KindCatalogID, true}}},
+	CollectArtefact:  {Type: CollectArtefact, NeedsApproval: true, Params: []Param{{"artefactId", KindCatalogID, true}}},
+	ScanPath:         {Type: ScanPath, Params: []Param{{"path", KindPath, true}}},
+	InstallPatches:   {Type: InstallPatches, NeedsApproval: true, Params: []Param{{"patchIds", KindIDList, true}}},
+	RefreshPolicy:    {Type: RefreshPolicy},
+}
+
+// Lookup returns the spec for t.
+func Lookup(t Type) (Spec, bool) {
+	s, ok := catalogue[t]
+	return s, ok
+}
+
+// Types lists the catalogue, for tests and the `tables`-style CLI listing.
+func Types() []Type {
+	out := make([]Type, 0, len(catalogue))
+	for t := range catalogue {
+		out = append(out, t)
+	}
+	return out
+}
+
+// Command is one signed instruction for one device.
+type Command struct {
+	ID          string            `json:"id"`
+	Type        Type              `json:"type"`
+	DeviceID    string            `json:"device_id"`
+	Params      map[string]string `json:"params,omitempty"`
+	ApprovalRef string            `json:"approval_ref,omitempty"`
+	IssuedAt    time.Time         `json:"issued_at"`
+	ExpiresAt   time.Time         `json:"expires_at"`
+	Signature   []byte            `json:"signature,omitempty"`
+}
+
+// SigningBytes is the canonical byte string the control plane signs: the
+// command as JSON with the signature field empty. encoding/json writes struct
+// fields in declaration order and map keys sorted, so it is deterministic.
+func (c Command) SigningBytes() []byte {
+	c.Signature = nil
+	b, _ := json.Marshal(c)
+	return b
+}
+
+// Status is the outcome reported back for a command.
+type Status string
+
+const (
+	Succeeded   Status = "succeeded"
+	Failed      Status = "failed"
+	Rejected    Status = "rejected"    // failed verification; nothing was attempted
+	Unsupported Status = "unsupported" // valid, but no module on this platform handles it
+)
+
+// Result is reported for every command received, including rejected ones.
+type Result struct {
+	CommandID  string    `json:"command_id"`
+	Type       Type      `json:"type"`
+	Status     Status    `json:"status"`
+	Detail     string    `json:"detail,omitempty"`
+	Module     string    `json:"module,omitempty"`
+	FinishedAt time.Time `json:"finished_at"`
+	// Output carries structured results (query rows, artefact refs).
+	Output map[string]interface{} `json:"output,omitempty"`
+}
+
+// Verifier checks commands before any module sees them.
+type Verifier struct {
+	DeviceID  string
+	ServerKey ed25519.PublicKey
+	Now       func() time.Time
+	// Seen returns true if id was already executed; it must also record id.
+	// Backed by durable state so a restart cannot replay a command.
+	Seen func(id string) bool
+	// MaxLifetime caps ExpiresAt - IssuedAt regardless of what the server sent.
+	MaxLifetime time.Duration
+}
+
+// ErrRejected wraps every verification failure.
+var ErrRejected = errors.New("command rejected")
+
+// Verify returns nil only if the command may be executed. The order matters:
+// signature first, so nothing about an unsigned command is trusted.
+func (v *Verifier) Verify(c Command) error {
+	reject := func(format string, a ...interface{}) error {
+		return fmt.Errorf("%w: %s", ErrRejected, fmt.Sprintf(format, a...))
+	}
+	if len(v.ServerKey) != ed25519.PublicKeySize {
+		return reject("no server command key configured")
+	}
+	if !ed25519.Verify(v.ServerKey, c.SigningBytes(), c.Signature) {
+		return reject("bad signature")
+	}
+	if c.DeviceID != v.DeviceID {
+		return reject("command is for device %q", c.DeviceID)
+	}
+	spec, ok := Lookup(c.Type)
+	if !ok {
+		return reject("unknown command type %q", c.Type)
+	}
+	now := time.Now
+	if v.Now != nil {
+		now = v.Now
+	}
+	t := now()
+	maxLife := v.MaxLifetime
+	if maxLife <= 0 {
+		maxLife = 15 * time.Minute
+	}
+	switch {
+	case c.IssuedAt.IsZero() || c.ExpiresAt.IsZero():
+		return reject("issued_at and expires_at are required")
+	case c.ExpiresAt.Sub(c.IssuedAt) > maxLife:
+		return reject("lifetime exceeds %s", maxLife)
+	case t.After(c.ExpiresAt):
+		return reject("expired at %s", c.ExpiresAt.Format(time.RFC3339))
+	case c.IssuedAt.After(t.Add(2 * time.Minute)):
+		return reject("issued in the future")
+	}
+	if spec.NeedsApproval && c.ApprovalRef == "" {
+		return reject("%s requires an approval reference", c.Type)
+	}
+	if err := checkParams(spec, c.Params); err != nil {
+		return reject("%v", err)
+	}
+	if c.ID == "" {
+		return reject("id is required")
+	}
+	if v.Seen != nil && v.Seen(c.ID) {
+		return reject("command %s already executed", c.ID)
+	}
+	return nil
+}
+
+var (
+	sha256Re    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	catalogIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+	procNameRe  = regexp.MustCompile(`^[^/\\:*?"<>|\x00-\x1f]{1,255}$`)
+)
+
+func checkParams(spec Spec, params map[string]string) error {
+	declared := map[string]Param{}
+	for _, p := range spec.Params {
+		declared[p.Name] = p
+		v, present := params[p.Name]
+		if !present || v == "" {
+			if p.Required {
+				return fmt.Errorf("missing parameter %q", p.Name)
+			}
+			continue
+		}
+		if err := checkKind(p.Kind, v); err != nil {
+			return fmt.Errorf("parameter %q: %v", p.Name, err)
+		}
+	}
+	for name := range params {
+		if _, ok := declared[name]; !ok {
+			return fmt.Errorf("undeclared parameter %q", name)
+		}
+	}
+	return nil
+}
+
+func checkKind(k ParamKind, v string) error {
+	switch k {
+	case KindPID:
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 4 { // 0–4 are kernel/system processes on every platform we ship
+			return errors.New("must be a user-space process id")
+		}
+	case KindName:
+		if !procNameRe.MatchString(v) {
+			return errors.New("must be a bare executable name")
+		}
+	case KindPath:
+		if !(filepath.IsAbs(v) || isWindowsAbs(v)) || strings.Contains(v, "\x00") {
+			return errors.New("must be an absolute path")
+		}
+		if strings.Contains(v, ".."+string(filepath.Separator)) || strings.Contains(v, `..\`) || strings.Contains(v, "../") {
+			return errors.New("must not contain '..'")
+		}
+	case KindSHA256:
+		if !sha256Re.MatchString(v) {
+			return errors.New("must be lowercase hex SHA-256")
+		}
+	case KindCatalogID:
+		if !catalogIDRe.MatchString(v) {
+			return errors.New("must be a catalogue id")
+		}
+	case KindIDList:
+		for _, id := range strings.Split(v, ",") {
+			if !catalogIDRe.MatchString(id) {
+				return fmt.Errorf("%q is not a catalogue id", id)
+			}
+		}
+	default:
+		return fmt.Errorf("unknown parameter kind %q", k)
+	}
+	return nil
+}
+
+// isWindowsAbs accepts C:\... and \\server\share\... regardless of build OS,
+// so the control plane and tests validate Windows paths identically.
+func isWindowsAbs(p string) bool {
+	if len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		c := p[0] | 0x20
+		return c >= 'a' && c <= 'z'
+	}
+	return strings.HasPrefix(p, `\\`)
+}
