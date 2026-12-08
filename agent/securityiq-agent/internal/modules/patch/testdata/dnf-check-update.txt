@@ -1,0 +1,14 @@
+
+NetworkManager.x86_64                        1:1.44.0-4.el9_3                     baseos   
+glibc.x86_64                                 2.34-83.el9_3.7                      baseos   
+glibc-common.x86_64                          2.34-83.el9_3.7                      baseos   
+kernel.x86_64                                5.14.0-362.13.1.el9_3                baseos   
+kernel-core.x86_64                           5.14.0-362.13.1.el9_3                baseos   
+openssl.x86_64                               1:3.0.7-25.el9_3                     baseos   
+openssl-libs.x86_64                          1:3.0.7-25.el9_3                     baseos   
+python3-unbound-very-long-package-name-for-wrapping.x86_64
+                                             1.16.2-3.el9_3.5                     appstream
+tzdata.noarch                                2023d-1.el9                          baseos   
+Obsoleting Packages
+kernel-core.x86_64                           5.14.0-362.13.1.el9_3                baseos   
+    kernel-core.x86_64                       5.14.0-284.11.1.el9_2                @baseos

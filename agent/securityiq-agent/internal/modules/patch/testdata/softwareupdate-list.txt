@@ -1,0 +1,16 @@
+Software Update Tool
+
+Finding available software
+Software Update found the following new or updated software:
+* Label: macOS Sonoma 14.2-23C64
+	Title: macOS Sonoma 14.2, Version: 14.2, Size: 7013310KiB, Recommended: YES, Action: restart, 
+* Label: Safari17.2VenturaAuto-17.2
+	Title: Safari, Version: 17.2, Size: 162019K, Recommended: YES, 
+* Label: Command Line Tools for Xcode-15.1
+	Title: Command Line Tools for Xcode, Version: 15.1, Size: 735272KiB, Recommended: YES, 
+* Label: Background Security Improvement 26.1 (a)-25B78a
+	Title: Background Security Improvement 26.1 (a), Version: 26.1 (a), Size: 98000KiB, Recommended: YES, Action: restart, 
+* Label: macOS Sequoia 15.0-24A335
+	Title: macOS Sequoia 15.0, Version: 15.0, Size: 6582051KiB, Recommended: NO, Action: restart, 
+* Label: XProtectPlistConfigData_10_15-5240
+	Title: XProtectPlistConfigData, Version: 5240, Size: 3164KiB, Recommended: YES, 
