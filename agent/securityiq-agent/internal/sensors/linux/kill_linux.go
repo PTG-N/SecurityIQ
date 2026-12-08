@@ -22,7 +22,7 @@ const (
 // protectedComm are never killed, whatever the command says.
 var protectedComm = map[string]bool{
 	"systemd": true, "init": true, "kthreadd": true,
-	"systemd-journal": true, "systemd-logind": true, "systemd-udevd": true,
+	"systemd-journal": true, "systemd-journald": true, "systemd-logind": true, "systemd-udevd": true,
 	"dbus-daemon": true, "dbus-broker": true,
 }
 
@@ -104,7 +104,7 @@ func checkKillable(info ProcInfo, name string) error {
 	if info.KernelThread() {
 		return fmt.Errorf("%w: pid %d is a kernel thread", ErrRefused, info.PID)
 	}
-	if protectedComm[info.Name] {
+	if protectedComm[info.Name] || (info.Exe != "" && protectedComm[filepath.Base(info.Exe)]) {
 		return fmt.Errorf("%w: %s (pid %d) is a protected system process", ErrRefused, info.Name, info.PID)
 	}
 	if self, err := os.Executable(); err == nil && info.Exe != "" && info.Exe == self {

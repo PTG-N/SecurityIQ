@@ -199,7 +199,7 @@ func (s *NetworkSensor) Health() module.Health { return s.st.get() }
 // Run blocks until ctx is cancelled. The first pass reports what is already
 // open, so the server sees the starting state.
 func (s *NetworkSensor) Run(ctx context.Context) error {
-	s.st.set(module.Degraded, "polling /proc/net every "+s.cfg.PollInterval.String()+"; connections shorter than that may be missed")
+	s.st.set(module.Healthy, "polling /proc/net every "+s.cfg.PollInterval.String())
 	s.Poll()
 	t := time.NewTicker(s.cfg.PollInterval)
 	defer t.Stop()
@@ -285,7 +285,7 @@ func (s *NetworkSensor) Poll() {
 		s.em.emit(ev)
 	}
 	if s.st.get().State == module.Failed {
-		s.st.set(module.Degraded, "polling /proc/net every "+s.cfg.PollInterval.String())
+		s.st.set(module.Healthy, "polling /proc/net every "+s.cfg.PollInterval.String())
 	}
 }
 

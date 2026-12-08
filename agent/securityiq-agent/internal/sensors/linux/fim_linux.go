@@ -34,6 +34,24 @@ type FIMConfig struct {
 	// RetryInterval re-adds roots that did not exist or were removed.
 	// Default 30s.
 	RetryInterval time.Duration
+	// FileEvents emits file_create/file_modify/file_delete/file_rename
+	// instead of fim_change, for when a separate baseline scanner owns
+	// fim_change (the telemetry module's portable FIM).
+	FileEvents bool
+}
+
+// fileEventType maps an inotify action to a typed file event.
+func fileEventType(action string) events.Type {
+	switch action {
+	case "created":
+		return events.FileCreate
+	case "deleted", "moved_away", "watched_directory_removed":
+		return events.FileDelete
+	case "renamed":
+		return events.FileRename
+	default:
+		return events.FileModify
+	}
 }
 
 const fimMask = syscall.IN_CLOSE_WRITE | syscall.IN_CREATE | syscall.IN_DELETE |
@@ -349,7 +367,11 @@ func trimNUL(b []byte) []byte {
 }
 
 func (s *FIMSensor) report(path, oldPath, action string, mask uint32) {
-	ev := s.em.base(events.FIMChange, events.SevLow)
+	t, sev := events.FIMChange, events.SevLow
+	if s.cfg.FileEvents {
+		t, sev = fileEventType(action), events.SevInfo
+	}
+	ev := s.em.base(t, sev)
 	f := &events.File{Path: path, OldPath: oldPath}
 	raw := map[string]interface{}{"sensor": "inotify", "action": action, "mask": "0x" + strconv.FormatUint(uint64(mask), 16)}
 	if action == "created" || action == "modified" || action == "renamed" || action == "attributes_changed" {

@@ -154,3 +154,21 @@ func TestFIMWatchLimit(t *testing.T) {
 		t.Fatalf("health %+v", h)
 	}
 }
+
+func TestFIMFileEventsMode(t *testing.T) {
+	dir := t.TempDir()
+	_, rt := startFIM(t, FIMConfig{Paths: []string{dir}, FileEvents: true})
+	p := filepath.Join(dir, "f")
+	os.WriteFile(p, []byte("1"), 0o600)
+	waitFor(t, rt, 3*time.Second, func(e events.Event) bool { return e.Type == events.FileCreate && e.File.Path == p })
+	waitFor(t, rt, 3*time.Second, func(e events.Event) bool { return e.Type == events.FileModify && e.File.Path == p })
+	os.Rename(p, p+"2")
+	waitFor(t, rt, 3*time.Second, func(e events.Event) bool { return e.Type == events.FileRename && e.File.OldPath == p })
+	os.Remove(p + "2")
+	waitFor(t, rt, 3*time.Second, func(e events.Event) bool { return e.Type == events.FileDelete && e.File.Path == p+"2" })
+	for _, e := range rt.Events() {
+		if e.Type == events.FIMChange {
+			t.Fatal("fim_change emitted in file-events mode")
+		}
+	}
+}

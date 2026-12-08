@@ -25,6 +25,11 @@ type ProcessConfig struct {
 	MaxHashBytes int64
 	// ForcePoll skips the netlink connector (tests, locked-down hosts).
 	ForcePoll bool
+	// OnStart, when set, is called for every new process that could be read
+	// from /proc, before its event is emitted (block-list enforcement).
+	OnStart func(ProcInfo)
+	// NoEvents suppresses events; only OnStart is called.
+	NoEvents bool
 }
 
 // maxTracked bounds the pid → info table. Linux pid_max is 4M; a host with
@@ -236,6 +241,12 @@ func (s *ProcessSensor) onExec(pid int64) {
 		return
 	}
 	s.track(info)
+	if s.cfg.OnStart != nil && !partial {
+		s.cfg.OnStart(info)
+	}
+	if s.cfg.NoEvents {
+		return
+	}
 	ev := s.em.base(events.ProcessStart, events.SevInfo)
 	p := &events.Process{
 		PID: info.PID, PPID: info.PPID, Name: info.Name, Path: info.Exe,
@@ -279,7 +290,7 @@ func (s *ProcessSensor) onExit(pid int64, pe *ProcEvent) {
 	info, known := s.live[pid]
 	delete(s.live, pid)
 	s.mu.Unlock()
-	if !known || info.KernelThread() {
+	if !known || info.KernelThread() || s.cfg.NoEvents {
 		// Forked-but-never-exec'd children carry nothing worth reporting; a
 		// bare pid would only add noise.
 		return
