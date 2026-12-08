@@ -1,0 +1,683 @@
+package prevent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/securityiq/agent/internal/command"
+	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/module"
+)
+
+// Name is the module name used in events, health and policy.
+const Name = "prevent"
+
+// Rule ids for detections the module raises itself.
+const (
+	RuleCanary   = "prevent.ransomware.canary"
+	RuleMassMod  = "prevent.ransomware.mass_modification"
+	mitreT1486   = "T1486"
+	tacticImpact = "impact"
+)
+
+var (
+	_ module.Module         = (*Module)(nil)
+	_ module.CommandHandler = (*Module)(nil)
+	_ module.PolicyConsumer = (*Module)(nil)
+)
+
+// Module is the prevent capability: signature scanning (hash reputation and
+// YARA-subset rules), on-demand, scheduled and on-access scans, and
+// ransomware detection through canaries and a mass-modification heuristic.
+//
+// It never quarantines or deletes: a malicious verdict becomes a detection
+// event carrying the file hash, and the respond module acts on it.
+type Module struct {
+	mu      sync.Mutex
+	rt      module.Runtime
+	cancel  context.CancelFunc
+	ctx     context.Context
+	wg      sync.WaitGroup
+	pol     *Policy
+	pending *Policy // policy applied before Start
+	health  module.Health
+
+	engine   atomic.Pointer[Engine]
+	massmod  atomic.Pointer[MassModDetector]
+	canaries *Canaries
+
+	scanSem   chan struct{}
+	reload    chan struct{}
+	checkNow  chan struct{}
+	queue     chan string
+	queued    sync.Map // path -> struct{}, dedupes the on-access queue
+	dropped   atomic.Int64
+	scheduled atomic.Int64 // completed scheduled scans, for tests
+
+	now func() time.Time
+	// firstRunDelay is the minimum wait before the first scheduled scan.
+	firstRunDelay time.Duration
+}
+
+// New returns a module with default (empty) policy.
+func New() *Module {
+	m := &Module{
+		scanSem:       make(chan struct{}, 1),
+		reload:        make(chan struct{}, 1),
+		checkNow:      make(chan struct{}, 1),
+		now:           time.Now,
+		pol:           &Policy{},
+		firstRunDelay: time.Minute,
+	}
+	m.massmod.Store(NewMassModDetector(MassModConfig{}))
+	m.health = module.Health{State: module.Degraded, Detail: "not started", Since: time.Now().UTC()}
+	return m
+}
+
+func (m *Module) Name() string     { return Name }
+func (m *Module) Supported() error { return nil }
+
+func (m *Module) Handles() []command.Type { return []command.Type{command.ScanPath} }
+
+// Health reports the module's state.
+func (m *Module) Health() module.Health {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.health
+	if d := m.dropped.Load(); d > 0 && h.State == module.Healthy {
+		h.State = module.Degraded
+		h.Detail = fmt.Sprintf("on-access queue dropped %d files", d)
+	}
+	return h
+}
+
+func (m *Module) setHealth(s module.HealthState, detail string) {
+	if m.health.State != s || m.health.Detail != detail {
+		m.health = module.Health{State: s, Detail: detail, Since: m.now().UTC()}
+	}
+}
+
+// Start loads the pending policy and starts the background loops.
+func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
+	if rt.StateDir() == "" {
+		return errors.New("prevent needs a state directory")
+	}
+	if err := os.MkdirAll(rt.StateDir(), 0o700); err != nil {
+		return err
+	}
+	c, err := LoadCanaries(rt.StateDir())
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	m.mu.Lock()
+	m.rt, m.ctx, m.cancel, m.canaries = rt, ctx, cancel, c
+	pol := m.pending
+	if pol == nil {
+		pol = m.pol
+	}
+	m.pending = nil
+	m.queue = make(chan string, ceilQueue)
+	m.mu.Unlock()
+
+	if err := m.apply(pol); err != nil {
+		rt.Logger().Printf("prevent: %v", err)
+	}
+	m.wg.Add(2)
+	go m.loop(ctx)
+	go m.onAccessWorker(ctx)
+	return nil
+}
+
+// Stop cancels background work and waits for it (bounded by ctx).
+func (m *Module) Stop(ctx context.Context) error {
+	m.mu.Lock()
+	cancel := m.cancel
+	m.mu.Unlock()
+	if cancel == nil {
+		return nil
+	}
+	cancel()
+	done := make(chan struct{})
+	go func() { m.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ApplyPolicy validates the section, verifies every artefact and swaps the
+// engine in. On any error the previous policy and engine stay in force.
+func (m *Module) ApplyPolicy(section json.RawMessage) error {
+	p, err := ParsePolicy(section)
+	if err != nil {
+		m.mu.Lock()
+		m.setHealth(module.Degraded, "policy refused: "+err.Error())
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Lock()
+	started := m.rt != nil
+	if !started {
+		m.pending = p
+		m.mu.Unlock()
+		return nil
+	}
+	m.mu.Unlock()
+	return m.apply(p)
+}
+
+func (m *Module) apply(p *Policy) error {
+	m.mu.Lock()
+	rt := m.rt
+	m.mu.Unlock()
+	var eng *Engine
+	if p.IsEnabled() {
+		var err error
+		eng, err = p.loadEngine(rt.StateDir())
+		if err != nil {
+			m.mu.Lock()
+			m.setHealth(module.Degraded, "signature sets refused, previous sets kept: "+err.Error())
+			m.mu.Unlock()
+			return err
+		}
+	}
+	mm := p.MassModification
+	m.massmod.Store(NewMassModDetector(MassModConfig{Window: time.Duration(mm.Window),
+		Threshold: mm.Threshold, Cooldown: time.Duration(mm.Cooldown)}))
+	m.engine.Store(eng)
+
+	var canaryErr error
+	if p.IsEnabled() && p.Canaries.Deploy {
+		if _, err := m.canaries.Deploy(p.Canaries.Dirs); err != nil {
+			canaryErr = err
+		}
+		if err := m.canaries.Retire(p.Canaries.Dirs); err != nil && canaryErr == nil {
+			canaryErr = err
+		}
+	}
+
+	m.mu.Lock()
+	m.pol = p
+	switch {
+	case !p.IsEnabled():
+		m.setHealth(module.Disabled, "disabled by policy")
+	case eng == nil:
+		m.setHealth(module.Degraded, "no verified signature set loaded; scans are refused")
+	case canaryErr != nil:
+		m.setHealth(module.Degraded, "canaries: "+canaryErr.Error())
+	default:
+		m.setHealth(module.Healthy, "sets: "+strings.Join(eng.Versions, ", "))
+	}
+	m.mu.Unlock()
+	select {
+	case m.reload <- struct{}{}:
+	default:
+	}
+	return canaryErr
+}
+
+func (m *Module) policy() *Policy {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pol
+}
+
+// ---- events ---------------------------------------------------------------------
+
+func (m *Module) emit(e events.Event) {
+	m.mu.Lock()
+	rt := m.rt
+	m.mu.Unlock()
+	if rt == nil {
+		return
+	}
+	now := m.now().UTC()
+	e.ID = events.NewID(now)
+	if e.OccurredAt.IsZero() {
+		e.OccurredAt = now
+	}
+	e.DeviceID = rt.DeviceID()
+	e.Hostname = rt.Hostname()
+	e.Module = Name
+	if err := rt.Emit(e); err != nil {
+		rt.Logger().Printf("prevent: emit %s: %v", e.Type, err)
+	}
+}
+
+func topFinding(r FileResult) Finding {
+	best := Finding{}
+	for _, f := range r.Findings {
+		if best.Rule == "" || sevRank(f.Severity) > sevRank(best.Severity) {
+			best = f
+		}
+	}
+	return best
+}
+
+// emitFileResult emits a scan_result for a flagged file and, when the
+// verdict is malicious, a detection the respond module can act on.
+func (m *Module) emitFileResult(r FileResult, trigger, scanID, commandID string) {
+	top := topFinding(r)
+	rule := &events.Rule{ID: top.Rule, Description: top.Description,
+		MitreTechnique: top.Technique, MitreTactic: top.Tactic}
+	sev := r.Severity
+	if sev == "" {
+		sev = events.SevInfo
+	}
+	raw := map[string]interface{}{
+		"verdict": string(r.Verdict), "trigger": trigger, "scan_id": scanID,
+		"findings": findingsRaw(r.Findings), "content_truncated": r.ContentTruncated,
+	}
+	file := &events.File{Path: r.Path, SHA256: r.SHA256, Size: r.Size}
+	m.emit(events.Event{Type: events.ScanResult, Severity: sev, File: file, Rule: rule,
+		ResponseStatus: events.RespDetected, CommandID: commandID, Raw: raw})
+	if r.Verdict == VerdictMalicious {
+		f2 := *file
+		r2 := *rule
+		m.emit(events.Event{Type: events.Detection, Severity: sev, File: &f2, Rule: &r2,
+			ResponseStatus: events.RespDetected, CommandID: commandID, Raw: raw})
+	}
+}
+
+func findingsRaw(fs []Finding) []interface{} {
+	out := make([]interface{}, 0, len(fs))
+	for _, f := range fs {
+		item := map[string]interface{}{"source": f.Source, "rule": f.Rule, "severity": string(f.Severity)}
+		if f.Description != "" {
+			item["description"] = f.Description
+		}
+		if f.Technique != "" {
+			item["mitre_technique"] = f.Technique
+		}
+		if len(f.Strings) > 0 {
+			ss := make([]interface{}, len(f.Strings))
+			for i, s := range f.Strings {
+				ss[i] = s
+			}
+			item["strings"] = ss
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func summaryRaw(s Summary, trigger, scanID string, versions []string) map[string]interface{} {
+	vs := make([]interface{}, len(versions))
+	for i, v := range versions {
+		vs[i] = v
+	}
+	return map[string]interface{}{
+		"summary": true, "trigger": trigger, "scan_id": scanID, "root": s.Root,
+		"files_scanned": s.FilesScanned, "files_skipped": s.FilesSkipped,
+		"dirs_skipped": s.DirsSkipped, "errors": s.Errors, "bytes_scanned": s.BytesScanned,
+		"malicious": s.Malicious, "suspicious": s.Suspicious, "allowlisted": s.Allowlisted,
+		"truncated": s.Truncated, "stop_reason": s.StopReason,
+		"duration_ms": s.Duration.Milliseconds(), "signature_sets": vs,
+	}
+}
+
+func (m *Module) emitSummary(s Summary, trigger, scanID, commandID string, versions []string) {
+	sev := events.SevInfo
+	switch {
+	case s.Malicious > 0:
+		sev = events.SevHigh
+	case s.Suspicious > 0:
+		sev = events.SevLow
+	}
+	m.emit(events.Event{Type: events.ScanResult, Severity: sev, CommandID: commandID,
+		Raw: summaryRaw(s, trigger, scanID, versions)})
+}
+
+// ---- scans -----------------------------------------------------------------------
+
+// errNoEngine is returned when no verified signature set is loaded.
+var errNoEngine = errors.New("no verified signature set loaded; refusing to scan")
+
+func (m *Module) runScan(ctx context.Context, root, trigger, commandID string) (Summary, error) {
+	p := m.policy()
+	if !p.IsEnabled() {
+		return Summary{Root: root}, errors.New("prevent is disabled by policy")
+	}
+	eng := m.engine.Load()
+	if eng == nil {
+		return Summary{Root: root}, errNoEngine
+	}
+	select {
+	case m.scanSem <- struct{}{}:
+	case <-ctx.Done():
+		return Summary{Root: root}, ctx.Err()
+	}
+	defer func() { <-m.scanSem }()
+	scanID := events.NewID(m.now())
+	lim := p.ScanLimits()
+	if sd := m.rt.StateDir(); sd != "" {
+		lim.Exclusions = append(lim.Exclusions, sd) // never scan our own state
+	}
+	s := eng.ScanTree(ctx, root, lim, m.rt.Budget(), func(r FileResult) {
+		m.emitFileResult(r, trigger, scanID, commandID)
+	})
+	m.emitSummary(s, trigger, scanID, commandID, eng.Versions)
+	return s, nil
+}
+
+// Execute handles SCAN_PATH. The command has already passed
+// command.Verifier, which checked that path is absolute and has no '..'.
+func (m *Module) Execute(ctx context.Context, c command.Command) command.Result {
+	res := command.Result{CommandID: c.ID, Type: c.Type, Module: Name}
+	defer func() { res.FinishedAt = m.now().UTC() }()
+	if c.Type != command.ScanPath {
+		res.Status, res.Detail = command.Unsupported, "prevent handles only SCAN_PATH"
+		return res
+	}
+	m.mu.Lock()
+	started := m.rt != nil
+	m.mu.Unlock()
+	if !started {
+		res.Status, res.Detail = command.Failed, "module not started"
+		return res
+	}
+	path := filepath.Clean(c.Params["path"])
+	s, err := m.runScan(ctx, path, "on_demand", c.ID)
+	if err != nil {
+		res.Status, res.Detail = command.Failed, err.Error()
+		return res
+	}
+	findings := make([]interface{}, 0, len(s.Findings))
+	for i, f := range s.Findings {
+		if i >= 50 {
+			break
+		}
+		top := topFinding(f)
+		findings = append(findings, map[string]interface{}{
+			"path": f.Path, "sha256": f.SHA256, "verdict": string(f.Verdict),
+			"severity": string(f.Severity), "rule": top.Rule,
+		})
+	}
+	eng := m.engine.Load()
+	var versions []string
+	if eng != nil {
+		versions = eng.Versions
+	}
+	out := summaryRaw(s, "on_demand", "", versions)
+	delete(out, "summary")
+	delete(out, "scan_id")
+	out["findings"] = findings
+	res.Output = out
+	if s.FilesScanned == 0 && s.Errors > 0 && s.StopReason != "" && !s.Truncated {
+		res.Status, res.Detail = command.Failed, s.StopReason
+		return res
+	}
+	res.Status = command.Succeeded
+	res.Detail = fmt.Sprintf("scanned %d files: %d malicious, %d suspicious", s.FilesScanned, s.Malicious, s.Suspicious)
+	if s.Truncated {
+		res.Detail += "; stopped early: " + s.StopReason
+	}
+	return res
+}
+
+// ScanFileNow scans one file synchronously with the current engine and
+// emits events for a flagged verdict. It is the on-access entry point the
+// telemetry module will call (docs/agent/proposals/prevent-on-access-hook.md).
+func (m *Module) ScanFileNow(path string) (FileResult, error) {
+	eng := m.engine.Load()
+	if eng == nil || !m.policy().IsEnabled() {
+		return FileResult{Path: path, Verdict: VerdictSkipped}, errNoEngine
+	}
+	lim := m.policy().ScanLimits()
+	if excluded(path, append(lim.Exclusions, systemExclusions()...)) {
+		return FileResult{Path: path, Verdict: VerdictSkipped, Reason: "excluded"}, nil
+	}
+	r := eng.ScanFile(path, lim, nil)
+	if r.Verdict == VerdictMalicious || r.Verdict == VerdictSuspicious {
+		m.emitFileResult(r, "on_access", "", "")
+	}
+	return r, nil
+}
+
+// OnFileEvent is the hook for file telemetry (file_create, file_modify,
+// file_rename, file_delete, fim_change). It never blocks: it feeds the
+// mass-modification heuristic, triggers an immediate canary check when a
+// canary is touched, and queues the file for on-access scanning.
+func (m *Module) OnFileEvent(ev events.Event) {
+	if ev.File == nil || ev.File.Path == "" || ev.Module == Name {
+		return
+	}
+	m.mu.Lock()
+	started := m.rt != nil
+	var stateDir string
+	if started {
+		stateDir = m.rt.StateDir()
+	}
+	c := m.canaries
+	m.mu.Unlock()
+	if !started || !m.policy().IsEnabled() {
+		return
+	}
+	if stateDir != "" && strings.HasPrefix(filepath.Clean(ev.File.Path), filepath.Clean(stateDir)) {
+		return
+	}
+	if c.IsCanary(ev.File.Path) || (ev.File.OldPath != "" && c.IsCanary(ev.File.OldPath)) {
+		select {
+		case m.checkNow <- struct{}{}:
+		default:
+		}
+	}
+	act := FileActivity{Op: ev.Type, Path: ev.File.Path, OldPath: ev.File.OldPath, At: ev.OccurredAt}
+	if ev.Process != nil {
+		act.PID, act.Process = ev.Process.PID, ev.Process.Name
+	}
+	if al := m.massmod.Load().Observe(act); al != nil {
+		m.emitMassMod(*al, ev.Process)
+	}
+	if !m.policy().OnAccess.Enabled {
+		return
+	}
+	switch ev.Type {
+	case events.FileCreate, events.FileModify, events.FileRename, events.FIMChange:
+	default:
+		return
+	}
+	if _, dup := m.queued.LoadOrStore(ev.File.Path, struct{}{}); dup {
+		return
+	}
+	if len(m.queue) >= m.policy().queueSize() {
+		m.queued.Delete(ev.File.Path)
+		m.dropped.Add(1)
+		return
+	}
+	select {
+	case m.queue <- ev.File.Path:
+	default:
+		m.queued.Delete(ev.File.Path)
+		m.dropped.Add(1)
+	}
+}
+
+func (m *Module) onAccessWorker(ctx context.Context) {
+	defer m.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case p := <-m.queue:
+			m.queued.Delete(p)
+			if !m.rt.Budget().Allow() {
+				m.dropped.Add(1) // on-access work is optional under pressure
+				continue
+			}
+			_, _ = m.ScanFileNow(p)
+		}
+	}
+}
+
+func (m *Module) emitMassMod(al MassModAlert, proc *events.Process) {
+	sev := events.SevHigh
+	if al.ExtChanges*4 >= al.Distinct {
+		sev = events.SevCritical
+	}
+	var p *events.Process
+	if proc != nil {
+		cp := *proc
+		p = &cp
+	} else if al.PID > 0 || al.Process != "" {
+		p = &events.Process{PID: al.PID, Name: al.Process}
+	}
+	sample := make([]interface{}, len(al.Sample))
+	for i, s := range al.Sample {
+		sample[i] = s
+	}
+	var file *events.File
+	if len(al.Sample) > 0 {
+		file = &events.File{Path: al.Sample[0]}
+	}
+	m.emit(events.Event{Type: events.Detection, Severity: sev, Process: p, File: file,
+		ResponseStatus: events.RespDetected,
+		Rule: &events.Rule{ID: RuleMassMod, MitreTechnique: mitreT1486, MitreTactic: tacticImpact,
+			Description: fmt.Sprintf("%d distinct files changed within %s by one process", al.Distinct, al.Window)},
+		Raw: map[string]interface{}{"distinct_files": al.Distinct, "renames": al.Renames,
+			"extension_changes": al.ExtChanges, "deletes": al.Deletes,
+			"window_seconds": al.Window.Seconds(), "sample": sample}})
+}
+
+func (m *Module) checkCanaries() {
+	m.mu.Lock()
+	c := m.canaries
+	m.mu.Unlock()
+	if c == nil {
+		return
+	}
+	for _, a := range c.Check() {
+		f := &events.File{Path: a.Path, SHA256: a.NewSHA256}
+		if a.Kind == "renamed" {
+			f = &events.File{Path: a.NewPath, OldPath: a.Path, SHA256: a.NewSHA256}
+		}
+		m.emit(events.Event{Type: events.Detection, Severity: events.SevCritical, File: f,
+			ResponseStatus: events.RespDetected,
+			Rule: &events.Rule{ID: RuleCanary, MitreTechnique: mitreT1486, MitreTactic: tacticImpact,
+				Description: "ransomware canary " + a.Kind},
+			Raw: map[string]interface{}{"canary": a.Path, "change": a.Kind,
+				"original_sha256": a.OldSHA256, "entropy": a.Entropy}})
+	}
+}
+
+// ---- background loop -----------------------------------------------------------
+
+type scheduleState struct {
+	LastRun time.Time `json:"last_run"`
+}
+
+func (m *Module) scheduleFile() string { return filepath.Join(m.rt.StateDir(), "schedule.json") }
+
+func (m *Module) loadSchedule() scheduleState {
+	var s scheduleState
+	if raw, err := os.ReadFile(m.scheduleFile()); err == nil {
+		_ = json.Unmarshal(raw, &s)
+	}
+	return s
+}
+
+// nextScheduled returns when the next scheduled scan is due, or zero when
+// no schedule is configured.
+func (m *Module) nextScheduled(p *Policy) time.Time {
+	if p.Schedule == nil || !p.IsEnabled() {
+		return time.Time{}
+	}
+	jit := time.Duration(p.Schedule.Jitter)
+	var j time.Duration
+	if jit > 0 {
+		j = time.Duration(rand.Int64N(int64(jit)))
+	}
+	last := m.loadSchedule().LastRun
+	if last.IsZero() {
+		return m.now().Add(m.firstRunDelay + j) // first run: soon, but spread across the fleet
+	}
+	return last.Add(time.Duration(p.Schedule.Interval) + j)
+}
+
+func (m *Module) loop(ctx context.Context) {
+	defer m.wg.Done()
+	var schedTimer, canaryTimer *time.Timer
+	stopT := func(t *time.Timer) {
+		if t != nil {
+			t.Stop()
+		}
+	}
+	defer func() { stopT(schedTimer); stopT(canaryTimer) }()
+	never := make(chan time.Time)
+	reset := func() {
+		stopT(schedTimer)
+		stopT(canaryTimer)
+		schedTimer, canaryTimer = nil, nil
+		p := m.policy()
+		if next := m.nextScheduled(p); !next.IsZero() {
+			d := next.Sub(m.now())
+			if d < 0 {
+				d = 0
+			}
+			schedTimer = time.NewTimer(d)
+		}
+		if p.IsEnabled() && len(m.canaries.Paths()) > 0 {
+			canaryTimer = time.NewTimer(p.canaryInterval())
+		}
+	}
+	ch := func(t *time.Timer) <-chan time.Time {
+		if t == nil {
+			return never
+		}
+		return t.C
+	}
+	reset()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.reload:
+			reset()
+		case <-m.checkNow:
+			m.checkCanaries()
+		case <-ch(canaryTimer):
+			m.checkCanaries()
+			canaryTimer = time.NewTimer(m.policy().canaryInterval())
+		case <-ch(schedTimer):
+			schedTimer = nil
+			m.wg.Add(1)
+			go func() {
+				defer m.wg.Done()
+				m.runScheduled(ctx)
+				select {
+				case m.reload <- struct{}{}:
+				default:
+				}
+			}()
+		}
+	}
+}
+
+func (m *Module) runScheduled(ctx context.Context) {
+	p := m.policy()
+	if p.Schedule == nil {
+		return
+	}
+	for _, root := range p.Schedule.Paths {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := m.runScan(ctx, root, "scheduled", ""); err != nil {
+			m.rt.Logger().Printf("prevent: scheduled scan of %s: %v", root, err)
+		}
+	}
+	_ = writeFileAtomic(m.scheduleFile(), mustJSON(scheduleState{LastRun: m.now().UTC()}))
+	m.scheduled.Add(1)
+}
