@@ -1,6 +1,6 @@
 # Proposal (control-plane lane): v1 posture reports for agent-control devices
 
-**Status:** proposed. Requested by the core lane (WIRE.md "Posture reports
+**Status:** applied by the core lane on 8 Dec 2026 (integration); type-check and e2e spec still to run in CI. 
 (transition)"). Not applied by this lane: `src/modules/ingest/` is outside the
 control-plane lane's files.
 **Touches:** `services/security-api/src/modules/ingest/ingest.service.ts` only.

@@ -18,7 +18,14 @@ async function bootstrap() {
   // Express defaults to 100 KB, which silently rejects every real endpoint.
   // The cap is generous but finite — an unbounded body limit on an
   // unauthenticated ingest endpoint is a denial-of-service primitive.
-  app.use(express.json({ limit: '16mb' }));
+  app.use(express.json({
+    limit: '16mb',
+    // Agent request signatures cover the exact bytes sent (docs/agent/WIRE.md),
+    // so keep them for the agent-control routes only.
+    verify: (req: any, _res: unknown, buf: Buffer) => {
+      if (req.originalUrl?.startsWith('/api/v1/agent-control/')) req.rawBody = Buffer.from(buf);
+    },
+  }));
   app.use(express.urlencoded({ limit: '16mb', extended: true }));
 
   app.enableCors({

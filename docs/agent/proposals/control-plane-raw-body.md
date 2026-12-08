@@ -1,6 +1,6 @@
 # Proposal (control-plane lane): keep the raw request body for agent signatures
 
-**Status:** proposed — blocks every signed agent POST in a running server.
+**Status:** applied by the core lane on 8 Dec 2026 (integration); type-check and e2e spec still to run in CI. 
 **Touches:** `services/security-api/src/main.ts` (not owned by any agent lane).
 
 ## Problem
