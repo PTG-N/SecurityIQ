@@ -94,7 +94,7 @@ func setup(t *testing.T, f *fakeResponder) (*Module, *moduletest.Runtime) {
 	if f.watchFeed == nil {
 		f.watchFeed = make(chan ProcInfo, 8)
 	}
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	m := newWith(func(module.Runtime) (Responder, error) { return f, nil })
 	m.selfPID = 999
 	m.lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -334,7 +334,7 @@ func TestEnforcementDisabledByPolicy(t *testing.T) {
 func TestCorruptBlockListRefusesBlockCommands(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "blocklist.json"), []byte("{not json"), 0o600)
-	rt := &moduletest.Runtime{Dir: dir}
+	rt := &moduletest.Runtime{Dir: dir, Module: Name}
 	m := newWith(func(module.Runtime) (Responder, error) { return &fakeResponder{watchFeed: make(chan ProcInfo)}, nil })
 	if err := m.Start(context.Background(), rt); err != nil {
 		t.Fatal(err)

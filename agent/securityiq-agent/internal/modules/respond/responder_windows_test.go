@@ -74,7 +74,7 @@ func TestTerminateVerifiesImage(t *testing.T) {
 // TestBlockProcessEnforcedByPolling blocks ping.exe and checks that a new
 // ping is killed by the polling watcher and reported.
 func TestBlockProcessEnforcedByPolling(t *testing.T) {
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	m := New()
 	if err := m.Start(context.Background(), rt); err != nil {
 		t.Fatal(err)

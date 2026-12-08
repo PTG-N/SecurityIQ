@@ -99,7 +99,7 @@ func TestSensorLive(t *testing.T) {
 	if testing.Short() {
 		t.Skip("live sensor test")
 	}
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	m := New()
 	if err := m.ApplyPolicy([]byte(`{"poll_interval_seconds":1}`)); err != nil {
 		t.Fatal(err)

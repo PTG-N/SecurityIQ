@@ -82,7 +82,7 @@ func TestEmitsValidEventsAndFiltersTypes(t *testing.T) {
 		{Type: events.NetConnect, Network: &events.Network{Protocol: "tcp", DstIP: "10.0.0.1", DstPort: 443}},
 		{Type: events.RegistrySet, Registry: &events.Registry{Key: `HKLM\x`}}, // not wanted by default
 	}}
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	m := newWith(factoryFor(s))
 	if err := m.Start(context.Background(), rt); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestEmitsValidEventsAndFiltersTypes(t *testing.T) {
 
 func TestExcludedProcessesAndDegradedSensor(t *testing.T) {
 	s := &fakeSensor{degraded: true, evs: []events.Event{procStart("noisy.exe"), procStart("ok.exe")}}
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	m := newWith(factoryFor(s))
 	if err := m.ApplyPolicy(json.RawMessage(`{"exclude_process_names":["NOISY.EXE"]}`)); err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func TestRateLimitDropsAndDegrades(t *testing.T) {
 		evs = append(evs, procStart("p.exe"))
 	}
 	s := &fakeSensor{evs: evs}
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	m := newWith(factoryFor(s))
 	fixed := time.Now()
 	m.now = func() time.Time { return fixed } // no refill
@@ -186,7 +186,7 @@ func TestSensorFailureRetriesAndReportsFailed(t *testing.T) {
 		return nil, errors.New("access denied")
 	}
 	m := newWith(f)
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	if err := m.Start(context.Background(), rt); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestSensorFailureRetriesAndReportsFailed(t *testing.T) {
 
 func TestPolicyChangeRestartsSensorAndDisable(t *testing.T) {
 	s := &fakeSensor{}
-	rt := &moduletest.Runtime{Dir: t.TempDir()}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	m := newWith(factoryFor(s))
 	if err := m.Start(context.Background(), rt); err != nil {
 		t.Fatal(err)

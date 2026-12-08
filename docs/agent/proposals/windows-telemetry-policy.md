@@ -77,7 +77,7 @@ telemetry policy.
 
 ## Related requests to the core lane
 
-1. Register the modules in `cmd/agent`: `telemetry.New()` and
+1. Add the modules to `laneModules()` in `cmd/agent/modules.go`: `telemetry.New()` and
    `respond.New()` (packages `internal/modules/telemetry`,
    `internal/modules/respond`). Both report `unsupported` on an OS whose
    lane has not landed its platform file.
