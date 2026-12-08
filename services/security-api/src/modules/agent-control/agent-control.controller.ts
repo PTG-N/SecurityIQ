@@ -1,0 +1,113 @@
+import {
+  Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Req, Res,
+  ServiceUnavailableException, UseGuards,
+} from '@nestjs/common';
+import { ApiExcludeController } from '@nestjs/swagger';
+import { Response } from 'express';
+import { Public } from '../../common/auth/capabilities.guard';
+import { AgentEnrolmentService } from './agent-enrolment.service';
+import { AgentEventsService } from './agent-events.service';
+import { AgentRateLimitService } from './agent-rate-limit.service';
+import { AgentDevice, AgentRate, AgentRequestGuard, signatureInput } from './agent-request.guard';
+import { AgentSessionService } from './agent-session.service';
+import { AgentDeviceContext } from './agent-tenancy';
+import { ArtifactStore, parseArtifactRef } from './artifacts/artifact-store';
+import { CommandKeyService, CommandKeyUnavailableError, CommandSigner } from './keys/command-key.service';
+import { normaliseAddress } from './wire/request-auth';
+
+/**
+ * Agent-facing endpoints of the v1 wire protocol (docs/agent/WIRE.md).
+ *
+ * `@Public()` opts these out of the USER capability guard only: a device is
+ * not a user. Every route except `enrol` is then authenticated by
+ * AgentRequestGuard (request signature with the enrolled key + client
+ * certificate), and enrol by its single-use token and CSR proof of possession.
+ *
+ * Bodies are typed `unknown` on purpose: the global ValidationPipe skips
+ * them, and the services validate the proto-JSON shapes themselves.
+ */
+@ApiExcludeController()
+@Public()
+@Controller('api/v1/agent-control')
+export class AgentControlController {
+  constructor(
+    private readonly enrolment: AgentEnrolmentService,
+    private readonly sessions: AgentSessionService,
+    private readonly events: AgentEventsService,
+    private readonly artifacts: ArtifactStore,
+    private readonly keys: CommandKeyService,
+    private readonly limits: AgentRateLimitService,
+  ) {}
+
+  @Post('enrol')
+  @HttpCode(200)
+  enrol(@Body() body: unknown, @Req() req: any) {
+    this.limits.consume('enrol', normaliseAddress(req.socket?.remoteAddress) || 'unknown');
+    return this.enrolment.enrol(body, signatureInput(req));
+  }
+
+  @Post('renew')
+  @HttpCode(200)
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('other')
+  renew(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown) {
+    return this.enrolment.renew(device, body);
+  }
+
+  @Post('session')
+  @HttpCode(200)
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('session')
+  session(
+    @AgentDevice() device: AgentDeviceContext,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    // Stop holding the poll if the agent goes away. (The REQUEST's 'close'
+    // fires as soon as the body is read on modern Node; the response's fires
+    // on disconnect, and before `writableFinished` that means aborted.)
+    const abort = new AbortController();
+    res.on?.('close', () => { if (!res.writableFinished) abort.abort(); });
+    return this.sessions.poll(device, body, abort.signal);
+  }
+
+  @Post('events')
+  @HttpCode(200)
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('events')
+  upload(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown, @Req() req: any) {
+    const size = Buffer.isBuffer(req.rawBody) ? req.rawBody.length : Number(req.headers['content-length'] ?? 0);
+    return this.events.upload(device, body, size);
+  }
+
+  @Get('artifacts/:kind/:version')
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('other')
+  async artifact(
+    @AgentDevice() device: AgentDeviceContext,
+    @Param('kind') kind: string,
+    @Param('version') version: string,
+    @Query('platform') platform: string,
+    @Query('arch') arch: string,
+    @Res() res: Response,
+  ) {
+    const ref = parseArtifactRef(kind, version, platform, arch);
+    if (!ref) throw new NotFoundException('No such artefact.');
+    const bytes = await this.artifacts.get(ref);
+    if (!bytes) throw new NotFoundException('No such artefact.');
+    // Fails closed (503) if no command key: an unsigned artefact is useless
+    // to the agent, which refuses it, so it is never sent.
+    let signer: CommandSigner;
+    try {
+      signer = await this.keys.signerFor(device.tenantId);
+    } catch (err) {
+      if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException('Artefacts cannot be signed: no command key.');
+      throw err;
+    }
+    const signature = (await signer.sign(bytes)).toString('base64');
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('X-SecurityIQ-Artifact-Signature', signature);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).end(bytes);
+  }
+}

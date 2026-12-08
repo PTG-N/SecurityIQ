@@ -88,7 +88,18 @@ export type Capability =
   // the agent's own service principal
   | 'agent_ingest:write'
   /** Run guided demonstration scenarios against the real services. */
-  | 'scenario:run';
+  | 'scenario:run'
+  /**
+   * In-house endpoint agent control plane (agent-control module).
+   *
+   * Issue an agent command that needs NO decision-gate approval
+   * (REFRESH_POLICY, RUN_APPROVED_QUERY, SCAN_PATH). Response actions are not
+   * reachable with this capability at all: they go through response:execute,
+   * the eight gates and the dispatcher.
+   */
+  | 'agent_command:issue'
+  /** Publish a new signed agent policy version for the tenant's fleet. */
+  | 'agent_policy:publish';
 
 export const ROLE_LABELS: Record<string, string> = {
   SOC_ANALYST: 'SOC Analyst',
@@ -123,6 +134,8 @@ export const ROLE_CAPABILITIES: Record<string, Capability[]> = {
     'report:read', 'response:recommend', 'response:execute', 'detection:tune',
     'endpoint:live_query', 'endpoint:forensics', 'malware:scan',
     'endpoint:agent_manage',
+    // In-house agent: low-risk operational commands and fleet policy.
+    'agent_command:issue', 'agent_policy:publish',
   ],
   IDENTITY_TEAM: [
     'endpoint:read', 'behavior:read', 'agent:read', 'risk:read', 'case:read',

@@ -1,0 +1,447 @@
+import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { randomUUID } from 'crypto';
+import { DataSource, EntityManager, In } from 'typeorm';
+import { AuditService } from '../../common/audit/audit.service';
+import { TenantContext } from '../../common/tenancy/tenant-context';
+import {
+  AgentCommand, AgentHeartbeat, DeviceAgent, Evidence, ResponseAction, Tenant,
+} from '../../entities';
+import { ACTION_CATALOGUE, ActionType } from '../response/action-catalogue';
+import type { DispatchResult } from '../response/dispatcher.service';
+import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
+import { AgentWakeupService } from './agent-wakeup.service';
+import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
+import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
+import { commandSigningBytes } from './wire/canonical';
+import {
+  AGENT_COMMAND_CATALOGUE, AGENT_RESPONSE_ACTIONS, AgentCommandType, MAX_COMMAND_LIFETIME_SECONDS,
+  isAgentCommandType, toAgentParams, validateAgentParams,
+} from './wire/catalogue';
+import {
+  OPEN_STATUSES, applyResult, commandLifetimeSeconds, isDeliverable, normaliseResultStatus, responseEligibility,
+} from './wire/queue';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_DETAIL = 4096;
+const MAX_OUTPUT_BYTES = 64 * 1024;
+
+/** The order evaluateDecisionGates runs its gates; the last one names the approval. */
+const FINAL_GATE = 'owner_review';
+
+export interface IssueCommandInput {
+  tenantId: string;
+  deviceId: string;
+  type: string;
+  params?: Record<string, unknown>;
+  /** decision_gate_evaluation id. Required when the catalogue says NeedsApproval. */
+  approvalRef?: string;
+  responseActionId?: string | null;
+  lifetimeSeconds?: number;
+  /** Who asked: a user id, or 'dispatcher'. Recorded and audited. */
+  actor: string;
+}
+
+/** The command as the agent receives it (proto JSON mapping, WIRE.md). */
+export interface WireCommand {
+  id: string;
+  type: string;
+  device_id: string;
+  params: Record<string, string>;
+  approval_ref: string;
+  issued_at: string;
+  expires_at: string;
+  signature: string;
+}
+
+export function toWireCommand(c: AgentCommand): WireCommand {
+  return {
+    id: c.id,
+    type: c.type,
+    device_id: c.deviceId,
+    params: c.params ?? {},
+    approval_ref: c.approvalRef ?? '',
+    issued_at: rfc3339(new Date(c.issuedAt)),
+    expires_at: rfc3339(new Date(c.expiresAt)),
+    signature: c.signature,
+  };
+}
+
+export class CommandRefusedError extends Error {}
+
+/**
+ * Builds, validates, signs and queues agent commands, and records their results.
+ *
+ * The rules (docs/agent/WIRE.md "Server rules before issuing a command"):
+ * - the type is in the agent catalogue and, for a response action, is
+ *   `edr_delegate` in the server ACTION_CATALOGUE;
+ * - parameters are exactly as the agent spec declares them;
+ * - commands that need approval carry a PASSED decision_gate_evaluation id;
+ * - the lifetime is at most 15 minutes and the signature covers it.
+ */
+@Injectable()
+export class AgentCommandService {
+  private readonly logger = new Logger('agent-command');
+
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
+    private readonly keys: CommandKeyService,
+    private readonly audit: AuditService,
+    private readonly wakeup: AgentWakeupService,
+    private readonly ctx: TenantContext,
+  ) {}
+
+  /**
+   * Issue one command inside `manager`'s transaction (tenant already bound).
+   * Throws CommandRefusedError with a plain reason on any rule violation and
+   * CommandKeyUnavailableError when nothing can sign — never signs a default.
+   */
+  async issue(manager: EntityManager, input: IssueCommandInput): Promise<AgentCommand> {
+    const { tenantId, deviceId, type } = input;
+    if (!isAgentCommandType(type)) throw new CommandRefusedError(`'${type}' is not in the agent command catalogue.`);
+    const spec = AGENT_COMMAND_CATALOGUE[type];
+
+    const serverSpec = (ACTION_CATALOGUE as Record<string, { mode: string }>)[type];
+    if (serverSpec && serverSpec.mode !== 'edr_delegate') {
+      throw new CommandRefusedError(`${type} is a '${serverSpec.mode}' action in the server catalogue, not 'edr_delegate'.`);
+    }
+
+    const params = toAgentParams(input.params);
+    const errors = validateAgentParams(type, params);
+    if (errors.length) throw new CommandRefusedError(`Invalid parameters for ${type}: ${errors.join('; ')}.`);
+
+    const approvalRef = input.approvalRef ?? '';
+    if (spec.needsApproval) {
+      if (!UUID_RE.test(approvalRef)) throw new CommandRefusedError(`${type} requires a decision-gate approval reference.`);
+      const rows = await manager.query(
+        `SELECT 1 FROM decision_gate_evaluation WHERE id = $1 AND tenant_id = $2 AND passed`,
+        [approvalRef, tenantId],
+      );
+      if (!rows?.length) throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation.`);
+    }
+
+    const lifetime = commandLifetimeSeconds(input.lifetimeSeconds, this.config.commandLifetimeSeconds, MAX_COMMAND_LIFETIME_SECONDS);
+    if (!lifetime) throw new CommandRefusedError(`Command lifetime must be 1–${MAX_COMMAND_LIFETIME_SECONDS} seconds.`);
+
+    const agent = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
+    if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
+
+    const signer = await this.keys.signerFor(tenantId);
+    const issuedAtSec = Math.floor(Date.now() / 1000);
+    const id = randomUUID();
+    const signable = {
+      id, type, device_id: deviceId, approval_ref: approvalRef,
+      issued_at: issuedAtSec, expires_at: issuedAtSec + lifetime, params,
+    };
+    const signature = (await signer.sign(commandSigningBytes(signable))).toString('base64');
+
+    const command = manager.create(AgentCommand, {
+      id, tenantId, deviceId, type, params, approvalRef,
+      responseActionId: input.responseActionId ?? null,
+      issuedBy: input.actor,
+      issuedAt: new Date(issuedAtSec * 1000),
+      expiresAt: new Date((issuedAtSec + lifetime) * 1000),
+      signature, status: 'queued', result: null, deliveredAt: null, deliveryCount: 0, finishedAt: null,
+    });
+    await manager.insert(AgentCommand, command);
+
+    await this.audit.append(manager, {
+      tenantId, actor: input.actor, action: 'agent.command_issued',
+      targetType: 'agent_command', targetId: id,
+      payload: {
+        deviceId, type, params, approvalRef, responseActionId: input.responseActionId ?? null,
+        expiresAt: command.expiresAt.toISOString(),
+      },
+    });
+    this.wakeup.notify(tenantId, deviceId);
+    this.logger.log(`issued ${type} ${id} for ${deviceId} (expires in ${lifetime}s)`);
+    return command;
+  }
+
+  // ── Dispatcher path ─────────────────────────────────────────────────────
+
+  /**
+   * The `edr_delegate` execution path for an approved response action.
+   *
+   * Returns NULL when no SecurityIQ agent can take the action — no enrolled
+   * agent, stale heartbeat, `respond` not healthy, or the type is not one the
+   * agent performs — so the dispatcher keeps its existing honest fallback.
+   * Returns a NOT-dispatched result when an agent could take it but issuing
+   * failed (invalid parameters, no command key): that is a real refusal and
+   * is reported as one, not silently re-routed.
+   */
+  async dispatchResponseAction(action: ResponseAction): Promise<DispatchResult | null> {
+    const type = action.actionType as ActionType;
+    if (!AGENT_RESPONSE_ACTIONS.includes(type as AgentCommandType)) return null;
+    if (ACTION_CATALOGUE[type]?.mode !== 'edr_delegate') return null;
+    if (action.targetType !== 'endpoint' || !action.targetId) return null;
+
+    const run = async (manager: EntityManager): Promise<DispatchResult | null> => {
+      const deviceId = action.targetId;
+      const agent = await manager.findOne(DeviceAgent, { where: { tenantId: action.tenantId, deviceId } });
+      if (!agent) return null;
+      const hb = await manager.findOne(AgentHeartbeat, { where: { tenantId: action.tenantId, deviceId } });
+      const eligibility = responseEligibility({
+        agentStatus: agent.status,
+        heartbeatReceivedAt: hb?.receivedAt ?? null,
+        modules: hb?.moduleHealth ?? null,
+        supportedCommands: hb?.supportedCommands ?? null,
+        commandType: type,
+        now: new Date(),
+        maxHeartbeatAgeMs: this.config.respondHeartbeatMaxAgeSeconds * 1000,
+      });
+      if (!eligibility.eligible) {
+        this.logger.log(`action ${action.actionKey}: agent path not taken: ${eligibility.reason}`);
+        return null;
+      }
+
+      const approvalRef = await this.approvalRefFor(manager, action);
+      if (!approvalRef) {
+        return { dispatched: false, target: 'securityiq-agent', reference: null,
+          detail: 'No passed decision-gate evaluation was found for this action; the agent command was NOT issued.' };
+      }
+      try {
+        const command = await this.issue(manager, {
+          tenantId: action.tenantId, deviceId, type,
+          params: action.parameters ?? {}, approvalRef,
+          responseActionId: action.id, actor: 'dispatcher',
+        });
+        return {
+          dispatched: true, target: 'securityiq-agent', reference: command.id,
+          detail: `Signed ${type} command ${command.id} queued for ${deviceId}; it expires at ${command.expiresAt.toISOString()}. Queued is not completed: the agent's result decides the outcome.`,
+        };
+      } catch (err) {
+        if (err instanceof CommandRefusedError || err instanceof CommandKeyUnavailableError) {
+          return { dispatched: false, target: 'securityiq-agent', reference: null,
+            detail: `${err.message} The action is approved and recorded but has NOT been enforced.` };
+        }
+        throw err;
+      }
+    };
+
+    // Inside a request the dispatcher runs within ResponseService.execute's
+    // transaction. Use that connection: the gate evaluations it just wrote are
+    // not yet visible to any other.
+    if (this.ctx.isBound && this.ctx.tenantId === action.tenantId) return run(this.ctx.manager);
+    return this.dataSource.transaction(async (manager) => {
+      await bindTenant(manager, action.tenantId);
+      return run(manager);
+    });
+  }
+
+  /**
+   * The decision_gate_evaluation id that approves this action: from the most
+   * recent evaluation batch (one row per gate, same transaction timestamp),
+   * every gate must have passed, and the id of the final gate is used.
+   */
+  async approvalRefFor(manager: EntityManager, action: ResponseAction): Promise<string | null> {
+    const rows: Array<{ id: string; gate: string; passed: boolean }> = await manager.query(
+      `SELECT id, gate, passed FROM decision_gate_evaluation
+        WHERE tenant_id = $1 AND response_action_id = $2
+          AND evaluated_at = (SELECT max(evaluated_at) FROM decision_gate_evaluation
+                               WHERE tenant_id = $1 AND response_action_id = $2)`,
+      [action.tenantId, action.id],
+    );
+    if (!rows?.length || rows.some((r) => !r.passed)) return null;
+    const final = rows.find((r) => r.gate === FINAL_GATE) ?? [...rows].sort((a, b) => a.id.localeCompare(b.id))[0];
+    return final.id;
+  }
+
+  // ── Delivery ───────────────────────────────────────────────────────────
+
+  /** Take the commands due for this device and mark them delivered. */
+  async takeDeliverable(manager: EntityManager, device: AgentDeviceContext, now = new Date()): Promise<AgentCommand[]> {
+    await this.expireDue(manager, device.tenantId, device.deviceId);
+    const candidates = await manager.createQueryBuilder(AgentCommand, 'c')
+      .where('c.tenantId = :tenantId', { tenantId: device.tenantId })
+      .andWhere('c.deviceId = :deviceId', { deviceId: device.deviceId })
+      .andWhere('c.status IN (:...open)', { open: OPEN_STATUSES })
+      .andWhere('c.expiresAt > :now', { now })
+      .orderBy('c.issuedAt', 'ASC')
+      .limit(25)
+      .setLock('pessimistic_write')
+      .setOnLocked('skip_locked')
+      .getMany();
+    const due = candidates.filter((c) => isDeliverable({ status: c.status, expiresAt: c.expiresAt, deliveredAt: c.deliveredAt }, now));
+    for (const c of due) {
+      c.status = 'delivered';
+      c.deliveredAt = now;
+      c.deliveryCount = (c.deliveryCount ?? 0) + 1;
+      await manager.update(AgentCommand, { id: c.id, tenantId: c.tenantId }, {
+        status: 'delivered', deliveredAt: now, deliveryCount: c.deliveryCount,
+      });
+    }
+    return due;
+  }
+
+  /**
+   * Mark open commands past expires_at as expired — they are never sent
+   * again. A response action waiting on one is failed with that reason.
+   */
+  async expireDue(manager: EntityManager, tenantId: string, deviceId?: string): Promise<number> {
+    const params: unknown[] = [tenantId];
+    let deviceClause = '';
+    if (deviceId) {
+      params.push(deviceId);
+      deviceClause = 'AND device_id = $2';
+    }
+    const expired = returningRows<{ id: string; type: string; device_id: string; response_action_id: string | null }>(
+      await manager.query(
+        `UPDATE agent_command SET status = 'expired', finished_at = now(), updated_at = now()
+          WHERE tenant_id = $1 ${deviceClause} AND status IN ('queued','delivered') AND expires_at <= now()
+          RETURNING id, type, device_id, response_action_id`,
+        params,
+      ),
+    );
+    for (const row of expired) {
+      await this.audit.append(manager, {
+        tenantId, actor: 'system', action: 'agent.command_expired',
+        targetType: 'agent_command', targetId: row.id,
+        payload: { deviceId: row.device_id, type: row.type, responseActionId: row.response_action_id },
+      });
+      if (row.response_action_id) {
+        await this.settleResponseAction(manager, tenantId, row.response_action_id, row.id, 'expired',
+          'The agent did not acknowledge the command before it expired. The action did NOT take effect.');
+      }
+    }
+    return expired.length;
+  }
+
+  /** Every minute: expire due commands for every tenant (RLS forces the walk). */
+  @Cron('0 * * * * *')
+  async expireAllTenants(): Promise<void> {
+    const tenants: Tenant[] = await this.dataSource.manager.find(Tenant);
+    for (const tenant of tenants) {
+      try {
+        await this.dataSource.transaction(async (manager) => {
+          await bindTenant(manager, tenant.id);
+          await this.expireDue(manager, tenant.id);
+        });
+      } catch (err) {
+        this.logger.error(`expiry sweep for tenant ${tenant.id} failed: ${err}`);
+      }
+    }
+  }
+
+  // ── Results ────────────────────────────────────────────────────────────
+
+  /**
+   * Record one CommandResult from the device that received the command.
+   * Idempotent: a duplicate result for a finished command is ignored.
+   */
+  async recordResult(manager: EntityManager, device: AgentDeviceContext, raw: any): Promise<'applied' | 'ignored'> {
+    const id = typeof raw?.command_id === 'string' ? raw.command_id : '';
+    if (!UUID_RE.test(id)) return 'ignored';
+    const command = await manager.findOne(AgentCommand, { where: { id, tenantId: device.tenantId } });
+    if (!command || command.deviceId !== device.deviceId) {
+      this.logger.warn(`device ${device.deviceId} reported a result for command ${id} it was not sent`);
+      return 'ignored';
+    }
+    const reported = normaliseResultStatus(raw.status);
+    const next = applyResult(command.status, reported);
+    if (!next) return 'ignored';
+
+    const finished = typeof raw.finished_at === 'string' && !Number.isNaN(Date.parse(raw.finished_at))
+      ? new Date(raw.finished_at) : new Date();
+    let output: unknown = raw.output && typeof raw.output === 'object' ? raw.output : undefined;
+    if (output !== undefined && Buffer.byteLength(JSON.stringify(output)) > MAX_OUTPUT_BYTES) output = { truncated: true };
+    const result = {
+      status: next,
+      detail: String(raw.detail ?? '').slice(0, MAX_DETAIL),
+      module: String(raw.module ?? '').slice(0, 64),
+      finished_at: finished.toISOString(),
+      ...(output !== undefined ? { output } : {}),
+    };
+    const previous = command.status;
+    await manager.update(AgentCommand, { id, tenantId: device.tenantId }, {
+      status: next, result, finishedAt: finished,
+    });
+    await this.audit.append(manager, {
+      tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.command_result',
+      targetType: 'agent_command', targetId: id,
+      payload: { type: command.type, previous, status: next, detail: result.detail, module: result.module,
+        responseActionId: command.responseActionId },
+    });
+    if (command.responseActionId) {
+      await this.settleResponseAction(manager, device.tenantId, command.responseActionId, id, next, result.detail);
+    }
+    return 'applied';
+  }
+
+  /**
+   * Move the response action an agent command was issued for to completed or
+   * failed, and keep the result as evidence either way. Only an action still
+   * 'executing' moves: a human who already resolved it outranks the agent.
+   * Verification status is deliberately left alone — "the agent says it did
+   * it" is not "it is verified gone".
+   */
+  private async settleResponseAction(
+    manager: EntityManager, tenantId: string, actionId: string, commandId: string, status: string, detail: string,
+  ): Promise<void> {
+    const action = await manager.findOne(ResponseAction, { where: { id: actionId, tenantId } });
+    if (!action || action.status !== 'executing') return;
+    const succeeded = status === 'succeeded';
+    action.status = succeeded ? 'completed' : 'failed';
+    action.completedAt = new Date();
+    action.failureReason = succeeded ? null : `agent ${status}: ${detail}`.slice(0, MAX_DETAIL);
+    action.outcome = {
+      ...(action.outcome ?? {}),
+      agentCommandId: commandId,
+      agentStatus: status,
+      detail: succeeded
+        ? `The SecurityIQ agent reported command ${commandId} succeeded.`
+        : `The SecurityIQ agent reported command ${commandId} as '${status}'. The action did NOT take effect. ${detail}`,
+    };
+    await manager.save(ResponseAction, action);
+    await manager.save(Evidence, manager.create(Evidence, {
+      tenantId,
+      evidenceType: 'remediation_result',
+      subjectType: action.targetType,
+      subjectId: action.targetId,
+      sourceSystem: 'securityiq-agent',
+      authority: 'authoritative',
+      body: { actionKey: action.actionKey, actionType: action.actionType, commandId, status, succeeded, detail },
+      sensitivity: 'internal',
+      validFrom: new Date(), validTo: null, observedAt: new Date(),
+      source: `agent-command/${commandId}`,
+      confidence: 1.0,
+    } as any));
+    await this.audit.append(manager, {
+      tenantId, actor: 'system', action: succeeded ? 'response.completed' : 'response.failed',
+      targetType: 'response_action', targetId: action.actionKey,
+      payload: { agentCommandId: commandId, agentStatus: status },
+    });
+  }
+
+  // ── Operator views ─────────────────────────────────────────────────────
+
+  async listForDevice(manager: EntityManager, tenantId: string, deviceId: string, limit = 100): Promise<AgentCommand[]> {
+    return manager.find(AgentCommand, {
+      where: { tenantId, deviceId }, order: { issuedAt: 'DESC' }, take: Math.min(Math.max(limit, 1), 500),
+    });
+  }
+
+  /** Issue an operator command that needs no approval (REFRESH_POLICY, RUN_APPROVED_QUERY, SCAN_PATH). */
+  async issueOperatorCommand(manager: EntityManager, input: IssueCommandInput): Promise<AgentCommand> {
+    if (!isAgentCommandType(input.type)) throw new BadRequestException(`'${input.type}' is not in the agent command catalogue.`);
+    if (AGENT_COMMAND_CATALOGUE[input.type].needsApproval) {
+      throw new BadRequestException(
+        `${input.type} needs decision-gate approval. Propose it as a response action; it is issued only after the eight gates pass.`,
+      );
+    }
+    try {
+      return await this.issue(manager, input);
+    } catch (err) {
+      if (err instanceof CommandRefusedError) throw new BadRequestException(err.message);
+      if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException(err.message);
+      throw err;
+    }
+  }
+
+  /** For tests and views: is any command still open for this device? */
+  async openCount(manager: EntityManager, tenantId: string, deviceId: string): Promise<number> {
+    return manager.count(AgentCommand, { where: { tenantId, deviceId, status: In(OPEN_STATUSES) } });
+  }
+}
