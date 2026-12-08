@@ -15,7 +15,15 @@ const maxAtomLen = 16
 
 // maxVerifySteps bounds the backtracking work for one candidate hit of a hex
 // string with several jumps, so a hostile rule cannot stall a scan.
-const maxVerifySteps = 1 << 14
+const maxVerifySteps = 1 << 12
+
+// Jump verification work per buffer is capped at verifyBase + verifyPerByte
+// per scanned byte. Past the cap, strings with jumps are no longer verified
+// in that buffer (they count as not found), which keeps scanning linear.
+const (
+	verifyBase    = 1 << 20
+	verifyPerByte = 16
+)
 
 var mitreRe = regexp.MustCompile(`^T\d{4}(\.\d{3})?$`)
 
@@ -82,7 +90,6 @@ func (rs *RuleSet) Len() int { return len(rs.rules) }
 func CompileRules(sources ...RuleSource) (*RuleSet, error) {
 	rs := &RuleSet{}
 	names := map[string]string{}
-	var atoms [][]byte
 	for _, src := range sources {
 		parsed, err := parseRules(src.Name, src.Text)
 		if err != nil {
@@ -103,11 +110,7 @@ func CompileRules(sources ...RuleSource) (*RuleSet, error) {
 				if err != nil {
 					return nil, &SyntaxError{Source: src.Name, Line: s.line, Col: s.col, Msg: err.Error()}
 				}
-				for _, v := range vs {
-					rs.variants = append(rs.variants, v)
-					a := atomBytes(v)
-					atoms = append(atoms, a)
-				}
+				rs.variants = append(rs.variants, vs...)
 			}
 			rs.nStrings += len(pr.strs)
 			rs.rules = append(rs.rules, cr)
@@ -115,6 +118,11 @@ func CompileRules(sources ...RuleSource) (*RuleSet, error) {
 	}
 	if len(rs.rules) == 0 {
 		return nil, fmt.Errorf("rule set contains no rules")
+	}
+	spreadAtoms(rs.variants)
+	atoms := make([][]byte, len(rs.variants))
+	for i, v := range rs.variants {
+		atoms[i] = atomBytes(v)
 	}
 	rs.ac = buildAutomaton(atoms)
 	return rs, nil
@@ -202,10 +210,38 @@ func buildVariants(s *strDef, idx int) ([]variant, error) {
 	return vs, nil
 }
 
-// chooseAtom picks the longest run of fixed bytes (capped at maxAtomLen) as
-// the literal the automaton looks for.
-func chooseAtom(v *variant) error {
-	best, bestFrag, bestOff := 0, 0, 0
+// atomCand is a candidate literal for the automaton.
+type atomCand struct {
+	frag, off, n int
+	quality      int
+}
+
+// atomQuality scores a literal: every byte counts, bytes that are common in
+// files (00, 20, FF, CC, 90, CR, LF) count less, and distinct bytes count
+// more, the same idea as YARA's atom quality.
+func atomQuality(b []byte) int {
+	q := 0
+	var seen [256]bool
+	distinct := 0
+	for _, c := range b {
+		switch c {
+		case 0x00, 0x20, 0xFF, 0xCC, 0x90, 0x0A, 0x0D:
+			q += 1
+		default:
+			q += 3
+		}
+		if !seen[c] {
+			seen[c] = true
+			distinct++
+		}
+	}
+	return q + distinct
+}
+
+// candidates lists literal windows (up to maxAtomLen bytes) inside the
+// runs of fixed bytes of a variant, best quality first.
+func candidates(v *variant) []atomCand {
+	var out []atomCand
 	for fi, f := range v.frags {
 		run := 0
 		for i := 0; i <= len(f.b); i++ {
@@ -213,20 +249,85 @@ func chooseAtom(v *variant) error {
 				run++
 				continue
 			}
-			if run > best {
-				best, bestFrag, bestOff = run, fi, i-run
+			if run >= minAtomLen {
+				start := i - run
+				n := run
+				if n > maxAtomLen {
+					n = maxAtomLen
+				}
+				for off := start; off+n <= i; off += 4 {
+					fb := make([]byte, n)
+					for k := range fb {
+						fb[k] = foldTable[f.b[off+k]]
+					}
+					out = append(out, atomCand{frag: fi, off: off, n: n, quality: atomQuality(fb)})
+					if off+n == i {
+						break
+					}
+					if off+4+n > i {
+						off = i - n - 4 // make the last window end at the run end
+					}
+				}
 			}
 			run = 0
 		}
 	}
-	if best < minAtomLen {
+	sort.SliceStable(out, func(i, j int) bool { return out[i].quality > out[j].quality })
+	return out
+}
+
+// chooseAtom picks the best-quality literal window as the atom.
+func chooseAtom(v *variant) error {
+	c := candidates(v)
+	if len(c) == 0 {
 		return fmt.Errorf("needs at least %d consecutive non-wildcard bytes to scan efficiently", minAtomLen)
 	}
-	if best > maxAtomLen {
-		best = maxAtomLen
-	}
-	v.atomFrag, v.atomOff, v.atomLen = bestFrag, bestOff, best
+	v.atomFrag, v.atomOff, v.atomLen = c[0].frag, c[0].off, c[0].n
 	return nil
+}
+
+// maxAtomShare is how many variants may share one atom before the compiler
+// looks for a less crowded alternative. A crowded atom (say, "MZ" in a
+// thousand PE rules) means every hit verifies every one of those strings.
+const maxAtomShare = 4
+
+// spreadAtoms moves variants off crowded atoms onto their next-best
+// candidate when that candidate is less crowded and not much worse.
+func spreadAtoms(vs []variant) {
+	key := func(v *variant) string { return string(atomBytes(*v)) }
+	count := map[string]int{}
+	for i := range vs {
+		count[key(&vs[i])]++
+	}
+	for i := range vs {
+		v := &vs[i]
+		cur := key(v)
+		if count[cur] <= maxAtomShare || len(v.frags) == 0 {
+			continue
+		}
+		best := -1
+		bestCount := count[cur]
+		curQ := atomQuality([]byte(cur))
+		for ci, c := range candidates(v) {
+			if c.quality*2 < curQ {
+				continue // far worse literal: more automaton hits than it saves
+			}
+			fb := make([]byte, c.n)
+			for k := range fb {
+				fb[k] = foldTable[v.frags[c.frag].b[c.off+k]]
+			}
+			if n := count[string(fb)] + 1; n < bestCount {
+				best, bestCount = ci, n
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		c := candidates(v)[best]
+		count[cur]--
+		v.atomFrag, v.atomOff, v.atomLen = c.frag, c.off, c.n
+		count[key(v)]++
+	}
 }
 
 func atomBytes(v variant) []byte {
@@ -259,11 +360,11 @@ var foldTable = func() (t [256]byte) {
 // the dense transition table small.
 
 type automaton struct {
-	cls    [256]uint16
-	nc     int
-	trans  []int32 // state*nc + class -> next state
-	outs   [][]int32
-	hasOut []bool
+	cls   [256]uint16
+	nc    int
+	trans []int32 // state*nc + class -> next state
+	outs  [][]int32
+	hot   []int32 // encoded transitions used while scanning
 }
 
 func buildAutomaton(atoms [][]byte) *automaton {
@@ -329,10 +430,17 @@ func buildAutomaton(atoms [][]byte) *automaton {
 			queue = append(queue, nx)
 		}
 	}
-	a.hasOut = make([]bool, n)
-	for i, o := range a.outs {
-		a.hasOut[i] = len(o) > 0
+	// Encode the table for the hot loop: each entry holds next*nc (so no
+	// multiply per byte), negated minus one when the next state has outputs.
+	a.hot = make([]int32, len(a.trans))
+	for i, nx := range a.trans {
+		v := nx * int32(a.nc)
+		if len(a.outs[nx]) > 0 {
+			v = -v - 1
+		}
+		a.hot[i] = v
 	}
+	a.trans = nil
 	return a
 }
 
@@ -372,21 +480,26 @@ func (rs *RuleSet) findStrings(buf []byte, found []bool) {
 	}
 	a := rs.ac
 	remaining := rs.nStrings
-	nc := int32(a.nc)
-	trans, cls, hasOut := a.trans, &a.cls, a.hasOut
+	budget := verifyBase + verifyPerByte*len(buf)
+	hot, cls, nc := a.hot, &a.cls, int32(a.nc)
 	s := int32(0)
-	for i := 0; i < len(buf); i++ {
-		s = trans[s*nc+int32(cls[buf[i]])]
-		if !hasOut[s] {
+	for i, c := range buf {
+		v := hot[s+int32(cls[c])]
+		if v >= 0 {
+			s = v
 			continue
 		}
-		for _, vi := range a.outs[s] {
+		s = -v - 1
+		for _, vi := range a.outs[s/nc] {
 			v := &rs.variants[vi]
 			if found[v.str] {
 				continue
 			}
 			atomStart := i - v.atomLen + 1
-			if rs.verify(buf, v, atomStart-v.atomOff) {
+			if len(v.frags) > 1 && budget <= 0 {
+				continue
+			}
+			if rs.verify(buf, v, atomStart-v.atomOff, &budget) {
 				found[v.str] = true
 				remaining--
 				if remaining == 0 {
@@ -419,7 +532,7 @@ func matchFrag(buf []byte, p int, f *hexFrag, nocase bool) bool {
 }
 
 // verify checks a full variant given that its atom fragment starts at p.
-func (rs *RuleSet) verify(buf []byte, v *variant, p int) bool {
+func (rs *RuleSet) verify(buf []byte, v *variant, p int, budget *int) bool {
 	k := v.atomFrag
 	if !matchFrag(buf, p, &v.frags[k], v.nocase) {
 		return false
@@ -428,8 +541,10 @@ func (rs *RuleSet) verify(buf []byte, v *variant, p int) bool {
 		return true
 	}
 	steps := 0
-	return verifyFwd(buf, v, k+1, p+len(v.frags[k].b), &steps) &&
+	ok := verifyFwd(buf, v, k+1, p+len(v.frags[k].b), &steps) &&
 		verifyBwd(buf, v, k-1, p, &steps)
+	*budget -= steps
+	return ok
 }
 
 // verifyFwd matches fragments k.. given the previous fragment ended at end.
