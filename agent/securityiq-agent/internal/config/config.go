@@ -43,8 +43,10 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		ServerURL:          envOr("SECURITYIQ_SERVER", "http://localhost:8000"),
-		EnrolmentSecret:    envOr("SECURITYIQ_ENROLMENT_SECRET", "dev-enrolment-secret"),
+		ServerURL: envOr("SECURITYIQ_SERVER", "http://localhost:8000"),
+		// No default: a missing token must fail closed, never fall back to a
+		// shared development secret that every installed agent would know.
+		EnrolmentSecret:    os.Getenv("SECURITYIQ_ENROLMENT_SECRET"),
 		StateDir:           envOr("SECURITYIQ_STATE_DIR", defaultStateDir()),
 		RuleBundlePath:     envOr("SECURITYIQ_RULES", "rules/baseline.json"),
 		FastInterval:       5 * time.Minute,

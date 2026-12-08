@@ -163,6 +163,9 @@ func (s *Supervisor) Enrol() error {
 		s.log.Printf("device %s already enrolled with tenant %s", s.id.DeviceID, s.id.TenantID)
 		return nil
 	}
+	if s.cfg.EnrolmentSecret == "" {
+		return fmt.Errorf("no enrolment token: set SECURITYIQ_ENROLMENT_SECRET (issued by the MDM at install)")
+	}
 	host, _ := os.Hostname()
 	resp, err := s.client.Enrol(transport.EnrolRequest{
 		DeviceID:   s.id.DeviceID,
