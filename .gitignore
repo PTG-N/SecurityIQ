@@ -1,4 +1,3 @@
-<<<<<<< Updated upstream
 # ═══════════════════════════════════════════════════════════════════════════
 # SecurityIQ
 #
@@ -118,9 +117,6 @@ Thumbs.db
 # Editor and assistant configuration is per-developer, not per-project.
 .claude/
 **/.claude/
-=======
-/.env
->>>>>>> Stashed changes
 
 services/security-api/securityiq-api.config.yaml
 
@@ -136,3 +132,15 @@ nuclei-*.jsonl
 
 # Generated CA bundle for local tool TLS.
 wazuh/config/ca-bundle.pem
+
+# ─── 8 · FILES THAT LEAKED INTO THE AZURE DEVOPS HISTORY ───────────────────
+# Never commit these again: database dumps, installers, auth tokens, backups.
+*.sql
+*.msi
+*.pkg
+*-auth.json
+*auth*.jsonl
+*.backup
+*.bak
+bin/
+dist/
