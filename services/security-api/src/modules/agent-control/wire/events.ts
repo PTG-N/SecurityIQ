@@ -1,0 +1,210 @@
+/**
+ * Server-side validation of agent telemetry, mirroring Go `events.Event.Validate`
+ * (agent/securityiq-agent/internal/events/event.go), and the mapping onto the
+ * canonical `security_event` row.
+ *
+ * The agent validates before sending; the server validates again because the
+ * agent is not trusted to be bug-free (or unmodified). An invalid event is
+ * counted in `rejected` and never stored.
+ *
+ * Dependency-free (plain TS + node:net) for the self-check.
+ */
+import { isIP } from 'node:net';
+
+export const EVENT_SCHEMA_VERSION = '2.0.0';
+export const AGENT_EVENT_SOURCE = 'AGENT';
+
+/** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
+export const EVENT_TYPES = [
+  'process_start', 'process_exit', 'image_load',
+  'file_create', 'file_modify', 'file_delete', 'file_rename', 'fim_change',
+  'network_connect', 'network_listen', 'dns_query',
+  'registry_set', 'registry_delete',
+  'logon', 'logoff',
+  'device_connect', 'device_blocked',
+  'detection', 'scan_result', 'response_action', 'patch_status', 'policy_drift',
+  'agent_health', 'agent_tamper',
+] as const;
+
+export type AgentEventType = (typeof EVENT_TYPES)[number];
+
+const KNOWN = new Set<string>(EVENT_TYPES);
+const SEVERITIES = new Set(['critical', 'high', 'medium', 'low', 'info']);
+const RESPONSE_STATUSES = new Set(['none', 'detected', 'blocked', 'quarantined', 'isolated', 'allowed', 'failed']);
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const TECHNIQUE_RE = /^T\d{4}(\.\d{3})?$/;
+
+/** Upper bounds that keep one hostile event from bloating the store. */
+const MAX_TEXT = 32 * 1024;
+const MAX_RAW_BYTES = 64 * 1024;
+
+export const MAX_EVENTS_PER_BATCH = 1000;
+export const MAX_BATCH_BYTES = 5 * 1024 * 1024;
+
+export interface WireEvent {
+  event_key?: string;
+  event_type?: string;
+  severity?: string;
+  occurred_at?: string;
+  device_id?: string;
+  hostname?: string;
+  user_name?: string;
+  module?: string;
+  process?: Record<string, any> | null;
+  network?: Record<string, any> | null;
+  file?: Record<string, any> | null;
+  registry?: Record<string, any> | null;
+  rule?: Record<string, any> | null;
+  response_status?: string;
+  command_id?: string;
+  raw_event?: Record<string, unknown> | null;
+}
+
+function isObj(v: unknown): v is Record<string, any> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function str(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
+function parseTime(v: unknown): Date | null {
+  if (typeof v !== 'string' || v === '') return null;
+  // RFC 3339 only; Date.parse alone would accept "12/08/2026".
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(v)) return null;
+  const t = Date.parse(v);
+  if (Number.isNaN(t)) return null;
+  // Go's zero time marshals as 0001-01-01T00:00:00Z and means "not set".
+  if (t <= Date.parse('0001-01-01T00:00:00Z')) return null;
+  return new Date(t);
+}
+
+/**
+ * Validate one event. `deviceId` is the authenticated device: a device may
+ * only report about itself, so a mismatched device_id is a rejection.
+ */
+export function validateEvent(e: unknown, deviceId: string): string[] {
+  if (!isObj(e)) return ['event must be an object'];
+  const errs: string[] = [];
+  if (!str(e.event_key)) errs.push('event_key is required');
+  if (!KNOWN.has(str(e.event_type))) errs.push(`unknown event_type "${str(e.event_type)}"`);
+  if (!SEVERITIES.has(str(e.severity))) errs.push(`invalid severity "${str(e.severity)}"`);
+  if (!parseTime(e.occurred_at)) errs.push('occurred_at is required');
+  if (!str(e.device_id)) errs.push('device_id is required');
+  else if (e.device_id !== deviceId) errs.push('device_id does not match the authenticated device');
+  if (!str(e.module)) errs.push('module is required');
+
+  for (const key of ['process', 'network', 'file', 'registry', 'rule', 'raw_event']) {
+    if (e[key] !== undefined && e[key] !== null && !isObj(e[key])) errs.push(`${key} must be an object`);
+  }
+  const file = isObj(e.file) ? e.file : null;
+  const proc = isObj(e.process) ? e.process : null;
+  const net = isObj(e.network) ? e.network : null;
+  const reg = isObj(e.registry) ? e.registry : null;
+  const rule = isObj(e.rule) ? e.rule : null;
+
+  if (file && str(file.file_hash) && !SHA256_RE.test(file.file_hash)) errs.push('file_hash must be lowercase hex SHA-256');
+  if (proc && str(proc.process_sha256) && !SHA256_RE.test(proc.process_sha256)) errs.push('process_sha256 must be lowercase hex SHA-256');
+  if (rule && str(rule.mitre_technique) && !TECHNIQUE_RE.test(rule.mitre_technique)) errs.push('mitre_technique must look like T1059 or T1059.001');
+  if (e.event_type === 'response_action' && !str(e.command_id)) errs.push('response_action events must carry command_id');
+  if (e.response_status !== undefined && e.response_status !== '' && !RESPONSE_STATUSES.has(str(e.response_status))) {
+    errs.push(`invalid response_status "${str(e.response_status)}"`);
+  }
+
+  switch (e.event_type) {
+    case 'process_start': case 'process_exit': case 'image_load':
+      if (!proc) errs.push(`${e.event_type} requires process`);
+      break;
+    case 'file_create': case 'file_modify': case 'file_delete': case 'file_rename': case 'fim_change':
+      if (!file || !str(file.file_path)) errs.push(`${e.event_type} requires file.file_path`);
+      break;
+    case 'network_connect': case 'network_listen': case 'dns_query':
+      if (!net) errs.push(`${e.event_type} requires network`);
+      break;
+    case 'registry_set': case 'registry_delete':
+      if (!reg || !str(reg.registry_key)) errs.push(`${e.event_type} requires registry.registry_key`);
+      break;
+    default:
+      break;
+  }
+
+  // Server-only bounds (the agent has no reason to exceed them).
+  for (const [k, v] of Object.entries(e)) {
+    if (typeof v === 'string' && v.length > MAX_TEXT) errs.push(`${k} is too long`);
+  }
+  if (isObj(e.raw_event) && Buffer.byteLength(JSON.stringify(e.raw_event)) > MAX_RAW_BYTES) {
+    errs.push('raw_event is too large');
+  }
+  return errs;
+}
+
+function ip(v: unknown): string | null {
+  return typeof v === 'string' && isIP(v) ? v : null;
+}
+
+function port(v: unknown): number | null {
+  const n = typeof v === 'string' ? Number(v) : v;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 65535 ? n : null;
+}
+
+function text(v: unknown): string | null {
+  return typeof v === 'string' && v !== '' ? v : null;
+}
+
+/**
+ * Map a VALIDATED event to a `security_event` row (snake_case column names).
+ * Nothing is invented: absent values stay NULL, and the parts of the agent
+ * event that have no column (pid, parent, signer, domain, sizes…) are kept in
+ * `metadata.agent` so nothing is lost in translation.
+ */
+export function toSecurityEventRow(
+  e: WireEvent, ctx: { tenantId: string; schemaVersion: string; agentVersion: string },
+): Record<string, unknown> {
+  const proc = e.process ?? {};
+  const net = e.network ?? {};
+  const file = e.file ?? {};
+  const reg = e.registry ?? {};
+  const rule = e.rule ?? {};
+  return {
+    tenant_id: ctx.tenantId,
+    event_key: e.event_key,
+    source: AGENT_EVENT_SOURCE,
+    source_event_id: null,
+    source_rule_id: text(rule.rule_id),
+    event_type: e.event_type,
+    severity: e.severity,
+    occurred_at: parseTime(e.occurred_at),
+    device_id: e.device_id,
+    hostname: text(e.hostname),
+    user_name: text(e.user_name),
+    source_ip: ip(net.source_ip),
+    destination_ip: ip(net.destination_ip),
+    source_port: port(net.source_port),
+    destination_port: port(net.destination_port),
+    process_name: text(proc.process_name),
+    process_path: text(proc.process_path),
+    command_line: text(proc.command_line),
+    file_path: text(file.file_path),
+    file_hash: text(file.file_hash) ?? text(proc.process_sha256),
+    rule_id: text(rule.rule_id),
+    rule_description: text(rule.rule_description),
+    mitre_technique: text(rule.mitre_technique),
+    mitre_tactic: text(rule.mitre_tactic),
+    registry_key: text(reg.registry_key),
+    registry_value: text(reg.registry_value),
+    response_status: text(e.response_status),
+    raw_event: e.raw_event ?? null,
+    metadata: {
+      agent: {
+        module: e.module,
+        command_id: text(e.command_id),
+        schema_version: ctx.schemaVersion,
+        agent_version: ctx.agentVersion,
+        process: e.process ?? undefined,
+        network: e.network ?? undefined,
+        file: e.file ?? undefined,
+        registry: e.registry ?? undefined,
+      },
+    },
+  };
+}
