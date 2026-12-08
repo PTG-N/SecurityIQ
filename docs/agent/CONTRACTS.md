@@ -44,7 +44,8 @@ MITRE techniques look like `T1059` or `T1059.001`.
 ## Command rules
 
 - Signed with Ed25519 by the control-plane command key over
-  `Command.SigningBytes()`.
+  `Command.SigningBytes()`, a length-prefixed encoding (not JSON) defined in
+  `docs/agent/WIRE.md`.
 - Lifetime at most 15 minutes; issued no more than 2 minutes in the future.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate

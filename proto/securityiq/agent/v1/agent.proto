@@ -4,7 +4,9 @@
 // agent/securityiq-agent/internal/{events,command,module}. A change here and
 // the matching Go change land in the same commit.
 //
-// Transport: gRPC over mTLS. The client certificate is issued at enrolment and
+// Transport: v1 runs as JSON over HTTPS with mTLS (docs/agent/WIRE.md);
+// the service below documents the messages and a future gRPC transport.
+// Original intent: gRPC over mTLS. The client certificate is issued at enrolment and
 // its private key lives in the TPM, Secure Enclave or OS keystore. Commands are
 // additionally signed with the control-plane command key (Ed25519), so a
 // compromised TLS terminator still cannot make an agent act.
@@ -170,7 +172,8 @@ message Command {
   string approval_ref = 5;         // decision-gate evaluation id
   google.protobuf.Timestamp issued_at = 6;
   google.protobuf.Timestamp expires_at = 7;
-  // Ed25519 over the canonical JSON form (see command.SigningBytes in Go).
+  // Ed25519 over the length-prefixed encoding in docs/agent/WIRE.md
+  // (command.SigningBytes in Go). Not JSON.
   bytes signature = 8;
 }
 
@@ -199,7 +202,7 @@ message Policy {
   // Per-module configuration, keyed by module name, as JSON. Each module
   // owns the schema of its own section.
   map<string, bytes> sections = 2;
-  bytes signature = 3;             // Ed25519 by the command key over version + sections
+  bytes signature = 3;             // Ed25519 by the command key; encoding in docs/agent/WIRE.md
 }
 
 message PolicyAck {

@@ -159,3 +159,19 @@ func TestNoGenericExecution(t *testing.T) {
 		}
 	}
 }
+
+// Golden vector shared with the control plane (docs/agent/WIRE.md). If this
+// changes, every TypeScript signer must change with it.
+func TestSigningBytesGolden(t *testing.T) {
+	c := Command{
+		ID: "cmd-1", Type: QuarantineFile, DeviceID: "DEV-0123456789ABCDEF",
+		ApprovalRef: "gate-7",
+		Params:      map[string]string{"sha256": strings.Repeat("ab", 32), "path": `C:\Users\x\évil.exe`},
+		IssuedAt:    time.Unix(1765195200, 0), ExpiresAt: time.Unix(1765195500, 0),
+	}
+	want := "21:securityiq-command-v1\n5:cmd-1\n15:QUARANTINE_FILE\n20:DEV-0123456789ABCDEF\n6:gate-7\n" +
+		"10:1765195200\n10:1765195500\n1:2\n4:path\n20:C:\\Users\\x\\évil.exe\n6:sha256\n64:" + strings.Repeat("ab", 32) + "\n"
+	if got := string(c.SigningBytes()); got != want {
+		t.Fatalf("signing bytes changed:\n got %q\nwant %q", got, want)
+	}
+}

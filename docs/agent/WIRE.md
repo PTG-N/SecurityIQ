@@ -1,0 +1,129 @@
+# Agent ↔ control-plane wire format (v1)
+
+**Decision (8 Dec 2026):** the agent stays standard-library only, so v1 runs
+as **JSON over HTTPS (HTTP/2) with mTLS**, not gRPC. The messages are the ones
+in `proto/securityiq/agent/v1/agent.proto`, encoded with the protobuf JSON
+mapping (lowerCamelCase is *not* used: field names are exactly the proto
+snake_case names, enums as their string names, timestamps as RFC 3339 UTC,
+`bytes` as standard base64). A later move to gRPC changes transport only.
+
+All endpoints live under `/api/v1/agent-control/`, served by the NestJS module
+`services/security-api/src/modules/agent-control/`.
+
+## Authentication
+
+Every request after enrolment carries both:
+
+1. **mTLS client certificate** issued at enrolment (CN = device id). In
+   deployments where TLS terminates at a reverse proxy, the proxy forwards the
+   verified certificate's SHA-256 fingerprint in `X-Client-Cert-Sha256`, and
+   the API accepts that header only from the proxy's address.
+2. **Request signature** (already used by the v1 agent): headers
+   `X-SecurityIQ-Device`, `X-SecurityIQ-PublicKey` (hex Ed25519) and
+   `X-SecurityIQ-Signature` (hex Ed25519 over the raw request body; over the
+   path for GET). The public key must match the one recorded at enrolment.
+
+A request failing either check gets `401` with no detail beyond a request id.
+
+## Endpoints
+
+| Method and path | Request body | Response body | Notes |
+| --- | --- | --- | --- |
+| `POST enrol` | `EnrolRequest` | `EnrolResponse` | Only call without a client certificate. Token is single use and burned on success. Signs the CSR with the tenant's device CA. Returns `command_public_key`. |
+| `POST renew` | `RenewRequest` | `RenewResponse` | Renew when less than 30% of the certificate lifetime remains. |
+| `POST session` | `SessionRequest` | `SessionResponse` | Long poll, see below. |
+| `POST events` | `EventBatch` | `UploadAck` | Up to 1,000 events or 5 MB per batch. Validates every event against the closed type list; invalid events are counted in `rejected`, never stored. |
+| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 Ed25519 over the bytes by the command key. |
+
+### Session long poll
+
+Replaces the bidirectional `Session` stream for v1:
+
+```
+SessionRequest  { hello?: Hello, heartbeat: Heartbeat,
+                  command_results: CommandResult[], policy_ack?: PolicyAck,
+                  update_status: UpdateStatus[] }
+SessionResponse { messages: ServerMessage[], poll_after_seconds: number }
+```
+
+- The server holds the request open for up to **25 seconds** and returns as
+  soon as a message is queued for the device (or empty at timeout).
+- `hello` is sent on the first poll after start-up or reconnect.
+- The agent polls again immediately after a response that carried messages,
+  otherwise after `poll_after_seconds` (server default 0 = immediately).
+- On network errors the agent backs off exponentially with jitter, 1 s to
+  5 min. Commands are delivered **at least once**; the agent's replay store
+  makes execution at most once.
+- A command not acknowledged within its `expires_at` is marked expired by the
+  server and never re-sent.
+
+## Command signature
+
+The server signs every `Command` with the tenant's command key (Ed25519). The
+signed bytes are **not JSON**. They are a sequence of fields, each written as
+`<decimal byte length>:<bytes>\n` (length in UTF-8 bytes), in this order:
+
+1. the literal `securityiq-command-v1`
+2. `id`
+3. `type` (the enum name, e.g. `QUARANTINE_FILE`)
+4. `device_id`
+5. `approval_ref` (empty string allowed)
+6. `issued_at` as Unix seconds
+7. `expires_at` as Unix seconds
+8. the number of params
+9. for each param, sorted by key (byte order): the key, then the value
+
+Golden vector (also pinned by `TestSigningBytesGolden` in Go):
+
+```
+id=cmd-1 type=QUARANTINE_FILE device_id=DEV-0123456789ABCDEF approval_ref=gate-7
+issued_at=1765195200 expires_at=1765195500
+params={ path: "C:\Users\x\évil.exe", sha256: "abab…ab" (64 chars) }
+```
+
+signs exactly:
+
+```
+21:securityiq-command-v1
+5:cmd-1
+15:QUARANTINE_FILE
+20:DEV-0123456789ABCDEF
+6:gate-7
+10:1765195200
+10:1765195500
+1:2
+4:path
+20:C:\Users\x\évil.exe
+6:sha256
+64:abababababababababababababababababababababababababababababababab
+```
+
+(`é` is two bytes, so the path is 20 bytes long.) The control plane must keep
+a unit test with this exact vector.
+
+Server rules before issuing a command:
+
+- `type` must be in the agent catalogue and, for response actions, have
+  `mode: 'edr_delegate'` in the server `ACTION_CATALOGUE`.
+- Response actions are issued only by the dispatcher after the eight decision
+  gates pass; `approval_ref` is the `decision_gate_evaluation` id.
+- Lifetime at most 15 minutes. Params exactly as declared in the agent spec.
+
+## Policy signature
+
+`Policy.signature` is Ed25519 by the command key over the same
+length-prefixed encoding: `securityiq-policy-v1`, `version`, the number of
+sections, then for each section sorted by name: the name, then its raw JSON
+bytes exactly as sent (base64-decoded).
+
+## Keys
+
+| Key | Holder | Use |
+| --- | --- | --- |
+| Device key (Ed25519) | Agent, in TPM / Secure Enclave / OS keystore | Request signatures; CSR |
+| Device CA | Control plane, per tenant, in a KMS/HSM | Issues client certificates |
+| Command key (Ed25519) | Control plane, per tenant, in a KMS/HSM | Signs commands, policy and artefacts |
+
+The command key never leaves the KMS in production. Development may use a
+key file referenced by `AGENT_COMMAND_KEY_FILE`, refused when
+`NODE_ENV=production`.
