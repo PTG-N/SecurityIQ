@@ -117,3 +117,8 @@ func deriveDeviceID(pub ed25519.PublicKey) string {
 	hexed := hex.EncodeToString(sum[:])
 	return "DEV-" + strings.ToUpper(hexed[:16])
 }
+
+// SigningKey exposes the key for TLS client authentication and CSR signing.
+// A TPM-backed identity returns a crypto.Signer wrapper instead; callers must
+// not persist or transmit the value.
+func (i *Identity) SigningKey() ed25519.PrivateKey { return i.priv }
