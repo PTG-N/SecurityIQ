@@ -1,0 +1,74 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { promises as fs } from 'fs';
+import * as path from 'path';
+import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.config';
+
+export const ARTIFACT_KINDS = [
+  'ARTIFACT_KIND_AGENT_BINARY', 'ARTIFACT_KIND_RULE_BUNDLE', 'ARTIFACT_KIND_YARA_SET',
+  'ARTIFACT_KIND_PATCH_CATALOGUE', 'ARTIFACT_KIND_QUERY_CATALOGUE',
+] as const;
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+
+const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
+const PLATFORMS = ['windows', 'darwin', 'linux', 'any'];
+const ARCHES = ['amd64', 'arm64', 'any'];
+const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
+
+export interface ArtifactRef {
+  kind: ArtifactKind;
+  version: string;
+  platform: string;
+  arch: string;
+}
+
+/** Validate an artefact request. Null when any part is outside the closed sets. */
+export function parseArtifactRef(kind: string, version: string, platform?: string, arch?: string): ArtifactRef | null {
+  if (!(ARTIFACT_KINDS as readonly string[]).includes(kind)) return null;
+  if (!VERSION_RE.test(version) || version.includes('..')) return null;
+  const p = platform || 'any';
+  const a = arch || 'any';
+  if (!PLATFORMS.includes(p) || !ARCHES.includes(a)) return null;
+  return { kind: kind as ArtifactKind, version, platform: p, arch: a };
+}
+
+/**
+ * Where artefact bytes come from. The control plane signs whatever the store
+ * returns with the command key, so the store is trusted to hold only
+ * artefacts the release process approved.
+ * TODO(control-plane): object-storage implementation with release-lane
+ * provenance; precomputed signatures so the key is not used per download.
+ */
+export abstract class ArtifactStore {
+  abstract get(ref: ArtifactRef): Promise<Buffer | null>;
+}
+
+/**
+ * Development store: `<AGENT_ARTIFACT_DIR>/<KIND>/<version>/<platform>-<arch>`,
+ * falling back to `<platform>-any` then `any-any`. Paths are built only from
+ * validated parts and re-checked to stay under the root.
+ */
+@Injectable()
+export class FilesystemArtifactStore extends ArtifactStore {
+  constructor(@Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig) {
+    super();
+  }
+
+  async get(ref: ArtifactRef): Promise<Buffer | null> {
+    const root = this.config.artifactDir;
+    if (!root) return null;
+    const base = path.resolve(root);
+    const candidates = [`${ref.platform}-${ref.arch}`, `${ref.platform}-any`, 'any-any'];
+    for (const leaf of candidates) {
+      const file = path.resolve(base, ref.kind, ref.version, leaf);
+      if (!file.startsWith(base + path.sep)) return null;
+      try {
+        const stat = await fs.stat(file);
+        if (!stat.isFile() || stat.size > MAX_ARTIFACT_BYTES) continue;
+        return await fs.readFile(file);
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+}

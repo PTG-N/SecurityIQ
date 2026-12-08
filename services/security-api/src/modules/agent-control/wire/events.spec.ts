@@ -1,0 +1,71 @@
+import { existsSync, readFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { EVENT_TYPES, toSecurityEventRow, validateEvent } from './events';
+import { parseGoEventTypes } from './go-sync';
+
+const DEV = 'DEV-0123456789ABCDEF';
+const base = {
+  event_key: '0000000000000001aaaaaaaaaaaaaaaa', event_type: 'process_start', severity: 'info',
+  occurred_at: '2026-12-08T10:00:00Z', device_id: DEV, module: 'telemetry',
+  process: { pid: 42, process_name: 'cmd.exe', process_sha256: 'ab'.repeat(32) },
+};
+
+function goEventSource(): string | null {
+  let dir = __dirname;
+  for (let i = 0; i < 10; i++) {
+    const p = join(dir, 'agent/securityiq-agent/internal/events/event.go');
+    if (existsSync(p)) return readFileSync(p, 'utf8');
+    dir = dirname(dir);
+  }
+  return null;
+}
+
+describe('event types', () => {
+  const src = goEventSource();
+  (src ? it : it.skip)('are the closed set from event.go', () => {
+    expect([...EVENT_TYPES].sort()).toEqual(parseGoEventTypes(src as string));
+  });
+});
+
+describe('validateEvent mirrors events.Event.Validate', () => {
+  it('accepts a valid event and payload-free types', () => {
+    expect(validateEvent(base, DEV)).toEqual([]);
+    expect(validateEvent({ ...base, event_type: 'logon', process: undefined }, DEV)).toEqual([]);
+  });
+
+  it.each([
+    [{ event_type: 'made_up' }, /unknown event_type/],
+    [{ severity: 'urgent' }, /invalid severity/],
+    [{ occurred_at: '0001-01-01T00:00:00Z' }, /occurred_at/],
+    [{ occurred_at: '12/08/2026' }, /occurred_at/],
+    [{ event_key: '' }, /event_key/],
+    [{ module: '' }, /module/],
+    [{ device_id: 'DEV-FFFFFFFFFFFFFFFF' }, /authenticated device/],
+    [{ process: undefined }, /requires process/],
+    [{ event_type: 'file_create', file: { file_hash: 'ab'.repeat(32) } }, /file\.file_path/],
+    [{ event_type: 'dns_query' }, /requires network/],
+    [{ event_type: 'registry_set', registry: {} }, /registry\.registry_key/],
+    [{ event_type: 'response_action' }, /command_id/],
+    [{ rule: { mitre_technique: 'T59' } }, /mitre_technique/],
+    [{ process: { process_sha256: 'XYZ' } }, /process_sha256/],
+    [{ response_status: 'nuked' }, /response_status/],
+  ])('rejects %j', (patch, re) => {
+    expect(validateEvent({ ...base, ...(patch as object) }, DEV).join('; ')).toMatch(re as RegExp);
+  });
+});
+
+describe('toSecurityEventRow', () => {
+  it('maps onto security_event columns without inventing values', () => {
+    const row = toSecurityEventRow({
+      ...base, event_type: 'network_connect',
+      network: { source_ip: '10.0.0.1', destination_ip: 'not-an-ip', destination_port: 443, domain: 'x.test' },
+      rule: { rule_id: 'R1', mitre_technique: 'T1059.001' },
+    }, { tenantId: 't', schemaVersion: '2.0.0', agentVersion: '1.0.0' });
+    expect(row).toMatchObject({
+      source: 'AGENT', tenant_id: 't', device_id: DEV, source_ip: '10.0.0.1', destination_ip: null,
+      destination_port: 443, file_hash: 'ab'.repeat(32), rule_id: 'R1', mitre_technique: 'T1059.001',
+      hostname: null, response_status: null,
+    });
+    expect((row.metadata as any).agent.network.domain).toBe('x.test');
+  });
+});

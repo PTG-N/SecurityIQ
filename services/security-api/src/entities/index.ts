@@ -40,3 +40,8 @@ export * from './application.entity';
 export * from './identity-principal.entity';
 export * from './live-query-run.entity';
 export * from './malware-scan.entity';
+export * from './agent-certificate.entity';
+export * from './agent-command.entity';
+export * from './agent-policy.entity';
+export * from './agent-enrolment-token.entity';
+export * from './agent-heartbeat.entity';

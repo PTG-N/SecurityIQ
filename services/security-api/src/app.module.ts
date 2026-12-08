@@ -12,6 +12,7 @@ import { RequestIdMiddleware } from './common/request-id.middleware';
 import { TenancyModule } from './common/tenancy/tenancy.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { AgentsModule } from './modules/agents/agents.module';
+import { AgentControlModule } from './modules/agent-control/agent-control.module';
 import { ConnectorsModule } from './modules/connectors/connectors.module';
 import { DetectionModule } from './modules/detection/detection.module';
 import { EndpointSecurityModule } from './modules/endpoint-security/endpoint-security.module';
@@ -57,6 +58,7 @@ import { ScoringModule } from './modules/scoring/scoring.module';
     CommonModule,
     ScoringModule,
     IngestModule,
+    AgentControlModule,
     IdentityModule,
     AgentsModule,
     ConnectorsModule,

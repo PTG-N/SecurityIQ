@@ -1,0 +1,207 @@
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource, EntityManager } from 'typeorm';
+import { AuditService } from '../../common/audit/audit.service';
+import { AgentHeartbeat, AgentPolicy, DeviceAgent } from '../../entities';
+import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
+import { AgentCommandService, WireCommand, toWireCommand } from './agent-command.service';
+import { AgentPolicyService, WirePolicy } from './agent-policy.service';
+import { AgentWakeupService } from './agent-wakeup.service';
+import { AgentDeviceContext, withTenant } from './agent-tenancy';
+import { normaliseHealthState } from './wire/queue';
+
+export interface ServerMessage {
+  command?: WireCommand;
+  policy?: WirePolicy;
+}
+
+export interface SessionResponse {
+  messages: ServerMessage[];
+  poll_after_seconds: number;
+}
+
+const MAX_RESULTS = 200;
+const MAX_UPDATES = 50;
+const MAX_MODULES = 64;
+/** A policy sent but not yet acknowledged is re-sent after this long. */
+const POLICY_RESEND_MS = 60_000;
+
+function isObj(v: unknown): v is Record<string, any> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** proto JSON renders 64-bit integers as strings; accept both, clamp to safe. */
+function int(v: unknown, fallback = 0): number {
+  const n = typeof v === 'string' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+
+function time(v: unknown): Date | null {
+  if (typeof v !== 'string') return null;
+  const t = Date.parse(v);
+  return Number.isNaN(t) || t <= 0 ? null : new Date(t);
+}
+
+function strings(v: unknown, max: number, maxLen = 128): string[] | null {
+  if (!Array.isArray(v)) return null;
+  return v.filter((s) => typeof s === 'string' && s.length <= maxLen).slice(0, max);
+}
+
+/**
+ * The v1 long poll (docs/agent/WIRE.md "Session long poll").
+ *
+ * 1. Apply what the agent sent — Hello, heartbeat, command results, policy
+ *    ack, update status — in one short transaction.
+ * 2. Hold the request up to AGENT_SESSION_HOLD_SECONDS (≤ 25 s), checking for
+ *    deliverable commands and a newer policy; return as soon as there is
+ *    something, or empty at the deadline. No database connection is held
+ *    while waiting.
+ */
+@Injectable()
+export class AgentSessionService {
+  private readonly logger = new Logger('agent-session');
+
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
+    private readonly commands: AgentCommandService,
+    private readonly policies: AgentPolicyService,
+    private readonly wakeup: AgentWakeupService,
+    private readonly audit: AuditService,
+  ) {}
+
+  async poll(device: AgentDeviceContext, body: unknown, signal?: AbortSignal): Promise<SessionResponse> {
+    if (!isObj(body)) throw new BadRequestException('SessionRequest must be a JSON object.');
+    await withTenant(this.dataSource, device.tenantId, (m) => this.apply(m, device, body));
+
+    const deadline = Date.now() + this.config.sessionHoldSeconds * 1000;
+    for (;;) {
+      const messages = await withTenant(this.dataSource, device.tenantId, (m) => this.collect(m, device));
+      const remaining = deadline - Date.now();
+      if (messages.length || remaining <= 0 || signal?.aborted) {
+        return { messages, poll_after_seconds: 0 };
+      }
+      await this.wakeup.wait(device.tenantId, device.deviceId,
+        Math.min(remaining, this.config.sessionPollIntervalMs), signal);
+    }
+  }
+
+  /** Apply the inbound half of a SessionRequest. Exposed for specs. */
+  async apply(manager: EntityManager, device: AgentDeviceContext, body: Record<string, any>): Promise<void> {
+    const now = new Date();
+    const hb = await this.heartbeatRow(manager, device);
+
+    if (isObj(body.hello)) {
+      const h = body.hello;
+      if (h.device_id && h.device_id !== device.deviceId) throw new BadRequestException('hello.device_id does not match the device.');
+      hb.agentVersion = typeof h.agent_version === 'string' ? h.agent_version.slice(0, 64) : hb.agentVersion;
+      hb.eventSchemaVersion = typeof h.event_schema_version === 'string' ? h.event_schema_version.slice(0, 32) : hb.eventSchemaVersion;
+      hb.modules = strings(h.modules, MAX_MODULES) ?? [];
+      // An absent list stays NULL ("unknown"), so it can never mean "everything".
+      hb.supportedCommands = strings(h.supported_commands, 64);
+      hb.helloAt = now;
+      const applied = typeof h.policy_version === 'string' && /^\d{1,18}$/.test(h.policy_version) ? h.policy_version : null;
+      if (applied) hb.policyVersionApplied = applied;
+      if (hb.agentVersion) {
+        await manager.update(DeviceAgent, { tenantId: device.tenantId, deviceId: device.deviceId }, { agentVersion: hb.agentVersion });
+      }
+    }
+
+    if (isObj(body.heartbeat)) {
+      const b = body.heartbeat;
+      const modules = Array.isArray(b.modules) ? b.modules.filter(isObj).slice(0, MAX_MODULES) : [];
+      hb.moduleHealth = modules.map((m) => ({
+        module: String(m.module ?? '').slice(0, 64),
+        state: normaliseHealthState(m.state),
+        ...(m.detail ? { detail: String(m.detail).slice(0, 512) } : {}),
+        ...(typeof m.since === 'string' ? { since: m.since } : {}),
+      }));
+      hb.sentAt = time(b.sent_at);
+      hb.receivedAt = now;
+      hb.spoolDepth = Math.max(0, Math.min(int(b.spool_depth), 2_147_483_647));
+      hb.eventsDropped = String(Math.max(0, int(b.events_dropped)));
+      hb.cpuPercent = Math.max(0, Number(b.cpu_percent) || 0);
+      hb.rssBytes = String(Math.max(0, int(b.rss_bytes)));
+      hb.isolated = b.isolated === true;
+      hb.clockSkewMs = String(int(b.clock_skew_ms));
+      await manager.update(DeviceAgent, { tenantId: device.tenantId, deviceId: device.deviceId }, { lastHeartbeatAt: now });
+    }
+
+    if (Array.isArray(body.command_results)) {
+      if (body.command_results.length > MAX_RESULTS) throw new BadRequestException(`At most ${MAX_RESULTS} command results per poll.`);
+      for (const r of body.command_results) await this.commands.recordResult(manager, device, r);
+    }
+
+    if (isObj(body.policy_ack)) {
+      const ack = body.policy_ack;
+      const version = typeof ack.version === 'string' && /^\d{1,18}$/.test(ack.version) ? ack.version : null;
+      const errors = isObj(ack.module_errors) ? ack.module_errors : {};
+      const errorCount = Object.keys(errors).length;
+      if (version) {
+        // The agent applies a version only when every module accepts it.
+        if (errorCount === 0 && (!hb.policyVersionApplied || BigInt(version) > BigInt(hb.policyVersionApplied))) {
+          hb.policyVersionApplied = version;
+        }
+        hb.policyErrors = errorCount ? Object.fromEntries(Object.entries(errors).slice(0, MAX_MODULES)
+          .map(([k, v]) => [k.slice(0, 64), String(v).slice(0, 1024)])) : null;
+        hb.policyAckedAt = now;
+        await this.audit.append(manager, {
+          tenantId: device.tenantId, actor: `device:${device.deviceId}`,
+          action: errorCount ? 'agent.policy_rejected' : 'agent.policy_applied',
+          targetType: 'agent_policy', targetId: version,
+          payload: { moduleErrors: hb.policyErrors ?? {} },
+        });
+      }
+    }
+
+    if (Array.isArray(body.update_status)) {
+      const updates = body.update_status.filter(isObj).slice(0, MAX_UPDATES);
+      const state = { ...(hb.updateStatus ?? {}) };
+      for (const u of updates) {
+        const kind = String(u.kind ?? '').slice(0, 64);
+        if (!kind) continue;
+        const entry = {
+          version: String(u.version ?? '').slice(0, 64), state: String(u.state ?? '').slice(0, 32),
+          detail: String(u.detail ?? '').slice(0, 1024), at: now.toISOString(),
+        };
+        state[kind] = entry;
+        await this.audit.append(manager, {
+          tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.update_status',
+          targetType: 'agent_artifact', targetId: `${kind}/${entry.version}`, payload: entry,
+        });
+      }
+      hb.updateStatus = state;
+    }
+
+    await manager.save(AgentHeartbeat, hb);
+  }
+
+  /** The outbound half: commands due, then a newer policy if there is one. */
+  async collect(manager: EntityManager, device: AgentDeviceContext): Promise<ServerMessage[]> {
+    const now = new Date();
+    const messages: ServerMessage[] = (await this.commands.takeDeliverable(manager, device, now))
+      .map((c) => ({ command: toWireCommand(c) }));
+
+    const latest = await manager.findOne(AgentPolicy, { where: { tenantId: device.tenantId }, order: { version: 'DESC' } });
+    if (latest) {
+      const hb = await this.heartbeatRow(manager, device);
+      const applied = hb.policyVersionApplied ? BigInt(hb.policyVersionApplied) : BigInt(0);
+      const recentlySent = hb.policyVersionSent === String(latest.version) && hb.policySentAt
+        && now.getTime() - new Date(hb.policySentAt).getTime() < POLICY_RESEND_MS;
+      if (BigInt(latest.version) > applied && !recentlySent) {
+        messages.push({ policy: this.policies.toWire(latest) });
+        await manager.update(AgentHeartbeat, { id: hb.id }, { policyVersionSent: String(latest.version), policySentAt: now });
+      }
+    }
+    return messages;
+  }
+
+  /** The device's heartbeat row, created on first contact. */
+  private async heartbeatRow(manager: EntityManager, device: AgentDeviceContext): Promise<AgentHeartbeat> {
+    await manager.createQueryBuilder().insert().into(AgentHeartbeat)
+      .values({ tenantId: device.tenantId, deviceId: device.deviceId })
+      .orIgnore()
+      .execute();
+    return manager.findOneOrFail(AgentHeartbeat, { where: { tenantId: device.tenantId, deviceId: device.deviceId } });
+  }
+}
