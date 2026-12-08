@@ -1,0 +1,26 @@
+{
+  "size": 10,
+  "_source": [
+    "agent",
+    "rule",
+    "id",
+    "timestamp",
+    "@timestamp",
+    "location",
+    "full_log"
+  ],
+  "query": {
+    "range": {
+      "@timestamp": {
+        "gte": "now-24h"
+      }
+    }
+  },
+  "sort": [
+    {
+      "@timestamp": {
+        "order": "desc"
+      }
+    }
+  ]
+}

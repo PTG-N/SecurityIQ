@@ -1,0 +1,78 @@
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix siq:  <https://securityiq.dev/ontology/> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+#################################################################
+# SHACL constraints
+#
+# These encode the rules the platform will not bend. They are validated in CI so
+# a change that would let unevidenced or untimed data into the graph fails the
+# build rather than surfacing later as an unexplainable score.
+#################################################################
+
+siq:EndpointShape a sh:NodeShape ;
+    sh:targetClass siq:Endpoint ;
+
+    # Identifier integrity: an endpoint id must be globally unique and present.
+    sh:property [
+        sh:path siq:deviceId ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:message "Every endpoint requires exactly one stable device identifier." ;
+    ] ;
+
+    # Exactly one active primary owner.
+    sh:property [
+        sh:path siq:owns ;
+        sh:maxCount 1 ;
+        sh:message "An endpoint may have at most one active primary owner." ;
+    ] ;
+
+    # Every endpoint carries an identity confidence in range.
+    sh:property [
+        sh:path siq:identityConfidence ;
+        sh:minInclusive 0 ; sh:maxInclusive 100 ;
+        sh:message "Identity confidence must be between 0 and 100." ;
+    ] .
+
+siq:EvidenceShape a sh:NodeShape ;
+    sh:targetClass siq:Evidence ;
+
+    # Evidence without a time or a source cannot be weighed.
+    sh:property [
+        sh:path siq:observedAt ;
+        sh:minCount 1 ; sh:datatype xsd:dateTime ;
+        sh:message "Evidence must record when it was observed." ;
+    ] ;
+    sh:property [
+        sh:path siq:sourceSystem ;
+        sh:minCount 1 ;
+        sh:message "Evidence must record which system produced it." ;
+    ] .
+
+siq:AIAgentShape a sh:NodeShape ;
+    sh:targetClass siq:AIAgent ;
+
+    # An agent without a declared purpose cannot have intent verified against
+    # it, which makes the entire D3 model inapplicable.
+    sh:property [
+        sh:path siq:declaredPurpose ;
+        sh:minCount 1 ;
+        sh:message "An AI agent must declare its purpose before intent can be verified." ;
+    ] ;
+    sh:property [
+        sh:path siq:autonomyCeiling ;
+        sh:minInclusive 0 ; sh:maxInclusive 5 ;
+        sh:message "Delegation depth ceiling must be declared and bounded." ;
+    ] .
+
+siq:RelationshipShape a sh:NodeShape ;
+    sh:targetObjectsOf siq:violates ;
+
+    # Every asserted violation must point at evidence. A finding without
+    # evidence is an opinion.
+    sh:property [
+        sh:path siq:evidencedBy ;
+        sh:minCount 1 ;
+        sh:message "A violation must be linked to the evidence that establishes it." ;
+    ] .

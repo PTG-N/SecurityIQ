@@ -1,0 +1,19 @@
+# Publishes the Greenbone console over plain HTTP for local development.
+#
+#   docker compose -f greenbone/compose.yaml \
+#                  -f greenbone/compose.adapter.yaml \
+#                  -f greenbone/compose.http.yaml up -d
+#
+# Bound to 127.0.0.1 so it is unreachable from the network. See the header of
+# nginx-http.conf for why this exists and why it is development-only.
+services:
+  nginx:
+    ports:
+      - 127.0.0.1:9392:443     # TLS, unchanged
+      - 127.0.0.1:9393:8081    # plain HTTP — no certificate warning
+
+# NOTE: the config file is NOT bind-mounted here. /etc/nginx/conf.d is a
+# read-only volume mount, so Docker cannot create a mountpoint inside it:
+#   "make mountpoint ... read-only file system"
+# scripts/tools.sh copies nginx-http.conf into that volume before starting
+# nginx instead.

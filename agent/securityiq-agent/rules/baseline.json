@@ -1,0 +1,244 @@
+{
+  "bundle_id": "securityiq-baseline",
+  "version": "1.0.0",
+  "created_at": "2026-01-01T00:00:00Z",
+  "rules": [
+    {
+      "rule_id": "EP-ENC-001",
+      "name": "System drive is encrypted",
+      "version": "1.0",
+      "status": "active",
+      "severity": "critical",
+      "domain": "D1",
+      "platforms": ["darwin", "windows", "linux"],
+      "explanation": "The system drive must be encrypted at rest (FileVault, BitLocker or LUKS). An unencrypted drive means physical loss of the device is a data breach.",
+      "assert": [
+        {
+          "table": "disk_encryption",
+          "where": { "mount": "/" },
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "protected", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "cis": "1.6", "frameworks": ["CIS", "ISO27001-A.8.24"] },
+      "remediation": {
+        "mode": "mdm_delegate",
+        "policy_ref": "POL-ENC-001",
+        "reversible": true,
+        "requires_approval": true,
+        "blast_radius": "device"
+      }
+    },
+    {
+      "rule_id": "EP-ENC-001-WIN",
+      "name": "System drive is encrypted (Windows C:)",
+      "version": "1.0",
+      "status": "active",
+      "severity": "critical",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "BitLocker must protect the C: volume.",
+      "assert": [
+        {
+          "table": "disk_encryption",
+          "where": { "mount": "C:" },
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "protected", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "cis": "18.9.11.1", "frameworks": ["CIS-Windows-11-v2.0"] },
+      "remediation": { "mode": "mdm_delegate", "policy_ref": "POL-ENC-001", "reversible": true, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-FW-002",
+      "name": "Host firewall is enabled",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D1",
+      "platforms": ["darwin", "windows", "linux"],
+      "explanation": "The host firewall must be on. It is the last control standing when a device leaves the corporate network.",
+      "assert": [
+        {
+          "table": "firewall",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "enabled", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "cis": "2.5.2", "frameworks": ["CIS"] },
+      "remediation": { "mode": "mdm_delegate", "policy_ref": "POL-FW-002", "reversible": true, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-EDR-003",
+      "name": "A healthy EDR agent is present",
+      "version": "1.0",
+      "status": "active",
+      "severity": "critical",
+      "domain": "D1",
+      "platforms": ["darwin", "windows", "linux"],
+      "explanation": "At least one endpoint detection and response agent must be installed and reporting healthy. Built-in AV alone is not sufficient coverage for a managed device.",
+      "assert": [
+        {
+          "table": "security_products",
+          "require": "any",
+          "when_empty": "fail",
+          "conditions": [
+            { "field": "type", "op": "eq", "value": "edr" },
+            { "field": "healthy", "op": "eq", "value": true }
+          ]
+        }
+      ],
+      "references": { "frameworks": ["ISO27001-A.8.7"] },
+      "remediation": { "mode": "mdm_delegate", "policy_ref": "POL-EDR-003", "reversible": true, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-INT-004",
+      "name": "OS integrity protection is enabled",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D1",
+      "platforms": ["darwin"],
+      "explanation": "System Integrity Protection and Gatekeeper must both be enabled. Disabling either is a strong signal of tampering or an unmanaged developer build.",
+      "assert": [
+        {
+          "table": "system_integrity",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [
+            { "field": "sip_enabled", "op": "eq", "value": true },
+            { "field": "gatekeeper_enabled", "op": "eq", "value": true }
+          ]
+        }
+      ],
+      "references": { "cis": "2.6", "frameworks": ["CIS-macOS"] },
+      "remediation": { "mode": "recommend", "reversible": false, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-SB-005",
+      "name": "Secure Boot is enabled",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D1",
+      "platforms": ["windows", "linux"],
+      "explanation": "Secure Boot must be enabled so the device only loads a signed boot chain.",
+      "assert": [
+        {
+          "table": "system_integrity",
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "secure_boot_enabled", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "recommend", "reversible": true, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-LOCK-006",
+      "name": "Screen lock requires a password within 5 minutes",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["darwin", "windows", "linux"],
+      "explanation": "An unattended device must lock and require a password within 300 seconds.",
+      "assert": [
+        {
+          "table": "screen_lock",
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [
+            { "field": "require_password", "op": "eq", "value": true },
+            { "field": "grace_period_secs", "op": "lte", "value": 300 }
+          ]
+        }
+      ],
+      "references": { "cis": "5.8", "frameworks": ["CIS"] },
+      "remediation": { "mode": "mdm_delegate", "policy_ref": "POL-LOCK-006", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-MDM-007",
+      "name": "Device is enrolled in MDM",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D1",
+      "platforms": ["darwin", "windows"],
+      "explanation": "The device must be enrolled in the corporate MDM. Enrolment is what makes remediation possible without the agent mutating the OS directly.",
+      "assert": [
+        {
+          "table": "mdm_enrolment",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "enrolled", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["ISO27001-A.8.1"] },
+      "remediation": { "mode": "recommend", "reversible": true, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-PORT-008",
+      "name": "No legacy cleartext service is listening",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D4",
+      "platforms": ["darwin", "windows", "linux"],
+      "explanation": "Telnet (23), FTP (21) and unencrypted RPC (135) must not be listening on an endpoint. These are cleartext protocols with no legitimate modern use on a laptop.",
+      "assert": [
+        {
+          "table": "listening_ports",
+          "require": "none",
+          "when_empty": "pass",
+          "conditions": [{ "field": "port", "op": "in", "value": [21, 23, 135, 512, 513] }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "recommend", "reversible": true, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-PATCH-009",
+      "name": "No pending security updates",
+      "version": "1.0",
+      "status": "shadow",
+      "severity": "medium",
+      "domain": "D5",
+      "platforms": ["darwin", "linux"],
+      "explanation": "Pending OS security updates represent unpatched exposure. Shipped in SHADOW so its false-positive rate can be measured against maintenance windows before it drives findings.",
+      "assert": [
+        {
+          "table": "os_patch",
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "security_updates", "op": "lte", "value": 0 }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "mdm_delegate", "policy_ref": "POL-PATCH-009", "reversible": false, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-ADMIN-010",
+      "name": "Local administrator count is within policy",
+      "version": "1.0",
+      "status": "shadow",
+      "severity": "medium",
+      "domain": "D2",
+      "platforms": ["darwin", "windows", "linux"],
+      "explanation": "More than three local administrators on an endpoint indicates privilege sprawl. Shadow until per-role baselines are established.",
+      "assert": [
+        {
+          "table": "local_admins",
+          "require": "all",
+          "when_empty": "pass",
+          "conditions": [{ "field": "username", "op": "exists" }]
+        }
+      ],
+      "references": { "frameworks": ["ISO27001-A.8.2"] },
+      "remediation": { "mode": "recommend", "reversible": true, "requires_approval": true, "blast_radius": "device" }
+    }
+  ]
+}

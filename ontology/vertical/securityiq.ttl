@@ -1,0 +1,135 @@
+@prefix siq:  <https://securityiq.dev/ontology/> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl:  <http://www.w3.org/2002/07/owl#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+#################################################################
+# SecurityIQ vertical ontology
+#
+# The base ontology spine: the entities and relationship predicates that all
+# five dimensions share. Every relationship is time-bound and evidence-linked —
+# an edge without provenance is an assertion nobody can audit.
+#################################################################
+
+siq: a owl:Ontology ;
+    rdfs:label "SecurityIQ Endpoint + AI Agent Security Intelligence" ;
+    owl:versionInfo "0.1.0" .
+
+#################################################################
+# Core entities — People & Identity
+#################################################################
+
+siq:User a owl:Class ;
+    rdfs:label "User / Human" ;
+    rdfs:comment "A human actor. The accountable entity behind a session." .
+
+siq:Account a owl:Class ;
+    rdfs:label "Account / Identity" ;
+    rdfs:comment "A credentialed identity through which a user or service acts." .
+
+siq:Privilege a owl:Class ;
+    rdfs:label "Privilege / Permission" .
+
+#################################################################
+# Core entities — Devices & Activity
+#################################################################
+
+siq:Endpoint a owl:Class ;
+    rdfs:label "Endpoint / Device" ;
+    rdfs:comment "A physical, virtual, mobile, cloud, container or IoT device." .
+
+siq:Session a owl:Class ;
+    rdfs:label "Session / Login" ;
+    rdfs:comment "A bounded period of authenticated activity on an endpoint." .
+
+siq:Process a owl:Class ;
+    rdfs:label "Process / Application" .
+
+siq:Activity a owl:Class ;
+    rdfs:label "Activity / Event" .
+
+#################################################################
+# Core entities — AI Agents
+#################################################################
+
+siq:AIAgent a owl:Class ;
+    rdfs:label "AI Agent" ;
+    rdfs:comment "An accountable, observable autonomous actor — not merely another process." .
+
+siq:Capability a owl:Class ;
+    rdfs:label "Capability" ;
+    rdfs:comment "A tool, API, permission, credential scope or data scope an agent may use." .
+
+siq:AgentAction a owl:Class ;
+    rdfs:label "Action / Tool Use" .
+
+#################################################################
+# Core entities — Communications, Data, Risk, Governance
+#################################################################
+
+siq:CommunicationEndpoint a owl:Class ; rdfs:label "Communication Endpoint" .
+siq:NetworkConnection     a owl:Class ; rdfs:label "Network Connection" .
+siq:DataArtifact          a owl:Class ; rdfs:label "Data / Artifact" .
+siq:Asset                 a owl:Class ; rdfs:label "Asset / Resource" .
+siq:Service               a owl:Class ; rdfs:label "Service / System" .
+siq:Risk                  a owl:Class ; rdfs:label "Risk / Threat" .
+siq:Control               a owl:Class ; rdfs:label "Control" .
+siq:Response              a owl:Class ; rdfs:label "Response / Action" .
+siq:Policy                a owl:Class ; rdfs:label "Policy / Rule" .
+siq:Guardrail             a owl:Class ; rdfs:label "Guardrail" .
+siq:Evidence              a owl:Class ; rdfs:label "Evidence" .
+
+#################################################################
+# Standard relationship predicates
+#
+# One vocabulary across all five dimensions. Reusing these rather than inventing
+# per-dimension predicates is what makes a cross-dimension traversal possible
+# at all.
+#################################################################
+
+siq:owns          a owl:ObjectProperty ; rdfs:label "owns / belongs to" ;
+    rdfs:domain siq:User ; rdfs:range siq:Endpoint .
+siq:authenticates a owl:ObjectProperty ; rdfs:label "authenticates" ;
+    rdfs:domain siq:Account ; rdfs:range siq:Session .
+siq:executes      a owl:ObjectProperty ; rdfs:label "executes / runs" ;
+    rdfs:domain siq:Session ; rdfs:range siq:Process .
+siq:accesses      a owl:ObjectProperty ; rdfs:label "accesses / uses" ;
+    rdfs:domain siq:Process ; rdfs:range siq:DataArtifact .
+siq:invokes       a owl:ObjectProperty ; rdfs:label "invokes / uses tool" ;
+    rdfs:domain siq:AIAgent ; rdfs:range siq:Capability .
+siq:connectsTo    a owl:ObjectProperty ; rdfs:label "connects to" ;
+    rdfs:domain siq:Endpoint ; rdfs:range siq:CommunicationEndpoint .
+siq:communicatesVia a owl:ObjectProperty ; rdfs:label "communicates via" .
+siq:dependsOn     a owl:ObjectProperty ; rdfs:label "depends on" .
+siq:triggers      a owl:ObjectProperty ; rdfs:label "triggers" .
+siq:violates      a owl:ObjectProperty ; rdfs:label "violates / breaches" ;
+    rdfs:domain siq:Endpoint ; rdfs:range siq:Policy .
+siq:modifies      a owl:ObjectProperty ; rdfs:label "modifies / changes" .
+siq:produces      a owl:ObjectProperty ; rdfs:label "produces / creates" .
+siq:spawns        a owl:ObjectProperty ; rdfs:label "spawns / creates" ;
+    rdfs:domain siq:Process ; rdfs:range siq:Process .
+siq:delegatesTo   a owl:ObjectProperty ; rdfs:label "delegates / assigned" ;
+    rdfs:domain siq:AIAgent ; rdfs:range siq:AIAgent .
+siq:mitigates     a owl:ObjectProperty ; rdfs:label "mitigates / resolves" ;
+    rdfs:domain siq:Control ; rdfs:range siq:Risk .
+siq:evidencedBy   a owl:ObjectProperty ; rdfs:label "evidenced by" ;
+    rdfs:range siq:Evidence ;
+    rdfs:comment "Every entity and relationship carries evidence. Non-optional." .
+
+#################################################################
+# Relationship metadata — carried on every edge
+#################################################################
+
+siq:observedAt   a owl:DatatypeProperty ; rdfs:range xsd:dateTime ;
+    rdfs:comment "When the fact was observed (valid time)." .
+siq:assertedAt   a owl:DatatypeProperty ; rdfs:range xsd:dateTime ;
+    rdfs:comment "When SecurityIQ learned it (knowledge time)." .
+siq:validFrom    a owl:DatatypeProperty ; rdfs:range xsd:dateTime .
+siq:validTo      a owl:DatatypeProperty ; rdfs:range xsd:dateTime .
+siq:confidence   a owl:DatatypeProperty ; rdfs:range xsd:decimal .
+siq:strength     a owl:DatatypeProperty ;
+    rdfs:comment "strong | medium | weak | inferred" .
+siq:sourceSystem a owl:DatatypeProperty .
+siq:sensitivity  a owl:DatatypeProperty ;
+    rdfs:comment "restricted | confidential | internal | public" .

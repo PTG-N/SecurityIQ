@@ -1,0 +1,16 @@
+services:
+  gvm-api:
+    build: ./adapter
+    ports:
+      - "127.0.0.1:18081:8081"
+    # All configuration comes from SecurityIQ's one root .env file.
+    env_file: ../.env
+    environment:
+      GVM_SOCKET: /run/gvmd/gvmd.sock
+    volumes:
+      - gvmd_socket_vol:/run/gvmd:ro
+
+volumes:
+  gvmd_socket_vol:
+    external: true
+    name: ${GREENBONE_GVMD_SOCKET_VOLUME:-greenbone-community-edition_gvmd_socket_vol}

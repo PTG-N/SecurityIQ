@@ -1,0 +1,41 @@
+{
+  "name": "securityiq",
+  "private": true,
+  "version": "0.1.0",
+  "description": "SecurityIQ \u2014 Endpoint + AI Agent Security Intelligence",
+  "workspaces": [
+    "apps/*",
+    "services/security-api",
+    "packages/*"
+  ],
+  "scripts": {
+    "infra:up": "docker compose up -d postgres neo4j",
+    "infra:down": "docker compose down",
+    "dev": "bash scripts/start.sh",
+    "dev:api": "NODE_EXTRA_CA_CERTS=\"$PWD/wazuh/config/ca-bundle.pem\" npm run start:dev -w @securityiq/api",
+    "dev:web": "npm run dev -w @securityiq/web",
+    "build": "npm run build -w @securityiq/api && npm run build -w @securityiq/web",
+    "migrate": "npm run migration:run -w @securityiq/api",
+    "seed": "npm run seed -w @securityiq/api",
+    "test": "npm run test -w @securityiq/api",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "agent:build": "cd agent/securityiq-agent && go build -o ../../bin/securityiq-agent ./cmd/agent",
+    "agent:run": "cd agent/securityiq-agent && go run ./cmd/agent run --once",
+    "agent:test": "cd agent/securityiq-agent && go test ./...",
+    "ai:dev": "cd services/security-ai && uvicorn app.main:app --reload --port 8100",
+    "tools:up": "bash scripts/tools.sh up",
+    "tools:down": "bash scripts/tools.sh down",
+    "tools:status": "bash scripts/tools.sh status",
+    "tools:logs": "bash scripts/tools.sh logs",
+    "dev:lite": "concurrently -n api,web -c blue,green \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:notools": "SECURITYIQ_WITH_TOOLS=0 bash scripts/start.sh"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.4",
+    "@grpc/proto-loader": "^0.8.1",
+    "undici": "^8.10.0"
+  }
+}

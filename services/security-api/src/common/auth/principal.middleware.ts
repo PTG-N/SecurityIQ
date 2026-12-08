@@ -1,0 +1,105 @@
+import { Injectable, NestMiddleware, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { NextFunction, Request, Response } from 'express';
+import * as crypto from 'crypto';
+import { capabilitiesFor } from './capabilities';
+import { Principal } from './principal';
+
+/**
+ * Resolves the caller into a Principal.
+ *
+ * AUTH_MODE=entra validates an Entra ID JWT against the tenant's JWKS.
+ * AUTH_MODE=dev accepts a locally-signed development token so the stack runs
+ * without an Entra tenant. The dev path refuses to activate when NODE_ENV is
+ * production — a development auth bypass that survives to production is the
+ * classic way this pattern goes wrong.
+ */
+@Injectable()
+export class PrincipalMiddleware implements NestMiddleware {
+  constructor(private readonly config: ConfigService) {}
+
+  use(req: Request & { principal?: Principal }, _res: Response, next: NextFunction) {
+    const header = req.headers.authorization;
+    if (!header?.startsWith('Bearer ')) return next();
+
+    const token = header.slice('Bearer '.length);
+    const mode = this.config.get<string>('AUTH_MODE', 'dev');
+
+    if (mode === 'dev') {
+      if (this.config.get('NODE_ENV') === 'production') {
+        throw new UnauthorizedException('AUTH_MODE=dev is refused in production');
+      }
+      req.principal = this.verifyDevToken(token);
+      return next();
+    }
+
+    // Entra path: the JwtStrategy has already validated signature/audience and
+    // attached the claims; map them onto a Principal here.
+    const claims = (req as any).user;
+    if (claims) {
+      req.principal = {
+        userId: claims.oid ?? claims.sub,
+        tenantId: claims.tid,
+        email: claims.preferred_username,
+        displayName: claims.name,
+        roles: claims.roles ?? [],
+        capabilities: capabilitiesFor(claims.roles ?? []),
+      };
+    }
+    return next();
+  }
+
+  /**
+   * Development token: base64url(payload).hmac. Deliberately NOT a real JWT —
+   * it should be impossible to mistake one for the other, or to accidentally
+   * accept a dev token where a real one is expected.
+   */
+  private verifyDevToken(token: string): Principal {
+    const [payloadPart, signature] = token.split('.');
+    if (!payloadPart || !signature) throw new UnauthorizedException('Malformed development token');
+
+    const secret = this.config.get<string>('JWT_DEV_SECRET', 'dev-only');
+    const expected = crypto.createHmac('sha256', secret).update(payloadPart).digest('hex');
+
+    // Constant-time compare, even in the dev path — habits matter.
+    const ok =
+      signature.length === expected.length &&
+      crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+    if (!ok) throw new UnauthorizedException('Invalid development token signature');
+
+    let claims: any;
+    try {
+      claims = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8'));
+    } catch {
+      throw new UnauthorizedException('Unreadable development token payload');
+    }
+    if (claims.exp && claims.exp * 1000 < Date.now()) {
+      throw new UnauthorizedException('Development token has expired');
+    }
+
+    return {
+      userId: claims.sub,
+      tenantId: claims.tid,
+      email: claims.email,
+      displayName: claims.name,
+      roles: claims.roles ?? [],
+      capabilities: capabilitiesFor(claims.roles ?? []),
+      deviceId: claims.device_id,
+    };
+  }
+
+  /** Mint a development token. Used by the seed script and the login endpoint. */
+  static mintDevToken(
+    secret: string,
+    claims: { sub: string; tid: string; email?: string; name?: string; roles: string[]; ttlSeconds?: number },
+  ): string {
+    const payload = {
+      ...claims,
+      exp: Math.floor(Date.now() / 1000) + (claims.ttlSeconds ?? 12 * 3600),
+      iss: 'securityiq-dev',
+    };
+    const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const signature = crypto.createHmac('sha256', secret).update(encoded).digest('hex');
+    return encoded + '.' + signature;
+  }
+}

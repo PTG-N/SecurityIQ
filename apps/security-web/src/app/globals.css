@@ -1,0 +1,26 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: light; }
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+  font-feature-settings: 'tnum' 1; /* tabular numerals: scores must line up */
+}
+
+.card { @apply bg-white border border-slate-200 rounded-lg shadow-sm; }
+.card-header { @apply px-5 py-3.5 border-b border-slate-200 flex items-center justify-between; }
+.card-title { @apply text-sm font-semibold text-slate-900; }
+.card-body { @apply p-5; }
+
+.pill { @apply inline-flex items-center px-2 py-0.5 rounded text-xs font-medium; }
+.mono { @apply font-mono text-xs; }
+
+table.data { @apply w-full text-sm; }
+table.data th {
+  @apply text-left font-medium text-slate-500 text-xs uppercase tracking-wide
+         px-4 py-2.5 border-b border-slate-200 bg-slate-50;
+}
+table.data td { @apply px-4 py-3 border-b border-slate-100; }
+table.data tbody tr:hover { @apply bg-slate-50; }

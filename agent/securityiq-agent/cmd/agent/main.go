@@ -1,0 +1,284 @@
+// Command securityiq-agent is the SecurityIQ endpoint posture agent.
+//
+// It performs three jobs, deliberately separated by risk:
+//
+//	discover  — read what security controls exist and what state they are in
+//	validate  — evaluate signed, versioned rules against those facts
+//	remediate — NOT IMPLEMENTED HERE BY DESIGN. Remediation is delegated to the
+//	            MDM (Intune/Jamf) through the server, because an agent that
+//	            mutates OS security config on every corporate laptop is a
+//	            fleet-wide remote-code-execution capability.
+//
+// Everything this binary does on the device is read-only.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/securityiq/agent/internal/collect"
+	"github.com/securityiq/agent/internal/config"
+	"github.com/securityiq/agent/internal/identity"
+	"github.com/securityiq/agent/internal/rules"
+	"github.com/securityiq/agent/internal/supervisor"
+	"github.com/securityiq/agent/internal/transport"
+)
+
+const usage = `securityiq-agent — endpoint posture discovery and rule validation
+
+Usage:
+  securityiq-agent <command> [flags]
+
+Commands:
+  run         Run the agent loops (add --once for a single sweep)
+  collect     Collect posture facts and print them; no rules, no network
+  validate    Collect facts, evaluate the rule bundle, print a report
+  enrol       Register this device with the SecurityIQ server
+  status      Show this device's identity confidence and compliance from the server
+  tables      List the fact tables this platform can collect
+  version     Print version information
+
+Flags:
+  --config <path>    JSON config file
+  --server <url>     SecurityIQ server URL (default http://localhost:8000)
+  --rules <path>     Rule bundle path (default rules/baseline.json)
+  --state <path>     State directory for identity and spool
+  --once             run: perform one sweep and exit
+  --json             collect/validate: emit raw JSON
+  --insecure         Skip TLS verification (development only)
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+	command := os.Args[1]
+
+	fs := flag.NewFlagSet(command, flag.ExitOnError)
+	configPath := fs.String("config", "", "config file path")
+	server := fs.String("server", "", "server URL")
+	rulePath := fs.String("rules", "", "rule bundle path")
+	statePath := fs.String("state", "", "state directory")
+	once := fs.Bool("once", false, "single sweep then exit")
+	asJSON := fs.Bool("json", false, "emit raw JSON")
+	insecure := fs.Bool("insecure", false, "skip TLS verification (dev only)")
+	_ = fs.Parse(os.Args[2:])
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fatal("config: %v", err)
+	}
+	if *server != "" {
+		cfg.ServerURL = *server
+	}
+	if *rulePath != "" {
+		cfg.RuleBundlePath = *rulePath
+	}
+	if *statePath != "" {
+		cfg.StateDir = *statePath
+	}
+	if *insecure {
+		cfg.InsecureSkipVerify = true
+	}
+
+	switch command {
+	case "version":
+		fmt.Printf("securityiq-agent %s (fact schema %s, platform %s)\n",
+			collect.AgentVersion, collect.SchemaVersion, collect.Platform())
+
+	case "tables":
+		for _, name := range collect.TableNames() {
+			fmt.Println(name)
+		}
+
+	case "collect":
+		id := mustIdentity(cfg.StateDir)
+		snap := collect.Sweep(id.DeviceID)
+		if *asJSON {
+			emit(snap)
+			return
+		}
+		printSnapshot(snap)
+
+	case "validate":
+		id := mustIdentity(cfg.StateDir)
+		bundle, err := rules.LoadBundle(cfg.RuleBundlePath)
+		if err != nil {
+			fatal("rules: %v", err)
+		}
+		snap := collect.Sweep(id.DeviceID)
+		results := rules.NewEngine(bundle).Evaluate(snap)
+		if *asJSON {
+			emit(map[string]interface{}{
+				"snapshot": snap, "results": results, "summary": rules.Summarise(results),
+			})
+			return
+		}
+		printResults(bundle, results)
+
+	case "status":
+		sup, err := supervisor.New(cfg)
+		if err != nil {
+			fatal("%v", err)
+		}
+		status, err := sup.Status()
+		if err != nil {
+			fmt.Printf("device   %s\n", sup.DeviceID())
+			fmt.Printf("enrolled %v\n", sup.Enrolled())
+			fmt.Printf("queued   %d report(s)\n\n", sup.SpoolDepth())
+			fatal("could not reach the server: %v", err)
+		}
+		if *asJSON {
+			emit(status)
+			return
+		}
+		printStatus(status, sup.SpoolDepth())
+
+	case "enrol", "enroll":
+		sup, err := supervisor.New(cfg)
+		if err != nil {
+			fatal("%v", err)
+		}
+		if err := sup.Enrol(); err != nil {
+			fatal("enrolment: %v", err)
+		}
+
+	case "run":
+		sup, err := supervisor.New(cfg)
+		if err != nil {
+			fatal("%v", err)
+		}
+		if *once {
+			if err := sup.Enrol(); err != nil {
+				fmt.Fprintf(os.Stderr, "enrolment deferred: %v\n", err)
+			}
+			report, err := sup.Sweep()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "sweep: %v\n", err)
+			}
+			if report != nil {
+				fmt.Printf("\nsweep complete — %d pass · %d fail · %d error · %d n/a (%d actionable failures)\n",
+					report.Summary.Pass, report.Summary.Fail, report.Summary.Error,
+					report.Summary.NotApplicable, report.Summary.FailingActive)
+			}
+			return
+		}
+		stop := make(chan struct{})
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+		go func() { <-sigs; close(stop) }()
+		sup.Run(stop)
+
+	default:
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+}
+
+func mustIdentity(stateDir string) *identity.Identity {
+	id, err := identity.Load(stateDir)
+	if err != nil {
+		fatal("identity: %v (try --state ./agent-state)", err)
+	}
+	return id
+}
+
+func printStatus(s *transport.DeviceStatus, queued int) {
+	fmt.Printf("device     %s (%s, %s)\n", s.DeviceID, s.Hostname, s.Platform)
+	fmt.Printf("queued     %d report(s) awaiting delivery\n\n", queued)
+
+	fmt.Printf("IDENTITY CONFIDENCE   %.2f  %s\n", s.Confidence.Score, s.Confidence.Band)
+	fmt.Printf("  %s\n\n", s.Confidence.Meaning)
+
+	fmt.Printf("  %-28s %6s %8s %10s\n", "COMPONENT", "SCORE", "WEIGHT", "WEIGHTED")
+	for _, c := range s.Confidence.Contributions {
+		fmt.Printf("  %-28s %6.0f %8.2f %10.2f\n", c.Label, c.Score, c.Weight, c.Weighted)
+	}
+	fmt.Printf("  %-28s %26.2f\n", "base score", s.Confidence.BaseScore)
+	for _, a := range s.Confidence.Adjustments {
+		fmt.Printf("  %+.1f  %s\n", a.Delta, a.Reason)
+	}
+	fmt.Printf("  %-28s %26.2f\n\n", "FINAL", s.Confidence.Score)
+
+	fmt.Printf("AUTOMATION\n")
+	fmt.Printf("  may automate      %v\n", s.Automation.MayAutomate)
+	fmt.Printf("  may auto-contain  %v\n", s.Automation.MayAutoContain)
+	fmt.Printf("  %s\n\n", s.Automation.Reason)
+
+	c := s.Compliance
+	fmt.Printf("CONTROL COMPLIANCE\n")
+	fmt.Printf("  %d pass · %d fail · %d error · %d not-applicable  (%d actionable failure(s))\n\n",
+		c.Pass, c.Fail, c.Error, c.NotApplicable, c.FailingActive)
+
+	if len(s.Failing) > 0 {
+		fmt.Printf("  FAILING CONTROLS\n")
+		for _, f := range s.Failing {
+			fmt.Printf("    %-16s %-9s %s\n", f.RuleID, f.Severity, f.Name)
+			fmt.Printf("    %-16s %-9s %s\n", "", "", f.Reason)
+		}
+	}
+}
+
+func printSnapshot(snap *collect.Snapshot) {
+	fmt.Printf("device   %s (%s)\n", snap.DeviceID, snap.Hostname)
+	fmt.Printf("platform %s   collected %s\n\n", snap.Platform, snap.CollectedAt.Format("2006-01-02 15:04:05 MST"))
+	for _, name := range collect.TableNames() {
+		tbl := snap.Table(name)
+		if tbl == nil {
+			continue
+		}
+		status := fmt.Sprintf("%d row(s)", len(tbl.Rows))
+		switch {
+		case !tbl.Supported:
+			status = "not supported on this platform"
+		case tbl.Err != "":
+			status = "ERROR: " + tbl.Err
+		}
+		fmt.Printf("  %-20s %s  (%dms)\n", name, status, tbl.DurationMs)
+		for _, row := range tbl.Rows {
+			fmt.Printf("      %s\n", compact(row))
+		}
+	}
+}
+
+func printResults(bundle *rules.Bundle, results []rules.Result) {
+	fmt.Printf("rule bundle %s v%s — %d rules evaluated\n\n", bundle.BundleID, bundle.Version, len(results))
+	for _, r := range results {
+		marker := map[rules.State]string{
+			rules.StatePass: "PASS", rules.StateFail: "FAIL",
+			rules.StateError: "ERR ", rules.StateNotApplicable: "N/A ",
+		}[r.State]
+		shadow := ""
+		if !r.Actionable {
+			shadow = "  [shadow — measured, not actioned]"
+		}
+		fmt.Printf("  %s  %-16s %-46s %s%s\n", marker, r.RuleID, r.Name, r.Severity, shadow)
+		if r.State == rules.StateFail || r.State == rules.StateError {
+			fmt.Printf("        reason: %s\n", r.Reason)
+		}
+	}
+	s := rules.Summarise(results)
+	fmt.Printf("\n  %d pass · %d fail · %d error · %d not-applicable\n", s.Pass, s.Fail, s.Error, s.NotApplicable)
+	fmt.Printf("  %d actionable failure(s)\n", s.FailingActive)
+}
+
+func compact(row map[string]interface{}) string {
+	raw, _ := json.Marshal(row)
+	return string(raw)
+}
+
+func emit(v interface{}) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func fatal(format string, args ...interface{}) {
+	fmt.Fprintf(os.Stderr, "securityiq-agent: "+format+"\n", args...)
+	os.Exit(1)
+}

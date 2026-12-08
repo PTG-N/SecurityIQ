@@ -1,0 +1,199 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# SecurityIQ — endpoint-security stack (OPTIONAL)
+#
+# ── WHY THIS IS A SEPARATE FILE WITH PROFILES ─────────────────────────────────
+# The base docker-compose.yml runs postgres and neo4j: roughly 1.5 GB and a few
+# seconds to start. This stack is a different order of magnitude — the Wazuh
+# indexer alone wants 2 GB of heap, and the full set is 6-8 GB. Forcing every
+# developer to run all of it to work on a form field would be indefensible, so
+# nothing here starts unless a profile is named.
+#
+#   Base SecurityIQ only (unchanged, still the default):
+#     docker compose up -d
+#
+#   SecurityIQ + Wazuh (the anchor — start here):
+#     docker compose -f docker-compose.yml -f docker-compose.endpoint-security.yml \
+#       --profile wazuh up -d
+#
+#   SecurityIQ + everything:
+#     docker compose -f docker-compose.yml -f docker-compose.endpoint-security.yml \
+#       --profile endpoint-security up -d
+#
+#   Just a malware scanner (~200 MB, useful on its own):
+#     docker compose -f docker-compose.yml -f docker-compose.endpoint-security.yml \
+#       --profile clamav up -d
+#
+# Every service carries BOTH its own profile and `endpoint-security`, so each can
+# be started alone or all together.
+#
+# ── NOT PRODUCTION ────────────────────────────────────────────────────────────
+# The credentials below are the vendors' documented development defaults and are
+# committed deliberately so a developer can start the stack. They are not
+# secrets and must never be used in a shared environment. Production
+# configuration comes from a secret manager — see .env.example.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+services:
+  # ── Wazuh — the endpoint-security anchor ────────────────────────────────────
+  wazuh-indexer:
+    image: wazuh/wazuh-indexer:4.9.2
+    container_name: securityiq-wazuh-indexer
+    profiles: ["wazuh", "endpoint-security"]
+    environment:
+      # 1 GB rather than the 2 GB default: enough for a development fleet, and
+      # it keeps the whole stack inside a 16 GB laptop.
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+      bootstrap.memory_lock: "true"
+      discovery.type: single-node
+      # Disabled for local development ONLY. The production deployment runs the
+      # indexer with TLS and its own certificate authority.
+      plugins.security.disabled: "true"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    ports: ["9200:9200"]
+    volumes:
+      - wazuh-indexer-data:/var/lib/wazuh-indexer
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+
+  wazuh-manager:
+    image: wazuh/wazuh-manager:4.9.2
+    container_name: securityiq-wazuh-manager
+    profiles: ["wazuh", "endpoint-security"]
+    depends_on:
+      wazuh-indexer: { condition: service_healthy }
+    environment:
+      INDEXER_URL: http://wazuh-indexer:9200
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: SecretPassword
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: MyS3cr37P450r.*-
+    ports:
+      - "1514:1514"    # agent data
+      - "1515:1515"    # agent enrolment
+      - "55000:55000"  # manager API — the port SecurityIQ reads
+    volumes:
+      - wazuh-manager-data:/var/ossec/data
+      - wazuh-manager-etc:/var/ossec/etc
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk https://localhost:55000/ -o /dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+
+  wazuh-dashboard:
+    image: wazuh/wazuh-dashboard:4.9.2
+    container_name: securityiq-wazuh-dashboard
+    # Its own profile: SecurityIQ reads the Wazuh API directly and does not
+    # need this UI. It is here for debugging rulesets, not for the product.
+    profiles: ["wazuh-dashboard", "endpoint-security"]
+    depends_on:
+      wazuh-indexer: { condition: service_healthy }
+    environment:
+      OPENSEARCH_HOSTS: http://wazuh-indexer:9200
+      WAZUH_API_URL: https://wazuh-manager
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: MyS3cr37P450r.*-
+    ports: ["5601:5601"]
+
+  # ── Velociraptor — optional DFIR ─────────────────────────────────────────
+  velociraptor:
+    image: wlambert/velociraptor:latest
+    container_name: securityiq-velociraptor
+    profiles: ["velociraptor", "endpoint-security"]
+    environment:
+      VELOX_USER: admin
+      VELOX_PASSWORD: velociraptor
+      VELOX_ROLE: administrator
+      VELOX_FRONTEND_HOSTNAME: localhost
+      VELOX_SERVER_URL: https://localhost:18000/
+    ports:
+      - "18000:8000"
+      - "18001:8001"
+      - "18889:8889"
+    volumes:
+      - velociraptor-data:/velociraptor
+
+  # ── Fleet (osquery) — optional live query ───────────────────────────────────
+  fleet-mysql:
+    image: mysql:8.0
+    container_name: securityiq-fleet-mysql
+    profiles: ["fleet", "endpoint-security"]
+    environment:
+      MYSQL_ROOT_PASSWORD: fleet
+      MYSQL_DATABASE: fleet
+      MYSQL_USER: fleet
+      MYSQL_PASSWORD: fleet
+    volumes:
+      - fleet-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-pfleet"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  fleet-redis:
+    image: redis:7-alpine
+    container_name: securityiq-fleet-redis
+    profiles: ["fleet", "endpoint-security"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  fleet:
+    image: fleetdm/fleet:v4.57.0
+    container_name: securityiq-fleet
+    profiles: ["fleet", "endpoint-security"]
+    depends_on:
+      fleet-mysql: { condition: service_healthy }
+      fleet-redis: { condition: service_healthy }
+    environment:
+      FLEET_MYSQL_ADDRESS: fleet-mysql:3306
+      FLEET_MYSQL_DATABASE: fleet
+      FLEET_MYSQL_USERNAME: fleet
+      FLEET_MYSQL_PASSWORD: fleet
+      FLEET_REDIS_ADDRESS: fleet-redis:6379
+      FLEET_SERVER_TLS: "false"
+      FLEET_LOGGING_JSON: "true"
+    # Fleet will not start against an unmigrated schema, and it does not migrate
+    # implicitly — deliberately, so an upgrade cannot silently rewrite a
+    # production database.
+    command: sh -c "/usr/bin/fleet prepare db --no-prompt && /usr/bin/fleet serve"
+    ports: ["8080:8080"]
+
+  # ── ClamAV — signature-based malware scanning ───────────────────────────────
+  clamav:
+    image: clamav/clamav:1.4
+    container_name: securityiq-clamav
+    profiles: ["clamav", "endpoint-security"]
+    environment:
+      # Fetch signatures on first start. Without this the daemon runs with an
+      # empty database and reports every file clean, which is worse than not
+      # running at all.
+      CLAMAV_NO_FRESHCLAMD: "false"
+    ports: ["3310:3310"]
+    volumes:
+      - clamav-data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 10
+      # The initial signature download takes minutes on a cold volume.
+      start_period: 300s
+
+volumes:
+  wazuh-indexer-data:
+  wazuh-manager-data:
+  wazuh-manager-etc:
+  velociraptor-data:
+  fleet-mysql-data:
+  clamav-data:

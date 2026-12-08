@@ -1,0 +1,13 @@
+# Normalise line endings so a Windows checkout does not rewrite every file.
+* text=auto eol=lf
+
+# Shell scripts and the Go agent must keep LF or they break on execution.
+*.sh   text eol=lf
+*.go   text eol=lf
+Makefile text eol=lf
+
+# Binary
+*.png  binary
+*.jpg  binary
+*.pkg  binary
+*.exe  binary

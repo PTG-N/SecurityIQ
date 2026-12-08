@@ -1,0 +1,30 @@
+# Wazuh dashboard configuration for local development.
+#
+# The image ships a config with `opensearch.hosts: https://localhost:9200`,
+# which points the dashboard at ITSELF rather than at the indexer container.
+# The OPENSEARCH_HOSTS environment variable does NOT override it — the file
+# wins — so the dashboard loops on ECONNREFUSED 127.0.0.1:9200 until this is
+# mounted over the top.
+server.host: 0.0.0.0
+server.port: 5601
+opensearch.hosts: https://wazuh-indexer:9200
+opensearch.ssl.verificationMode: none
+opensearch.username: admin
+opensearch.password: admin
+opensearch.requestHeadersAllowlist: ["securitytenant", "Authorization"]
+
+# Plain HTTP for local development.
+#
+# With TLS enabled the console presents a certificate issued to
+# `wazuh-dashboard` while the browser asks for `localhost`, so every visit
+# begins with a certificate warning — the single remaining prompt once
+# server-side sign-in works. Serving HTTP locally removes it entirely.
+#
+# A shared deployment MUST re-enable this with a certificate valid for the
+# hostname users actually browse to.
+server.ssl.enabled: false
+
+uiSettings.overrides.defaultRoute: /app/wz-home
+opensearch_security.multitenancy.enabled: false
+opensearch_security.readonly_mode.roles: ["kibana_read_only"]
+opensearch_security.cookie.secure: false

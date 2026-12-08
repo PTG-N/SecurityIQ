@@ -1,0 +1,35 @@
+server:
+  listenAddress: ":80"
+  exposedAddress: "http://localhost:8081"
+
+  stunPorts:
+    - 3478
+
+  metricsPort: 9090
+
+  healthcheckAddress: ":9000"
+
+  logLevel: "info"
+
+  logFile: "console"
+
+  authSecret: "securityiq-netbird-demo-secret"
+
+  dataDir: "/var/lib/netbird"
+
+  auth:
+    issuer: "http://localhost:8081/oauth2"
+
+    signKeyRefreshEnabled: true
+
+    dashboardRedirectURIs:
+      - "http://localhost:8082/auth"
+      - "http://localhost:8082/silent-auth"
+
+    cliRedirectURIs:
+      - "http://localhost:53000/"
+
+  store:
+    engine: "sqlite"
+
+    encryptionKey: "2XuQRTaO41XyeEHFkgq+Int0BJa0Rgj2DxEPg8iSdzU="

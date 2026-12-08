@@ -1,0 +1,149 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# SecurityIQ — the three anchor tools, for local development.
+#
+#   Wazuh     EDR / SIEM        manager API :55000   dashboard :443
+#   Greenbone vulnerability     lives in ./greenbone/compose.yaml (already complete)
+#   AWX       patch / config    see docs/tools-setup.md — NOT in this file, and §AWX explains why
+#
+# Start everything with:  npm run tools:up
+#
+# ── RESOURCE REALITY ─────────────────────────────────────────────────────────
+# Wazuh here is ~2.8 GB and Greenbone ~2.5 GB. Docker Desktop on this machine is
+# allocated 7.75 GB, of which ~1.8 GB is already in use by other projects, so the
+# two of them fit but leave little headroom. Adding AWX (~2.5 GB) does NOT fit —
+# raise Docker Desktop's memory to 12 GB first (Settings → Resources → Memory).
+#
+# ── NOT FOR PRODUCTION ───────────────────────────────────────────────────────
+# Indexer security is disabled and the credentials below are the vendor's
+# documented development defaults, committed deliberately so the stack starts.
+# They are not secrets. A shared deployment runs the indexer with TLS and its own
+# certificate authority.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+name: securityiq-tools
+
+services:
+  # ── Wazuh indexer ───────────────────────────────────────────────────────────
+  wazuh-indexer:
+    image: wazuh/wazuh-indexer:4.9.2
+    container_name: securityiq-wazuh-indexer
+    profiles: ["wazuh", "tools"]
+    environment:
+      # 1 GB rather than the 2 GB default — enough for a dev fleet, and it keeps
+      # the whole stack inside the current Docker allocation.
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+      bootstrap.memory_lock: "true"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    ports: ["9200:9200"]
+    volumes:
+      - wazuh-indexer-data:/var/lib/wazuh-indexer
+      # The image's bundled opensearch.yml references these paths whether or not
+      # plugins.security is disabled, so the container exits at startup without
+      # them. Generate with:
+      #   docker run --rm -v "$PWD/wazuh/config/certs.yml:/config/certs.yml:ro" \
+      #     -v "$PWD/wazuh/config/wazuh_indexer_ssl_certs:/certificates" \
+      #     -e CERTS_DIR=/certificates wazuh/wazuh-certs-generator:0.0.2
+      # Certs live under /usr/share/wazuh-indexer because that is inside the
+      # directories OpenSearch's Java security policy grants file-read to.
+      # The bundled config points at /etc/wazuh-indexer/certs, which is not —
+      # hence the opensearch.yml override mounted below.
+      - ./wazuh/config/wazuh_indexer/opensearch.yml:/usr/share/wazuh-indexer/opensearch.yml
+      - ./wazuh/config/wazuh_indexer_ssl_certs/node-1.pem:/usr/share/wazuh-indexer/certs/indexer.pem
+      - ./wazuh/config/wazuh_indexer_ssl_certs/node-1-key.pem:/usr/share/wazuh-indexer/certs/indexer-key.pem
+      - ./wazuh/config/wazuh_indexer_ssl_certs/admin.pem:/usr/share/wazuh-indexer/certs/admin.pem
+      - ./wazuh/config/wazuh_indexer_ssl_certs/admin-key.pem:/usr/share/wazuh-indexer/certs/admin-key.pem
+      - ./wazuh/config/wazuh_indexer_ssl_certs/root-ca.pem:/usr/share/wazuh-indexer/certs/root-ca.pem
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk -u admin:admin https://localhost:9200/_cluster/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+
+  # ── Wazuh manager — the API SecurityIQ reads ────────────────────────────────
+  wazuh-manager:
+    image: wazuh/wazuh-manager:4.9.2
+    container_name: securityiq-wazuh-manager
+    profiles: ["wazuh", "tools"]
+    depends_on:
+      wazuh-indexer: { condition: service_healthy }
+    environment:
+      INDEXER_URL: https://wazuh-indexer:9200
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: admin
+      # These become the API credentials SecurityIQ authenticates with.
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: MyS3cr37P450r.*-
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    ports:
+      - "1514:1514"     # agent data
+      - "1515:1515"     # agent enrolment
+      - "55000:55000"   # manager API  <- WAZUH_API_URL
+    volumes:
+      - wazuh-manager-data:/var/ossec/data
+      - wazuh-manager-etc:/var/ossec/etc
+      - wazuh-manager-logs:/var/ossec/logs
+      - ./wazuh/config/wazuh_indexer_ssl_certs/root-ca-manager.pem:/etc/ssl/root-ca.pem
+      - ./wazuh/config/wazuh_indexer_ssl_certs/wazuh-manager.pem:/etc/ssl/filebeat.pem
+      - ./wazuh/config/wazuh_indexer_ssl_certs/wazuh-manager-key.pem:/etc/ssl/filebeat.key
+    healthcheck:
+      # The API answers 401 before it is authenticated, which still proves it is
+      # listening — so accept any HTTP response rather than only a 2xx.
+      test: ["CMD-SHELL", "curl -sk -o /dev/null https://localhost:55000/ || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 120s
+
+  # ── Wazuh dashboard — the "Open Dashboard" target ───────────────────────────
+  wazuh-dashboard:
+    image: wazuh/wazuh-dashboard:4.9.2
+    container_name: securityiq-wazuh-dashboard
+    profiles: ["wazuh", "tools"]
+    depends_on:
+      wazuh-indexer: { condition: service_healthy }
+    environment:
+      OPENSEARCH_HOSTS: '["https://wazuh-indexer:9200"]'
+      OPENSEARCH_USERNAME: admin
+      OPENSEARCH_PASSWORD: admin
+      OPENSEARCH_SSL_VERIFICATIONMODE: none
+      WAZUH_API_URL: https://wazuh-manager
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: MyS3cr37P450r.*-
+    ports:
+      # 5601 only. The console is served over plain HTTP locally (see
+      # opensearch_dashboards.yml), so publishing it on 443 would invite an
+      # https:// URL that cannot work.
+      - "5601:5601"
+    volumes:
+      - wazuh-dashboard-config:/usr/share/wazuh-dashboard/data/wazuh/config
+      # The dashboard reads /etc/wazuh-dashboard/certs/dashboard{,-key}.pem —
+      # different directory AND different filenames from the indexer's.
+      # The image's own config points opensearch.hosts at localhost:9200 and the
+      # OPENSEARCH_HOSTS env var does NOT override it — the file wins. Without
+      # this mount the dashboard loops on ECONNREFUSED against itself.
+      #
+      # Do NOT also mount wazuh.yml: the entrypoint generates it from
+      # WAZUH_API_URL / API_USERNAME / API_PASSWORD, and a mounted copy produces
+      # "duplicated mapping key ... hosts:" and stops every plugin.
+      - ./wazuh/config/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml
+      - ./wazuh/config/wazuh_indexer_ssl_certs/wazuh-dashboard.pem:/etc/wazuh-dashboard/certs/dashboard.pem
+      - ./wazuh/config/wazuh_indexer_ssl_certs/wazuh-dashboard-key.pem:/etc/wazuh-dashboard/certs/dashboard-key.pem
+      - ./wazuh/config/wazuh_indexer_ssl_certs/root-ca.pem:/etc/wazuh-dashboard/certs/root-ca.pem
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:5601/api/status || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 30
+      start_period: 90s
+
+volumes:
+  wazuh-indexer-data:
+  wazuh-manager-data:
+  wazuh-manager-etc:
+  wazuh-manager-logs:
+  wazuh-dashboard-config:

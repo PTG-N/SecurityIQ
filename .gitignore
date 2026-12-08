@@ -1,0 +1,138 @@
+<<<<<<< Updated upstream
+# ═══════════════════════════════════════════════════════════════════════════
+# SecurityIQ
+#
+# Two categories below are non-negotiable and are listed first:
+#   1. SECRETS  — credentials and cryptographic keys
+#   2. BUILD    — regenerable artifacts (~700 MB in this tree)
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ─── 1 · SECRETS AND KEY MATERIAL ──────────────────────────────────────────
+# .env holds live credentials for Wazuh, GVM, AWX and the database.
+# Only *.example files are ever committed.
+.env
+.env.*
+!.env.example
+!.env.integrations.example
+
+# Agent state contains the DEVICE PRIVATE KEY (identity.json) and the
+# spooled evidence queue. Committing this would publish a credential that
+# lets anything impersonate an enrolled endpoint.
+agent-state/
+**/agent-state/
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+id_rsa*
+*credentials*.json
+!**/node_modules/**
+
+# Wazuh / GVM / AWX artifacts that may carry credentials
+wazuh-install-files.tar
+wazuh_envs
+ossec.conf
+*.token
+
+# ─── 2 · DEPENDENCIES AND BUILD OUTPUT ─────────────────────────────────────
+node_modules/
+**/node_modules/
+
+# Compiled and bundled output
+dist/
+**/dist/
+build/
+.next/
+**/.next/
+out/
+*.tsbuildinfo
+
+# Cross-compiled agent binaries — rebuild with ./scripts/build-agent.sh.
+# The binaries only ever land in bin/ and dist/, which are already excluded
+# above. Do NOT add a bare `securityiq-agent` pattern here: it also matches the
+# SOURCE directory agent/securityiq-agent/ and would silently drop the entire
+# Go agent from the repository.
+bin/
+**/bin/
+!scripts/**
+*.exe
+
+# Python
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+**/.venv/
+venv/
+*.egg-info/
+
+# Go
+vendor/
+
+# ─── 3 · TEST AND TOOLING OUTPUT ───────────────────────────────────────────
+# Anchored to the repo root ONLY. A bare `coverage/` or `**/coverage/` also
+# matches src/modules/coverage/ — the capability-map source — and silently
+# drops it. Same failure mode as the `securityiq-agent` pattern above: an
+# over-broad ignore that removes source without any error.
+/coverage/
+/*/coverage/
+/services/*/coverage/
+.nyc_output/
+test-results/
+playwright-report/
+*.lcov
+
+# ─── 4 · LOGS AND RUNTIME ──────────────────────────────────────────────────
+*.log
+logs/
+npm-debug.log*
+yarn-error.log*
+pids/
+*.pid
+*.seed
+
+# ─── 5 · LOCAL DATA ────────────────────────────────────────────────────────
+# Docker volumes live outside the tree, but a stray dump should not land here.
+*.sql.gz
+*.dump
+pgdata/
+neo4j-data/
+
+# ─── 6 · EDITOR AND OS ─────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
+*.swp
+*.swo
+*~
+
+# ─── 7 · LOCAL TOOLING CONFIG ──────────────────────────────────────────────
+# Editor and assistant configuration is per-developer, not per-project.
+.claude/
+**/.claude/
+=======
+/.env
+>>>>>>> Stashed changes
+
+services/security-api/securityiq-api.config.yaml
+
+# Wazuh TLS material — generated locally by wazuh/wazuh-certs-generator.
+# The whole directory is excluded, not just *.key and *-key.pem: certificates
+# are environment-specific and the private keys must never reach the repository.
+# Regenerate with the command in docs/tools-setup.md § 3.
+wazuh/config/wazuh_indexer_ssl_certs/
+
+# Nuclei writes its findings here; the scanner truncates and rewrites them on
+# every run, so tracking them produces noise in every diff.
+nuclei-*.jsonl
+
+# Generated CA bundle for local tool TLS.
+wazuh/config/ca-bundle.pem

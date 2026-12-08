@@ -1,0 +1,148 @@
+services:
+  # ─── SecurityIQ core: PostgreSQL ───────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: securityiq-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: securityiq
+    ports:
+      - "5442:5432"
+    volumes:
+      - securityiq-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d securityiq"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ─── SecurityIQ core: Neo4j ────────────────────────────────────────────────
+  neo4j:
+    image: neo4j:5-community
+    container_name: securityiq-neo4j
+    environment:
+      NEO4J_AUTH: neo4j/securityiq123
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_server_memory_heap_max__size: 1G
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - securityiq-neo4j:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  # ─── SecurityIQ API ────────────────────────────────────────────────────────
+  security-api:
+    build:
+      context: ./services/security-api
+    container_name: securityiq-api
+    environment:
+      # Database
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/securityiq
+
+      # Neo4j
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USERNAME: neo4j
+      NEO4J_PASSWORD: securityiq123
+
+      # Application
+      NODE_ENV: development
+      PORT: 8000
+
+  # ─── NetBird (ZTNA mesh) ───────────────────────────────────────────────────
+  netbird-server:
+    image: netbirdio/netbird-server:latest
+    container_name: netbird-server
+    command: ["--config", "/etc/netbird/config.yaml"]
+    ports:
+      - "3478:3478/udp"
+      - "8081:80"
+    volumes:
+      - ./netbird/config.yaml:/etc/netbird/config.yaml:ro
+      - netbird-data:/var/lib/netbird
+
+  netbird-dashboard:
+    image: netbirdio/dashboard:latest
+    container_name: netbird-dashboard
+    environment:
+      NETBIRD_MGMT_API_ENDPOINT: http://localhost:8081
+      NETBIRD_MGMT_GRPC_API_ENDPOINT: http://localhost:8081
+      USE_AUTH0: "false"
+      AUTH_SUPPORTED_SCOPES: "openid profile email groups"
+      AUTH_AUDIENCE: netbird-dashboard
+      AUTH_SILENT_REDIRECT_URI: /silent-auth
+      AUTH_REDIRECT_URI: /auth
+      AUTH_CLIENT_SECRET: ""
+      AUTH_CLIENT_ID: netbird-dashboard
+      AUTH_AUTHORITY: http://localhost:8081/oauth2
+      LETSENCRYPT_DOMAIN: none
+      NGINX_SSL_PORT: "443"
+    ports:
+      - "8082:80"
+    depends_on:
+      - netbird-server
+    
+
+  # ─── OpenZiti (ZTNA, app-embedded) ─────────────────────────────────────────
+  ziti-init:
+    image: busybox:latest
+    container_name: openziti-quickstart-init
+    command:
+      [
+        "sh",
+        "-c",
+        "mkdir -p /ziti-controller /home/ziggy && chown -Rc 1000:1000 /ziti-controller /home/ziggy && chmod -R 777 /ziti-controller /home/ziggy || true"
+      ]
+    volumes:
+      - openziti-data:/ziti-controller
+      - openziti-home:/home/ziggy
+
+  ziti-quickstart:
+    image: openziti/ziti-controller:latest
+    container_name: openziti-quickstart
+    environment:
+      ZITI_BOOTSTRAP: "true"
+      ZITI_BOOTSTRAP_PKI: "true"
+      ZITI_BOOTSTRAP_CONFIG: "true"
+      ZITI_BOOTSTRAP_DATABASE: "true"
+      ZITI_BOOTSTRAP_CLUSTER: "true"
+      ZITI_CLUSTER_NODE_NAME: ctrl
+      ZITI_CLUSTER_TRUST_DOMAIN: localhost
+      ZITI_BOOTSTRAP_CONSOLE: "true"
+      ZITI_USER: admin
+      ZITI_PWD: admin
+      ZITI_CTRL_ADVERTISED_PORT: "1280"
+      ZITI_CTRL_ADVERTISED_ADDRESS: localhost
+      ZITI_AUTO_RENEW_CERTS: "true"
+    ports:
+      - "1280:1280"
+      - "3022:3022"
+    volumes:
+      - openziti-data:/ziti-controller
+      - openziti-home:/home/ziggy
+    depends_on:
+      ziti-init:
+        condition: service_completed_successfully
+    
+
+  # ─── Test target service (for ZTNA routing tests) ──────────────────────────
+  ziti-test-server:
+    image: python:3-alpine
+    container_name: ziti-test-server
+    command: ["python3", "-m", "http.server", "18081"]
+    ports:
+      - "18081:18081"
+    
+
+volumes:
+  securityiq-pg:
+  securityiq-neo4j:
+  securityiq-headscale-data:
+  netbird-data:
+  openziti-data:
+  openziti-home:

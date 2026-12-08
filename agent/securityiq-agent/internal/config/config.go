@@ -1,0 +1,93 @@
+// Package config holds agent runtime configuration.
+//
+// Configuration precedence: defaults < config file < environment < CLI flags.
+// Nothing here is secret; credentials live in the OS keystore (see identity).
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+)
+
+type Config struct {
+	// ServerURL is the SecurityIQ ingest endpoint.
+	ServerURL string `json:"server_url"`
+
+	// EnrolmentSecret is a one-time token supplied by the MDM at install.
+	// It is burned on first successful enrolment and never persisted after.
+	EnrolmentSecret string `json:"enrolment_secret,omitempty"`
+
+	// StateDir holds the fact cache, spool and device identity.
+	StateDir string `json:"state_dir"`
+
+	// RuleBundlePath is the local rule bundle. In production this is refreshed
+	// from the server and signature-verified before it replaces the cached copy.
+	RuleBundlePath string `json:"rule_bundle_path"`
+
+	// FastInterval covers heartbeat + volatile checks (is EDR running?).
+	FastInterval time.Duration `json:"-"`
+	// SlowInterval covers the full posture sweep. Jittered — see supervisor.
+	SlowInterval time.Duration `json:"-"`
+
+	// Resource guards. An agent that makes laptops feel slow gets uninstalled.
+	MaxSpoolBytes  int64 `json:"max_spool_bytes"`
+	MaxBatchEvents int   `json:"max_batch_events"`
+
+	// InsecureSkipVerify is a development affordance only. Production pins the
+	// SecurityIQ CA and refuses to run when validation fails.
+	InsecureSkipVerify bool `json:"insecure_skip_verify"`
+}
+
+func Default() Config {
+	return Config{
+		ServerURL:          envOr("SECURITYIQ_SERVER", "http://localhost:8000"),
+		EnrolmentSecret:    envOr("SECURITYIQ_ENROLMENT_SECRET", "dev-enrolment-secret"),
+		StateDir:           envOr("SECURITYIQ_STATE_DIR", defaultStateDir()),
+		RuleBundlePath:     envOr("SECURITYIQ_RULES", "rules/baseline.json"),
+		FastInterval:       5 * time.Minute,
+		SlowInterval:       1 * time.Hour,
+		MaxSpoolBytes:      500 << 20, // 500 MB
+		MaxBatchEvents:     200,
+		InsecureSkipVerify: os.Getenv("SECURITYIQ_INSECURE") == "1",
+	}
+}
+
+// Load reads an optional JSON config file layered over the defaults.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path == "" {
+		return cfg, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func defaultStateDir() string {
+	switch runtime.GOOS {
+	case "windows":
+		return filepath.Join(os.Getenv("ProgramData"), "SecurityIQ")
+	case "darwin":
+		return "/usr/local/var/securityiq"
+	default:
+		return "/var/lib/securityiq"
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}

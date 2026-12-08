@@ -1,0 +1,234 @@
+// Package supervisor runs the agent's two loops and owns delivery.
+package supervisor
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"math/rand"
+	"os"
+	"time"
+
+	"github.com/securityiq/agent/internal/collect"
+	"github.com/securityiq/agent/internal/config"
+	"github.com/securityiq/agent/internal/identity"
+	"github.com/securityiq/agent/internal/rules"
+	"github.com/securityiq/agent/internal/spool"
+	"github.com/securityiq/agent/internal/transport"
+)
+
+type Supervisor struct {
+	cfg    config.Config
+	id     *identity.Identity
+	engine *rules.Engine
+	spool  *spool.Spool
+	client *transport.Client
+	log    *log.Logger
+
+	bundleID  string
+	bundleVer string
+	bundleErr error
+}
+
+// Report is the wire format the ingest API consumes.
+type Report struct {
+	DeviceID    string            `json:"device_id"`
+	TenantID    string            `json:"tenant_id,omitempty"`
+	Hostname    string            `json:"hostname"`
+	Platform    string            `json:"platform"`
+	AgentVer    string            `json:"agent_version"`
+	SchemaVer   string            `json:"schema_version"`
+	KeyBackend  string            `json:"key_backend"`
+	CollectedAt time.Time         `json:"collected_at"`
+	Snapshot    *collect.Snapshot `json:"snapshot"`
+	Results     []rules.Result    `json:"rule_results"`
+	Summary     rules.Summary     `json:"summary"`
+	BundleID    string            `json:"rule_bundle_id"`
+	BundleVer   string            `json:"rule_bundle_version"`
+}
+
+func New(cfg config.Config) (*Supervisor, error) {
+	var bundleErr error
+
+	id, err := identity.Load(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	// The rule bundle is NOT required to construct the supervisor. Enrolment
+	// and status need a server and an identity, not rules — and the installer
+	// enrols before the bundle is necessarily in place. A missing bundle fails
+	// at Sweep, where it actually matters, with a message that says so.
+	var engine *rules.Engine
+	bundleID, bundleVer := "", ""
+	if bundle, err := rules.LoadBundle(cfg.RuleBundlePath); err == nil {
+		engine = rules.NewEngine(bundle)
+		bundleID, bundleVer = bundle.BundleID, bundle.Version
+	} else {
+		bundleErr = err
+	}
+
+	sp, err := spool.New(cfg.StateDir, cfg.MaxSpoolBytes)
+	if err != nil {
+		return nil, err
+	}
+	s := &Supervisor{
+		cfg:       cfg,
+		id:        id,
+		engine:    engine,
+		spool:     sp,
+		client:    transport.New(cfg.ServerURL, id, cfg.InsecureSkipVerify),
+		log:       log.New(os.Stdout, "[securityiq] ", log.LstdFlags|log.Lmsgprefix),
+		bundleID:  bundleID,
+		bundleVer: bundleVer,
+		bundleErr: bundleErr,
+	}
+	return s, nil
+}
+
+// Sweep collects facts, evaluates rules, spools the report and attempts delivery.
+func (s *Supervisor) Sweep() (*Report, error) {
+	if s.engine == nil {
+		return nil, fmt.Errorf(
+			"no rule bundle loaded from %q: %w (pass --rules, or let the server supply one)",
+			s.cfg.RuleBundlePath, s.bundleErr)
+	}
+	snap := collect.Sweep(s.id.DeviceID)
+	results := s.engine.Evaluate(snap)
+
+	report := &Report{
+		DeviceID:    s.id.DeviceID,
+		TenantID:    s.id.TenantID,
+		Hostname:    snap.Hostname,
+		Platform:    snap.Platform,
+		AgentVer:    collect.AgentVersion,
+		SchemaVer:   collect.SchemaVersion,
+		KeyBackend:  s.id.Backend,
+		CollectedAt: snap.CollectedAt,
+		Snapshot:    snap,
+		Results:     results,
+		Summary:     rules.Summarise(results),
+		BundleID:    s.bundleID,
+		BundleVer:   s.bundleVer,
+	}
+
+	// Spool first, then deliver. If the process dies between the two, the
+	// evidence survives — which is the whole point of an offline-resilient agent.
+	if err := s.spool.Enqueue("posture_report", report); err != nil {
+		return report, err
+	}
+	s.Flush()
+	return report, nil
+}
+
+// Flush drains the spool. Delivery failures are left queued for the next attempt.
+func (s *Supervisor) Flush() {
+	envelopes, paths, err := s.spool.Peek(s.cfg.MaxBatchEvents)
+	if err != nil || len(envelopes) == 0 {
+		return
+	}
+	payloads := make([]json.RawMessage, 0, len(envelopes))
+	for _, e := range envelopes {
+		payloads = append(payloads, e.Payload)
+	}
+	ack, err := s.client.Report(map[string]interface{}{
+		"device_id": s.id.DeviceID,
+		"reports":   payloads,
+	})
+	if err != nil {
+		s.log.Printf("delivery failed (%d queued, will retry): %v", s.spool.Depth(), err)
+		return
+	}
+	s.spool.Ack(paths)
+	s.log.Printf("delivered %d report(s); %d still queued", ack.Accepted, s.spool.Depth())
+}
+
+// Status fetches this device's server-side assessment.
+func (s *Supervisor) Status() (*transport.DeviceStatus, error) {
+	return s.client.Status(s.id.DeviceID)
+}
+
+// DeviceID exposes the stable identifier for display.
+func (s *Supervisor) DeviceID() string { return s.id.DeviceID }
+
+// Enrolled reports whether this device has completed enrolment.
+func (s *Supervisor) Enrolled() bool { return s.id.Enrolled }
+
+// SpoolDepth reports how many reports are waiting to be delivered.
+func (s *Supervisor) SpoolDepth() int { return s.spool.Depth() }
+
+// Enrol performs first-contact registration. The one-time token is used and
+// discarded; it is never written to the identity file.
+func (s *Supervisor) Enrol() error {
+	if s.id.Enrolled {
+		s.log.Printf("device %s already enrolled with tenant %s", s.id.DeviceID, s.id.TenantID)
+		return nil
+	}
+	host, _ := os.Hostname()
+	resp, err := s.client.Enrol(transport.EnrolRequest{
+		DeviceID:   s.id.DeviceID,
+		PublicKey:  s.id.PublicKey,
+		Hostname:   host,
+		Platform:   collect.Platform(),
+		AgentVer:   collect.AgentVersion,
+		Token:      s.cfg.EnrolmentSecret,
+		KeyBackend: s.id.Backend,
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.id.MarkEnrolled(s.cfg.StateDir, resp.TenantID); err != nil {
+		return err
+	}
+	s.log.Printf("enrolled device %s with tenant %s", s.id.DeviceID, resp.TenantID)
+	return nil
+}
+
+// Run starts both loops until the context is cancelled.
+//
+// Jitter is not optional: 50,000 agents waking on the same cron is a
+// self-inflicted denial of service against your own ingest tier.
+func (s *Supervisor) Run(stop <-chan struct{}) {
+	s.log.Printf("agent %s starting — device=%s platform=%s server=%s",
+		collect.AgentVersion, s.id.DeviceID, collect.Platform(), s.cfg.ServerURL)
+	if s.cfg.InsecureSkipVerify {
+		s.log.Printf("WARNING: TLS verification disabled — development only")
+	}
+	if err := s.Enrol(); err != nil {
+		s.log.Printf("enrolment deferred: %v", err)
+	}
+
+	if _, err := s.Sweep(); err != nil {
+		s.log.Printf("initial sweep: %v", err)
+	}
+
+	fast := time.NewTicker(jitter(s.cfg.FastInterval))
+	slow := time.NewTicker(jitter(s.cfg.SlowInterval))
+	defer fast.Stop()
+	defer slow.Stop()
+
+	for {
+		select {
+		case <-stop:
+			s.log.Printf("shutting down; %d report(s) remain queued", s.spool.Depth())
+			return
+		case <-fast.C:
+			// Fast loop: drain the spool and retry anything the network ate.
+			s.Flush()
+			fast.Reset(jitter(s.cfg.FastInterval))
+		case <-slow.C:
+			if _, err := s.Sweep(); err != nil {
+				s.log.Printf("sweep: %v", err)
+			}
+			slow.Reset(jitter(s.cfg.SlowInterval))
+		}
+	}
+}
+
+// jitter spreads wake-ups across ±20% of the interval.
+func jitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return time.Minute
+	}
+	span := float64(d) * 0.2
+	return time.Duration(float64(d) - span + rand.Float64()*2*span)
+}
