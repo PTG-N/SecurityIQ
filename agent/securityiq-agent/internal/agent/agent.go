@@ -1,0 +1,586 @@
+// Package agent is the v2 agent loop: it enrols with the control plane,
+// runs the modules, verifies and dispatches commands, applies signed policy
+// and ships telemetry. Owned by the core lane.
+package agent
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/securityiq/agent/internal/agentrt"
+	"github.com/securityiq/agent/internal/collect"
+	"github.com/securityiq/agent/internal/command"
+	"github.com/securityiq/agent/internal/controlplane"
+	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/identity"
+	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/policy"
+	"github.com/securityiq/agent/internal/spool"
+)
+
+// Config configures the agent loop.
+type Config struct {
+	ServerURL      string
+	StateDir       string
+	EnrolmentToken string
+	RootCAs        *x509.CertPool
+	Insecure       bool // development only
+	Modules        []module.Module
+	Logger         *log.Logger
+
+	UploadInterval  time.Duration // default 5 s
+	MaxBatch        int           // default 1000 events
+	MaxSpoolBytes   int64         // default 500 MB
+	MaxBackoff      time.Duration // default 5 min
+	CommandWorkers  int           // default 4
+	CommandDeadline time.Duration // default 5 min
+}
+
+// Agent is one running agent.
+type Agent struct {
+	cfg      Config
+	log      *log.Logger
+	id       *identity.Identity
+	creds    *credentials
+	client   *controlplane.Client
+	registry *module.Registry
+	host     *agentrt.Host
+	replay   *agentrt.ReplayStore
+	policies *policy.Store
+	spool    *spool.Spool
+	verifier *command.Verifier
+
+	mu          sync.Mutex
+	results     []controlplane.CommandResult
+	policyAck   *controlplane.PolicyAck
+	updates     []controlplane.UpdateStatus
+	sendHello   bool
+	dropped     uint64
+	sem         chan struct{}
+	commandsRun sync.WaitGroup
+}
+
+// New prepares an agent. It does not touch the network.
+func New(cfg Config) (*Agent, error) {
+	if cfg.ServerURL == "" || cfg.StateDir == "" {
+		return nil, errors.New("server URL and state directory are required")
+	}
+	if cfg.UploadInterval <= 0 {
+		cfg.UploadInterval = 5 * time.Second
+	}
+	if cfg.MaxBatch <= 0 {
+		cfg.MaxBatch = 1000
+	}
+	if cfg.MaxSpoolBytes <= 0 {
+		cfg.MaxSpoolBytes = 500 << 20
+	}
+	if cfg.MaxBackoff <= 0 {
+		cfg.MaxBackoff = 5 * time.Minute
+	}
+	if cfg.CommandWorkers <= 0 {
+		cfg.CommandWorkers = 4
+	}
+	if cfg.CommandDeadline <= 0 {
+		cfg.CommandDeadline = 5 * time.Minute
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = log.New(os.Stdout, "[securityiq] ", log.LstdFlags|log.Lmsgprefix)
+	}
+	if cfg.Insecure {
+		logger.Printf("WARNING: TLS verification disabled — development only")
+	}
+
+	id, err := identity.Load(cfg.StateDir)
+	if err != nil {
+		return nil, fmt.Errorf("identity: %w", err)
+	}
+	creds, err := loadCredentials(cfg.StateDir)
+	if err != nil {
+		return nil, fmt.Errorf("credentials: %w", err)
+	}
+	replay, err := agentrt.OpenReplayStore(filepath.Join(cfg.StateDir, "commands"))
+	if err != nil {
+		return nil, fmt.Errorf("replay store: %w", err)
+	}
+	sp, err := spool.New(filepath.Join(cfg.StateDir, "events"), cfg.MaxSpoolBytes)
+	if err != nil {
+		return nil, fmt.Errorf("event spool: %w", err)
+	}
+	hostname, _ := os.Hostname()
+	a := &Agent{
+		cfg: cfg, log: logger, id: id, creds: creds, replay: replay, spool: sp,
+		registry:  module.NewRegistry(logger),
+		sendHello: true,
+		sem:       make(chan struct{}, cfg.CommandWorkers),
+		host: &agentrt.Host{
+			DeviceID: id.DeviceID, Hostname: hostname, StateDir: cfg.StateDir,
+			Logger: logger, Pipeline: agentrt.NewPipeline(20000), Governor: agentrt.NewGovernor(),
+		},
+	}
+	if err := a.registry.Register(&controlModule{a: a}); err != nil {
+		return nil, err
+	}
+	for _, m := range cfg.Modules {
+		if err := a.registry.Register(m); err != nil {
+			return nil, err
+		}
+	}
+	certPEM := []byte(nil)
+	if creds != nil {
+		certPEM = []byte(creds.ClientCertificate)
+	}
+	a.client, err = controlplane.New(controlplane.Options{
+		BaseURL: cfg.ServerURL, DeviceID: id.DeviceID, Key: id,
+		RootCAs: cfg.RootCAs, ClientCertPEM: certPEM, Insecure: cfg.Insecure,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// DeviceID is this device's stable identifier.
+func (a *Agent) DeviceID() string { return a.id.DeviceID }
+
+// Enrolled reports whether control-plane credentials are present.
+func (a *Agent) Enrolled() bool { return a.creds != nil }
+
+// Enrol registers the device once. The token is used and never stored.
+func (a *Agent) Enrol(ctx context.Context) error {
+	if a.creds != nil {
+		return nil
+	}
+	if a.cfg.EnrolmentToken == "" {
+		return errors.New("no enrolment token: set SECURITYIQ_ENROLMENT_SECRET (issued by the MDM at install)")
+	}
+	csr, err := controlplane.CSR(a.id.DeviceID, a.id)
+	if err != nil {
+		return err
+	}
+	resp, err := a.client.Enrol(ctx, controlplane.EnrolRequest{
+		DeviceID: a.id.DeviceID, PublicKey: a.id.Public(), CSR: csr,
+		Hostname: a.host.Hostname, Platform: runtime.GOOS, AgentVersion: collect.AgentVersion,
+		EnrolmentToken: a.cfg.EnrolmentToken, KeyBackend: keyBackend(a.id.Backend),
+	})
+	if err != nil {
+		return err
+	}
+	creds := &credentials{
+		TenantID:          resp.TenantID,
+		ClientCertificate: string(resp.ClientCertificate),
+		CommandPublicKey:  hex.EncodeToString(resp.CommandPublicKey),
+	}
+	if err := a.client.SetClientCertificate(resp.ClientCertificate); err != nil {
+		return fmt.Errorf("issued certificate unusable: %w", err)
+	}
+	if err := creds.save(a.cfg.StateDir); err != nil {
+		return err
+	}
+	if err := a.id.MarkEnrolled(a.cfg.StateDir, resp.TenantID); err != nil {
+		return err
+	}
+	a.creds = creds
+	a.log.Printf("enrolled device %s with tenant %s", a.id.DeviceID, resp.TenantID)
+	return nil
+}
+
+func keyBackend(b string) string {
+	switch b {
+	case "tpm2":
+		return "KEY_BACKEND_TPM2"
+	case "secure_enclave":
+		return "KEY_BACKEND_SECURE_ENCLAVE"
+	case "os_keystore":
+		return "KEY_BACKEND_OS_KEYSTORE"
+	default:
+		return "KEY_BACKEND_SOFTWARE"
+	}
+}
+
+// Run enrols (retrying), starts modules and runs until ctx is cancelled.
+func (a *Agent) Run(ctx context.Context) error {
+	backoff := newBackoff(time.Second, a.cfg.MaxBackoff)
+	for a.creds == nil {
+		err := a.Enrol(ctx)
+		if err == nil {
+			break
+		}
+		if strings.Contains(err.Error(), "no enrolment token") {
+			return err // retrying cannot help
+		}
+		a.log.Printf("enrolment failed, retrying: %v", err)
+		if !sleepCtx(ctx, backoff.next()) {
+			return ctx.Err()
+		}
+	}
+	key, err := a.creds.commandKey()
+	if err != nil {
+		return err
+	}
+	a.verifier = &command.Verifier{DeviceID: a.id.DeviceID, ServerKey: key, Seen: a.replay.Seen}
+	a.policies, err = policy.OpenStore(filepath.Join(a.cfg.StateDir, "policy"), key)
+	if err != nil {
+		a.log.Printf("stored policy ignored: %v", err)
+	}
+	if cur := a.policies.Current(); cur != nil {
+		a.applyPolicy(*cur)
+	} else {
+		a.registry.ApplyPolicy(map[string]json.RawMessage{}) // defaults
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go a.host.Governor.Run(runCtx)
+	a.registry.StartAll(runCtx, a.host.ForModule)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); a.uploadLoop(runCtx) }()
+	a.sessionLoop(runCtx)
+
+	cancel()
+	wg.Wait()
+	a.commandsRun.Wait()
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stopCancel()
+	a.registry.StopAll(stopCtx)
+	a.enqueueEvents() // keep whatever modules emitted while stopping
+	_ = a.replay.Close()
+	return nil
+}
+
+// ── Session ──────────────────────────────────────────────────────────────
+
+func (a *Agent) sessionLoop(ctx context.Context) {
+	backoff := newBackoff(time.Second, a.cfg.MaxBackoff)
+	lastRenewCheck := time.Time{}
+	for ctx.Err() == nil {
+		if time.Since(lastRenewCheck) > time.Hour {
+			lastRenewCheck = time.Now()
+			a.maybeRenew(ctx)
+		}
+		req, sent := a.buildSession()
+		resp, err := a.client.Session(ctx, req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			a.requeue(sent)
+			d := backoff.next()
+			a.log.Printf("session failed, retrying in %s: %v", d.Round(time.Second), err)
+			if !sleepCtx(ctx, d) {
+				return
+			}
+			continue
+		}
+		backoff.reset()
+		for _, m := range resp.Messages {
+			a.handleMessage(ctx, m)
+		}
+		if len(resp.Messages) == 0 && resp.PollAfterSeconds > 0 {
+			if !sleepCtx(ctx, time.Duration(resp.PollAfterSeconds)*time.Second) {
+				return
+			}
+		}
+	}
+}
+
+type sentState struct {
+	hello   bool
+	results []controlplane.CommandResult
+	ack     *controlplane.PolicyAck
+	updates []controlplane.UpdateStatus
+}
+
+func (a *Agent) buildSession() (controlplane.SessionRequest, sentState) {
+	cpu, mem := a.host.Governor.Stats()
+	a.mu.Lock()
+	a.dropped += a.host.Pipeline.TakeDropped()
+	s := sentState{hello: a.sendHello, results: a.results, ack: a.policyAck, updates: a.updates}
+	a.results, a.policyAck, a.updates, a.sendHello = nil, nil, nil, false
+	dropped := a.dropped
+	a.mu.Unlock()
+
+	req := controlplane.SessionRequest{
+		Heartbeat: controlplane.Heartbeat{
+			SentAt: time.Now().UTC(), Modules: a.moduleHealth(), SpoolDepth: uint32(a.spool.Depth()),
+			EventsDropped: dropped, CPUPercent: cpu, RSSBytes: mem,
+		},
+		CommandResults: s.results, PolicyAck: s.ack, UpdateStatus: s.updates,
+	}
+	if req.CommandResults == nil {
+		req.CommandResults = []controlplane.CommandResult{}
+	}
+	if req.UpdateStatus == nil {
+		req.UpdateStatus = []controlplane.UpdateStatus{}
+	}
+	if s.hello {
+		cmds := []string{}
+		for _, t := range a.registry.Commands() {
+			cmds = append(cmds, string(t))
+		}
+		req.Hello = &controlplane.Hello{
+			DeviceID: a.id.DeviceID, AgentVersion: collect.AgentVersion,
+			EventSchemaVersion: events.SchemaVersion, PolicyVersion: a.policies.CurrentVersion(),
+			Modules: a.registry.Names(), SupportedCommands: cmds,
+		}
+	}
+	return req, s
+}
+
+// requeue puts back what a failed poll did not deliver.
+func (a *Agent) requeue(s sentState) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.results = append(s.results, a.results...)
+	if a.policyAck == nil {
+		a.policyAck = s.ack
+	}
+	a.updates = append(s.updates, a.updates...)
+	a.sendHello = a.sendHello || s.hello
+}
+
+func (a *Agent) moduleHealth() []controlplane.ModuleHealth {
+	out := []controlplane.ModuleHealth{}
+	for name, h := range a.registry.HealthReport() {
+		state := h.State
+		if state == "" {
+			state = module.Healthy
+		}
+		out = append(out, controlplane.ModuleHealth{
+			Module: name, State: "HEALTH_STATE_" + strings.ToUpper(string(state)),
+			Detail: h.Detail, Since: h.Since,
+		})
+	}
+	return out
+}
+
+func (a *Agent) handleMessage(ctx context.Context, m controlplane.ServerMessage) {
+	switch {
+	case m.Command != nil:
+		a.handleCommand(ctx, *m.Command)
+	case m.Policy != nil:
+		a.handlePolicy(m.Policy.Document())
+	case m.Update != nil:
+		// Self-update is the release lane's work; report honestly until then.
+		a.mu.Lock()
+		a.updates = append(a.updates, controlplane.UpdateStatus{
+			Kind: m.Update.Kind, Version: m.Update.Version, State: "failed",
+			Detail: "self-update is not implemented in this agent build",
+		})
+		a.mu.Unlock()
+	}
+}
+
+func (a *Agent) handleCommand(ctx context.Context, c command.Command) {
+	if err := a.verifier.Verify(c); err != nil {
+		a.log.Printf("command %s (%s) rejected: %v", c.ID, c.Type, err)
+		a.addResult(command.Result{CommandID: c.ID, Type: c.Type, Status: command.Rejected,
+			Detail: err.Error(), FinishedAt: time.Now().UTC()})
+		return
+	}
+	a.commandsRun.Add(1)
+	go func() {
+		defer a.commandsRun.Done()
+		select {
+		case a.sem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		defer func() { <-a.sem }()
+		cctx, cancel := context.WithTimeout(ctx, a.cfg.CommandDeadline)
+		defer cancel()
+		res := a.registry.Dispatch(cctx, c)
+		a.log.Printf("command %s (%s) → %s %s", c.ID, c.Type, res.Status, res.Detail)
+		a.addResult(res)
+	}()
+}
+
+func (a *Agent) addResult(r command.Result) {
+	a.mu.Lock()
+	a.results = append(a.results, controlplane.FromResult(r))
+	a.mu.Unlock()
+}
+
+func (a *Agent) handlePolicy(d policy.Document) {
+	key, _ := a.creds.commandKey()
+	ack := &controlplane.PolicyAck{Version: d.Version}
+	if err := a.policies.Accept(d, key); err != nil {
+		if errors.Is(err, policy.ErrStale) {
+			return // a re-send of what is already in force
+		}
+		a.log.Printf("policy %s rejected: %v", d.Version, err)
+		ack.ModuleErrors = map[string]string{"agent": err.Error()}
+	} else {
+		ack.ModuleErrors = a.applyPolicy(d)
+	}
+	a.mu.Lock()
+	a.policyAck = ack
+	a.mu.Unlock()
+}
+
+func (a *Agent) applyPolicy(d policy.Document) map[string]string {
+	errs := a.registry.ApplyPolicy(d.Sections)
+	out := map[string]string{}
+	for name, err := range errs {
+		out[name] = err.Error()
+		a.log.Printf("module %s rejected policy %s: %v", name, d.Version, err)
+	}
+	return out
+}
+
+func (a *Agent) maybeRenew(ctx context.Context) {
+	if a.creds == nil || !a.creds.renewDue(time.Now()) {
+		return
+	}
+	csr, err := controlplane.CSR(a.id.DeviceID, a.id)
+	if err != nil {
+		return
+	}
+	resp, err := a.client.Renew(ctx, csr)
+	if err != nil {
+		a.log.Printf("certificate renewal failed (will retry): %v", err)
+		return
+	}
+	if err := a.client.SetClientCertificate(resp.ClientCertificate); err != nil {
+		a.log.Printf("renewed certificate unusable: %v", err)
+		return
+	}
+	a.creds.ClientCertificate = string(resp.ClientCertificate)
+	if err := a.creds.save(a.cfg.StateDir); err != nil {
+		a.log.Printf("could not persist renewed certificate: %v", err)
+	}
+}
+
+// ── Telemetry upload ─────────────────────────────────────────────────────
+
+func (a *Agent) uploadLoop(ctx context.Context) {
+	t := time.NewTicker(a.cfg.UploadInterval)
+	defer t.Stop()
+	backoff := newBackoff(a.cfg.UploadInterval, a.cfg.MaxBackoff)
+	next := time.Time{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		a.enqueueEvents()
+		if time.Now().Before(next) {
+			continue
+		}
+		if err := a.flushEvents(ctx); err != nil {
+			next = time.Now().Add(backoff.next())
+			a.log.Printf("event upload failed (%d batches queued): %v", a.spool.Depth(), err)
+		} else {
+			backoff.reset()
+			next = time.Time{}
+		}
+	}
+}
+
+// enqueueEvents moves queued events into the durable spool in batches.
+func (a *Agent) enqueueEvents() {
+	for {
+		evs := a.host.Pipeline.Drain(a.cfg.MaxBatch)
+		if len(evs) == 0 {
+			return
+		}
+		b := events.Batch{DeviceID: a.id.DeviceID, SchemaVersion: events.SchemaVersion,
+			AgentVersion: collect.AgentVersion, Events: evs}
+		if err := a.spool.Enqueue("events", b); err != nil {
+			a.log.Printf("spool write failed, %d events lost: %v", len(evs), err)
+		}
+		if len(evs) < a.cfg.MaxBatch {
+			return
+		}
+	}
+}
+
+func (a *Agent) flushEvents(ctx context.Context) error {
+	for ctx.Err() == nil {
+		envs, paths, err := a.spool.Peek(1)
+		if err != nil || len(envs) == 0 {
+			return err
+		}
+		var b events.Batch
+		if err := json.Unmarshal(envs[0].Payload, &b); err != nil {
+			a.spool.Ack(paths) // unreadable; never block the queue head
+			continue
+		}
+		if _, err := a.client.UploadEvents(ctx, b); err != nil {
+			return err
+		}
+		a.spool.Ack(paths)
+	}
+	return ctx.Err()
+}
+
+// ── Core command handler ─────────────────────────────────────────────────
+
+// controlModule owns REFRESH_POLICY: it makes the next poll re-announce the
+// agent, so the server resends the current policy.
+type controlModule struct{ a *Agent }
+
+func (m *controlModule) Name() string                                { return "agent" }
+func (m *controlModule) Supported() error                            { return nil }
+func (m *controlModule) Start(context.Context, module.Runtime) error { return nil }
+func (m *controlModule) Stop(context.Context) error                  { return nil }
+func (m *controlModule) Health() module.Health {
+	return module.Health{State: module.Healthy, Since: time.Now().UTC()}
+}
+func (m *controlModule) Handles() []command.Type { return []command.Type{command.RefreshPolicy} }
+func (m *controlModule) Execute(_ context.Context, c command.Command) command.Result {
+	m.a.mu.Lock()
+	m.a.sendHello = true
+	m.a.mu.Unlock()
+	return command.Result{Status: command.Succeeded, Detail: "policy refresh requested"}
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────
+
+type backoff struct {
+	min, max, cur time.Duration
+}
+
+func newBackoff(min, max time.Duration) *backoff { return &backoff{min: min, max: max} }
+
+func (b *backoff) next() time.Duration {
+	if b.cur == 0 {
+		b.cur = b.min
+	} else {
+		b.cur *= 2
+		if b.cur > b.max {
+			b.cur = b.max
+		}
+	}
+	// Full jitter in [cur/2, cur]: a fleet reconnecting after an outage must
+	// not arrive in lockstep.
+	return b.cur/2 + time.Duration(rand.Int63n(int64(b.cur/2)+1))
+}
+
+func (b *backoff) reset() { b.cur = 0 }
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
