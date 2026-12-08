@@ -1,0 +1,147 @@
+package agentrt
+
+import (
+	"context"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/module"
+)
+
+type named string
+
+func (n named) Name() string                              { return string(n) }
+func (named) Supported() error                            { return nil }
+func (named) Start(context.Context, module.Runtime) error { return nil }
+func (named) Stop(context.Context) error                  { return nil }
+func (named) Health() module.Health                       { return module.Health{State: module.Healthy} }
+
+func host(t *testing.T, capacity int) *Host {
+	return &Host{
+		DeviceID: "DEV-REAL", Hostname: "h", StateDir: t.TempDir(),
+		Logger: log.New(io.Discard, "", 0), Pipeline: NewPipeline(capacity),
+	}
+}
+
+func ev(typ events.Type) events.Event {
+	return events.Event{Type: typ, Severity: events.SevInfo, OccurredAt: time.Now(),
+		DeviceID: "DEV-SPOOFED", Module: "someone-else"}
+}
+
+func TestEmitStampsIdentityAndValidates(t *testing.T) {
+	h := host(t, 10)
+	rt := h.ForModule(named("telemetry"))
+	if err := rt.Emit(ev(events.AgentHealth)); err != nil {
+		t.Fatal(err)
+	}
+	got := h.Pipeline.Drain(10)
+	if len(got) != 1 || got[0].Module != "telemetry" || got[0].DeviceID != "DEV-REAL" || got[0].ID == "" {
+		t.Fatalf("event not stamped: %+v", got)
+	}
+	if err := rt.Emit(ev(events.ProcessStart)); err == nil { // missing process payload
+		t.Fatal("invalid event accepted")
+	}
+	if d := h.Pipeline.TakeDropped(); d != 1 {
+		t.Fatalf("dropped = %d, want 1 (the invalid event)", d)
+	}
+}
+
+func TestEmitNeverBlocksWhenFull(t *testing.T) {
+	h := host(t, 2)
+	rt := h.ForModule(named("telemetry"))
+	for i := 0; i < 5; i++ {
+		_ = rt.Emit(ev(events.AgentHealth))
+	}
+	if h.Pipeline.Len() != 2 || h.Pipeline.TakeDropped() != 3 {
+		t.Fatal("queue did not cap and count drops")
+	}
+}
+
+func TestModuleStateDirsAreSeparate(t *testing.T) {
+	h := host(t, 1)
+	a := h.ForModule(named("a")).StateDir()
+	b := h.ForModule(named("b")).StateDir()
+	if a == b || filepath.Dir(a) != filepath.Dir(b) {
+		t.Fatalf("state dirs %s %s", a, b)
+	}
+	if st, err := os.Stat(a); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("state dir missing or wrong mode: %v", err)
+	}
+}
+
+func TestReplayStoreSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	r, err := OpenReplayStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Seen("cmd-1") {
+		t.Fatal("new id reported as seen")
+	}
+	if !r.Seen("cmd-1") {
+		t.Fatal("repeat id not detected")
+	}
+	r.Close()
+	r2, err := OpenReplayStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	if !r2.Seen("cmd-1") {
+		t.Fatal("id forgotten after restart")
+	}
+	if !r2.Seen("bad id\nwith newline") {
+		t.Fatal("id with separators must be refused")
+	}
+}
+
+func TestReplayStorePrunesOldEntries(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-30 * 24 * time.Hour).Unix()
+	if err := os.WriteFile(filepath.Join(dir, "executed-commands.log"),
+		[]byte("garbage\n"+itoa(old)+" ancient\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReplayStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if r.Seen("ancient") {
+		t.Fatal("expired id still blocking")
+	}
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestGovernorDeniesOverMemory(t *testing.T) {
+	g := NewGovernor()
+	g.Sample(time.Now())
+	if !g.Allow() {
+		t.Fatal("fresh governor should allow")
+	}
+	g.MemLimit = 1 // any real process exceeds one byte
+	if g.Allow() {
+		t.Fatal("governor ignored memory limit")
+	}
+}
+
+func TestGovernorDeniesOverCPU(t *testing.T) {
+	g := NewGovernor()
+	g.CPULimit = 0.0000001
+	start := time.Now()
+	g.Sample(start)
+	for time.Since(start) < 150*time.Millisecond { // burn CPU
+	}
+	g.Sample(time.Now())
+	if g.Allow() {
+		cpu, _ := g.Stats()
+		t.Fatalf("governor allowed at %.3f%% CPU", cpu)
+	}
+}
