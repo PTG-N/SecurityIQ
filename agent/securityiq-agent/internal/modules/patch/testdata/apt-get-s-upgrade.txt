@@ -1,0 +1,33 @@
+NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+      Keep also in mind that locking is deactivated,
+      so don't depend on the relevance to the real current situation!
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages have been kept back:
+  linux-generic linux-headers-generic linux-image-generic
+The following packages will be upgraded:
+  bind9-dnsutils bind9-host bind9-libs libssl3 openssl python3-urllib3 tzdata vim vim-common vim-runtime
+10 upgraded, 0 newly installed, 0 to remove and 3 not upgraded.
+Inst libssl3 [3.0.2-0ubuntu1.14] (3.0.2-0ubuntu1.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Inst openssl [3.0.2-0ubuntu1.14] (3.0.2-0ubuntu1.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Inst bind9-dnsutils [1:9.18.18-0ubuntu0.22.04.1] (1:9.18.18-0ubuntu0.22.04.2 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64]) []
+Inst bind9-host [1:9.18.18-0ubuntu0.22.04.1] (1:9.18.18-0ubuntu0.22.04.2 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64]) []
+Inst bind9-libs [1:9.18.18-0ubuntu0.22.04.1] (1:9.18.18-0ubuntu0.22.04.2 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Inst python3-urllib3 [1.26.5-1~exp1ubuntu0.1] (1.26.5-1~exp1ubuntu0.2 Ubuntu:22.04/jammy-updates [all])
+Inst tzdata [2023c-0ubuntu0.22.04.2] (2024a-0ubuntu0.22.04 Ubuntu:22.04/jammy-updates [all])
+Inst vim [2:8.2.3995-1ubuntu2.13] (2:8.2.3995-1ubuntu2.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64]) []
+Inst vim-runtime [2:8.2.3995-1ubuntu2.13] (2:8.2.3995-1ubuntu2.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [all]) []
+Inst vim-common [2:8.2.3995-1ubuntu2.13] (2:8.2.3995-1ubuntu2.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [all])
+Conf libssl3 (3.0.2-0ubuntu1.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Conf openssl (3.0.2-0ubuntu1.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Conf bind9-dnsutils (1:9.18.18-0ubuntu0.22.04.2 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Conf bind9-host (1:9.18.18-0ubuntu0.22.04.2 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Conf bind9-libs (1:9.18.18-0ubuntu0.22.04.2 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Conf python3-urllib3 (1.26.5-1~exp1ubuntu0.2 Ubuntu:22.04/jammy-updates [all])
+Conf tzdata (2024a-0ubuntu0.22.04 Ubuntu:22.04/jammy-updates [all])
+Conf vim (2:8.2.3995-1ubuntu2.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Conf vim-runtime (2:8.2.3995-1ubuntu2.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [all])
+Conf vim-common (2:8.2.3995-1ubuntu2.15 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [all])

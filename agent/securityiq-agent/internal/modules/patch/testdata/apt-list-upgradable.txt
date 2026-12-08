@@ -1,0 +1,6 @@
+Listing...
+bind9-dnsutils/jammy-updates,jammy-security 1:9.18.18-0ubuntu0.22.04.2 amd64 [upgradable from: 1:9.18.18-0ubuntu0.22.04.1]
+libssl3/jammy-updates,jammy-security 3.0.2-0ubuntu1.15 amd64 [upgradable from: 3.0.2-0ubuntu1.14]
+linux-generic/jammy-updates,jammy-security 5.15.0.91.88 amd64 [upgradable from: 5.15.0.89.86]
+openssl/jammy-updates,jammy-security 3.0.2-0ubuntu1.15 amd64 [upgradable from: 3.0.2-0ubuntu1.14]
+tzdata/jammy-updates 2024a-0ubuntu0.22.04 all [upgradable from: 2023c-0ubuntu0.22.04.2]

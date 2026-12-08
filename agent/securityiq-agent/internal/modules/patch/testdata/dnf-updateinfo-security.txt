@@ -1,0 +1,7 @@
+RHSA-2023:7549 Important/Sec. kernel-5.14.0-362.13.1.el9_3.x86_64
+RHSA-2023:7549 Important/Sec. kernel-core-5.14.0-362.13.1.el9_3.x86_64
+RHSA-2024:0310 Moderate/Sec.  openssl-1:3.0.7-25.el9_3.x86_64
+RHSA-2024:0310 Moderate/Sec.  openssl-libs-1:3.0.7-25.el9_3.x86_64
+RHSA-2024:0119 Low/Sec.       glibc-2.34-83.el9_3.7.x86_64
+RHSA-2024:0119 Low/Sec.       glibc-common-2.34-83.el9_3.7.x86_64
+RHSA-2024:0250 Critical/Sec.  glibc-2.34-83.el9_3.7.x86_64
