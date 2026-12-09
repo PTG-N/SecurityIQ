@@ -1,0 +1,328 @@
+name: agent-release
+
+# Builds a release of the endpoint agent from a tag `agent-vX.Y.Z`:
+# six binaries stamped with the version, .deb and .rpm (amd64, arm64), a
+# universal macOS .pkg, x64 and arm64 MSIs, and SHA256SUMS, uploaded as
+# workflow artefacts only. Nothing is published outside GitHub.
+#
+# Signing runs only when its secrets exist (each step is gated on them):
+#   WINDOWS_SIGNING_CERT (base64 .pfx), WINDOWS_SIGNING_CERT_PASSWORD
+#   APPLE_SIGNING_IDENTITY, APPLE_INSTALLER_IDENTITY, APPLE_CERTS_P12 (base64),
+#   APPLE_CERTS_PASSWORD, APPLE_NOTARY_KEY (base64 .p8), APPLE_NOTARY_KEY_ID,
+#   APPLE_NOTARY_ISSUER
+# Without them the artefacts are unsigned (pilot use only).
+
+on:
+  push:
+    tags: ["agent-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp (X.Y.Z); tag pushes use the tag"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then v="${GITHUB_REF_NAME#agent-v}"; else v="$INPUT_VERSION"; fi
+          # Numeric X.Y.Z: MSI versions and the self-update version check need it.
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::version '$v' is not X.Y.Z"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent/securityiq-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/securityiq-agent/go.mod
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  build:
+    name: build ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: windows, goarch: amd64, ext: .exe }
+          - { goos: windows, goarch: arm64, ext: .exe }
+          - { goos: darwin,  goarch: amd64, ext: "" }
+          - { goos: darwin,  goarch: arm64, ext: "" }
+          - { goos: linux,   goarch: amd64, ext: "" }
+          - { goos: linux,   goarch: arm64, ext: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/securityiq-agent/go.mod
+      - name: build
+        working-directory: agent/securityiq-agent
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          go build -trimpath \
+            -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=${VERSION}" \
+            -o "$GITHUB_WORKSPACE/out/securityiq-agent-${GOOS}-${GOARCH}${{ matrix.ext }}" ./cmd/agent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: out/
+          retention-days: 7
+
+  linux-deb:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-linux-*
+          path: bin
+          merge-multiple: true
+      - name: build .deb (dpkg-deb)
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          for arch in amd64 arm64; do
+            packaging/linux/build-packages.sh --deb --version "$VERSION" --arch "$arch" \
+              --binary "bin/securityiq-agent-linux-$arch" --out pkgs
+          done
+          for d in pkgs/*.deb; do dpkg-deb -I "$d"; dpkg-deb -c "$d"; done
+      - name: verify systemd units
+        run: |
+          mkdir -p x && dpkg-deb -x pkgs/securityiq-agent_*_amd64.deb x
+          cd x/usr/lib/systemd/system
+          out=$(systemd-analyze verify ./securityiq-agent.service ./securityiq-agent-update.service \
+                  ./securityiq-agent-update.path ./securityiq-agent-update.timer 2>&1 | grep -v "is not executable" || true)
+          [ -z "$out" ] || { echo "$out"; exit 1; }
+          systemd-analyze security --offline=yes ./securityiq-agent.service | tail -n 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-deb
+          path: pkgs/*.deb
+
+  linux-rpm:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    container: fedora:41
+    steps:
+      - run: dnf install -y rpm-build git-core findutils coreutils
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-linux-*
+          path: bin
+          merge-multiple: true
+      - name: build .rpm (rpmbuild)
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          for arch in amd64 arm64; do
+            bash packaging/linux/build-packages.sh --rpm --version "$VERSION" --arch "$arch" \
+              --binary "bin/securityiq-agent-linux-$arch" --out pkgs
+          done
+          for r in pkgs/*.rpm; do rpm -qip "$r"; rpm -qlvp "$r"; rpm -qp --scripts "$r"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-rpm
+          path: pkgs/*.rpm
+
+  windows:
+    needs: [version, build]
+    runs-on: windows-latest
+    env:
+      WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
+      WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-windows-*
+          path: bin
+          merge-multiple: true
+
+      - name: import signing certificate
+        if: env.WINDOWS_SIGNING_CERT != ''
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT))
+          "SIGN_PFX=$pfx" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: sign binaries (Authenticode)
+        if: env.WINDOWS_SIGNING_CERT != ''
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          foreach ($f in Get-ChildItem bin\*.exe) {
+            & $signtool.FullName sign /f $env:SIGN_PFX /p $env:WINDOWS_SIGNING_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
+          }
+
+      - name: install WiX v4
+        run: |
+          dotnet tool install --global wix --version 4.0.5
+          Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: build MSIs
+        run: |
+          .\packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch x64   -Binary bin\securityiq-agent-windows-amd64.exe -OutDir pkgs
+          .\packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch arm64 -Binary bin\securityiq-agent-windows-arm64.exe -OutDir pkgs
+      - name: sign MSIs
+        if: env.WINDOWS_SIGNING_CERT != ''
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          foreach ($f in Get-ChildItem pkgs\*.msi) {
+            & $signtool.FullName sign /f $env:SIGN_PFX /p $env:WINDOWS_SIGNING_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
+          }
+
+      - name: MSI install and uninstall without a token
+        # Installed-but-not-enrolled: files, service registration, state ACL,
+        # update task; the service must stay stopped.
+        run: |
+          $msi = (Get-ChildItem pkgs\*-x64.msi).FullName
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\install.log`" SERVER_URL=https://securityiq.example.invalid" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 200; throw "msiexec /i exited $($p.ExitCode)" }
+          $svc = Get-Service SecurityIQAgent
+          if ($svc.Status -ne 'Stopped') { throw "service is $($svc.Status) before enrolment" }
+          if (-not (Test-Path "$env:ProgramData\SecurityIQ\config.json")) { throw 'config.json not written' }
+          $acl = Get-Acl "$env:ProgramData\SecurityIQ"
+          $acl.Access | Format-Table IdentityReference, FileSystemRights, IsInherited
+          $who = $acl.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique
+          if (Compare-Object $who @('S-1-5-18', 'S-1-5-32-544')) { throw "state directory ACL is not SYSTEM + Administrators only: $who" }
+          sc.exe qfailure SecurityIQAgent
+          Get-ScheduledTask -TaskPath '\SecurityIQ\' -TaskName 'Agent Update' | Format-List TaskName, State
+          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\uninstall.log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\uninstall.log" -Tail 200; throw "msiexec /x exited $($p.ExitCode)" }
+          if (Get-Service SecurityIQAgent -ErrorAction SilentlyContinue) { throw 'service left behind' }
+
+      - name: Windows service handshake (needs docs/agent/proposals/release-windows-service.md)
+        # Unenrolled, the agent exits at once; what matters is HOW the SCM saw
+        # it: service-specific error 1066 means the service entry point ran,
+        # 1053 means the binary never talked to the SCM.
+        continue-on-error: true
+        run: |
+          $exe = (Resolve-Path bin\securityiq-agent-windows-amd64.exe).Path
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\siq-state" | Out-Null
+          '{"server_url":"https://securityiq.example.invalid","state_dir":"' + ("$env:RUNNER_TEMP\siq-state" -replace '\\','\\') + '"}' | Set-Content -Encoding ascii "$env:RUNNER_TEMP\siq.json"
+          New-Service -Name SecurityIQSmoke -BinaryPathName "`"$exe`" serve --config `"$env:RUNNER_TEMP\siq.json`"" -StartupType Manual | Out-Null
+          sc.exe start SecurityIQSmoke
+          Start-Sleep -Seconds 35
+          $q = sc.exe query SecurityIQSmoke | Out-String
+          $q
+          sc.exe delete SecurityIQSmoke | Out-Null
+          if ($q -notmatch 'WIN32_EXIT_CODE\s+:\s+1066') { throw 'agent did not run as a Windows service (expected exit code 1066 while unenrolled)' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-windows
+          path: |
+            pkgs/*.msi
+            bin/*.exe
+
+  macos:
+    needs: [version, build]
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+      APPLE_CERTS_P12: ${{ secrets.APPLE_CERTS_P12 }}
+      APPLE_CERTS_PASSWORD: ${{ secrets.APPLE_CERTS_PASSWORD }}
+      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-darwin-*
+          path: bin
+          merge-multiple: true
+      - name: import Developer ID certificates
+        if: env.APPLE_CERTS_P12 != ''
+        run: |
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kcpass="$(uuidgen)"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          echo "$APPLE_CERTS_P12" | base64 --decode > "$RUNNER_TEMP/certs.p12"
+          security import "$RUNNER_TEMP/certs.p12" -k "$kc" -P "$APPLE_CERTS_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certs.p12"
+      - name: notary key
+        if: env.APPLE_NOTARY_KEY != ''
+        run: |
+          echo "$APPLE_NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          echo "APPLE_NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      - name: sign raw binaries (also the self-update artefacts)
+        run: |
+          chmod +x bin/*
+          for f in bin/securityiq-agent-darwin-*; do
+            if [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+              codesign --force --options runtime --timestamp --identifier com.securityiq.agent --sign "$APPLE_SIGNING_IDENTITY" "$f"
+            else
+              codesign --force --identifier com.securityiq.agent --sign - "$f"
+            fi
+          done
+      - name: build .pkg
+        run: |
+          packaging/macos/build-pkg.sh --version "$VERSION" \
+            --binary-arm64 bin/securityiq-agent-darwin-arm64 \
+            --binary-amd64 bin/securityiq-agent-darwin-amd64 --out pkgs
+          pkgutil --payload-files pkgs/*.pkg
+          pkgutil --check-signature pkgs/*.pkg || echo "unsigned .pkg (no APPLE_INSTALLER_IDENTITY)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-macos
+          path: |
+            pkgs/*.pkg
+            bin/securityiq-agent-darwin-*
+
+  checksums:
+    needs: [version, linux-deb, linux-rpm, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-linux-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: release
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: release
+        run: |
+          find . -type f \( -name 'securityiq-agent*' \) -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: securityiq-agent-${{ needs.version.outputs.version }}
+          path: release/
+          retention-days: 90

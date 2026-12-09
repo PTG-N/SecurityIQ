@@ -1,0 +1,138 @@
+name: api
+
+# services/security-api: type check, unit tests, migrations against a real
+# Postgres 16, the agent-control specs, and a boot smoke test (GET /health).
+# Environment names follow .env.example; values are the public development
+# defaults from that file, never real credentials.
+
+on:
+  push:
+    branches: [main, "feature/**", "lane/**"]
+    paths:
+      - "services/security-api/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/api.yml"
+  pull_request:
+    paths:
+      - "services/security-api/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/api.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_ENV: development
+  AUTH_MODE: dev
+  GRAPH_PROJECTION_ENABLED: "false"
+  AI_MODE: rules
+
+jobs:
+  typecheck-test:
+    name: tsc --noEmit and jest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      # One lockfile at the root; services/security-api is an npm workspace.
+      - run: npm ci
+      - name: agent-control wire self-check (no node_modules needed)
+        run: >
+          node --experimental-strip-types --no-warnings
+          --import ./services/security-api/src/modules/agent-control/__selfcheck__/register.mjs
+          services/security-api/src/modules/agent-control/__selfcheck__/selfcheck.ts
+      - name: tsc --noEmit
+        run: npm run typecheck -w @securityiq/api
+      - name: jest
+        run: npm test -w @securityiq/api -- --ci
+
+  postgres:
+    name: migrations, agent-control specs, boot smoke test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: securityiq
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d securityiq"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Migrations run as the owner; they create the securityiq_app role the
+      # API connects as (RLS is forced for it).
+      DATABASE_OWNER_URL: postgres://postgres:postgres@localhost:5432/securityiq
+      DATABASE_URL: postgres://securityiq_app:securityiq_app@localhost:5432/securityiq
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: securityiq
+      PORT: "8000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+
+      - name: run TypeORM migrations
+        run: npm run migrate
+      - name: every migration recorded once; a second run is a no-op
+        run: |
+          files=$(ls services/security-api/src/migrations/*.ts | wc -l)
+          before=$(psql -tAc "SELECT count(*) FROM migrations")
+          npm run migrate
+          after=$(psql -tAc "SELECT count(*) FROM migrations")
+          echo "migration files: $files, recorded: $before, after second run: $after"
+          [ "$before" -eq "$files" ] || { echo "::error::$files migration files but $before recorded"; exit 1; }
+          [ "$after" -eq "$before" ] || { echo "::error::second migration run applied something"; exit 1; }
+      - name: agent-control schema present
+        run: |
+          for t in agent_enrolment_token agent_certificate agent_command agent_policy agent_heartbeat agent_device_route; do
+            psql -v ON_ERROR_STOP=1 -tAc "SELECT to_regclass('public.$t') IS NOT NULL" | grep -qx t \
+              || { echo "::error::table $t missing after migrations"; exit 1; }
+          done
+          psql -tAc "SELECT rolname FROM pg_roles WHERE rolname = 'securityiq_app'" | grep -qx securityiq_app
+
+      - name: agent-control specs
+        run: npm test -w @securityiq/api -- --ci --testPathPattern 'modules/agent-control/'
+
+      - name: build API
+        run: npm run build -w @securityiq/api
+      - name: boot with AUTH_MODE=dev and call GET /health
+        run: |
+          node services/security-api/dist/main.js > api.log 2>&1 &
+          echo $! > api.pid
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health -o health.json; then break; fi
+            if ! kill -0 "$(cat api.pid)" 2>/dev/null; then echo "::error::API exited during start-up"; cat api.log; exit 1; fi
+            sleep 2
+          done
+          cat health.json; echo
+          node -e '
+            const h = require("./health.json");
+            if (h.status !== "ok" || h.database !== "up") { console.error("unhealthy", h); process.exit(1); }
+            if (h.rlsForced !== true) { console.error("RLS is not forced", h); process.exit(1); }
+          '
+      - name: API log
+        if: always()
+        run: |
+          [ -f api.pid ] && kill "$(cat api.pid)" 2>/dev/null || true
+          [ -f api.log ] && tail -n 200 api.log || true

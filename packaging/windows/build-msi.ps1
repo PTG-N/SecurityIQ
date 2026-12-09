@@ -3,7 +3,7 @@
   Builds the SecurityIQ agent MSI with WiX v4 (dotnet tool `wix`).
 
 .EXAMPLE
-  dotnet tool install --global wix --version 4.0.6
+  dotnet tool install --global wix --version 4.0.5
   .\packaging\windows\build-msi.ps1 -Version 1.2.3 -Arch x64 `
       -Binary dist\agent\securityiq-agent-windows-amd64.exe -OutDir dist\packages
 
@@ -27,7 +27,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $Out = Join-Path (Resolve-Path $OutDir).Path "securityiq-agent-$Version-$Arch.msi"
 
 $wix = Get-Command wix -ErrorAction SilentlyContinue
-if (-not $wix) { throw 'wix not found: dotnet tool install --global wix --version 4.0.6' }
+if (-not $wix) { throw 'wix not found: dotnet tool install --global wix --version 4.0.5' }
 
 $wixArgs = @(
   'build', '-arch', $Arch,
