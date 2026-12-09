@@ -15,7 +15,7 @@ macOS machine yet.
 | Runtime, governor, replay store, signed policy | core | Done | Unit tests |
 | Control-plane client, enrolment (CSR, mTLS), session, uploads, signed artefacts | core | Done | E2E test over real mTLS against a fake control plane |
 | Device key sealed with DPAPI on Windows | core | Done | Compiles; Windows test runs in CI only |
-| `posture` module (existing sweep + rules, drift events) | core | Done | Unit tests |
+| `posture` module (existing sweep + rules, drift events; reports over mTLS) | core | Done | Unit tests; devcp E2E over real mTLS |
 | `telemetry` + `respond`, Linux | linux | Done | **Run for real** on Linux 6.18: netlink process events, /proc network, inotify FIM, kill, nftables isolation in a private namespace. 60 s soak: 0.83% of machine CPU, 22 MiB RSS |
 | `telemetry` + `respond`, Windows | windows | Verified on a real machine (except isolation) | 9 Dec, Windows Server 2025 build 26100: all 19 packages pass non-elevated. Elevated: ETW process start with parent and SHA-256; file create, modify, rename (old and new path), delete; registry set with full key path; sessions and listening sockets; block-list enforcement in 2.3 s; quarantine DACL; WFP engine read-only. `collect` correct, including BitLocker-absent and patch dates. Isolation (WFP) still needs a disposable VM; CPU and memory over a soak not yet measured on Windows |
 | `telemetry` + `respond`, macOS | macos | Not started | Waits on Apple Endpoint Security entitlement |
@@ -58,10 +58,20 @@ Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to
 - Server: Azure Key Vault providers are tested against a fake vault only.
 - Windows isolation leaves existing outbound allow rules in effect; full
   isolation needs WFP filters.
-- Isolation does not survive a reboot on Linux; re-apply at start-up is proposed.
+- Linux isolation is re-applied at start-up after a reboot (fixed, core
+  round 4; `TestLinuxIsolationSurvivesReboot`). It is not in force between
+  boot and the agent service starting; the release lane's systemd unit
+  should start early, not after `network-online.target`.
 - `RUN_APPROVED_QUERY` and `COLLECT_ARTEFACT` have no owning module.
-- Software packages are capped at 100 MB because artefacts are verified in
-  memory; larger packages need streamed download and verification.
+- Software packages are streamed to disk and verified against the signed
+  manifest's SHA-256 and size; cap configurable, default 2 GB (fixed, core
+  round 4). Still open: the server reads packages into memory and caps them
+  at 100 MB, and the `software` module refuses files over 100 MB
+  (`proposals/core-streamed-packages.md`, control-plane and patch lanes).
+- Posture reports travel over the agent's mTLS client to the v1 report
+  path (fixed, core round 4); devcp shows them (`devcp posture`). Not yet
+  run against the Nest server with a TLS-terminating proxy, which must route
+  `/api/v1/agent/report` like `/api/v1/agent-control/*`.
 
 ## Next lanes
 
