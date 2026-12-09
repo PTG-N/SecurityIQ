@@ -15,6 +15,7 @@ import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentPolicyService } from './agent-policy.service';
 import { AgentTenantSettingsService } from './agent-tenant-settings.service';
+import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
 /**
@@ -41,6 +42,7 @@ export class AgentControlAdminController {
     @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
     @Optional() private readonly uploads?: AgentArtefactUploadService,
     @Optional() private readonly settings?: AgentTenantSettingsService,
+    @Optional() private readonly catalog?: AgentSoftwareCatalogService,
   ) {}
 
   // ── Per-tenant limits (agent_tenant_settings) ───────────────────────────
@@ -258,6 +260,8 @@ export class AgentControlAdminController {
       throw err;
     }
     const m = published.manifest;
+    // SR-08: visible to this tenant's devices only (the store is shared).
+    await this.catalog?.record(this.ctx.manager, p.tenantId, p.userId, published);
     await this.audit.append(this.ctx.manager, {
       tenantId: p.tenantId, actor: p.userId, action: 'agent.software_package.published',
       targetType: 'software_package', targetId: `${m.id}/${published.leaf}`,

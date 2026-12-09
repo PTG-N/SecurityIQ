@@ -14,6 +14,7 @@ import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config
 import { AgentWakeupService } from './agent-wakeup.service';
 import { ArtifactStore, softwarePackageAvailable } from './artifacts/artifact-store';
 import { AgentTenantSettingsService } from './agent-tenant-settings.service';
+import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
 import { CONSUME_APPROVAL_SQL, EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from './wire/approval-sql';
@@ -84,6 +85,7 @@ export class AgentCommandService {
     private readonly ctx: TenantContext,
     @Optional() private readonly artifacts?: ArtifactStore,
     @Optional() private readonly settings?: AgentTenantSettingsService,
+    @Optional() private readonly catalog?: AgentSoftwareCatalogService,
   ) {}
 
   /**
@@ -137,6 +139,11 @@ export class AgentCommandService {
     const agent = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
     if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
 
+    if ((type === 'INSTALL_SOFTWARE' || type === 'UNINSTALL_SOFTWARE') && this.catalog
+      && !(await this.catalog.publishedFor(manager, tenantId, params.softwareId, agent.platform))) {
+      // SR-08: only packages THIS tenant published (the store is shared).
+      throw new CommandRefusedError(`No software package '${params.softwareId}' published by this tenant for ${agent.platform}.`);
+    }
     if (type === 'INSTALL_SOFTWARE') {
       // The package is two signed artefacts (manifest + bytes, version =
       // softwareId). Refuse a command the agent could only fail: no store, no

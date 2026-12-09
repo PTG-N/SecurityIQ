@@ -11,6 +11,8 @@ import { AgentRateLimitService } from './agent-rate-limit.service';
 import { AgentArtefactUploadService } from './agent-artefact-upload.service';
 import { AgentDevice, AgentJsonBody, AgentRate, AgentRawBody, AgentRequestGuard, signatureInput } from './agent-request.guard';
 import { AgentPostureService } from './agent-posture.service';
+import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
+import { parseSoftwareManifest } from './wire/software-manifest';
 import { POSTURE_MAX_BYTES } from './wire/posture';
 import { MAX_BATCH_BYTES } from './wire/events';
 
@@ -57,6 +59,7 @@ export class AgentControlController {
     @Optional() private readonly settings?: AgentTenantSettingsService,
     @Optional() private readonly agentAudit?: AgentAuditService,
     @Optional() private readonly postureService?: AgentPostureService,
+    @Optional() private readonly catalog?: AgentSoftwareCatalogService,
   ) {}
 
   @Post('enrol')
@@ -128,6 +131,12 @@ export class AgentControlController {
         this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${pkg.refused}`);
         throw new NotFoundException('No such artefact.');
       }
+      // SR-08: only a package the device's own tenant published, with exactly those bytes.
+      if (this.catalog && !(await this.catalog.visibleToTenant(device.tenantId, ref.version, ref.platform, ref.arch, pkg.manifest.sha256))) {
+        pkg.opened.stream.destroy();
+        this.logger.warn(`software package ${ref.version} for ${device.deviceId} not served: not published by tenant ${device.tenantId}`);
+        throw new NotFoundException('No such artefact.');
+      }
       // The device tenant's max_software_package_bytes, when lower than the server's.
       const cap = this.settings ? (await this.settings.limitsForTenant(device.tenantId)).softwarePackageMaxBytes : undefined;
       if (cap !== undefined && pkg.opened.size > cap) {
@@ -152,11 +161,20 @@ export class AgentControlController {
     const bytes = await this.artifacts.get(ref);
     if (!bytes) throw new NotFoundException('No such artefact.');
     // Software manifests are signed over their domain-separated signing
-    // bytes; every other kind raw (decision 4).
+    // bytes; every other kind over artifactSigningBytes (decision 4, SR-07).
     const prepared = await artifactToSign(this.artifacts, ref, bytes);
     if ('refused' in prepared) {
       this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${prepared.refused}`);
       throw new NotFoundException('No such artefact.');
+    }
+    if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_MANIFEST' && this.catalog) {
+      // SR-08: a manifest only for a package this tenant published (same SHA-256).
+      const m = parseSoftwareManifest(bytes, { id: ref.version, platform: ref.platform, arch: ref.arch,
+        maxPackageBytes: this.artifacts.maxBytes('ARTIFACT_KIND_SOFTWARE_PACKAGE') }).manifest;
+      if (!m || !(await this.catalog.visibleToTenant(device.tenantId, ref.version, ref.platform, ref.arch, m.sha256))) {
+        this.logger.warn(`software manifest ${ref.version} for ${device.deviceId} not served: not published by tenant ${device.tenantId}`);
+        throw new NotFoundException('No such artefact.');
+      }
     }
     // Fails closed (503) if no command key: an unsigned artefact is useless
     // to the agent, which refuses it, so it is never sent.

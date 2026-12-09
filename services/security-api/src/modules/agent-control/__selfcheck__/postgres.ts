@@ -29,6 +29,8 @@ import { approvalParamsMatch } from '../wire/approval-binding';
 import { NO_FINAL_RESULT_DETAIL, acceptedDeadline, failOverdueAcceptedSql } from '../wire/queue';
 import * as U from '../wire/artefact-upload-sql';
 import * as TS from '../wire/tenant-settings';
+import * as SW from '../wire/software-registry-sql';
+const other0 = '99999999-9999-4999-8999-999999999999';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
 
 const URL = process.env.PGURL ?? '';
@@ -311,6 +313,20 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
   check('download: an expired artefact is no longer downloadable', psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';')) === '');
   check('sweep: other tenants untouched (RLS)', psql(asApp('99999999-9999-4999-8999-999999999999',
     sub(U.SWEEP_INCOMPLETE_SQL, ['99999999-9999-4999-8999-999999999999', 0]) + ';')) === '');
+
+  // SR-08: agent_software_package (migration 1735940000000), SQL in wire/software-registry-sql.ts.
+  const swRow = psql(asApp(tenant, sub(SW.RECORD_SOFTWARE_SQL, [tenant, 'vlc-3.0', 'windows', 'any', 'msi', 'ab'.repeat(32), 1024, '{"name":"VLC"}', null, 'admin']) + ';'));
+  check('SR-08: a publication is recorded in the uploader\'s tenant', /^[0-9a-f-]{36}$/.test(swRow), swRow);
+  check('SR-08: visible to its tenant for any arch, with the published SHA-256',
+    psql(asApp(tenant, sub(SW.VISIBLE_SOFTWARE_SQL, [tenant, 'vlc-3.0', 'windows', 'amd64']) + ';')) === 'ab'.repeat(32));
+  check('SR-08: invisible to another tenant (RLS), even naming the publisher\'s tenant id',
+    psql(asApp(other0, sub(SW.VISIBLE_SOFTWARE_SQL, [other0, 'vlc-3.0', 'windows', 'amd64']) + ';')) === '' &&
+    psql(asApp(other0, sub(SW.VISIBLE_SOFTWARE_SQL, [tenant, 'vlc-3.0', 'windows', 'amd64']) + ';')) === '' &&
+    psql(asApp(other0, sub(SW.SOFTWARE_FOR_PLATFORM_SQL, [tenant, 'vlc-3.0', 'windows']) + ';')) === '');
+  mustFail('SR-08: one publication per tenant, id, platform and arch', asApp(tenant, sub(SW.RECORD_SOFTWARE_SQL,
+    [tenant, 'vlc-3.0', 'windows', 'any', 'msi', 'cd'.repeat(32), 1, '{}', null, 'x']) + ';'), /agent_software_package_uk/);
+  mustFail('SR-08: a publication cannot be rewritten (no UPDATE for the app)',
+    asApp(tenant, `UPDATE agent_software_package SET sha256 = '${'cd'.repeat(32)}' WHERE software_id = 'vlc-3.0';`), /permission denied/);
 
   // agent_tenant_settings (migration 1735920000000): SQL in wire/tenant-settings.ts.
   const other = '99999999-9999-4999-8999-999999999999';

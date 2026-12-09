@@ -484,6 +484,22 @@ describe('gated operations: software, patches, artefacts (decision 4)', () => {
     expect(m.inserted).toHaveLength(0);
   });
 
+  it('SR-08: INSTALL/UNINSTALL_SOFTWARE only for a package this tenant published', async () => {
+    const { service } = build({ artifacts: store(['ARTIFACT_KIND_SOFTWARE_PACKAGE/vlc/windows']) });
+    const published = new Set<string>();
+    (service as any).catalog = { publishedFor: async (_m: any, t: string, id: string, platform: string) => published.has(`${t}/${id}/${platform}`) };
+    for (const type of ['INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE']) {
+      const m = fakeManager({ agent: activeAgent, gated: [approval(type)] });
+      await expect(service.issueGatedOperation(m, { tenantId: TENANT, deviceId: DEVICE, type, params: { softwareId: 'vlc' }, approvalRef: GATE, actor: 'op' }))
+        .rejects.toThrow(/published by this tenant/);
+      expect(m.inserted).toHaveLength(0);
+    }
+    published.add(`${TENANT}/vlc/windows`);
+    const m = fakeManager({ agent: activeAgent, gated: [approval('INSTALL_SOFTWARE')] });
+    await expect(service.issueGatedOperation(m, { tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: GATE, actor: 'op' }))
+      .resolves.toMatchObject({ type: 'INSTALL_SOFTWARE' });
+  });
+
   it('fails closed with no artefact store', async () => {
     const { service } = build();
     const m = fakeManager({ agent: activeAgent, gated: [approval('INSTALL_SOFTWARE')] });

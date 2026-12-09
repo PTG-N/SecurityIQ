@@ -7,6 +7,7 @@ import {
 import { AgentArtefactUploadService } from './agent-artefact-upload.service';
 import { AgentAuditService } from './agent-audit.service';
 import { AgentPostureService } from './agent-posture.service';
+import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { DataSecurityModule } from '../data-security/data-security.module';
 import { DetectionModule } from '../detection/detection.module';
 import { AgentTenantSettingsService } from './agent-tenant-settings.service';
@@ -76,6 +77,7 @@ import { DeviceCaService } from './keys/device-ca.service';
     AgentRateLimitService,
     AgentRequestGuard,
     AgentSessionService,
+    AgentSoftwareCatalogService,
     AgentTenantSettingsService,
     AgentWakeupService,
     CommandKeyService,
