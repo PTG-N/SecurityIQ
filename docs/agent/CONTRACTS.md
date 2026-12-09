@@ -104,6 +104,30 @@ MITRE techniques look like `T1059` or `T1059.001`.
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
+- Path parameters (`SCAN_PATH.path`, `QUARANTINE_FILE.path`) have kind
+  `local_abs_path` (`command.KindLocalPath`, which replaced `abs_path`):
+  `pathsafe.Local`. Refused: UNC and device or namespace paths (anything
+  starting `\\` or `//`, `\\?\`, `\\.\`, `\??\`), relative, drive-relative
+  and root-relative paths, any `..` component, NUL/CR/LF, a second `:` in
+  a Windows path, a POSIX path on Windows (and a drive path elsewhere), and
+  on Windows a drive letter mapped to a network share (security review
+  SR-04). The control plane mirrors the same rules in `wire/catalogue.ts`.
+
+## Path safety for policy paths
+
+`internal/command/pathsafe` (core contract) is the one validator for paths
+that come from the control plane:
+
+| Function | Use |
+| --- | --- |
+| `pathsafe.LocalAbs(p) error` | Validate a path in a policy section (fleet documents may mix `C:\…` and `/…`). Refuses UNC, device and namespace paths, relative paths and `..`. |
+| `pathsafe.ForOS(p, goos) error` | `LocalAbs` plus the absolute form of `goos` |
+| `pathsafe.Local(p) error` | Before opening a path on this device: `ForOS(p, runtime.GOOS)` plus, on Windows, no network drive (`GetDriveTypeW`) |
+
+Errors wrap `pathsafe.ErrNetwork`, `ErrRelative`, `ErrDotDot` or
+`ErrChars`. Every module must validate policy paths with `LocalAbs` (prevent
+`hash_sets`, `rule_sets`, `schedule.paths`, `exclusions` that are paths,
+`canaries.extra_roots`; telemetry `fim.paths`) and call `Local` before use.
 
 ## Policy sections
 
