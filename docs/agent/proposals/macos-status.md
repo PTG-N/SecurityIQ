@@ -78,7 +78,7 @@ system extension, and Full Disk Access granted by MDM.
 ## 4. Test on a MacBook with devcp
 
 Follow `agent/securityiq-agent/cmd/devcp/README.md` sections 1–3 (Mac
-commands) to build both programs from `lane/macos`, start `devcp serve` in
+commands) to build both programs from `feature/endpoint-agent` (the macOS lane is merged there), start `devcp serve` in
 Terminal window 1, and start the agent with `sudo` in window 2. Use window 3
 for the commands below. Wherever the README writes `.\devcp.exe`, use
 `./devcp`.

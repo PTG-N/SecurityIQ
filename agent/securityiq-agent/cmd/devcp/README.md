@@ -338,9 +338,12 @@ n=$(sysctl -n hw.ncpu); pid=$(pgrep -f 'securityiq-agent serve' | head -1); echo
 
 ## What does not work yet
 
-- **Mac:** blocking (a) and isolation (e) are not built for macOS yet; the
-  agent reports `respond` and `telemetry` as unsupported. Software install
-  (c) supports only MSI on Windows.
+- **Mac:** blocking (a) and isolation (e) now work in user mode, but a
+  blocked program is stopped about a second after it starts, not before.
+  Network and logon events are not collected yet, so `telemetry` shows
+  degraded. The Mac steps are in `docs/agent/proposals/macos-status.md`,
+  section 4. Test isolation only on a spare Mac or a Mac VM. Software
+  install (c) supports only MSI on Windows.
 - devcp sends each command once. If the agent was offline until the command
   expired, devcp records it as `EXPIRED`. Send it again.
 

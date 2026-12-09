@@ -55,6 +55,11 @@ Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to
 
 ## Known gaps
 
+- macOS (user mode, merged 9 Dec 2026): blocked programs are killed after
+  they start; there are no network, DNS or logon events, and file changes are
+  seen by kqueue plus a 60 s rescan. Blocking before execution needs the
+  Endpoint Security entitlement. Not yet run on a Mac.
+
 - Server: Azure Key Vault providers are tested against a fake vault only.
 - Windows isolation leaves existing outbound allow rules in effect; full
   isolation needs WFP filters.
@@ -80,4 +85,5 @@ Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to
 - **windows (round 2):** run every Windows test on a VM; WFP isolation;
   logon, network listen and file modify events.
 - **control-plane (round 2):** run with Nest + Postgres; KMS; renewal.
-- **macos:** once the entitlement request is in.
+- **macos:** run section 4 of `proposals/macos-status.md` on a Mac; ES
+  sensor once the entitlement is granted.
