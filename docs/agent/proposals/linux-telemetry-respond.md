@@ -1,8 +1,6 @@
 # Linux lane: proposals for the neutral telemetry/respond code and CLAUDE.md
 
-Status: proposed by the linux lane. Nothing here is implemented outside the
-linux lane's own files; each item needs its owner (windows lane for the
-neutral module code, core lane for CLAUDE.md / CONTRACTS.md).
+**Status (core round 6, 9 Dec 2026):** Item 1 ACCEPTED, NOT APPLIED: the Linux sources live in `internal/sensors/linux/`, but the ownership table is in the root `CLAUDE.md`, which the core lane session may not edit; the architect should change the linux row from `internal/sensors/ebpf/` to `internal/sensors/linux/`. Item 2: the Linux FIM behaviour is APPLIED to CONTRACTS.md (`telemetry`); the optional `SensorStatus.RealtimeFIM` is REJECTED (the two sources never emit the same type, so nothing is duplicated). Item 3: APPLIED in core round 4. Item 4: APPLIED as contract text (CONTRACTS.md `respond`, "no blanket established allow" on every OS). Item 5: informational, no change.
 
 ## 1. Sensor folder name (core: CLAUDE.md)
 

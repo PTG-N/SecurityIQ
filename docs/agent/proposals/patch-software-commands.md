@@ -1,7 +1,6 @@
 # Proposal (patch lane): INSTALL_SOFTWARE and UNINSTALL_SOFTWARE
 
-Status: proposed — for the core lane (command catalogue, proto enum, server
-`ACTION_CATALOGUE`, tests, all in one commit).
+**Status (core round 6, 9 Dec 2026):** SUPERSEDED by decision 4 and `modules-r3-software-artifact-fetch.md` (applied). What replaced it: the parameter is `softwareId`, not `packageId`; the manifest is its own artefact (`ARTIFACT_KIND_SOFTWARE_MANIFEST`, signed over the `securityiq-software-manifest-v1` signing bytes) and the package is fetched on demand and bound by the manifest's SHA-256 and size (WIRE.md "Software packages"). Open questions: download is a `GET artifacts` fetch through `module.SoftwarePackages`, not the upload channel; no `software.allow_install` flag was added (decision-gate approval plus `software.deny` decide). The module implements MSI on Windows only; every other platform answers `failed` (CONTRACTS.md "Command support by OS"). Original text kept below.
 
 ## Why
 

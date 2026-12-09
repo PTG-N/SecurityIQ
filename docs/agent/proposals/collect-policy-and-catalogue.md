@@ -1,5 +1,7 @@
 # Proposal: `collect` module — policy section, query catalogue, ids
 
+**Status (core round 6, 9 Dec 2026):** Core part APPLIED. §1: registered in `cmd/agent/modules.go`; module row added and the commands moved off `telemetry`. §5: the `collect` policy section is in CONTRACTS.md, checked against `collect/policy.go`. §4 core-lane request: new optional Runtime capability `module.VerifiedArtefacts` with `ReadVerifiedArtefact(kind) (data, version, err)`; the agent re-verifies `<kind>/current` against a signed `<kind>/<version>` with the command key on each call, and modules never get the key. Next for the collect lane: replace `matchesSignedVersion`/`catalogueDir` with `ReadVerifiedArtefact(module.ArtefactQueryCatalogue)` (treat `module.ErrNoArtefact` as "defaults", any other error as "refused"). §3 server request: done, WIRE.md gives `COLLECT_ARTEFACT` a 2-hour deadline.
+
 **Lane:** collect · **Date:** 9 Dec 2026 · **For:** core lane (CONTRACTS.md,
 `cmd/agent/modules.go`), control-plane lane (catalogue publishing, console)
 

@@ -1,7 +1,6 @@
 # Proposal (patch lane): long-running commands
 
-Status: proposed — for the core lane (`internal/agent`, `command.Status`,
-proto `CommandStatus`).
+**Status (core round 6, 9 Dec 2026):** SUPERSEDED by decision 3 (`docs/agent/decisions/2026-12-09-decisions-1-4-8-9.md`). Option 1 was taken: `command.Accepted` / proto `COMMAND_STATUS_ACCEPTED`, and the final result arrives through `module.Runtime.CompleteCommand` with the same command id (WIRE.md "Long-running commands", 24 h server deadline for `INSTALL_PATCHES`). The patch module returns `accepted` (`patch/patch.go`). Original text kept below.
 
 ## Problem
 

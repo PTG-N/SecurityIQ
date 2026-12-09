@@ -1,11 +1,6 @@
 # Proposal (core lane, round 4): streamed software packages
 
-**Status:** proposed 9 Dec 2026, for the **control-plane** and **patch**
-lanes. **Control-plane part applied** 9 Dec 2026 (control-plane round 5,
-see "Applied" below). **Patch-lane part still open** (`software/install.go`
-still caps packages at 100 MB). The agent side is done (`internal/agent/software.go`,
-`controlplane.Client.FetchArtifactTo`, `cmd/devcp`). Reference:
-`docs/agent/WIRE.md` "Software packages".
+**Status (core round 6, 9 Dec 2026):** APPLIED in full. Agent (core round 4), control plane (round 5) and patch lane: `software/install.go` now has a 4 GB backstop (`maxPackageSize = 4 << 30`) and relies on the agent's configured cap (default 2 GB).
 
 ## What changed in the agent
 
@@ -88,7 +83,6 @@ Needed only to serve packages over 100 MB, but recommended now:
 **Not applied (not the control-plane lane's folder).** Until it is, a
 package between 100 MB and 2 GB is served by the control plane and verified
 by the agent, then refused by the software module.
-
 
 `install.go` has `maxPackageSize = 100 << 20 // matches the agent's artefact
 cap` and `verifyPackage` refuses larger files. With the new agent cap a
