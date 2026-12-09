@@ -44,6 +44,7 @@ A lane that needs a contract change writes the proposal in
 | control-plane | `lane/control-plane` | `services/security-api/src/modules/agent-control/`, new migrations, `dispatcher.service.ts` (`edr_delegate` and `agent_operation` branches only), the four agent-operation entries in `modules/response/action-catalogue.ts` (approved 9 Dec 2026) | — |
 | patch | `lane/patch` | `internal/modules/patch/`, `internal/modules/software/` | `patch`, `software` |
 | prevent | `lane/prevent` | `internal/modules/prevent/`, `internal/modules/inventory/`, `agent/securityiq-agent/rules/` | `prevent`, `inventory` |
+| collect | `lane/collect` | `internal/modules/collect/`, `agent/securityiq-agent/catalogues/` | `collect` |
 | release | `lane/release` | `scripts/`, `.github/workflows/`, installer packaging | — |
 
 Shared, platform-neutral code for a module (types, policy parsing, the
