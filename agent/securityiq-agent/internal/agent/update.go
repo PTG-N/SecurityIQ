@@ -23,7 +23,9 @@ const (
 	kindYaraSet        = "ARTIFACT_KIND_YARA_SET"
 	kindPatchCatalogue = "ARTIFACT_KIND_PATCH_CATALOGUE"
 	kindQueryCatalogue = "ARTIFACT_KIND_QUERY_CATALOGUE"
-	kindSoftware       = "ARTIFACT_KIND_SOFTWARE_PACKAGE"
+	// Software packages are fetched on demand by fetchSoftwarePackage,
+	// never pushed through an UpdateNotice.
+	kindSoftware = "ARTIFACT_KIND_SOFTWARE_PACKAGE"
 )
 
 var artifactLimits = map[string]int64{
@@ -57,6 +59,10 @@ func (a *Agent) handleUpdate(ctx context.Context, n controlplane.UpdateNotice) {
 		a.mu.Unlock()
 	}
 	limit, known := artifactLimits[n.Kind]
+	if n.Kind == kindSoftware {
+		report("failed", "software packages are fetched on demand by INSTALL_SOFTWARE, not pushed")
+		return
+	}
 	if !known {
 		report("failed", "unknown artifact kind")
 		return

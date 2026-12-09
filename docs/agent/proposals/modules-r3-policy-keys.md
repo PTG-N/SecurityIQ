@@ -1,6 +1,6 @@
 # Proposal (modules lane, round 3): policy keys for decisions 1–4
 
-Status: proposed — for the core lane to copy into `docs/agent/CONTRACTS.md`
+Status: applied by the core lane (9 Dec 2026); was proposed — for the core lane to copy into `docs/agent/CONTRACTS.md`
 ("Policy sections"). No new section is added; these are keys inside
 existing sections. Approved by decisions 1 and 2
 (`docs/agent/decisions/2026-12-09-decisions-1-4-8-9.md`).

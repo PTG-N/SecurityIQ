@@ -32,41 +32,14 @@ import (
 // string from the registry. Both commands are long-running: Execute
 // returns Accepted and the final result arrives through rt.CompleteCommand.
 
-// PackageManifest is the signed catalogue entry of a software package (see
-// docs/agent/proposals/patch-software-commands.md). There is no command
-// line, argument or script field: the format alone decides how it installs.
-type PackageManifest struct {
-	ID       string `json:"id"`
-	Platform string `json:"platform"`
-	Arch     string `json:"arch,omitempty"`
-	Format   string `json:"format"` // msi | msix | pkg | deb | rpm (closed set)
-	SHA256   string `json:"sha256"`
-	Size     int64  `json:"size"`
-	Product  struct {
-		Name      string `json:"name"`
-		Version   string `json:"version,omitempty"`
-		Publisher string `json:"publisher,omitempty"`
-	} `json:"product"`
-	Uninstall struct {
-		MsiProductCode string `json:"msi_product_code,omitempty"`
-	} `json:"uninstall"`
-}
-
-// SignedPackage is a package whose manifest signature and file hash the
-// agent has verified with the command key.
-type SignedPackage struct {
-	Manifest PackageManifest
-	// Path is the verified package file in agent-private storage.
-	Path string
-}
-
-// PackageFetcher obtains a verified package for a catalogue id. The agent
-// runtime does not offer this yet; docs/agent/proposals/
-// modules-r3-software-artifact-fetch.md proposes it. Until then the module
-// uses a runtime that implements this interface, or refuses.
-type PackageFetcher interface {
-	FetchSoftwarePackage(ctx context.Context, softwareID string) (SignedPackage, error)
-}
+// PackageManifest, SignedPackage and PackageFetcher are the core contract
+// types (internal/module/software.go, decision 4), aliased so this module's
+// code and tests keep their names.
+type (
+	PackageManifest = module.SoftwareManifest
+	SignedPackage   = module.SoftwarePackage
+	PackageFetcher  = module.SoftwarePackages
+)
 
 const (
 	installsFile   = "installed_software.json"

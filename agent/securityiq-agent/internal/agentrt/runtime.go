@@ -1,6 +1,7 @@
 package agentrt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -69,6 +70,9 @@ type Host struct {
 	Notify func(events.Event)
 	// Complete, when set, receives late command results (Accepted commands).
 	Complete func(command.Result)
+	// Packages, when set, fetches and verifies a signed software package
+	// (decision 4). Unset means modules are refused.
+	Packages func(ctx context.Context, softwareID string) (module.SoftwarePackage, error)
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -95,7 +99,19 @@ type moduleRuntime struct {
 	log  *log.Logger
 }
 
-var _ module.Runtime = (*moduleRuntime)(nil)
+var (
+	_ module.Runtime          = (*moduleRuntime)(nil)
+	_ module.SoftwarePackages = (*moduleRuntime)(nil)
+)
+
+// FetchSoftwarePackage implements module.SoftwarePackages; it fails closed
+// when the agent has no package source.
+func (r *moduleRuntime) FetchSoftwarePackage(ctx context.Context, id string) (module.SoftwarePackage, error) {
+	if r.host.Packages == nil {
+		return module.SoftwarePackage{}, errors.New("software packages are not available on this agent")
+	}
+	return r.host.Packages(ctx, id)
+}
 
 func (r *moduleRuntime) DeviceID() string    { return r.host.DeviceID }
 func (r *moduleRuntime) Hostname() string    { return r.host.Hostname }

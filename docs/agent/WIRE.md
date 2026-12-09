@@ -163,3 +163,21 @@ in the agent's spool and the `posture` module reports `degraded`.
 event upload). `internal/agent/agent_e2e_test.go` runs the whole protocol
 against a fake control plane over real mTLS and is the executable reference
 for this document.
+
+## Software packages (decision 4)
+
+INSTALL_SOFTWARE carries only `softwareId`. The agent then fetches two
+artefacts on demand, with `GET artifacts/{kind}/{softwareId}?platform=&arch=`:
+
+| Kind | Body | Signature (`X-SecurityIQ-Artifact-Signature`) |
+| --- | --- | --- |
+| `ARTIFACT_KIND_SOFTWARE_MANIFEST` (7) | Manifest JSON, at most 64 KB: `id, platform, arch, format (msi\|msix\|pkg\|deb\|rpm), sha256, size, product{name,version,publisher}, uninstall{msi_product_code}` | Command key over `"31:securityiq-software-manifest-v1\n" + len(body) + ":" + body + "\n"` (golden: body `{"id":"x"}` → `31:securityiq-software-manifest-v1\n10:{"id":"x"}\n`) |
+| `ARTIFACT_KIND_SOFTWARE_PACKAGE` (6) | Package bytes, at most 100 MB | Command key over the raw bytes, like every artefact |
+
+The agent refuses the package unless the manifest verifies, names the
+requested id, this platform and architecture, a known format, and its
+SHA-256 and size match the bytes. MSI manifests need a product code so the
+package can be removed later. The verified file is kept at
+`<state>/artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/<id>/package.<format>` (0600)
+and reused while its hash still matches. Kind 6 is never sent in an
+`UpdateNotice`; the agent refuses one.

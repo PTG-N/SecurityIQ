@@ -65,7 +65,7 @@ type Module struct {
 	// FirstDelay before the first inventory; zero means random 1–5 min.
 	FirstDelay time.Duration
 	// Packages overrides how signed packages are obtained (tests); by
-	// default the runtime must implement PackageFetcher.
+	// default the runtime's module.SoftwarePackages capability is used.
 	Packages PackageFetcher
 	// GOOS overrides the platform for install planning (tests).
 	GOOS string

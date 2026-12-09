@@ -27,9 +27,21 @@ macOS machine yet.
 
 Decisions 1–4, 8 and 9 were approved on 9 Dec 2026, with safeguards
 recorded in `docs/agent/decisions/2026-12-09-decisions-1-4-8-9.md`. A Quest
-Global security lead must countersign them before production. The agent
-contracts for 1, 3 and 8 are in. Server and module work for all six is in
-progress (round 3).
+Global security lead must countersign them before production. Agent side of all six is merged (round 3):
+
+- respond: blocks expire on their own, and killing happens only with
+  `enforce_blocklist`.
+- prevent: canaries live only in agent-owned folders.
+- patch and software: long jobs report later through `CompleteCommand`.
+- software: packages are fetched on demand from a signed manifest (WIRE.md,
+  "Software packages").
+
+The server side (fleet tokens, Key Vault ES256, accepted status, manifests)
+is in progress. Still to verify on a real VM:
+
+- Windows: fixed-drive canary folders, msiexec install and uninstall, and
+  blocked-process kills.
+- Mac: the canary folder.
 
 ## Known gaps
 

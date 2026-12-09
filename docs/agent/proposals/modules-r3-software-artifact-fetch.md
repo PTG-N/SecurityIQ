@@ -1,6 +1,6 @@
 # Proposal (modules lane, round 3): signed software packages for modules
 
-Status: proposed — for the core lane (`internal/module`, `internal/agentrt`,
+Status: applied by the core lane (9 Dec 2026); was proposed — for the core lane (`internal/module`, `internal/agentrt`,
 `internal/agent`, `proto/`). Needed for decision 4 (`INSTALL_SOFTWARE`).
 
 ## Problem

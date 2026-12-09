@@ -60,6 +60,7 @@ type Agent struct {
 	creds    *credentials
 	client   *controlplane.Client
 	registry *module.Registry
+	swMu     sync.Mutex // one software package download at a time
 	host     *agentrt.Host
 	replay   *agentrt.ReplayStore
 	policies *policy.Store
@@ -136,6 +137,7 @@ func New(cfg Config) (*Agent, error) {
 	}
 	a.host.Notify = a.registry.Notify
 	a.host.Complete = a.addResult
+	a.host.Packages = a.fetchSoftwarePackage
 	if err := a.registry.Register(&controlModule{a: a}); err != nil {
 		return nil, err
 	}
