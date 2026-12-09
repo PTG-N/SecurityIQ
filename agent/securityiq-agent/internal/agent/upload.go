@@ -54,6 +54,9 @@ type uploader struct {
 	minBackoff  time.Duration
 	maxBackoff  time.Duration
 	chunkSize   int
+	// beforeSend, when set, runs after the local hash check and before the
+	// first request (the agent waits there for the command's results).
+	beforeSend func(ctx context.Context, commandID string) error
 
 	mu     sync.Mutex
 	active map[string]bool
@@ -126,6 +129,11 @@ func (u *uploader) Upload(ctx context.Context, commandID string, r io.ReaderAt, 
 	buf := make([]byte, u.chunkSize)
 	if err := u.checkWhole(ctx, r, size, sum, buf); err != nil {
 		return "", err
+	}
+	if u.beforeSend != nil {
+		if err := u.beforeSend(ctx, commandID); err != nil {
+			return "", err
+		}
 	}
 	chunks := int((size + int64(u.chunkSize) - 1) / int64(u.chunkSize))
 
@@ -251,6 +259,29 @@ func (u *uploader) attempt(ctx context.Context, commandID string, r io.ReaderAt,
 		return "", progressed, permanent(errors.New("server completed the upload without an artefact_ref"))
 	}
 	return ack.ArtefactRef, progressed, nil
+}
+
+// ResultWait bounds how long an upload waits for the command's results to
+// reach the server (the next session poll; the server holds one up to 25 s).
+var ResultWait = 2 * time.Minute
+
+// awaitResults implements "the agent completes the command with its summary
+// first, then uploads" (WIRE.md): the server accepts chunks only for a
+// command it knows is accepted or succeeded, so an upload waits until the
+// command's queued results have been delivered. After ResultWait it goes
+// ahead and lets the server decide.
+func (a *Agent) awaitResults(ctx context.Context, commandID string) error {
+	deadline := time.Now().Add(ResultWait)
+	for a.resultsPending(commandID) && time.Now().Before(deadline) {
+		t := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	return nil
 }
 
 // uploadArtefact is Host.Uploads. It refuses before enrolment.
