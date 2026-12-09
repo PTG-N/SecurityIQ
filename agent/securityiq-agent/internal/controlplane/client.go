@@ -174,6 +174,8 @@ func (c *Client) UploadEvents(ctx context.Context, b events.Batch) (*UploadAck, 
 type HTTPError struct {
 	Status int
 	Body   string
+	// RetryAfter is the server's Retry-After on a 429 or 503 (zero if absent).
+	RetryAfter time.Duration
 }
 
 func (e *HTTPError) Error() string {

@@ -1,4 +1,4 @@
-# Proposal: artefact upload — rate limits, status and repeated `complete`
+# Proposal (applied 9 Dec 2026, see WIRE.md "Artefact upload"): artefact upload — rate limits, status and repeated `complete`
 
 **Lane:** core · **Date:** 9 Dec 2026 · **For:** architect (contract),
 control-plane lane (endpoint)

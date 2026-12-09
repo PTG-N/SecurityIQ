@@ -251,7 +251,8 @@ body: the chunk; every chunk except the last is exactly 4 MiB
 → 409 if that chunk index already holds different bytes
 
 GET artefact-uploads/{command_id}
-→ 200 {"next": <first chunk the server does not hold>} or 404 if none yet
+→ 200 {"next": <first chunk the server does not hold>, "size": <declared>,
+       "sha256": "<declared>", "complete": <bool>}  or 404 if none yet
 
 POST artefact-uploads/{command_id}/complete
 body {"chunks": n, "size": bytes, "sha256": "<hex>", "format": "securityiq.collect.bundle/v1"}
@@ -270,6 +271,16 @@ Server checks:
   `sha256` in the command's final result output, when that has arrived.
 - Chunks are accepted until the command's deadline plus 15 minutes.
   Incomplete uploads are deleted after 24 hours.
+
+Retries:
+
+- A rate-limited request gets `429` with `Retry-After` (seconds). The agent
+  waits at least that long (at most 15 minutes) and resumes from `next`. Any
+  other 4xx except 409 ends the upload.
+- If `GET` reports a different size or SHA-256, the agent stops with a
+  conflict before sending anything.
+- A repeated `complete` with the same size and SHA-256 gets `200` and the same
+  `artefact_ref`; different values get `409`.
 
 The agent completes the command with its summary first, then uploads. It
 resumes from `next` after a failure, and deletes the local bundle only once

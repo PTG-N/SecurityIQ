@@ -205,7 +205,7 @@ func (s *server) uploadStatus(w http.ResponseWriter, r *http.Request, d *device,
 		http.Error(w, "unknown command", http.StatusNotFound)
 		return
 	}
-	writeJSON(w, controlplane.UploadStatus{Next: meta.next()})
+	writeJSON(w, controlplane.UploadStatus{Next: meta.next(), Size: meta.Size, SHA256: meta.SHA256, Complete: meta.Complete})
 }
 
 func (s *server) uploadChunk(w http.ResponseWriter, r *http.Request, d *device, id string, idx int, body []byte) {

@@ -79,6 +79,9 @@ func (p *permanentError) Unwrap() error { return p.err }
 
 func permanent(err error) error { return &permanentError{err} }
 
+// maxRetryAfter caps how long one server Retry-After can pause an upload.
+const maxRetryAfter = 15 * time.Minute
+
 // classify marks which control-plane errors must not be retried.
 func classify(err error) error {
 	if err == nil {
@@ -88,6 +91,8 @@ func classify(err error) error {
 	switch {
 	case errors.Is(err, controlplane.ErrUnauthorized):
 		return permanent(err)
+	case errors.As(err, &he) && he.Status == http.StatusTooManyRequests:
+		return err // rate limited: retry after Retry-After (WIRE.md)
 	case errors.As(err, &he) && he.Status == http.StatusConflict:
 		return permanent(fmt.Errorf("%w: %v", ErrUploadConflict, err))
 	case errors.As(err, &he) && he.Status >= 400 && he.Status < 500:
@@ -158,7 +163,15 @@ func (u *uploader) Upload(ctx context.Context, commandID string, r io.ReaderAt, 
 		if failures >= u.maxAttempts {
 			return "", fmt.Errorf("artefact upload failed after %d attempts: %w", failures, err)
 		}
-		t := time.NewTimer(backoff)
+		wait := backoff
+		var he *controlplane.HTTPError
+		if errors.As(err, &he) && he.RetryAfter > wait {
+			wait = he.RetryAfter
+			if wait > maxRetryAfter {
+				wait = maxRetryAfter
+			}
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			t.Stop()
@@ -209,6 +222,9 @@ func (u *uploader) attempt(ctx context.Context, commandID string, r io.ReaderAt,
 	st, err := u.client.UploadStatus(ctx, commandID)
 	if err != nil {
 		return "", false, classify(err)
+	}
+	if st.SHA256 != "" && (st.SHA256 != sum || st.Size != size) {
+		return "", false, permanent(fmt.Errorf("%w: the server holds a different bundle for this command (%d bytes, sha256 %s)", ErrUploadConflict, st.Size, st.SHA256))
 	}
 	next := st.Next
 	if next < 0 || next > chunks {

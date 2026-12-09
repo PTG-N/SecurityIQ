@@ -32,6 +32,8 @@ type fakeUploadCP struct {
 	conflict bool
 	inChunk  atomic.Int32
 	block    chan struct{} // when set, chunk POSTs wait on it
+	// status, when set, replaces the computed status answer.
+	status *controlplane.UploadStatus
 }
 
 func newFakeUploadCP() *fakeUploadCP {
@@ -41,6 +43,9 @@ func newFakeUploadCP() *fakeUploadCP {
 func (f *fakeUploadCP) UploadStatus(context.Context, string) (*controlplane.UploadStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.status != nil {
+		return f.status, nil
+	}
 	n := 0
 	for f.held[n] != "" {
 		n++
@@ -349,5 +354,39 @@ func TestUploadMemoryBounded(t *testing.T) {
 	// Allocation is independent of the size: one chunk buffer, not 50 MB.
 	if alloc := end.TotalAlloc - base.TotalAlloc; alloc > 24<<20 {
 		t.Fatalf("allocated %d bytes for a %d byte upload", alloc, size)
+	}
+}
+
+func TestUpload429WaitsForRetryAfter(t *testing.T) {
+	f := newFakeUploadCP()
+	limited := false
+	f.fail = func(i int) error {
+		if i == 0 && !limited {
+			limited = true
+			return &controlplane.HTTPError{Status: 429, Body: "slow down", RetryAfter: 200 * time.Millisecond}
+		}
+		return nil
+	}
+	r := patternReader{1000}
+	start := time.Now()
+	ref, err := fastUploader(f).Upload(context.Background(), "cmd-1", r, r.size, sumOf(r, r.size))
+	if err != nil || ref != "ref-1" {
+		t.Fatalf("ref %q err %v: a 429 must be retried", ref, err)
+	}
+	if took := time.Since(start); took < 200*time.Millisecond {
+		t.Fatalf("resumed after %v, before Retry-After", took)
+	}
+}
+
+func TestUploadStatusForOtherBundleIsConflict(t *testing.T) {
+	f := newFakeUploadCP()
+	f.status = &controlplane.UploadStatus{Next: 1, Size: 1000, SHA256: strings.Repeat("a", 64)}
+	r := patternReader{1000}
+	_, err := fastUploader(f).Upload(context.Background(), "cmd-1", r, r.size, sumOf(r, r.size))
+	if !errors.Is(err, ErrUploadConflict) {
+		t.Fatalf("err %v, want ErrUploadConflict", err)
+	}
+	if len(f.posted) != 0 || len(f.completes) != 0 {
+		t.Fatalf("sent %v / %v for a bundle the server does not hold", f.posted, f.completes)
 	}
 }

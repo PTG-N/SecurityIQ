@@ -48,6 +48,11 @@ type UploadChunkAck struct {
 // UploadStatus is the answer to GET artefact-uploads/{command_id}.
 type UploadStatus struct {
 	Next int `json:"next"`
+	// Size and SHA256 are what the first chunk declared; Complete is true
+	// once the upload was completed. Empty from servers before this field.
+	Size     int64  `json:"size,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
+	Complete bool   `json:"complete,omitempty"`
 }
 
 // UploadComplete is the body of POST artefact-uploads/{command_id}/complete.
@@ -152,7 +157,11 @@ func (c *Client) send(ctx context.Context, method, path string, body, signed []b
 		return fmt.Errorf("%w (%d)", ErrUnauthorized, resp.StatusCode)
 	}
 	if resp.StatusCode >= 300 {
-		return &HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		he := &HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 {
+			he.RetryAfter = time.Duration(secs) * time.Second
+		}
+		return he
 	}
 	if out == nil {
 		return nil
