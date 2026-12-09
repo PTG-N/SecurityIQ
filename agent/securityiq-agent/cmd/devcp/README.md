@@ -155,6 +155,8 @@ Useful commands:
 | `.\devcp.exe events -f` | Shows events as they arrive (Ctrl+C to stop) |
 | `.\devcp.exe events -type response_action` | Only one event type |
 | `.\devcp.exe results` | Command results, policy acks, update states |
+| `.\devcp.exe uploads` | Artefact bundles uploaded by `COLLECT_ARTEFACT` |
+| `.\devcp.exe upload get <command_id> <file>` | Saves one uploaded bundle |
 | `.\devcp.exe types` | Every command and its parameters |
 
 Everything is also saved, one JSON object per line, in
