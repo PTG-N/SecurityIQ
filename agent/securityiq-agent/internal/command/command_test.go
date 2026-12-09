@@ -160,15 +160,30 @@ func TestReversalsExist(t *testing.T) {
 	}
 }
 
+// TestNoGenericExecution enforces CLAUDE.md rule 1 in three ways: the
+// catalogue has no generic execution command, only reviewed files may start
+// processes (noexec_test.go), and no module reads a policy or catalogue key
+// that names a command, script or SQL string.
 func TestNoGenericExecution(t *testing.T) {
-	for _, typ := range Types() {
-		n := strings.ToUpper(string(typ))
-		for _, banned := range []string{"RUN_COMMAND", "EXECUTE", "SHELL", "SCRIPT"} {
-			if strings.Contains(n, banned) {
-				t.Errorf("catalogue contains generic execution command %s", typ)
+	t.Run("catalogue", func(t *testing.T) {
+		for _, typ := range Types() {
+			n := strings.ToUpper(string(typ))
+			for _, banned := range []string{"RUN_COMMAND", "EXECUTE", "SHELL", "SCRIPT"} {
+				if strings.Contains(n, banned) {
+					t.Errorf("catalogue contains generic execution command %s", typ)
+				}
+			}
+			s, _ := Lookup(typ)
+			for _, p := range s.Params {
+				if p.Kind != KindPID && p.Kind != KindName && p.Kind != KindPath && p.Kind != KindSHA256 &&
+					p.Kind != KindCatalogID && p.Kind != KindIDList && p.Kind != KindUnixTime {
+					t.Errorf("%s.%s has kind %q; only the closed kinds are allowed", typ, p.Name, p.Kind)
+				}
 			}
 		}
-	}
+	})
+	t.Run("process-spawning", testProcessSpawningConfined)
+	t.Run("module-input-keys", testNoExecutionKeys)
 }
 
 // Golden vector shared with the control plane (docs/agent/WIRE.md). If this
