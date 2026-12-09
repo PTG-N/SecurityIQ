@@ -80,3 +80,9 @@ races, revocation, the 90-day / `use_count` / group CHECKs, the append-only
 `agent_enrolment_token_use`; decision 3 — the `accepted` and 24-hour deadline
 CHECKs, software command types, and the deadline sweep failing exactly the
 overdue accepted command with "no final result before deadline".
+Agent operations (migration `1735900000000-ResponseAgentOperations`): the
+four types insert as `response_action` rows with mode `agent_operation`,
+`RUN_COMMAND` and `script` still fail their CHECKs, the approval SQL
+(`wire/approval-sql.ts`) approves only the same type, device and tenant with
+no failed gate in the batch, and a linked command goes accepted (24 h) →
+succeeded while its action goes executing → completed.
