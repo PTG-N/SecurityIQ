@@ -29,6 +29,8 @@ type fakeResponder struct {
 	released  int
 	isoErr    error
 	watchFeed chan ProcInfo
+	listed    int // Processes calls
+	watches   int // Watch calls
 }
 
 func (f *fakeResponder) Terminate(pid int64, name string) error {
@@ -49,10 +51,14 @@ func (f *fakeResponder) Terminate(pid int64, name string) error {
 func (f *fakeResponder) Processes() ([]ProcInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listed++
 	return append([]ProcInfo(nil), f.procs...), nil
 }
 
 func (f *fakeResponder) Watch(ctx context.Context, fn func(ProcInfo)) error {
+	f.mu.Lock()
+	f.watches++
+	f.mu.Unlock()
 	for {
 		select {
 		case <-ctx.Done():
@@ -216,9 +222,19 @@ func TestCheckTerminate(t *testing.T) {
 	}
 }
 
+// enableEnforcement turns on block-list enforcement (off by default until
+// the architect decides on rule 7).
+func enableEnforcement(t *testing.T, m *Module) {
+	t.Helper()
+	if err := m.ApplyPolicy(json.RawMessage(`{"enforce_blocklist":true}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBlockProcessPersistsSweepsAndEnforces(t *testing.T) {
 	f := &fakeResponder{procs: []ProcInfo{{PID: 100, Name: "Miner.exe"}, {PID: 101, Name: "word.exe"}}}
 	m, rt := setup(t, f)
+	enableEnforcement(t, m)
 	ctx := context.Background()
 	blk := cmd(command.BlockProcess, map[string]string{"processName": "miner.exe"})
 	r := m.Execute(ctx, blk)
@@ -291,6 +307,7 @@ func TestBlockHashSweepAndEnforce(t *testing.T) {
 	h := hex.EncodeToString(sum[:])
 	f := &fakeResponder{procs: []ProcInfo{{PID: 10, Name: "bad.exe", Path: bad}, {PID: 11, Name: "good.exe", Path: good}}}
 	m, rt := setup(t, f)
+	enableEnforcement(t, m)
 	r := m.Execute(context.Background(), cmd(command.BlockHash, map[string]string{"sha256": h}))
 	if r.Status != command.Succeeded || r.Output["terminated"] != 1 {
 		t.Fatalf("%+v", r)
@@ -328,6 +345,75 @@ func TestEnforcementDisabledByPolicy(t *testing.T) {
 	}
 	if len(f.killedPIDs()) != 0 {
 		t.Fatal("killed with enforcement disabled")
+	}
+}
+
+// TestEnforcementOffByDefaultIsInert checks the default (no respond policy):
+// no process watch is ever started, BLOCK_* does not even list processes,
+// enforce() is a no-op for a matching process, and toggling the policy on
+// and off again stops the watch.
+func TestEnforcementOffByDefaultIsInert(t *testing.T) {
+	sum := sha256.Sum256([]byte("x"))
+	h := hex.EncodeToString(sum[:])
+	f := &fakeResponder{procs: []ProcInfo{{PID: 100, Name: "x.exe"}}}
+	m, rt := setup(t, f)
+	if m.cfg.EnforceBlocklist {
+		t.Fatal("enforcement on by default")
+	}
+	for _, c := range []command.Command{
+		cmd(command.BlockProcess, map[string]string{"processName": "x.exe"}),
+		cmd(command.BlockHash, map[string]string{"sha256": h}),
+	} {
+		r := m.Execute(context.Background(), c)
+		if r.Status != command.Succeeded || r.Output["terminated"] != 0 || !strings.Contains(r.Detail, "enforcement is disabled") {
+			t.Fatalf("%+v", r)
+		}
+	}
+	m.enforce(ProcInfo{PID: 100, Name: "x.exe"})
+	time.Sleep(50 * time.Millisecond)
+	f.mu.Lock()
+	listed, watches := f.listed, f.watches
+	f.mu.Unlock()
+	if listed != 0 || watches != 0 || len(f.killedPIDs()) != 0 {
+		t.Fatalf("not inert: listed=%d watches=%d killed=%v", listed, watches, f.killedPIDs())
+	}
+	if m.watch != nil {
+		t.Fatal("watcher running")
+	}
+	if h := m.Health(); h.State != module.Healthy || !strings.Contains(h.Detail, "disabled") {
+		t.Fatalf("%+v", h)
+	}
+	for _, e := range checkEvents(t, rt) {
+		if e.Raw["trigger"] == "blocklist_enforcement" {
+			t.Fatal("enforcement event while disabled")
+		}
+	}
+	// On, then off again: the watch stops and nothing is killed afterwards.
+	enableEnforcement(t, m)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f.mu.Lock()
+		w := f.watches
+		f.mu.Unlock()
+		if w == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("watch not started when enabled")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := m.ApplyPolicy(json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	running := m.watch != nil
+	m.mu.Unlock()
+	if running {
+		t.Fatal("watch still running after enforcement was turned off")
+	}
+	if len(f.killedPIDs()) != 0 {
+		t.Fatal("killed")
 	}
 }
 
@@ -537,7 +623,10 @@ func TestExecuteBeforeStart(t *testing.T) {
 
 func TestParseConfig(t *testing.T) {
 	c, err := ParseConfig(nil)
-	if err != nil || !c.EnforceBlocklist || len(c.AllowHosts) != 0 {
+	if err != nil || c.EnforceBlocklist || len(c.AllowHosts) != 0 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if c, err := ParseConfig(json.RawMessage(`{"enforce_blocklist":true}`)); err != nil || !c.EnforceBlocklist {
 		t.Fatalf("%+v %v", c, err)
 	}
 	c, err = ParseConfig(json.RawMessage(`{"allow_hosts":["10.0.0.1","fd00::/8","securityiq.example.com"],"enforce_blocklist":false,"quarantine_max_bytes":10,"hash_max_bytes":20}`))

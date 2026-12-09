@@ -22,7 +22,12 @@ type Config struct {
 	// when ISOLATE_ENDPOINT runs). Empty means ISOLATE_ENDPOINT is refused.
 	AllowHosts []string `json:"allow_hosts"`
 	// EnforceBlocklist enables user-mode enforcement of BLOCK_PROCESS and
-	// BLOCK_HASH entries (terminate matching new processes).
+	// BLOCK_HASH entries (terminate matching new processes, and sweep running
+	// ones when an entry is added). Default false: automatic kills outside a
+	// command handler wait for the architect's decision on CLAUDE.md rule 7
+	// (docs/agent/proposals/windows-respond-policy.md). While false the
+	// module never starts a process watch and never terminates anything for
+	// a block entry; BLOCK_* commands only record the entry.
 	EnforceBlocklist bool `json:"enforce_blocklist"`
 	// QuarantineMaxBytes refuses to quarantine larger files (disk budget).
 	QuarantineMaxBytes int64 `json:"quarantine_max_bytes"`
@@ -34,7 +39,7 @@ type Config struct {
 // DefaultConfig applies when the policy has no respond section.
 func DefaultConfig() Config {
 	return Config{
-		EnforceBlocklist:   true,
+		EnforceBlocklist:   false,
 		QuarantineMaxBytes: 512 << 20,
 		HashMaxBytes:       256 << 20,
 	}
