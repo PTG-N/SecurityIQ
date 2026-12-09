@@ -2,18 +2,15 @@ package etw
 
 // Interactive sessions for logon / logoff events (OS-neutral half).
 //
-// Source choice (documented in docs/agent/proposals/windows-telemetry-policy.md):
-// the Security event log (4624/4634, Microsoft-Windows-Security-Auditing)
-// needs the "Audit Logon" policy, cannot be enabled in a private ETW
-// session, and reports every network/service logon (very high volume).
-// WTSRegisterSessionNotification needs a window or service control handler
-// the agent does not own (the release lane's service wrapper). So the
-// sensor polls WTSEnumerateSessionsW + WTSQuerySessionInformationW in
+// Source choice: the Security event log (seclog.go) is the primary logon
+// source when the agent can read it and "Audit Logon" success auditing is
+// on; it also sees network, batch and failed logons. Otherwise the sensor
+// polls WTSEnumerateSessionsW + WTSQuerySessionInformationW in
 // wtsapi32.dll (wts_windows.go) and diffs here. That works without audit
 // policy, sees console, RDP and fast-user-switching sessions, and costs
 // one cheap call per poll. Limitation: logons shorter than the poll
 // interval, and non-interactive logons (network shares, services, runas
-// without a session) are not reported.
+// without a session) are not reported by this fallback.
 
 import "sort"
 

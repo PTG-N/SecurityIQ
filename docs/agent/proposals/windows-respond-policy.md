@@ -10,7 +10,8 @@ Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`
   "allow_hosts": ["securityiq-cp.example.internal", "10.20.0.0/16", "10.1.1.5"],
   "enforce_blocklist": false,
   "quarantine_max_bytes": 536870912,
-  "hash_max_bytes": 268435456
+  "hash_max_bytes": 268435456,
+  "isolation": {"allow_dns": true, "allow_dhcp": true, "allow_agent": true}
 }
 ```
 
@@ -20,6 +21,16 @@ Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`
 | `enforce_blocklist` | bool | `false` | User-mode enforcement of `BLOCK_PROCESS` / `BLOCK_HASH` (see below). Off by default until the architect decides. |
 | `quarantine_max_bytes` | int | 512 MiB | 1 B – 8 GiB; larger files are refused |
 | `hash_max_bytes` | int | 256 MiB | Process images larger than this are not hashed for `BLOCK_HASH` |
+| `isolation.allow_dns` | bool | `true` | Permit outbound DNS (UDP/TCP 53) during isolation: to the host's configured resolvers only (WFP), to any server (netsh fallback) |
+| `isolation.allow_dhcp` | bool | `true` | Permit DHCPv4 (68↔67) and DHCPv6 (546↔547) during isolation |
+| `isolation.allow_agent` | bool | `true` | Permit outbound TCP from the agent's own executable to any address (WFP only; ALE application-id condition) |
+
+`isolation` (round 4) applies at the next `ISOLATE_ENDPOINT`. The options in
+force when the command ran are stored in the isolation intent record and
+re-used when the isolation is re-applied at start-up, so a reboot never
+loosens an isolation before the policy arrives. Linux and macOS ignore the
+object today. **Core lane:** please add the three keys to the `respond`
+section in `CONTRACTS.md`.
 
 Missing or `null` means the defaults. Invalid values reject the section and
 the previous respond policy stays.
@@ -62,9 +73,28 @@ engine on every OS), `wfp_windows.go` (the syscalls, 64-bit only).
   at weight 0; permits at higher weights for loopback (15), DHCP/DHCPv6
   and IPv6 neighbour discovery (14), DNS **to the host's configured
   resolvers only** (13, outbound, UDP or TCP 53; read with
-  GetAdaptersAddresses at isolation time), and `allow_hosts` in both
-  directions (12). With no resolvers found, DNS reaches the allow hosts
-  only — never "port 53 to anywhere".
+  GetAdaptersAddresses at isolation time), `allow_hosts` in both
+  directions (12), and the agent's own executable (11, outbound TCP only,
+  connect layers only). With no resolvers found, DNS reaches the allow
+  hosts only — never "port 53 to anywhere". DNS and DHCP permits follow
+  `isolation.allow_dns` / `allow_dhcp`; neighbour discovery is always on
+  (without it no IPv6 allow host is reachable).
+- **Agent permit (round 4):** condition `FWPM_CONDITION_ALE_APP_ID` equal to
+  the id from `FwpmGetAppIdFromFileName0(os.Executable())` (the NT device
+  path, e.g. `\device\harddiskvolume3\program files\securityiq\agent.exe`),
+  plus protocol TCP. It keeps the control-plane session alive if the
+  control plane's address changes. If the id cannot be obtained, the
+  permit is left out (stricter, never looser) and the record's
+  `agent_app` is empty. Risk accepted with it: code running *as* the
+  agent executable can reach any TCP address; replacing that file needs
+  administrator rights, which could remove the filters anyway.
+- The structures passed to fwpuclnt.dll live in
+  `internal/sensors/etw/wfp` (OS-neutral): sizes and offsets are tested
+  on every runner against the SDK values for x64/ARM64 and asserted at
+  compile time for amd64 and arm64.
+- **Health:** `respond` reports `isolation: WFP active, N persistent
+  filters` (healthy) while isolated through WFP, and `isolation: netsh
+  fallback active …` (degraded) on the fallback.
 - No blanket "established" permit: WFP re-authorises existing flows on a
   policy change, so an open C2 connection is cut (matches Linux, proposal
   `linux-telemetry-respond.md` item 4). To be confirmed on the VM.

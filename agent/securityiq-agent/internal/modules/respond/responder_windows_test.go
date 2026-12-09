@@ -406,6 +406,14 @@ func TestWFPIsolationLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("re-isolated with %d WFP filters (with agent permit)", n)
+	// SECURITYIQ_ISOLATION_HOLD=<seconds> keeps the isolation in force so
+	// the filters can be inspected (netsh wfp show filters) from another
+	// window before the release; at most 10 minutes.
+	if hold, _ := time.ParseDuration(os.Getenv("SECURITYIQ_ISOLATION_HOLD") + "s"); hold > 0 {
+		hold = min(hold, 10*time.Minute)
+		t.Logf("holding the isolation for %s: inspect it now (record: %s)", hold, fw.statePath)
+		time.Sleep(hold)
+	}
 	if before && !dialOK("1.1.1.1:443") {
 		t.Error("agent executable blocked despite its permit")
 	}
