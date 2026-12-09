@@ -65,6 +65,10 @@ func applyUpdateAt(stateDir, exe string, sc serviceControl, healthTimeout time.D
 	logf := func(format string, args ...any) {
 		fmt.Printf("apply-update: "+format+"\n", args...)
 	}
+	if err := config.SecureStateDir(stateDir); err != nil {
+		logf("%v", err)
+		return 1
+	}
 	updDir := filepath.Join(stateDir, "update")
 	if err := os.MkdirAll(updDir, 0o700); err != nil {
 		logf("%v", err)

@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/securityiq/agent/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,9 +58,11 @@ func (i *Identity) Public() ed25519.PublicKey { return i.priv.Public().(ed25519.
 func (i *Identity) Sign(msg []byte) []byte    { return ed25519.Sign(i.priv, msg) }
 func (i *Identity) KeyBackend() string        { return i.Backend }
 
-// Load returns the device identity, creating one on first run.
+// Load returns the device identity, creating one on first run. It refuses a
+// state directory that someone other than the agent or the administrators
+// controls (config.SecureStateDir, security review SR-06).
 func Load(stateDir string) (*Identity, error) {
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+	if err := config.SecureStateDir(stateDir); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(stateDir, "identity.json")
