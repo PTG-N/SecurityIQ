@@ -20,7 +20,7 @@ import (
 // artefact. Adding a file here needs a review against CLAUDE.md rule 1.
 var processSpawners = map[string]string{
 	"cmd/agent/applyupdate.go":                      "apply-update: `<verified staged binary> version`, and systemctl/launchctl/sc with fixed service names (runFixed)",
-	"internal/collect/exec.go":                      "posture collectors: fixed per-OS commands compiled in",
+	"internal/collect/exec.go":                      "posture probes: allow-listed absolute paths only (probeBinaries, SR-12), fixed PATH",
 	"internal/modules/collect/runner.go":            "sealed registry of byte-identical fixed invocations (TestRunnerRefusesUnapprovedInvocations)",
 	"internal/modules/patch/runner/runner.go":       "allow-listed absolute binaries, no shell (used by patch and software)",
 	"internal/modules/respond/responder_windows.go": "netsh.exe from System32 with fixed argument lists (isolation fallback)",
