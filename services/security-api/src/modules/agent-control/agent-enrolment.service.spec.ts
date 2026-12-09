@@ -9,22 +9,49 @@ import { buildCsr, buildSelfSignedCa, issueClientCertificate, parseCaCertificate
 const TENANT = '11111111-1111-4111-8111-111111111111';
 
 /**
- * A fake database holding ONE enrolment token, implementing the single-use
- * UPDATE … RETURNING the service relies on, with transaction rollback.
+ * A fake database holding ONE enrolment token, implementing the token SQL the
+ * service relies on (lock, prior use, conditional consume, record use) with
+ * transaction rollback. The SQL itself runs against real Postgres in
+ * agent-control.e2e.spec.ts (CI) and the local concurrency check.
  */
-function fakeDb(tokenHash: string, opts: { expired?: boolean; existingAgent?: any; routeTenant?: string } = {}) {
-  const state = { used: false, agents: [] as any[], certs: [] as any[], routes: new Map<string, string>(), audits: 0, tenantBound: '' };
+function fakeDb(tokenHash: string, opts: {
+  expired?: boolean; existingAgent?: any; routeTenant?: string; kind?: 'single_use' | 'reusable'; maxDevices?: number | null;
+  deviceGroup?: string | null; revoked?: boolean;
+} = {}) {
+  const state = {
+    used: false, useCount: 0, uses: [] as any[], agents: [] as any[], certs: [] as any[], routes: new Map<string, string>(),
+    audits: 0, tenantBound: '',
+  };
+  const kind = opts.kind ?? 'single_use';
+  const maxDevices = opts.maxDevices ?? null;
   if (opts.existingAgent) state.agents.push(opts.existingAgent);
+  const usable = () => !state.used && !opts.expired && !opts.revoked;
   const dataSource: any = {
     transaction: async (fn: any) => {
-      const snapshot = JSON.stringify({ used: state.used, agents: state.agents, certs: state.certs, routes: [...state.routes] });
+      const snapshot = JSON.stringify({ used: state.used, useCount: state.useCount, uses: state.uses, agents: state.agents, certs: state.certs, routes: [...state.routes] });
       const manager: any = {
         query: async (sql: string, params: any[]) => {
           if (sql.startsWith('SELECT set_config')) { state.tenantBound = params[1]; return []; }
+          if (sql.includes('FROM agent_enrolment_token\n') || (sql.includes('FROM agent_enrolment_token') && sql.includes('FOR UPDATE'))) {
+            const ok = state.tenantBound === params[0] && params[1] === tokenHash && usable();
+            return ok ? [{ id: 'tok-1', kind, device_group: opts.deviceGroup ?? null, max_devices: maxDevices, use_count: state.useCount }] : [];
+          }
+          if (sql.includes('FROM agent_enrolment_token_use')) {
+            return state.uses.some((u) => u.token_id === params[1] && u.device_id === params[2]) ? [{ '?column?': 1 }] : [];
+          }
           if (sql.includes('UPDATE agent_enrolment_token')) {
-            const ok = state.tenantBound === params[0] && params[1] === tokenHash && !state.used && !opts.expired;
-            if (ok) state.used = true;
-            return ok ? [[{ id: 'tok-1' }], 1] : [[], 0];
+            const inc = params[3];
+            const ok = state.tenantBound === params[0] && params[1] === 'tok-1' && usable()
+              && (maxDevices === null || state.useCount + inc <= maxDevices);
+            if (!ok) return [[], 0];
+            state.useCount += inc;
+            if (kind === 'single_use') state.used = true;
+            return [[{ id: 'tok-1', kind, device_group: opts.deviceGroup ?? null, use_count: state.useCount, max_devices: maxDevices }], 1];
+          }
+          if (sql.includes('INSERT INTO agent_enrolment_token_use')) {
+            state.uses.push({ tenant_id: params[0], token_id: params[1], device_id: params[2], device_group: params[3],
+              hostname: params[4], platform: params[5], reenrolment: params[6], command_key_sha256: params[7] });
+            return [];
           }
           if (sql.includes('INSERT INTO agent_device_route')) {
             if (!state.routes.has(params[0])) state.routes.set(params[0], opts.routeTenant ?? params[1]);
@@ -43,7 +70,8 @@ function fakeDb(tokenHash: string, opts: { expired?: boolean; existingAgent?: an
         return await fn(manager);
       } catch (err) {
         const s = JSON.parse(snapshot);
-        state.used = s.used; state.agents = s.agents; state.certs = s.certs; state.routes = new Map(s.routes);
+        state.used = s.used; state.useCount = s.useCount; state.uses = s.uses; state.agents = s.agents; state.certs = s.certs;
+        state.routes = new Map(s.routes);
         throw err;
       }
     },
@@ -112,6 +140,10 @@ describe('enrolment', () => {
     expect(state.routes.get(req.deviceId)).toBe(TENANT);
     expect(state.certs[0]).toMatchObject({ status: 'issued', fingerprintSha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(audit.append).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'agent.enrolled' }));
+    // The use is recorded with the device id and the command key it pinned.
+    expect(state.uses).toEqual([expect.objectContaining({
+      token_id: 'tok-1', device_id: req.deviceId, reenrolment: false, command_key_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })]);
   });
 
   it('is single use: the same token is refused the second time', async () => {
@@ -197,5 +229,133 @@ describe('enrolment', () => {
     (mutate as any)(req);
     await expect(build(dataSource).service.enrol(req.body, req.sig)).rejects.toMatchObject({ status });
     expect(state.used).toBe(false);
+  });
+});
+
+describe('fleet enrolment tokens (decision 9)', () => {
+  it('a reusable token enrols several devices into its device group, each use recorded and audited', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const { dataSource, state } = fakeDb(hash, { kind: 'reusable', maxDevices: 3, deviceGroup: 'finance-laptops' });
+    const { service, audit } = build(dataSource);
+    const devices = [agentRequest(token), agentRequest(token), agentRequest(token)];
+    for (const d of devices) await expect(service.enrol(d.body, d.sig)).resolves.toMatchObject({ accepted: true });
+    expect(state.useCount).toBe(3);
+    expect(state.used).toBe(false);
+    expect(state.uses.map((u) => [u.device_id, u.device_group])).toEqual(devices.map((d) => [d.deviceId, 'finance-laptops']));
+    const enrolled = (audit.append as any).mock.calls.filter((c: any[]) => c[1].action === 'agent.enrolled');
+    expect(enrolled).toHaveLength(3);
+    expect(enrolled[2][1].payload).toMatchObject({ tokenId: 'tok-1', tokenKind: 'reusable', deviceGroup: 'finance-laptops', tokenUses: 3, tokenMaxDevices: 3 });
+  });
+
+  it('refuses the device past max_devices, without side effects', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const { dataSource, state } = fakeDb(hash, { kind: 'reusable', maxDevices: 2 });
+    const { service } = build(dataSource);
+    const a = agentRequest(token); const b = agentRequest(token); const c = agentRequest(token);
+    await expect(service.enrol(a.body, a.sig)).resolves.toMatchObject({ accepted: true });
+    await expect(service.enrol(b.body, b.sig)).resolves.toMatchObject({ accepted: true });
+    await expect(service.enrol(c.body, c.sig)).rejects.toMatchObject({ status: 403 });
+    expect(state.useCount).toBe(2);
+    expect(state.agents.map((x) => x.deviceId)).not.toContain(c.deviceId);
+  });
+
+  it('a device re-enrolling with the same reusable token does not take a new slot', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const { dataSource, state } = fakeDb(hash, { kind: 'reusable', maxDevices: 1 });
+    const { service } = build(dataSource);
+    const a = agentRequest(token);
+    await expect(service.enrol(a.body, a.sig)).resolves.toMatchObject({ accepted: true });
+    await expect(service.enrol(a.body, a.sig)).resolves.toMatchObject({ accepted: true });
+    expect(state.useCount).toBe(1);
+    expect(state.uses.map((u) => u.reenrolment)).toEqual([false, true]);
+    const b = agentRequest(token);
+    await expect(service.enrol(b.body, b.sig)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('refuses a revoked or expired reusable token', async () => {
+    for (const o of [{ revoked: true }, { expired: true }]) {
+      const { token, hash } = generateEnrolmentToken(TENANT);
+      const { dataSource, state } = fakeDb(hash, { kind: 'reusable', ...o });
+      const r = agentRequest(token);
+      await expect(build(dataSource).service.enrol(r.body, r.sig)).rejects.toMatchObject({ status: 403 });
+      expect(state.uses).toHaveLength(0);
+    }
+  });
+
+  it('a failed enrolment does not consume a slot of a reusable token', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const req = agentRequest(token);
+    const { dataSource, state } = fakeDb(hash, { kind: 'reusable', maxDevices: 1,
+      existingAgent: { deviceId: req.deviceId, publicKey: 'ff'.repeat(32), status: 'active' } });
+    await expect(build(dataSource).service.enrol(req.body, req.sig)).rejects.toMatchObject({ status: 403 });
+    expect(state.useCount).toBe(0);
+    expect(state.uses).toHaveLength(0);
+  });
+});
+
+describe('token administration', () => {
+  function adminManager() {
+    const calls: Array<{ sql: string; params: any[] }> = [];
+    const manager: any = {
+      query: jest.fn(async (sql: string, params: any[]) => {
+        calls.push({ sql, params });
+        if (sql.includes('INSERT INTO agent_enrolment_token')) return [{ id: 'tok-9', expires_at: new Date(Date.now() + params[6] * 3600_000) }];
+        if (sql.includes('SET revoked_at')) return params[1] === '00000000-0000-4000-8000-000000000001' ? [[{ id: params[1], kind: 'reusable', use_count: 7 }], 1] : [[], 0];
+        return [];
+      }),
+      find: jest.fn(async () => []),
+    };
+    return { manager, calls };
+  }
+
+  it('creates a reusable token: plaintext once, hash stored, default 30-day expiry from the DB clock', async () => {
+    const { manager, calls } = adminManager();
+    const { service, audit } = build({});
+    const res = await service.createToken(manager, TENANT, 'op-1', { kind: 'reusable', max_devices: 500, device_group: 'plant-a', label: 'Intune wave 1' });
+    expect(res).toMatchObject({ id: 'tok-9', kind: 'reusable', max_devices: 500, device_group: 'plant-a' });
+    expect(res.token).toMatch(new RegExp(`^siqe1\\.${TENANT}\\.`));
+    const insert = calls.find((c) => c.sql.includes('INSERT INTO agent_enrolment_token'))!;
+    expect(insert.params).toEqual([TENANT, 'reusable', hashEnrolmentToken(res.token), 'Intune wave 1', 'plant-a', 500, 720, 'op-1']);
+    expect(JSON.stringify(insert.params)).not.toContain(res.token.split('.')[2]);
+    const created = (audit.append as any).mock.calls.find((c: any[]) => c[1].action === 'agent.enrolment_token_created');
+    expect(JSON.stringify(created)).not.toContain(res.token.split('.')[2]);
+  });
+
+  it.each([
+    [{ expires_in_days: 91 }, /90 days/],
+    [{ ttl_hours: 2161 }, /90 days/],
+    [{ kind: 'single_use', max_devices: 5 }, /exactly one device/],
+    [{ kind: 'reusable', max_devices: 0 }, /max_devices/],
+    [{ kind: 'forever' }, /kind/],
+    [{ device_group: 'Finance Laptops' }, /device_group/],
+  ])('refuses %j', async (body, re) => {
+    const { manager } = adminManager();
+    await expect(build({}).service.createToken(manager, TENANT, 'op', body)).rejects.toThrow(re as RegExp);
+    expect(manager.query).not.toHaveBeenCalled();
+  });
+
+  it('revokes a token (audited with the number of devices it enrolled); refuses unknown ids', async () => {
+    const { manager } = adminManager();
+    const { service, audit } = build({});
+    await service.revokeToken(manager, TENANT, 'op', '00000000-0000-4000-8000-000000000001');
+    expect(audit.append).toHaveBeenCalledWith(manager, expect.objectContaining({
+      action: 'agent.enrolment_token_revoked', payload: { kind: 'reusable', devicesEnrolled: 7 } }));
+    await expect(service.revokeToken(manager, TENANT, 'op', '00000000-0000-4000-8000-000000000002')).rejects.toMatchObject({ status: 400 });
+    await expect(service.revokeToken(manager, TENANT, 'op', 'not-a-uuid')).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('lists tokens without plaintext or hash', async () => {
+    const { manager } = adminManager();
+    const now = Date.now();
+    manager.find = jest.fn(async () => [
+      { id: 'a', kind: 'reusable', label: 'w1', deviceGroup: 'g', maxDevices: 2, useCount: 2, tokenHash: 'ab'.repeat(32),
+        expiresAt: new Date(now + 86400_000), usedAt: null, revokedAt: null, createdBy: 'op', createdAt: new Date(now) },
+      { id: 'b', kind: 'single_use', label: null, deviceGroup: null, maxDevices: null, useCount: 0, tokenHash: 'cd'.repeat(32),
+        expiresAt: new Date(now + 86400_000), usedAt: null, revokedAt: null, createdBy: 'op', createdAt: new Date(now) },
+    ]);
+    const all = await build({}).service.listTokens(manager, TENANT, { includeInactive: true });
+    expect(all.map((t: any) => [t.id, t.status])).toEqual([['a', 'exhausted'], ['b', 'active']]);
+    expect(JSON.stringify(all)).not.toMatch(/abab|cdcd|token_hash|tokenHash/);
+    expect((await build({}).service.listTokens(manager, TENANT)).map((t: any) => t.id)).toEqual(['b']);
   });
 });

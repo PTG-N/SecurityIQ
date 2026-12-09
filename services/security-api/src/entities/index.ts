@@ -44,4 +44,5 @@ export * from './agent-certificate.entity';
 export * from './agent-command.entity';
 export * from './agent-policy.entity';
 export * from './agent-enrolment-token.entity';
+export * from './agent-enrolment-token-use.entity';
 export * from './agent-heartbeat.entity';

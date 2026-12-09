@@ -1,5 +1,7 @@
 /**
- * Single-use enrolment tokens.
+ * Enrolment token format (single-use and reusable tokens alike; the kind,
+ * device group, limit and expiry live in the hashed row, see
+ * enrolment-tokens.ts).
  *
  * Format: `siqe1.<tenant uuid>.<43 chars base64url of 32 random bytes>`.
  *

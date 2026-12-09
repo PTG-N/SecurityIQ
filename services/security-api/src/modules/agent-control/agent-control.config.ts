@@ -111,7 +111,8 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     sessionPollIntervalMs: num(env, 'AGENT_SESSION_POLL_INTERVAL_MS', 2000, 100, 25_000),
     commandLifetimeSeconds: num(env, 'AGENT_COMMAND_LIFETIME_SECONDS', 300, 30, 900),
     respondHeartbeatMaxAgeSeconds: num(env, 'AGENT_RESPOND_HEARTBEAT_MAX_AGE_SECONDS', 300, 30, 86400),
-    enrolmentTokenMaxTtlHours: num(env, 'AGENT_ENROLMENT_TOKEN_MAX_TTL_HOURS', 168, 1, 720),
+    // Decision 9: enrolment tokens expire within 90 days; this may lower that, never raise it.
+    enrolmentTokenMaxTtlHours: num(env, 'AGENT_ENROLMENT_TOKEN_MAX_TTL_HOURS', 2160, 1, 2160),
     artifactDir: env.AGENT_ARTIFACT_DIR ?? '',
     rate: {
       session: { ratePerSecond: num(env, 'AGENT_RATE_SESSION_PER_SEC', 2, 0.01, 1000), burst: num(env, 'AGENT_RATE_SESSION_BURST', 20, 1, 10000) },

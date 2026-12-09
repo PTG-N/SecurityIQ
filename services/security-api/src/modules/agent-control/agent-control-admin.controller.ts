@@ -27,12 +27,33 @@ export class AgentControlAdminController {
     private readonly policies: AgentPolicyService,
   ) {}
 
+  /**
+   * Decision 9. Body: `kind` ('single_use' default | 'reusable'), `label`,
+   * `device_group`, `max_devices` (reusable only), `expires_in_days`
+   * (default 30, max 90; longer is refused) or the older `ttl_hours`.
+   * The response carries the plaintext token, once.
+   */
   @Post('enrolment-tokens')
   @Requires('endpoint:agent_manage')
-  @ApiOperation({ summary: 'Create a single-use enrolment token (shown once)' })
-  createToken(@CurrentUser() p: Principal, @Body() body: { label?: string; ttl_hours?: number }) {
-    return this.enrolment.createToken(this.ctx.manager, p.tenantId, p.userId,
-      typeof body?.label === 'string' ? body.label : null, Number(body?.ttl_hours ?? 24));
+  @ApiOperation({ summary: 'Create an enrolment token, single-use or reusable (the token is shown once)' })
+  createToken(@CurrentUser() p: Principal, @Body() body: Record<string, unknown>) {
+    return this.enrolment.createToken(this.ctx.manager, p.tenantId, p.userId, body ?? {});
+  }
+
+  @Get('enrolment-tokens')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'List enrolment tokens (never the token or its hash)' })
+  async listTokens(@CurrentUser() p: Principal, @Query('include_inactive') includeInactive?: string, @Query('limit') limit?: string) {
+    return { items: await this.enrolment.listTokens(this.ctx.manager, p.tenantId, {
+      includeInactive: includeInactive === 'true' || includeInactive === '1', limit: Number(limit ?? 200) || 200,
+    }) };
+  }
+
+  @Get('enrolment-tokens/:id/uses')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Devices enrolled with a token (review after a leak)' })
+  async tokenUses(@CurrentUser() p: Principal, @Param('id') id: string) {
+    return { items: await this.enrolment.listTokenUses(this.ctx.manager, p.tenantId, id) };
   }
 
   @Post('enrolment-tokens/:id/revoke')

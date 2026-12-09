@@ -137,7 +137,7 @@ describeDb('agent-control e2e (Postgres)', () => {
       AGENT_TRUSTED_PROXY_ADDRESSES: '127.0.0.1,::1',
       AGENT_SESSION_HOLD_SECONDS: '1', AGENT_SESSION_POLL_INTERVAL_MS: '100',
       AGENT_ARTIFACT_DIR: join(work, 'artifacts'),
-      AGENT_RATE_SESSION_BURST: '100', AGENT_RATE_OTHER_BURST: '100', AGENT_RATE_EVENTS_BURST: '100',
+      AGENT_RATE_SESSION_BURST: '100', AGENT_RATE_OTHER_BURST: '100', AGENT_RATE_EVENTS_BURST: '100', AGENT_RATE_ENROL_BURST: '100',
     });
 
     // ── Schema ──
@@ -183,7 +183,7 @@ describeDb('agent-control e2e (Postgres)', () => {
     const policies = app.get(AgentPolicyService);
 
     // 1. Operator creates a single-use enrolment token.
-    const { token } = await inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator', 'e2e', 1));
+    const { token } = await inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator', { label: 'e2e', ttl_hours: 1 }));
 
     // 2. Enrol with a real Ed25519 CSR, CN = device id, body signed by the device key.
     const enrolBody = {
@@ -340,6 +340,49 @@ describeDb('agent-control e2e (Postgres)', () => {
     expect(revoked).toBe(1);
     await post('session', { heartbeat: hello.heartbeat }, { fingerprint: certFingerprint }).expect(401);
     await post('session', { heartbeat: hello.heartbeat }, { fingerprint: newFingerprint }).expect(200);
+  });
+
+  it('fleet token (decision 9): concurrent enrolments never exceed max_devices; each use recorded', async () => {
+    const enrolment = app.get(AgentEnrolmentService);
+    const created = await inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator',
+      { kind: 'reusable', max_devices: 2, device_group: 'e2e-fleet', label: 'Intune wave e2e' }));
+    expect(created).toMatchObject({ kind: 'reusable', max_devices: 2, device_group: 'e2e-fleet' });
+    expect(Date.parse(created.expires_at) - Date.now()).toBeGreaterThan(29 * 86400_000);
+    await expect(inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator', { kind: 'reusable', expires_in_days: 91 })))
+      .rejects.toMatchObject({ status: 400 });
+
+    const enrolOne = () => {
+      const key = generateKeyPairSync('ed25519').privateKey;
+      const pub = rawPublicKey(key);
+      const id = deviceIdFromPublicKey(pub);
+      const raw = Buffer.from(JSON.stringify({
+        device_id: id, public_key: pub.toString('base64'), csr: buildCsr(key, id).toString('base64'),
+        hostname: `fleet-${id.slice(-4)}`, platform: 'windows', agent_version: '1.0.0',
+        enrolment_token: created.token, key_backend: 'KEY_BACKEND_TPM2',
+      }));
+      return request(http).post(`${API}/enrol`).set('Content-Type', 'application/json')
+        .set('X-SecurityIQ-Device', id).set('X-SecurityIQ-PublicKey', pub.toString('hex'))
+        .set('X-SecurityIQ-Signature', signEd25519(key, raw).toString('hex'))
+        .send(raw.toString('utf8')).then((r: any) => ({ status: r.status, id }));
+    };
+    // Eight devices at once against a limit of two.
+    const results = await Promise.all(Array.from({ length: 8 }, enrolOne));
+    const accepted = results.filter((r) => r.status === 200);
+    expect(accepted).toHaveLength(2);
+    expect(results.filter((r) => r.status === 403)).toHaveLength(6);
+
+    const [row] = await inTenant((m) => m.query('SELECT use_count, used_at FROM agent_enrolment_token WHERE id = $1', [created.id]));
+    expect(row).toMatchObject({ use_count: 2, used_at: null });
+    const uses = await inTenant((m) => enrolment.listTokenUses(m, tenantId, created.id));
+    expect(uses.map((u: any) => u.device_id).sort()).toEqual(accepted.map((r) => r.id).sort());
+    expect(uses.every((u: any) => u.device_group === 'e2e-fleet' && /^[0-9a-f]{64}$/.test(u.command_key_sha256))).toBe(true);
+    const listed = await inTenant((m) => enrolment.listTokens(m, tenantId, { includeInactive: true }));
+    expect(listed.find((t: any) => t.id === created.id)).toMatchObject({ status: 'exhausted', use_count: 2 });
+    expect(JSON.stringify(listed)).not.toContain(created.token.split('.')[2]);
+
+    await inTenant((m) => enrolment.revokeToken(m, tenantId, 'e2e-operator', created.id));
+    const afterRevoke = await enrolOne();
+    expect(afterRevoke.status).toBe(403);
   });
 
   it('isolates tenants: another tenant sees none of this device\'s rows', async () => {
