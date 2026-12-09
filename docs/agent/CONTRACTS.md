@@ -69,7 +69,7 @@ use is one chunk whatever the size.
 | `file_create`, `file_modify`, `file_delete`, `file_rename`, `fim_change` | `file.file_path` | telemetry |
 | `network_connect`, `network_listen`, `dns_query` | `network` | telemetry |
 | `registry_set`, `registry_delete` | `registry.registry_key` | telemetry (Windows) |
-| `logon`, `logoff` | — | telemetry |
+| `logon`, `logoff` | — (`raw_event.outcome` = `success` \| `failure` by convention; a failed logon is `logon` with `failure`, severity low) | telemetry |
 | `device_connect`, `device_blocked` | — | policy / device control |
 | `detection` | `rule` recommended | telemetry, prevent |
 | `scan_result` | `file` recommended | prevent |
