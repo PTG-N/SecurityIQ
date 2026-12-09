@@ -286,6 +286,23 @@ func (m *Module) emitFileResult(r FileResult, trigger, scanID, commandID string)
 		"verdict": string(r.Verdict), "trigger": trigger, "scan_id": scanID,
 		"findings": findingsRaw(r.Findings), "content_truncated": r.ContentTruncated,
 	}
+	if r.RulesIncomplete {
+		raw["rules_incomplete"] = true
+	}
+	if r.Archive != nil {
+		raw["archive"] = map[string]interface{}{"format": r.Archive.Format, "members": r.Archive.Members,
+			"bytes": r.Archive.Bytes, "encrypted": r.Archive.Encrypted, "skipped": r.Archive.Skipped,
+			"incomplete": r.Archive.Incomplete}
+	}
+	if r.SHA1 != "" {
+		raw["sha1"] = r.SHA1
+	}
+	if r.MD5 != "" {
+		raw["md5"] = r.MD5
+	}
+	if r.Suppressed > 0 {
+		raw["suppressed"] = r.Suppressed
+	}
 	file := &events.File{Path: r.Path, SHA256: r.SHA256, Size: r.Size}
 	m.emit(events.Event{Type: events.ScanResult, Severity: sev, File: file, Rule: rule,
 		ResponseStatus: events.RespDetected, CommandID: commandID, Raw: raw})
@@ -306,6 +323,13 @@ func findingsRaw(fs []Finding) []interface{} {
 		}
 		if f.Technique != "" {
 			item["mitre_technique"] = f.Technique
+		}
+		if f.Member != "" {
+			item["member"] = f.Member
+			item["member_sha256"] = f.MemberSHA256
+		}
+		if f.HashAlgo != "" {
+			item["hash_algo"] = f.HashAlgo
 		}
 		if len(f.Strings) > 0 {
 			ss := make([]interface{}, len(f.Strings))

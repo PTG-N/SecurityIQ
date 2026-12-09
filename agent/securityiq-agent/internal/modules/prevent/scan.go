@@ -60,12 +60,21 @@ type FileResult struct {
 	Archive          *ArchiveInfo `json:"archive,omitempty"`
 	SHA1             string       `json:"sha1,omitempty"` // only while a hash set uses SHA-1
 	MD5              string       `json:"md5,omitempty"`  // only while a hash set uses MD5
+	// RulesIncomplete: the pattern-verification budget ran out while a
+	// string was unverified, so a rule may have been missed (SR-11). The
+	// file is reported suspicious with RuleScanIncomplete.
+	RulesIncomplete bool `json:"rules_incomplete,omitempty"`
 	// Suppressed counts findings dropped by ignore_rules.
 	Suppressed int `json:"suppressed,omitempty"`
 	// Cached: the verdict came from the scan cache (file unchanged since a
 	// clean scan with the same engine).
 	Cached bool `json:"cached,omitempty"`
 }
+
+// RuleScanIncomplete is the finding raised when rule matching could not
+// finish within its budget (security review SR-11): the file is reported
+// suspicious instead of clean.
+const RuleScanIncomplete = "SIQ.Heuristics.Scan.Incomplete"
 
 // Engine is an immutable pair of verified signature sets. A nil *Engine
 // means nothing verified is loaded, and every scan is refused.
@@ -331,7 +340,13 @@ func (e *Engine) collect(res *FileResult, d digests, content []byte, ra io.Reade
 		res.Findings = append(res.Findings, blockFinding(blocked))
 	}
 	if rules && e.Rules != nil {
-		for _, m := range e.Rules.ScanAt(content, res.Size, ra) {
+		ms, incomplete := e.Rules.ScanDetail(content, res.Size, ra)
+		if incomplete {
+			res.RulesIncomplete = true
+			res.Findings = append(res.Findings, Finding{Source: "heuristic", Rule: RuleScanIncomplete,
+				Description: "pattern verification budget exhausted; rules may have been missed", Severity: events.SevMedium})
+		}
+		for _, m := range ms {
 			res.Findings = append(res.Findings, Finding{Source: "yara", Rule: m.Rule.Name,
 				Description: m.Rule.Description, Severity: m.Rule.Severity,
 				Technique: m.Rule.Technique, Tactic: m.Rule.Tactic, Strings: m.Strings})
