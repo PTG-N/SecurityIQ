@@ -8,8 +8,10 @@
 //   - COLLECT_ARTEFACT {artefactId}: the id names a built-in bundle of
 //     collectors. The module answers Accepted, writes a size-capped JSON
 //     bundle under its state directory and completes the command with a
-//     summary (row counts, size, SHA-256, excerpt). There is no artefact
-//     upload route yet; see docs/agent/proposals/collect-artefact-upload.md.
+//     summary (row counts, size, SHA-256, excerpt). Where the Runtime has
+//     the module.ArtefactUploads capability the bundle is then uploaded,
+//     retried until the command deadline, and deleted once it has a ref
+//     (upload.go).
 //   - The signed query catalogue (ARTIFACT_KIND_QUERY_CATALOGUE) can only
 //     enable or disable built-in ids, set row limits and set schedules.
 //     Scheduled queries emit inventory_change events for rows added, removed
@@ -64,6 +66,8 @@ type Module struct {
 	Tick time.Duration
 	// FirstDelay is the minimum wait before the first scheduled run.
 	FirstDelay time.Duration
+	// UploadRetry is the upload retry tick and first backoff (default 30s).
+	UploadRetry time.Duration
 
 	mu       sync.Mutex
 	rt       module.Runtime
@@ -78,6 +82,11 @@ type Module struct {
 	started  time.Time
 	schedMu  sync.Mutex // one scheduled run at a time
 	lastRuns map[string]time.Time
+
+	uploader module.ArtefactUploads // nil when the Runtime lacks it
+	upMu     sync.Mutex             // guards uploads and upKick
+	uploads  *uploadState
+	upKick   chan struct{}
 }
 
 // New returns the module with the production runner and collectors.
@@ -239,6 +248,7 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 	_ = pruneBundles(m.bundleDir(), p.BundleKeep, int64(p.BundleTotalMB)<<20)
 	m.wg.Add(1)
 	go m.loop(ctx)
+	m.startUploads(ctx, rt)
 	return nil
 }
 
@@ -442,14 +452,32 @@ func (m *Module) completeArtefact(ctx context.Context, c command.Command, spec A
 			failed++
 		}
 	}
-	out := summary(b, path, size, sum)
 	status := command.Succeeded
 	detail := fmt.Sprintf("bundle %s: %d rows in %d sections, %d bytes, sha256 %s", b.BundleID, rows, len(b.Sections), size, sum)
 	if failed == len(b.Sections) {
 		status = command.Failed
 		detail = "every section failed; " + detail
 	}
-	done(status, detail, out)
+	// The summary goes out before the upload, so it can only say whether
+	// one will be attempted. The entry is recorded first, so a crash
+	// between completing and uploading still resumes on restart.
+	upload := uploadFieldUnavailable
+	m.mu.Lock()
+	hasUploader := m.uploader != nil
+	m.mu.Unlock()
+	queued := false
+	switch {
+	case hasUploader && status != command.Succeeded:
+		upload = uploadFieldSkipped
+	case hasUploader:
+		if queued = m.queueUpload(path, c.ID, size, sum, uploadDeadline(c.IssuedAt, start)); queued {
+			upload = uploadFieldPending
+		}
+	}
+	done(status, detail, summary(b, path, size, sum, upload))
+	if queued {
+		m.kickUploads()
+	}
 }
 
 // SupportedQueriesOf lists the query ids a collector set implements.
