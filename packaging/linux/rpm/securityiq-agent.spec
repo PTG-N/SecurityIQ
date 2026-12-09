@@ -57,6 +57,7 @@ fi
 %dir /usr/libexec/securityiq-agent
 %attr(0755,root,root) /usr/libexec/securityiq-agent/securityiq-enrol
 %attr(0755,root,root) /usr/libexec/securityiq-agent/apply-update
+%attr(0755,root,root) /usr/libexec/securityiq-agent/secure-dir
 %attr(0755,root,root) /usr/libexec/securityiq-agent/package-hooks
 /usr/lib/systemd/system/securityiq-agent.service
 /usr/lib/systemd/system/securityiq-agent-update.service

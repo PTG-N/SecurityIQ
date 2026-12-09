@@ -13,12 +13,12 @@
 #
 # Output: securityiq-agent-<version>.pkg with one universal binary, installing
 #   /Library/SecurityIQ/bin/securityiq-agent
-#   /Library/SecurityIQ/libexec/{securityiq-enrol,apply-update}
+#   /Library/SecurityIQ/libexec/{securityiq-enrol,apply-update,secure-dir}
 #   /Library/SecurityIQ/share/rules/baseline.json
 #   /Library/LaunchDaemons/com.securityiq.agent.plist          (RunAtLoad, KeepAlive)
 #   /Library/LaunchDaemons/com.securityiq.agent.updater.plist
 # with preinstall (stop the daemons) and postinstall (permissions, state dir
-# /usr/local/var/securityiq 0700, load the daemons, enrol from
+# /Library/Application Support/SecurityIQ 0700, load the daemons, enrol from
 # /Library/SecurityIQ/etc/enrol.env if the MDM placed it).
 #
 # Signing and notarisation (fleet builds) — read from the environment, which

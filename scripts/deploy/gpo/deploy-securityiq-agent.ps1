@@ -41,12 +41,38 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Deployment logs go to %SystemRoot%\Logs\SecurityIQ, never into
+# C:\ProgramData\SecurityIQ: the MSI may have to move an untrusted state
+# folder aside (SR-06), which an open log file inside it would block, and a
+# folder a user pre-created there must not receive SYSTEM's writes. The log
+# folder is created SYSTEM/Administrators-only and refused if anyone else
+# owns it.
+function New-DeployLogDir {
+  $dir = Join-Path $env:SystemRoot 'Logs\SecurityIQ'
+  $sec = New-Object Security.AccessControl.DirectorySecurity
+  $sec.SetAccessRuleProtection($true, $false)
+  $sec.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+  foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+    $sec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+      (New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+  }
+  if (-not (Test-Path -LiteralPath $dir)) { [void][IO.Directory]::CreateDirectory($dir, $sec) }
+  $item  = Get-Item -LiteralPath $dir -Force
+  $owner = (Get-Acl -LiteralPath $dir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (@('S-1-5-18', 'S-1-5-32-544') -notcontains $owner)) {
+    throw "$dir is not owned by SYSTEM or Administrators ($owner); refusing to log there."
+  }
+  Set-Acl -LiteralPath $dir -AclObject $sec
+  return $dir
+}
+
 $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $StateDir   = Join-Path $env:ProgramData 'SecurityIQ'
-$LogFile    = Join-Path $StateDir 'gpo-deploy.log'
 $Creds      = Join-Path $StateDir 'controlplane.json'
+$LogDir     = New-DeployLogDir
+$LogFile    = Join-Path $LogDir 'gpo-deploy.log'
 
-New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 Start-Transcript -Path $LogFile -Append | Out-Null
 try {
   $svc = Get-Service -Name 'SecurityIQAgent' -ErrorAction SilentlyContinue
@@ -68,19 +94,23 @@ try {
       throw "No enrolment token for $($env:COMPUTERNAME): stage tokens\$($env:COMPUTERNAME).token (see the ACL note above)."
     }
 
+    # The control plane's CA pins enrolment (SR-05); stage it next to the MSI.
+    $caFile = Join-Path $ScriptRoot 'ca.pem'
+    if (-not (Test-Path -LiteralPath $caFile)) { throw "Stage the control plane's CA as ca.pem next to this script (SR-05)." }
     $msi = Get-ChildItem -LiteralPath $ScriptRoot -Filter 'securityiq-agent-*-x64.msi' -ErrorAction SilentlyContinue |
            Sort-Object Name | Select-Object -Last 1
     if ($msi) {
       Write-Host "Installing $($msi.Name)..."
-      $msiLog = Join-Path $StateDir 'msi-install.log'
+      $msiLog = Join-Path $LogDir 'msi-install.log'
       $msiArgs = "/i `"$($msi.FullName)`" /qn /norestart /l*v `"$msiLog`" SERVER_URL=`"$Server`" ENROLMENT_TOKEN_FILE=`"$tokenFile`""
+      if (Test-Path -LiteralPath $caFile) { $msiArgs += " CA_FILE=`"$caFile`"" }
       $proc = Start-Process -FilePath msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
       if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
         throw "SecurityIQ MSI exited $($proc.ExitCode); see $msiLog"
       }
     } else {
       Write-Host 'No MSI staged; installing from the raw binary with install-agent.ps1...'
-      & (Join-Path $ScriptRoot 'install-agent.ps1') -Server $Server -TokenFile $tokenFile `
+      & (Join-Path $ScriptRoot 'install-agent.ps1') -Server $Server -TokenFile $tokenFile -CaFile $caFile `
         -Binary (Join-Path $ScriptRoot 'securityiq-agent-windows-amd64.exe')
     }
   }

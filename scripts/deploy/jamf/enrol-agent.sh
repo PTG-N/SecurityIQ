@@ -5,6 +5,8 @@
 #
 #   Parameter 4 label: "SecurityIQ server URL"
 #   Parameter 5 label: "Enrolment token"
+#   Parameter 6 label: "CA PEM path" (the control plane's CA, staged by a
+#                      package or Files and Processes; required to enrol, SR-05)
 #
 # Enrolment tokens are SINGLE USE (agent-control burns them on success), so a
 # token set on a Policy enrols one Mac. Until multi-use fleet tokens exist
@@ -23,6 +25,7 @@
 
 SERVER="${4:-https://securityiq.corp.example}"
 TOKEN="${5:-}"
+CA_FILE="${6:-}"
 ENROL=/Library/SecurityIQ/libexec/securityiq-enrol
 
 if [ ! -x "$ENROL" ]; then
@@ -30,7 +33,7 @@ if [ ! -x "$ENROL" ]; then
   exit 1
 fi
 
-if [ -s /usr/local/var/securityiq/controlplane.json ]; then
+if [ -s "/Library/Application Support/SecurityIQ/controlplane.json" ]; then
   echo "SecurityIQ agent already enrolled; making sure it runs."
   "$ENROL" --server "$SERVER" || exit 1
 else
@@ -38,7 +41,11 @@ else
     echo "ERROR: Parameter 5 (enrolment token) was not set on this Policy." >&2
     exit 1
   fi
-  SECURITYIQ_ENROLMENT_SECRET="$TOKEN" "$ENROL" --server "$SERVER" || exit 1
+  if [ -n "$CA_FILE" ]; then
+    SECURITYIQ_ENROLMENT_SECRET="$TOKEN" "$ENROL" --server "$SERVER" --ca "$CA_FILE" || exit 1
+  else
+    SECURITYIQ_ENROLMENT_SECRET="$TOKEN" "$ENROL" --server "$SERVER" || exit 1
+  fi
   TOKEN=""
 fi
 

@@ -15,17 +15,46 @@
 # are in the package (migration period); detect.ps1 then checks both services.
 
 $ErrorActionPreference = 'Stop'
+
+# Deployment logs go to %SystemRoot%\Logs\SecurityIQ, never into
+# C:\ProgramData\SecurityIQ: the MSI may have to move an untrusted state
+# folder aside (SR-06), which an open log file inside it would block, and a
+# folder a user pre-created there must not receive SYSTEM's writes. The log
+# folder is created SYSTEM/Administrators-only and refused if anyone else
+# owns it.
+function New-DeployLogDir {
+  $dir = Join-Path $env:SystemRoot 'Logs\SecurityIQ'
+  $sec = New-Object Security.AccessControl.DirectorySecurity
+  $sec.SetAccessRuleProtection($true, $false)
+  $sec.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+  foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+    $sec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+      (New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+  }
+  if (-not (Test-Path -LiteralPath $dir)) { [void][IO.Directory]::CreateDirectory($dir, $sec) }
+  $item  = Get-Item -LiteralPath $dir -Force
+  $owner = (Get-Acl -LiteralPath $dir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (@('S-1-5-18', 'S-1-5-32-544') -notcontains $owner)) {
+    throw "$dir is not owned by SYSTEM or Administrators ($owner); refusing to log there."
+  }
+  Set-Acl -LiteralPath $dir -AclObject $sec
+  return $dir
+}
+
 $Here   = $PSScriptRoot
 $Server = 'https://securityiq.corp.example'
 
 $msi = Get-ChildItem -LiteralPath $Here -Filter 'securityiq-agent-*.msi' | Sort-Object Name | Select-Object -Last 1
 if (-not $msi) { throw 'securityiq-agent-*.msi is missing from the package.' }
 $tokenFile = Join-Path $Here 'enrol.token'
-$log = Join-Path $env:ProgramData 'SecurityIQ\msi-install.log'
-New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
+$log = Join-Path (New-DeployLogDir) 'msi-install.log'
 
 $msiArgs = "/i `"$($msi.FullName)`" /qn /norestart /l*v `"$log`" SERVER_URL=`"$Server`""
 if (Test-Path -LiteralPath $tokenFile) { $msiArgs += " ENROLMENT_TOKEN_FILE=`"$tokenFile`"" }
+# The control plane's CA (ca.pem in the package) pins enrolment (SR-05);
+# without it the MSI refuses to enrol.
+$caFile = Join-Path $Here 'ca.pem'
+if (Test-Path -LiteralPath $caFile) { $msiArgs += " CA_FILE=`"$caFile`"" }
 $proc = Start-Process -FilePath msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
 if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
   throw "SecurityIQ MSI exited $($proc.ExitCode); see $log"

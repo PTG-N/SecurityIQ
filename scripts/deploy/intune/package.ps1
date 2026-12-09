@@ -16,7 +16,7 @@ $msi = Get-ChildItem -Path '..\..\..\dist\packages' -Filter 'securityiq-agent-*-
 if (-not $msi) { throw 'No securityiq-agent-*-x64.msi in dist\packages; download the agent-release artefacts first.' }
 Copy-Item -LiteralPath $msi.FullName -Destination $Source
 Copy-Item .\install.cmd, .\install.ps1, .\uninstall.ps1 -Destination $Source
-foreach ($optional in @('enrol.token', 'wazuh-agent.msi', 'wazuh.secret')) {
+foreach ($optional in @('enrol.token', 'ca.pem', 'wazuh-agent.msi', 'wazuh.secret')) {
   if (Test-Path -LiteralPath $optional) { Copy-Item -LiteralPath $optional -Destination $Source }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $Source 'enrol.token'))) {

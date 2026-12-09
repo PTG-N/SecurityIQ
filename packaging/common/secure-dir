@@ -1,0 +1,178 @@
+#!/bin/sh
+# secure-dir — create a directory the agent trusts (its state or its
+# configuration), or take an existing one over, so that nothing in it can
+# have been planted by a non-root user (security review SR-06).
+#
+#   secure-dir [--check] [--uid N] [--gid N] MODE DIR
+#
+# Installed as /usr/libexec/securityiq-agent/secure-dir (Linux) and
+# /Library/SecurityIQ/libexec/secure-dir (macOS). package-hooks,
+# securityiq-enrol and the macOS postinstall call it before they write
+# anything into DIR.
+#
+#  1. Every ancestor of DIR must be safe: a directory owned by root, not
+#     writable by group or others unless it is root-owned and sticky (/tmp),
+#     and a symlink only if root owns it. Both the path as given and its
+#     resolved form are checked. An unsafe ancestor means a user could swap
+#     DIR at any time, so nothing here can fix it: exit 1 and change nothing.
+#  2. An existing DIR is trusted only if it is a real directory (not a
+#     symlink) owned by root and not writable by group or others, and its
+#     tree holds no group- or world-writable directory and nothing (file,
+#     directory or symlink) owned by another user. Only root can have made
+#     what is left. The one exception is quarantined samples
+#     (modules/respond/quarantine/q*.bin), which keep their original owner.
+#  3. An untrusted DIR is never deleted and never followed: it is renamed
+#     aside to DIR.untrusted-<UTC timestamp> (the user's data stays there for
+#     review) and DIR is created again, empty.
+#  4. DIR ends up a directory owned by UID:GID with exactly MODE.
+#
+# --check  report only, change nothing: exit 0 trusted (or absent),
+#          3 would be moved aside, 1 unsafe ancestor.
+# --uid/--gid  the trusted owner, 0 by default. Only the packaging tests
+#          change them, to run the checks without root.
+# Exit codes: 0 done, 1 refused or failed, 2 usage.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+
+CHECK=0
+TUID=0
+TGID=0
+die() { echo "secure-dir: $*" >&2; exit "${EXIT:-1}"; }
+usage() { EXIT=2 die "$*"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) CHECK=1; shift ;;
+    --uid) [ $# -ge 2 ] || usage "--uid needs a value"; TUID="$2"; shift 2 ;;
+    --gid) [ $# -ge 2 ] || usage "--gid needs a value"; TGID="$2"; shift 2 ;;
+    --) shift; break ;;
+    -*) usage "unknown option: $1" ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 2 ] || usage "usage: secure-dir [--check] [--uid N] [--gid N] MODE DIR"
+MODE="$1"
+DIR="$2"
+case "$TUID$TGID" in *[!0-9]*) usage "--uid and --gid must be numbers" ;; esac
+case "$MODE" in 0[0-7][0-7][0-7]|[0-7][0-7][0-7]) ;; *) usage "MODE must be octal, e.g. 0700" ;; esac
+case "$DIR" in
+  /*) ;;
+  *) usage "DIR must be an absolute path" ;;
+esac
+case "$DIR" in
+  */|*/./*|*/../*|*/.|*/..|*//*) usage "DIR must be a clean path without a trailing slash" ;;
+esac
+[ "$DIR" != / ] || usage "DIR must not be /"
+
+# stat_of PATH -> "uid gid octal-mode type" without following a symlink.
+# The mode includes the setuid/setgid/sticky digit (e.g. 1777).
+if [ "$(uname -s)" = Darwin ]; then
+  stat_of() { stat -f '%u %g %Mp%Lp %HT' "$1"; }
+else
+  stat_of() { stat -c '%u %g %a %F' "$1"; }
+fi
+
+# safe_ancestor PATH -> 0 if no user other than the trusted owner can rename,
+# replace or create entries in PATH.
+safe_ancestor() {
+  _a="$1"
+  _s="$(stat_of "$_a")" || return 1
+  set -- $_s
+  _uid="$1"; _mode="$3"; shift 3; _type="$*"
+  if [ "$_uid" != 0 ] && [ "$_uid" != "$TUID" ]; then
+    echo "secure-dir: $_a is owned by uid $_uid, not root" >&2
+    return 1
+  fi
+  case "$_type" in
+    *[Ss]ymbolic*) return 0 ;;   # root-owned link in a safe parent; target checked below
+    *[Dd]irectory*) ;;
+    *) echo "secure-dir: $_a is not a directory" >&2; return 1 ;;
+  esac
+  if [ $((0$_mode & 022)) -ne 0 ]; then
+    if [ $((0$_mode & 01000)) -ne 0 ] && [ "$_uid" = 0 ]; then
+      return 0   # sticky and root-owned: others cannot rename root's entries
+    fi
+    echo "secure-dir: $_a is writable by group or others (mode $_mode)" >&2
+    return 1
+  fi
+  return 0
+}
+
+# check_ancestors PATH: every proper ancestor of PATH, from / down.
+check_ancestors() {
+  _p=""
+  _rest="${1#/}"
+  safe_ancestor / || return 1
+  while :; do
+    case "$_rest" in
+      */*) _p="$_p/${_rest%%/*}"; _rest="${_rest#*/}" ;;
+      *) break ;;
+    esac
+    safe_ancestor "$_p" || return 1
+  done
+  return 0
+}
+
+PARENT="${DIR%/*}"
+[ -n "$PARENT" ] || PARENT=/
+[ -d "$PARENT" ] || die "$PARENT does not exist"
+check_ancestors "$DIR" || die "refusing $DIR: a non-root user could replace it (fix the parent directories first)"
+REAL_PARENT="$(cd -P -- "$PARENT" && pwd -P)" || die "cannot resolve $PARENT"
+if [ "$REAL_PARENT" != "$PARENT" ]; then
+  check_ancestors "$REAL_PARENT/x" || die "refusing $DIR: a non-root user could replace $REAL_PARENT"
+fi
+
+# untrusted_reason -> prints why DIR cannot be trusted, nothing if it can.
+untrusted_reason() {
+  if [ -L "$DIR" ]; then echo "it is a symlink"; return; fi
+  if [ ! -d "$DIR" ]; then echo "it is not a directory"; return; fi
+  _s="$(stat_of "$DIR")" || { echo "cannot stat it"; return; }
+  set -- $_s
+  if [ "$1" != "$TUID" ]; then echo "it is owned by uid $1"; return; fi
+  if [ $((0$3 & 002)) -ne 0 ] || { [ $((0$3 & 020)) -ne 0 ] && [ "$2" != "$TGID" ]; }; then
+    echo "it is writable by others (mode $3)"; return
+  fi
+  # -xdev: never descend into another file system mounted inside.
+  _bad="$(find "$DIR" -xdev \( \( ! -user "$TUID" ! -path "$DIR/modules/respond/quarantine/q*.bin" \) \
+            -o \( -type d -perm -0002 \) \
+            -o \( -type d -perm -0020 ! -group "$TGID" \) \) -print 2>&1 | head -n 1)" ||
+    _bad="(find failed)"
+  if [ -n "$_bad" ]; then echo "its tree holds an entry another user owns or can write: $_bad"; fi
+}
+
+if [ -e "$DIR" ] || [ -L "$DIR" ]; then
+  reason="$(untrusted_reason)"
+else
+  reason=""
+fi
+
+if [ "$CHECK" -eq 1 ]; then
+  if [ -n "$reason" ]; then echo "secure-dir: $DIR is untrusted: $reason"; exit 3; fi
+  exit 0
+fi
+
+if [ -n "$reason" ]; then
+  aside="$DIR.untrusted-$(date -u +%Y%m%dT%H%M%SZ)"
+  [ -e "$aside" ] || [ -L "$aside" ] && aside="$aside-$$"
+  { [ -e "$aside" ] || [ -L "$aside" ]; } && die "cannot move $DIR aside: $aside exists"
+  # mv renames the entry itself: a symlink is moved, never followed. The
+  # parent is root-only (checked above), so nobody can race this rename.
+  mv -- "$DIR" "$aside" || die "cannot move untrusted $DIR aside"
+  echo "secure-dir: WARNING: $DIR was untrusted ($reason); moved it aside to $aside" >&2
+fi
+
+if [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; then
+  mkdir -m "$MODE" -- "$DIR" || die "cannot create $DIR"
+fi
+[ -d "$DIR" ] && [ ! -L "$DIR" ] || die "$DIR is not a directory"
+chown -h "$TUID:$TGID" -- "$DIR" || die "cannot chown $DIR"
+chmod "$MODE" -- "$DIR" || die "cannot chmod $DIR"
+
+# Verify the result rather than trusting the commands above.
+set -- $(stat_of "$DIR")
+want_mode="$(printf '%o' $((0$MODE)))"
+[ "$1" = "$TUID" ] && [ "$2" = "$TGID" ] && [ "$(printf '%o' $((0$3)))" = "$want_mode" ] ||
+  die "$DIR is $1:$2 mode $3 after the take-over, expected $TUID:$TGID $MODE"
+exit 0

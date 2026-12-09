@@ -10,29 +10,42 @@
   and a SYSTEM scheduled task that applies staged agent updates.
 
   The MSI (packaging/windows/agent.wxs) installs the files and the
-  service itself and then runs this script with -SkipInstall for the
-  configuration, ACL, enrolment and start steps, so both paths share one
-  implementation.
+  service itself and then runs this script twice: -PrepareStateOnly right
+  after the files are copied (state directory take-over, before the MSI
+  stages anything in it), and -SkipInstall for the configuration, ACL,
+  enrolment and start steps, so both paths share one implementation.
 
-  The token is read from -TokenFile, from $env:SECURITYIQ_ENROLMENT_SECRET,
-  or from -Token. It is handed to `securityiq-agent.exe join` in that child
-  process's environment only, never written to disk. With decision 9 it is a
-  fleet token (expiring, device cap, revocable), so one value serves a whole
-  Intune assignment or GPO.
+  State directory (security review SR-06): C:\ProgramData lets any user
+  create folders, so a user can create SecurityIQ\ before the agent is
+  installed. Before anything is written into it, the directory is kept only
+  if every entry in its tree is owned by SYSTEM, Administrators or
+  TrustedInstaller, none is a reparse point (link, junction), and no access
+  entry lets anyone else write. Otherwise it is renamed aside to
+  SecurityIQ.untrusted-<UTC timestamp> (never deleted) and created again.
+  The result: owner Administrators, a protected DACL with SYSTEM and
+  Administrators full control only (well-known SIDs, never localised
+  names), reset on every child.
 
-  -Token exists for the MSI (ENROLMENT_TOKEN property, which is Hidden and
-  whose action hides its command line in the MSI log) and for in-process
-  calls (`& .\install-agent.ps1 -Token $t`). By hand prefer -TokenFile or the
-  environment variable: a powershell.exe command line is visible to process
-  listings while it runs. The agent itself redacts *TOKEN*= / -Token values
-  from every command line it records.
+  The token never appears on a command line (SR-10). It is read from
+  -TokenFile, from the file the MSI stages in the SYSTEM-only state
+  directory (from its Hidden ENROLMENT_TOKEN property), or from
+  $env:SECURITYIQ_ENROLMENT_SECRET, and handed to `securityiq-agent.exe join`
+  in that child process's environment only (join reads it from nowhere
+  else). The staged file is always deleted; a local -TokenFile is deleted
+  after a successful enrolment. A local -TokenFile must be owned by SYSTEM
+  or Administrators and writable by nobody else. With decision 9 it is a
+  fleet token (expiring, device cap, revocable).
 
 .EXAMPLE
-  .\install-agent.ps1 -Server https://securityiq.corp.example -TokenFile C:\Windows\Temp\siq.token
+  .\install-agent.ps1 -Server https://securityiq.corp.example -CaFile .\securityiq-ca.pem -TokenFile C:\secure\siq.token
 
 .EXAMPLE
   # Test install without an MSI, from a release folder holding the binary:
   .\install-agent.ps1 -Server https://securityiq.corp.example -Binary .\securityiq-agent-windows-amd64.exe -TokenFile .\siq.token
+
+.EXAMPLE
+  # In-process from another script, without a file:
+  $env:SECURITYIQ_ENROLMENT_SECRET = $t; & .\install-agent.ps1 -Server https://...
 
 .EXAMPLE
   .\install-agent.ps1 -Uninstall              # keeps C:\ProgramData\SecurityIQ
@@ -47,15 +60,20 @@
 param(
   [string]$Server,
   [string]$TokenFile,
-  [string]$Token,
   [string]$CaFile,
   [string]$Binary,
   [string]$ExpectedSigner,
   [switch]$RequireSignature,
   [switch]$AllowInsecureHttp,
+  # '1' (or the switch-like -AllowSystemRoots 1): enrol without a CA pin,
+  # trusting every CA in the Windows store. The MSI passes its
+  # ALLOW_SYSTEM_ROOTS property here.
+  [string]$AllowSystemRoots = '',
   [switch]$SkipInstall,
   [switch]$Uninstall,
   [switch]$PurgeState,
+  [switch]$PrepareStateOnly,
+  [switch]$RemoveStagedTokenOnly,
   [int]$EnrolTimeoutSeconds = 120
 )
 
@@ -73,6 +91,23 @@ $CaPath      = Join-Path $StateDir 'ca.pem'
 $RulesPath   = Join-Path $InstallDir 'rules\baseline.json'
 $CredsPath   = Join-Path $StateDir 'controlplane.json'
 $ScExe       = Join-Path $env:SystemRoot 'System32\sc.exe'
+$IcaclsExe   = Join-Path $env:SystemRoot 'System32\icacls.exe'
+# Written by the MSI's StageEnrolmentToken action (Hidden ENROLMENT_TOKEN
+# property) into the SYSTEM-only state directory; deleted after use.
+$StagedTokenPath = Join-Path $StateDir 'enrol.token'
+
+# Well-known SIDs: never localised account names.
+$SidSystem         = 'S-1-5-18'
+$SidAdministrators = 'S-1-5-32-544'
+$SidTrustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+$SidCreatorOwner   = 'S-1-3-0'
+$TrustedOwners  = @($SidSystem, $SidAdministrators, $SidTrustedInstaller)
+$TrustedWriters = $TrustedOwners + @($SidCreatorOwner)
+# Rights that let a principal change an entry: WriteData/AddFile 0x2,
+# AppendData/AddSubdirectory 0x4, WriteEA 0x10, DeleteChild 0x40,
+# WriteAttributes 0x100, DELETE 0x10000, WRITE_DAC 0x40000,
+# WRITE_OWNER 0x80000, GENERIC_ALL 0x10000000, GENERIC_WRITE 0x40000000.
+$WriteMask = 0x500D0156
 
 function Assert-Admin {
   $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -112,12 +147,172 @@ function Set-RestrictedAcl([string]$Path, [bool]$UsersRead) {
 }
 
 function Test-AgentSupports([string]$Command) {
-  # The agent prints its usage (exit 2) when run without arguments.
-  $out = Join-Path $env:TEMP "securityiq-usage-$PID.txt"
-  Start-Process -FilePath $ExePath -Wait -NoNewWindow -RedirectStandardOutput $out | Out-Null
-  $usage = Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
+  # The agent prints its usage (exit 2) when run without arguments. Read it
+  # from the pipe in memory: no temp file a user could pre-create (SR-13).
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $ExePath
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $p = [Diagnostics.Process]::Start($psi)
+  $errTask = $p.StandardError.ReadToEndAsync()
+  $usage = $p.StandardOutput.ReadToEnd()
+  if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "$ExePath did not print its usage within 30 s" }
+  $usage += $errTask.Result
   return ($usage -match "(?m)^\s+$([regex]::Escape($Command))\s")
+}
+
+# ── State directory take-over (SR-06) ───────────────────────────────────────
+# Attributes of the entry itself (GetFileAttributes never follows a link or
+# junction), or $null if there is no entry. Test-Path would follow a
+# junction and call a dangling one "absent".
+function Get-EntryAttributes([string]$Path) {
+  try { return [IO.File]::GetAttributes($Path) }
+  catch [IO.FileNotFoundException] { return $null }
+  catch [IO.DirectoryNotFoundException] { return $null }
+}
+
+function Get-OwnerSid($Acl) {
+  return $Acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+}
+
+# Returns why the tree at $Path cannot be trusted, or $null if it can. Walks
+# the tree without following reparse points (any reparse point is itself a
+# reason). Quarantined samples (modules\respond\quarantine\q*.bin) keep the
+# owner and ACL the agent gave them, so they are exempt.
+function Get-UntrustedReason([string]$Path) {
+  $attrs = Get-EntryAttributes $Path
+  if ($null -eq $attrs) { return 'it vanished while being checked' }
+  if ($attrs -band [IO.FileAttributes]::ReparsePoint) { return 'it is a reparse point (symbolic link, junction or mount point)' }
+  if (-not ($attrs -band [IO.FileAttributes]::Directory)) { return 'it is not a directory' }
+  try { $top = Get-Item -LiteralPath $Path -Force -ErrorAction Stop } catch { return "cannot read it" }
+  if (-not $top.PSIsContainer) { return 'it is not a directory' }
+  $stack = New-Object Collections.Stack
+  $stack.Push($top)
+  $count = 0
+  while ($stack.Count -gt 0) {
+    $item = $stack.Pop()
+    $count++
+    if ($count -gt 500000) { return 'it holds too many entries to check' }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      return "$($item.FullName) is a reparse point (symbolic link, junction or mount point)"
+    }
+    $rel = $item.FullName.Substring($top.FullName.Length).TrimStart('\')
+    $sample = (-not $item.PSIsContainer) -and ($rel -match '^modules\\respond\\quarantine\\q[0-9A-Za-z]+\.bin$')
+    if (-not $sample) {
+      try { $acl = Get-Acl -LiteralPath $item.FullName } catch { return "cannot read the security descriptor of $($item.FullName)" }
+      $owner = Get-OwnerSid $acl
+      if ($TrustedOwners -notcontains $owner) { return "$($item.FullName) is owned by $owner" }
+      foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($r.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        if ($TrustedWriters -contains $r.IdentityReference.Value) { continue }
+        if ((([int]$r.FileSystemRights) -band $WriteMask) -ne 0) {
+          return "$($item.FullName) grants write access to $($r.IdentityReference.Value)"
+        }
+      }
+    }
+    if ($item.PSIsContainer) {
+      try { $children = @(Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop) }
+      catch { return "cannot list $($item.FullName)" }
+      foreach ($child in $children) { $stack.Push($child) }
+    }
+  }
+  return $null
+}
+
+function New-StateDirSecurity {
+  $sec = New-Object Security.AccessControl.DirectorySecurity
+  $sec.SetAccessRuleProtection($true, $false)
+  $sec.SetOwner((New-Object Security.Principal.SecurityIdentifier($SidAdministrators)))
+  $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+  foreach ($sid in @($SidSystem, $SidAdministrators)) {
+    $id = New-Object Security.Principal.SecurityIdentifier($sid)
+    $sec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($id, 'FullControl', $inherit,
+      [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)))
+  }
+  return $sec
+}
+
+function Invoke-Icacls([string[]]$Arguments) {
+  & $IcaclsExe @Arguments | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls $($Arguments -join ' ') failed with exit code $LASTEXITCODE" }
+}
+
+# Creates $StateDir, or takes it over: SYSTEM + Administrators only, owner
+# Administrators, protected DACL, on every entry. An untrusted directory is
+# renamed aside (the user's data stays there for review) and created again.
+function Initialize-StateDir {
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    $attrs = Get-EntryAttributes $StateDir
+    if ($null -ne $attrs) {
+      $reason = Get-UntrustedReason $StateDir
+      if ($reason) {
+        $aside = '{0}.untrusted-{1:yyyyMMddTHHmmssZ}' -f $StateDir, (Get-Date).ToUniversalTime()
+        if ($null -ne (Get-EntryAttributes $aside)) { $aside = "$aside-$PID" }
+        # Rename the entry itself: a junction is moved, never followed. Only
+        # SYSTEM and Administrators may delete children of ProgramData.
+        if ($attrs -band [IO.FileAttributes]::Directory) { [IO.Directory]::Move($StateDir, $aside) } else { [IO.File]::Move($StateDir, $aside) }
+        Write-Warning "$StateDir was untrusted ($reason); moved it aside to $aside"
+      }
+    }
+    if ($null -eq (Get-EntryAttributes $StateDir)) {
+      # Created with its final DACL and owner in one call where .NET allows
+      # it (Windows PowerShell 5.1), so it is never briefly open to Users.
+      $create = [IO.Directory].GetMethod('CreateDirectory', [type[]]@([string], [Security.AccessControl.DirectorySecurity]))
+      if ($create) {
+        [void][IO.Directory]::CreateDirectory($StateDir, (New-StateDirSecurity))
+      } else {
+        New-Item -ItemType Directory -Path $StateDir | Out-Null
+        Set-Acl -LiteralPath $StateDir -AclObject (New-StateDirSecurity)
+      }
+    }
+    # A user may have won a race to re-create it: check again, retry.
+    if (-not (Get-UntrustedReason $StateDir)) { break }
+    if ($attempt -eq 3) { throw "cannot take over $StateDir; a non-admin keeps re-creating it" }
+  }
+
+  # Exactly SYSTEM + Administrators on the top folder, protected; then every
+  # child back to inherited-only ACLs and owner Administrators. /L: act on
+  # links themselves (there are none: checked above).
+  Set-Acl -LiteralPath $StateDir -AclObject (New-StateDirSecurity)
+  Invoke-Icacls @($StateDir, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '/Q')
+  if (Get-ChildItem -LiteralPath $StateDir -Force | Select-Object -First 1) {
+    Invoke-Icacls @((Join-Path $StateDir '*'), '/reset', '/T', '/C', '/L', '/Q')
+  }
+  Invoke-Icacls @($StateDir, '/setowner', '*S-1-5-32-544', '/T', '/C', '/L', '/Q')
+
+  # Verify rather than trust the commands above.
+  $acl = Get-Acl -LiteralPath $StateDir
+  $who = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+           ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+  if (-not $acl.AreAccessRulesProtected -or (Compare-Object $who @($SidSystem, $SidAdministrators))) {
+    throw "state directory ACL is not SYSTEM + Administrators only: $($who -join ', ')"
+  }
+  $reason = Get-UntrustedReason $StateDir
+  if ($reason) { throw "state directory still untrusted after the take-over: $reason" }
+}
+
+function Remove-StagedToken {
+  if (Test-Path -LiteralPath $StagedTokenPath) {
+    Remove-Item -LiteralPath $StagedTokenPath -Force -ErrorAction SilentlyContinue
+  }
+}
+
+# A local token file must be owned by SYSTEM/Administrators and writable by
+# nobody else (it could be swapped); readable by others is a leak: warn.
+function Assert-TokenFileAcl([string]$Path) {
+  $acl = Get-Acl -LiteralPath $Path
+  $owner = Get-OwnerSid $acl
+  if ($TrustedOwners -notcontains $owner) { throw "Token file $Path is owned by $owner, not SYSTEM or Administrators." }
+  foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($r.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+    if ($TrustedWriters -contains $r.IdentityReference.Value) { continue }
+    if ((([int]$r.FileSystemRights) -band $WriteMask) -ne 0) {
+      throw "Token file $Path is writable by $($r.IdentityReference.Value); give it a SYSTEM/Administrators-only ACL."
+    }
+    Write-Warning "Token file $Path is readable by $($r.IdentityReference.Value); treat the token as exposed."
+  }
 }
 
 # Runs the agent with fixed arguments, output to the enrol log. Start-Process
@@ -128,15 +323,35 @@ function Invoke-Agent([string[]]$Arguments, [string]$Log) {
     -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
 }
 
+function Test-LocalPath([string]$Path) {
+  # A drive-letter path on this machine; UNC paths (e.g. a GPO token on
+  # SYSVOL) are read but never deleted and their ACL is the share's business.
+  return ($Path -match '^[A-Za-z]:\\') -and -not ($Path -match '^\\\\')
+}
+
+function Read-TokenFile([string]$Path) {
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+  if (-not $item -or $item.PSIsContainer) { throw "Token file not found: $Path" }
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Token file $Path is a link; refusing it." }
+  if ($item.Length -gt 4096) { throw 'Token file is too large.' }
+  return (Get-Content -LiteralPath $Path -Raw).Trim()
+}
+
+# Returns @{ Token; File; DeleteAfter } and never puts the token anywhere
+# but this process's memory.
 function Get-EnrolmentToken {
   if ($TokenFile) {
-    if (-not (Test-Path -LiteralPath $TokenFile -PathType Leaf)) { throw "Token file not found: $TokenFile" }
-    if ((Get-Item -LiteralPath $TokenFile).Length -gt 4096) { throw 'Token file is too large.' }
-    return (Get-Content -LiteralPath $TokenFile -Raw).Trim()
+    $local = Test-LocalPath $TokenFile
+    if ($local) { Assert-TokenFileAcl $TokenFile }
+    return @{ Token = (Read-TokenFile $TokenFile); File = $TokenFile; DeleteAfter = $local }
   }
-  if ($Token) { return $Token.Trim() }
-  if ($env:SECURITYIQ_ENROLMENT_SECRET) { return $env:SECURITYIQ_ENROLMENT_SECRET.Trim() }
-  return ''
+  if (Test-Path -LiteralPath $StagedTokenPath -PathType Leaf) {
+    return @{ Token = (Read-TokenFile $StagedTokenPath); File = $StagedTokenPath; DeleteAfter = $true }
+  }
+  if ($env:SECURITYIQ_ENROLMENT_SECRET) {
+    return @{ Token = $env:SECURITYIQ_ENROLMENT_SECRET.Trim(); File = $null; DeleteAfter = $false }
+  }
+  return @{ Token = ''; File = $null; DeleteAfter = $false }
 }
 
 function Assert-Signature([string]$Path) {
@@ -164,8 +379,22 @@ function Unregister-UpdateTask {
 
 Assert-Admin
 
+# ── MSI rollback: drop a staged token ───────────────────────────────────────
+if ($RemoveStagedTokenOnly) {
+  Remove-StagedToken
+  exit 0
+}
+
+# ── MSI, right after the files are copied: secure the state directory ───────
+if ($PrepareStateOnly) {
+  Initialize-StateDir
+  Write-Host "state directory $StateDir secured"
+  exit 0
+}
+
 # ── Uninstall ────────────────────────────────────────────────────────────────
 if ($Uninstall) {
+  Remove-StagedToken
   Unregister-UpdateTask
   if (-not $SkipInstall) {
     $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
@@ -175,8 +404,15 @@ if ($Uninstall) {
     }
     if (Test-Path -LiteralPath $InstallDir) { Remove-Item -LiteralPath $InstallDir -Recurse -Force }
   }
-  if ($PurgeState -and (Test-Path -LiteralPath $StateDir)) {
-    Remove-Item -LiteralPath $StateDir -Recurse -Force
+  $attrs = Get-EntryAttributes $StateDir
+  if ($PurgeState -and $null -ne $attrs) {
+    if ($attrs -band [IO.FileAttributes]::ReparsePoint) {
+      # Delete the link only; Windows PowerShell 5.1's Remove-Item -Recurse
+      # would follow a junction and delete its target's contents.
+      [IO.Directory]::Delete($StateDir, $false)
+    } else {
+      Remove-Item -LiteralPath $StateDir -Recurse -Force
+    }
   }
   Write-Host 'SecurityIQ agent removed.'
   exit 0
@@ -227,9 +463,10 @@ if (-not $SkipInstall) {
 }
 if (-not (Test-Path -LiteralPath $ExePath)) { throw "Agent binary missing at $ExePath" }
 
-# ── State directory: SYSTEM and Administrators only ─────────────────────────
-New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
-Set-RestrictedAcl -Path $StateDir -UsersRead $false
+# ── State directory: SYSTEM and Administrators only (SR-06) ─────────────────
+# Before anything below writes into it (config.json keeps an existing file's
+# ACL, so the take-over has to come first).
+Initialize-StateDir
 
 if ($CaFile) { Copy-Item -LiteralPath $CaFile -Destination $CaPath -Force }
 if ($Server -or -not (Test-Path -LiteralPath $ConfigPath)) {
@@ -281,17 +518,30 @@ if (Test-Path -LiteralPath $applyPs1) {
 }
 
 # ── Enrol once ───────────────────────────────────────────────────────────────
-if (-not (Test-Path -LiteralPath $CredsPath)) {
-  $secret = Get-EnrolmentToken
-  $Token = $null
+if (Test-Path -LiteralPath $CredsPath) {
+  Remove-StagedToken
+} else {
+  try { $tok = Get-EnrolmentToken } catch { Remove-StagedToken; throw }
+  $secret = $tok.Token
   if (-not $secret) {
+    Remove-StagedToken
     Write-Warning 'Installed but NOT enrolled (no token given). The service stays stopped; re-run with -TokenFile.'
     exit 0
   }
   $log = Join-Path $StateDir 'enrol.log'
+  $hasJoin = Test-AgentSupports 'join'
+  # Only the enrolment child inherits it; nothing else sees it.
   $env:SECURITYIQ_ENROLMENT_SECRET = $secret
+  $enrolled = $false
   try {
-    if (Test-AgentSupports 'join') {
+    # SR-05: the command key learned at enrolment is the root of trust for
+    # every later command, so a first enrolment needs a pinned CA unless the
+    # operator explicitly waives it.
+    if (-not (Test-Path -LiteralPath $CaPath) -and $AllowSystemRoots -ne '1') {
+      throw ('No CA pin: pass -CaFile (MSI: CA_FILE) with the control plane''s CA. ' +
+             '-AllowSystemRoots 1 (MSI: ALLOW_SYSTEM_ROOTS=1) trusts every CA in the Windows store instead.')
+    }
+    if ($hasJoin) {
       $p = Invoke-Agent -Arguments (@('join') + $agentArgs) -Log $log
       $p.WaitForExit()
       if ($p.ExitCode -ne 0) { throw "enrolment failed (exit $($p.ExitCode)); see $log and $log.err" }
@@ -306,9 +556,18 @@ if (-not (Test-Path -LiteralPath $CredsPath)) {
       if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
       if (-not (Test-Path -LiteralPath $CredsPath)) { throw "enrolment did not complete within $EnrolTimeoutSeconds s; see $log" }
     }
+    $enrolled = $true
   } finally {
     Remove-Item Env:\SECURITYIQ_ENROLMENT_SECRET -ErrorAction SilentlyContinue
     $secret = $null
+    $tok.Token = $null
+    # The MSI-staged copy never outlives this run; a caller's local file goes
+    # once the token is burned (kept after a failure, for a retry).
+    Remove-StagedToken
+    if ($enrolled -and $tok.DeleteAfter -and $tok.File -and (Test-Path -LiteralPath $tok.File)) {
+      Remove-Item -LiteralPath $tok.File -Force -ErrorAction SilentlyContinue
+      Write-Host "removed the token file $($tok.File)"
+    }
   }
   Write-Host 'device enrolled'
 }

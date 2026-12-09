@@ -54,7 +54,16 @@ macOS. Unsigned builds are for pilots only.
 
 **Install path:** `C:\Program Files\SecurityIQ`.
 **State and logs:** `C:\ProgramData\SecurityIQ`. Only SYSTEM and
-Administrators can open this folder.
+Administrators can open this folder. Any user may create folders in
+`C:\ProgramData`, so the installer never trusts an existing
+`SecurityIQ` folder blindly (review SR-06): unless everything in it is owned
+by SYSTEM, Administrators or TrustedInstaller, holds no link or junction and
+grants write access to nobody else, it is renamed aside to
+`SecurityIQ.untrusted-<UTC timestamp>` (kept for review, never deleted) and
+created again. The whole tree then gets owner Administrators and a protected
+DACL for SYSTEM and Administrators only. A device whose state was moved aside
+must enrol again. Linux (`/etc/securityiq`, `/var/lib/securityiq`) and macOS
+do the same with `secure-dir`.
 **Service:** `SecurityIQAgent` ("SecurityIQ Endpoint Agent"). It runs as
 LocalSystem, starts automatically and restarts on failure.
 
@@ -63,15 +72,22 @@ LocalSystem, starts automatically and restarts on failure.
 | Property | Meaning |
 | --- | --- |
 | `SERVER_URL` | Server URL (https). Required on the first install. |
-| `ENROLMENT_TOKEN` | Fleet token. Hidden: Windows Installer does not write it to the log. |
-| `ENROLMENT_TOKEN_FILE` | Path to a file that holds the token. Use this instead of `ENROLMENT_TOKEN` where you can. |
-| `CA_FILE` | Optional PEM file, to pin the server's CA. |
+| `ENROLMENT_TOKEN` | Fleet token. Hidden (`MsiHiddenProperties`): not written to the log, and never put on a child process's command line: the MSI stages it in the SYSTEM-only state folder and deletes it after enrolment. It is on msiexec's own command line if you pass it there. |
+| `ENROLMENT_TOKEN_FILE` | Path to a file that holds the token. Use this instead of `ENROLMENT_TOKEN` where you can. A local file must be owned by SYSTEM or Administrators and writable by nobody else, and is deleted after a successful enrolment; a UNC path (SYSVOL) is only read. |
+| `CA_FILE` | PEM file pinning the server's CA. Needed for the first enrolment (review SR-05): the command key the device learns at enrolment is the root of trust for every later command, so a TLS-inspecting proxy must not be able to answer it. |
+| `ALLOW_SYSTEM_ROOTS` | `1`: enrol without `CA_FILE`, trusting every CA in the Windows store. Pilots only. |
 | `PURGE_STATE` | `1` on uninstall: also delete `C:\ProgramData\SecurityIQ`. |
 
 ```
-msiexec /i securityiq-agent-1.2.3-x64.msi /qn /l*v C:\Windows\Temp\siq-install.log ^
-        SERVER_URL=https://securityiq.corp.example ENROLMENT_TOKEN=<token>
+msiexec /i securityiq-agent-1.2.3-x64.msi /qn /l*v C:\Windows\Logs\siq-install.log ^
+        SERVER_URL=https://securityiq.corp.example CA_FILE=C:\path\to\securityiq-ca.pem ^
+        ENROLMENT_TOKEN_FILE=C:\path\to\siq.token
 ```
+
+Linux and macOS enforce the same rule: `securityiq-enrol` refuses a first
+enrolment without `--ca` / `SECURITYIQ_CA_FILE` (or an installed
+`ca.pem`) unless `--allow-system-roots` / `SECURITYIQ_ALLOW_SYSTEM_ROOTS=1`
+is given.
 
 The MSI installs the files and the service, and sets the folder permissions.
 It then enrols the device by running `securityiq-agent.exe join` with the
@@ -134,7 +150,7 @@ Logs in `C:\ProgramData\SecurityIQ\logs\`:
 ## 4. macOS
 
 **Files:** `/Library/SecurityIQ/` (binary in `bin/`, helpers in `libexec/`).
-**State:** `/usr/local/var/securityiq`, mode 0700, root only.
+**State:** `/Library/Application Support/SecurityIQ`, root:wheel, mode 0700. Not `/usr/local/var`: on Intel Macs Homebrew gives that directory to the user, who could swap the agent's state (review SR-06). The postinstall moves an existing `/usr/local/var/securityiq` across only when no non-root user could have changed it; otherwise the Mac must enrol again.
 **Logs:** `/Library/Logs/SecurityIQ/agent.log`, `apply-update.log`.
 **Daemons:** `/Library/LaunchDaemons/com.securityiq.agent.plist`
 (RunAtLoad, KeepAlive) and `com.securityiq.agent.updater.plist`.
@@ -277,7 +293,7 @@ reinstall.
 | OS | Keep state (can re-install without re-enrolling) | Remove everything |
 | --- | --- | --- |
 | Windows | `msiexec /x {product code} /qn` | add `PURGE_STATE=1` |
-| macOS | `sudo launchctl bootout system/com.securityiq.agent.updater; sudo launchctl bootout system/com.securityiq.agent; sudo rm -rf /Library/SecurityIQ /Library/LaunchDaemons/com.securityiq.agent*.plist` | also `sudo rm -rf /usr/local/var/securityiq /Library/Logs/SecurityIQ` |
+| macOS | `sudo launchctl bootout system/com.securityiq.agent.updater; sudo launchctl bootout system/com.securityiq.agent; sudo rm -rf /Library/SecurityIQ /Library/LaunchDaemons/com.securityiq.agent*.plist` | also `sudo rm -rf "/Library/Application Support/SecurityIQ" /Library/Logs/SecurityIQ` |
 | Debian/Ubuntu | `sudo apt-get remove securityiq-agent` | `sudo apt-get purge securityiq-agent` |
 | RHEL/Fedora | `sudo dnf remove securityiq-agent` | then `sudo rm -rf /etc/securityiq /var/lib/securityiq` |
 | Tarball | `sudo ./install.sh --uninstall` | `sudo ./install.sh --uninstall --purge` |

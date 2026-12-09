@@ -52,6 +52,7 @@ fi
 chmod 0755 "$BIN"
 install -m 0755 "$ROOT/packaging/common/securityiq-enrol" "$P/Library/SecurityIQ/libexec/securityiq-enrol"
 install -m 0755 "$ROOT/packaging/common/apply-update"     "$P/Library/SecurityIQ/libexec/apply-update"
+install -m 0755 "$ROOT/packaging/common/secure-dir"       "$P/Library/SecurityIQ/libexec/secure-dir"
 install -m 0644 "$ROOT/agent/securityiq-agent/rules/baseline.json" "$P/Library/SecurityIQ/share/rules/baseline.json"
 install -m 0644 "$HERE/com.securityiq.agent.plist"         "$P/Library/LaunchDaemons/com.securityiq.agent.plist"
 install -m 0644 "$HERE/com.securityiq.agent.updater.plist" "$P/Library/LaunchDaemons/com.securityiq.agent.updater.plist"

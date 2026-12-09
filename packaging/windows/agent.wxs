@@ -18,24 +18,36 @@
   Public properties:
     SERVER_URL            control-plane URL (https://); needed on first install
     ENROLMENT_TOKEN       fleet enrolment token (decision 9: expiring, device
-                          cap, revocable). Hidden: msiexec never writes its
-                          value to the install log, and the action that uses it
-                          hides its command line (HideTarget). It is still
-                          visible on msiexec's own command line while the
-                          install runs, and in the deployment tool's
-                          configuration (Intune app, GPO script); the agent
-                          redacts *TOKEN*= values from every command line it
-                          records (internal/events/redact.go).
-    ENROLMENT_TOKEN_FILE  path of a file holding the token instead (preferred
-                          where the tool can stage a file, e.g. GPO); the tool
-                          deletes the file afterwards.
-    CA_FILE               optional PEM pinning the control-plane CA
+                          cap, revocable). Hidden (MsiHiddenProperties): its
+                          value is never written to the install log. It never
+                          reaches a child command line (SR-10): a deferred
+                          script action writes it to enrol.token in the
+                          SYSTEM-only state folder, install-agent.ps1 reads
+                          it from there into the environment of the single
+                          `securityiq-agent.exe join` child, and deletes the
+                          file (a rollback action deletes it too). It is still
+                          on msiexec's own command line if passed there, so
+                          prefer ENROLMENT_TOKEN_FILE.
+    ENROLMENT_TOKEN_FILE  path of a file holding the token instead (preferred:
+                          the path, not the token, is on the command lines).
+                          A local file must be owned by SYSTEM or
+                          Administrators and writable by nobody else; it is
+                          deleted after a successful enrolment. A UNC path
+                          (GPO, SYSVOL) is read and left alone.
+    CA_FILE               PEM pinning the control-plane CA; needed to enrol
+                          (review SR-05) unless ALLOW_SYSTEM_ROOTS=1
+    ALLOW_SYSTEM_ROOTS    1: enrol without a CA pin, trusting the Windows store
     PURGE_STATE           1 on uninstall: also delete C:\ProgramData\SecurityIQ
 
   What the MSI does:
     - files to C:\Program Files\SecurityIQ
     - C:\ProgramData\SecurityIQ (agent state, logs) with a protected ACL:
       SYSTEM and Administrators full control, nothing inherited, nobody else
+    - PrepareStateDir (deferred, SYSTEM) runs install-agent.ps1
+      -PrepareStateOnly right after the files are copied: a state folder a
+      non-admin created or planted anything in before the install is renamed
+      aside to SecurityIQ.untrusted-<timestamp> and created again; the whole
+      tree gets owner Administrators and the protected DACL (SR-06)
     - the SecurityIQAgent service through WiX ServiceInstall, exactly as
       cmd/agent/service_windows.go expects it: own process, LocalSystem,
       automatic start, command line `securityiq-agent.exe serve` with the
@@ -44,7 +56,8 @@
     - ConfigureAgent (deferred, SYSTEM) runs install-agent.ps1 -SkipInstall,
       which writes config.json, re-applies the ACL, registers the update
       task, runs the binary's own `securityiq-agent.exe join` with the token
-      in that one child process's environment, and starts the service.
+      in that one child process's environment, deletes the staged token
+      file, and starts the service.
       Without a token the agent is installed but stays stopped.
   Upgrades (MajorUpgrade) keep C:\ProgramData\SecurityIQ: the device stays
   enrolled, and the token properties may be omitted.
@@ -62,11 +75,14 @@
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="SERVER_URL" Secure="yes" />
-    <!-- Hidden: WiX adds it to MsiHiddenProperties, so its value is never
-         written to the MSI log. -->
+    <!-- Hidden: WiX lists it in MsiHiddenProperties, so its value is never
+         written to the MSI log. StageEnrolmentToken is the CustomActionData
+         of the action of that name (state folder + token): hidden as well. -->
     <Property Id="ENROLMENT_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="StageEnrolmentToken" Hidden="yes" />
     <Property Id="ENROLMENT_TOKEN_FILE" Secure="yes" />
     <Property Id="CA_FILE" Secure="yes" />
+    <Property Id="ALLOW_SYSTEM_ROOTS" Secure="yes" />
     <Property Id="PURGE_STATE" Secure="yes" />
     <Property Id="ARPNOMODIFY" Value="1" />
 
@@ -139,18 +155,61 @@
       <ComponentGroupRef Id="RuleFiles" />
     </Feature>
 
-    <!-- Deferred, as SYSTEM, with a fixed command line: only our install
-         paths and the public properties are substituted. HideTarget keeps
-         the formatted command line (which carries ENROLMENT_TOKEN) out of the
-         log. install-agent.ps1 moves the token into the environment of the
-         single `securityiq-agent.exe join` child and clears it afterwards. -->
+    <!-- 1. Take the state folder over before anything is written into it
+         (SR-06). Fixed command line, no secret. -->
+    <CustomAction Id="PrepareStateDir"
+                  Directory="INSTALLFOLDER"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -PrepareStateOnly" />
+
+    <!-- 2. Stage ENROLMENT_TOKEN in the SYSTEM-only state folder, so it never
+         rides on a command line (SR-10). A deferred action sees properties
+         only through CustomActionData; the immediate action that fills it
+         and the deferred script both hide their targets, and the property
+         is in MsiHiddenProperties. No external process is started. -->
+    <CustomAction Id="SetStageEnrolmentToken"
+                  Property="StageEnrolmentToken"
+                  Value="[STATEFOLDER]|[ENROLMENT_TOKEN]"
+                  Execute="immediate"
+                  HideTarget="yes" />
+    <CustomAction Id="RollbackStagedToken"
+                  Directory="INSTALLFOLDER"
+                  Execute="rollback"
+                  Impersonate="no"
+                  Return="ignore"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -RemoveStagedTokenOnly" />
+    <CustomAction Id="StageEnrolmentToken"
+                  Script="jscript"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"
+                  HideTarget="yes"><![CDATA[
+var data = Session.Property("CustomActionData");
+var cut = data.indexOf("|");
+if (cut < 1 || cut === data.length - 1) { throw new Error("SecurityIQ: no state folder or token to stage"); }
+var path = data.substring(0, cut) + "enrol.token";
+var fso = new ActiveXObject("Scripting.FileSystemObject");
+var f = fso.CreateTextFile(path, true, false);
+f.Write(data.substring(cut + 1));
+f.Close();
+data = null;
+]]></CustomAction>
+
+    <!-- 3. Deferred, as SYSTEM, with a fixed command line: only our install
+         paths and the non-secret public properties are substituted; the
+         token is not among them. install-agent.ps1 moves the staged token
+         (or the ENROLMENT_TOKEN_FILE content) into the environment of the
+         single `securityiq-agent.exe join` child and deletes the staged
+         file. HideTarget stays as defence in depth. -->
     <CustomAction Id="ConfigureAgent"
                   Directory="INSTALLFOLDER"
                   Execute="deferred"
                   Impersonate="no"
                   Return="check"
                   HideTarget="yes"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -SkipInstall -Server &quot;[SERVER_URL]&quot; -Token &quot;[ENROLMENT_TOKEN]&quot; -TokenFile &quot;[ENROLMENT_TOKEN_FILE]&quot; -CaFile &quot;[CA_FILE]&quot;" />
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -SkipInstall -Server &quot;[SERVER_URL]&quot; -TokenFile &quot;[ENROLMENT_TOKEN_FILE]&quot; -CaFile &quot;[CA_FILE]&quot; -AllowSystemRoots &quot;[ALLOW_SYSTEM_ROOTS]&quot;" />
     <CustomAction Id="UnconfigureAgent"
                   Directory="INSTALLFOLDER"
                   Execute="deferred"
@@ -165,6 +224,10 @@
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -Uninstall -SkipInstall -PurgeState" />
 
     <InstallExecuteSequence>
+      <Custom Action="PrepareStateDir" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="SetStageEnrolmentToken" After="PrepareStateDir" Condition="ENROLMENT_TOKEN AND NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="RollbackStagedToken" After="SetStageEnrolmentToken" Condition="ENROLMENT_TOKEN AND NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="StageEnrolmentToken" After="RollbackStagedToken" Condition="ENROLMENT_TOKEN AND NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="ConfigureAgent" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <!-- Never on the uninstall half of a major upgrade: state survives upgrades. -->
       <Custom Action="UnconfigureAgent" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PURGE_STATE=&quot;1&quot;" />
