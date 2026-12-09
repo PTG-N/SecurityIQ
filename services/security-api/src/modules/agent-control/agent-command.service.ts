@@ -14,7 +14,7 @@ import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config
 import { AgentWakeupService } from './agent-wakeup.service';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
-import { commandSigningBytes } from './wire/canonical';
+import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_RESPONSE_ACTIONS, AgentCommandType, MAX_COMMAND_LIFETIME_SECONDS,
   isAgentCommandType, toAgentParams, validateAgentParams,
@@ -43,30 +43,9 @@ export interface IssueCommandInput {
   actor: string;
 }
 
-/** The command as the agent receives it (proto JSON mapping, WIRE.md). */
-export interface WireCommand {
-  id: string;
-  type: string;
-  device_id: string;
-  params: Record<string, string>;
-  approval_ref: string;
-  issued_at: string;
-  expires_at: string;
-  signature: string;
-}
-
-export function toWireCommand(c: AgentCommand): WireCommand {
-  return {
-    id: c.id,
-    type: c.type,
-    device_id: c.deviceId,
-    params: c.params ?? {},
-    approval_ref: c.approvalRef ?? '',
-    issued_at: rfc3339(new Date(c.issuedAt)),
-    expires_at: rfc3339(new Date(c.expiresAt)),
-    signature: c.signature,
-  };
-}
+// Re-exported: the wire shape lives with the dependency-free wire code.
+export { toWireCommand };
+export type { WireCommand };
 
 export class CommandRefusedError extends Error {}
 
@@ -129,21 +108,18 @@ export class AgentCommandService {
     if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
 
     const signer = await this.keys.signerFor(tenantId);
-    const issuedAtSec = Math.floor(Date.now() / 1000);
     const id = randomUUID();
-    const signable = {
-      id, type, device_id: deviceId, approval_ref: approvalRef,
-      issued_at: issuedAtSec, expires_at: issuedAtSec + lifetime, params,
-    };
-    const signature = (await signer.sign(commandSigningBytes(signable))).toString('base64');
+    const signed = await signCommand((b) => signer.sign(b), {
+      id, type, deviceId, approvalRef, params, issuedAtSec: Math.floor(Date.now() / 1000), lifetimeSeconds: lifetime,
+    });
 
     const command = manager.create(AgentCommand, {
       id, tenantId, deviceId, type, params, approvalRef,
       responseActionId: input.responseActionId ?? null,
       issuedBy: input.actor,
-      issuedAt: new Date(issuedAtSec * 1000),
-      expiresAt: new Date((issuedAtSec + lifetime) * 1000),
-      signature, status: 'queued', result: null, deliveredAt: null, deliveryCount: 0, finishedAt: null,
+      issuedAt: signed.issuedAt,
+      expiresAt: signed.expiresAt,
+      signature: signed.signature, status: 'queued', result: null, deliveredAt: null, deliveryCount: 0, finishedAt: null,
     });
     await manager.insert(AgentCommand, command);
 

@@ -27,3 +27,29 @@ What it checks — the interoperability points with the Go agent:
 The Jest specs next to the services cover the same rules plus the Nest wiring;
 CI runs those. This script exists so the signing bytes are proven against the
 Go golden vector even where `npm install` is not possible.
+
+## Go ↔ TypeScript interop (`interop.ts`)
+
+Needs Node 22+ and Go (no node_modules, database or network):
+
+```bash
+# from the repository root
+node --experimental-strip-types --no-warnings \
+  --import ./services/security-api/src/modules/agent-control/__selfcheck__/register.mjs \
+  services/security-api/src/modules/agent-control/__selfcheck__/interop.ts
+```
+
+It copies `agent/securityiq-agent` to a temporary directory, adds
+`interop/interop_test.go.tmpl` there as `internal/interop/interop_test.go`
+(a template, so it never builds in place) and runs it twice:
+
+1. the **real Go `controlplane.Client`** signs enrol, renew, session, events
+   and artefact requests against a recording server; TypeScript verifies them
+   with the guard's functions (`wire/request-auth.ts`), the CSR parser (proof
+   of possession, CN) and the event validator, and refuses tampered copies;
+2. TypeScript signs commands (`wire/command-wire.ts`, the code
+   `AgentCommandService.issue` uses), a policy and an artefact with the
+   file-backed `CommandKeyProvider`, and issues certificates from the Go CSR
+   with an Ed25519 CA and a P-256 CA (the Azure Key Vault shape); the **real
+   Go `command.Verifier`, `policy.Verify`, `crypto/x509` and
+   `Client.SetClientCertificate`** accept them and reject tampering.
