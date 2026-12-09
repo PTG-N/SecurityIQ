@@ -732,7 +732,8 @@ func (s *server) servePackage(w http.ResponseWriter, r *http.Request, d *device,
 }
 
 // handleArtifact serves <dir>/artifacts/<KIND>/<version>, signed on the fly
-// with the command key (software manifests with their own domain).
+// with the command key over agent.ArtifactSigningBytes (software manifests
+// with their own domain).
 func (s *server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -766,9 +767,15 @@ func (s *server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	signed := data
+	// Manifests keep their own domain; every other kind is signed over
+	// ArtifactSigningBytes (WIRE.md, SR-07). devcp artefacts are not
+	// platform-specific, so platform and arch are "" (any).
+	var signed []byte
 	if kind == kindManifest {
 		signed = agent.ManifestSigningBytes(data)
+	} else {
+		sum := sha256.Sum256(data)
+		signed = agent.ArtifactSigningBytes(kind, version, "", "", sum[:])
 	}
 	asig, err := s.keys.sign(signed)
 	if err != nil {

@@ -18,18 +18,20 @@ var ErrNothingStaged = errors.New("no agent binary is staged")
 type StagedBinary struct {
 	Version string
 	SHA256  string // lowercase hex
-	Data    []byte // the exact bytes that were verified
+	// Path is a private copy (0600, in the agent-binary artefact folder) of
+	// exactly the bytes that were verified. The caller copies from it and
+	// removes it; it is never re-read from the staged location.
+	Path string
 }
 
-// StagedAgentBinary reads <state>/artifacts/ARTIFACT_KIND_AGENT_BINARY/current,
-// finds the <version> file with the same bytes, and verifies its .sig with
-// the command key stored at enrolment. It fails closed: no credentials, no
-// matching version, or a bad signature all return an error.
-//
-// The bytes are returned so the caller writes exactly what was verified
-// (the agent may stage a newer binary while the caller runs).
+// StagedAgentBinary copies <state>/artifacts/ARTIFACT_KIND_AGENT_BINARY/current
+// into a private file while hashing it, then verifies that digest against a
+// signed <version> with the command key stored at enrolment. It fails
+// closed: no credentials, no matching version, or a bad signature all return
+// an error. Memory use does not depend on the binary's size (SR-19).
 func StagedAgentBinary(stateDir string) (*StagedBinary, error) {
-	if _, err := os.Stat(ArtifactPath(stateDir, kindAgentBinary)); errors.Is(err, os.ErrNotExist) {
+	cur := ArtifactPath(stateDir, kindAgentBinary)
+	if _, err := os.Stat(cur); errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNothingStaged
 	} else if err != nil {
 		return nil, err
@@ -45,12 +47,35 @@ func StagedAgentBinary(stateDir string) (*StagedBinary, error) {
 	if err != nil {
 		return nil, err
 	}
-	verified, version, err := ReadVerifiedArtifact(stateDir, key, kindAgentBinary)
+	src, err := os.Open(cur)
 	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	dst, err := createTemp(filepath.Dir(cur), ".verified-")
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	limit := artifactLimits[kindAgentBinary]
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, limit+1))
+	if cerr := dst.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n > limit {
+		err = fmt.Errorf("staged agent binary exceeds %d bytes", limit)
+	}
+	if err != nil {
+		os.Remove(dst.Name())
+		return nil, err
+	}
+	sum := h.Sum(nil)
+	version, err := signedVersionFor(stateDir, key, kindAgentBinary, sum, n)
+	if err != nil {
+		os.Remove(dst.Name())
 		return nil, fmt.Errorf("staged agent binary: %w", err)
 	}
-	sum := sha256.Sum256(verified)
-	return &StagedBinary{Version: version, SHA256: hex.EncodeToString(sum[:]), Data: verified}, nil
+	return &StagedBinary{Version: version, SHA256: hex.EncodeToString(sum), Path: dst.Name()}, nil
 }
 
 func readLimited(path string, limit int64) ([]byte, error) {

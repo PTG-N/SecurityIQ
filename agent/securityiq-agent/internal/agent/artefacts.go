@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -24,9 +25,10 @@ var moduleReadable = func() map[string]bool {
 }()
 
 // ReadVerifiedArtifact returns the current artefact of kind and its version,
-// verified on this call against the command key: <kind>/current must be
-// byte-identical to a <kind>/<version> file whose <version>.sig is a valid
-// command-key signature over those bytes (installArtifact writes all three).
+// verified on this call against the command key: <kind>/current must have
+// the SHA-256 of a <kind>/<version> file whose <version>.sig is a valid
+// command-key signature over ArtifactSigningBytes for that kind, version and
+// digest (installArtifactFile writes all three).
 //
 // It fails closed: an unknown kind, a missing key, a current file that
 // matches no signed version, or a bad signature is an error. When no
@@ -36,20 +38,31 @@ func ReadVerifiedArtifact(stateDir string, key sigkey.PublicKey, kind string) ([
 	if !ok {
 		return nil, "", fmt.Errorf("unknown artefact kind %q", kind)
 	}
-	dir := filepath.Join(stateDir, "artifacts", kind)
-	data, err := readLimited(filepath.Join(dir, "current"), limit)
+	data, err := readLimited(ArtifactPath(stateDir, kind), limit)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", module.ErrNoArtefact
 	}
 	if err != nil {
 		return nil, "", err
 	}
-	if !key.Valid() {
-		return nil, "", errors.New("no command key to verify the artefact against")
-	}
-	entries, err := os.ReadDir(dir)
+	sum := sha256.Sum256(data)
+	version, err := signedVersionFor(stateDir, key, kind, sum[:], int64(len(data)))
 	if err != nil {
 		return nil, "", err
+	}
+	return data, version, nil
+}
+
+// signedVersionFor finds the <kind>/<version> file with this digest and size
+// and verifies its signature. Only files of the right size are hashed.
+func signedVersionFor(stateDir string, key sigkey.PublicKey, kind string, sum []byte, size int64) (string, error) {
+	if !key.Valid() {
+		return "", errors.New("no command key to verify the artefact against")
+	}
+	dir := filepath.Join(stateDir, "artifacts", kind)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
 	}
 	for _, e := range entries {
 		name := e.Name()
@@ -57,23 +70,23 @@ func ReadVerifiedArtifact(stateDir string, key sigkey.PublicKey, kind string) ([
 			strings.HasSuffix(name, ".sig") || !versionRe.MatchString(name) {
 			continue
 		}
-		if fi, err := e.Info(); err != nil || fi.Size() != int64(len(data)) {
-			continue // cheap skip: old versions are kept for rollback
+		if fi, err := e.Info(); err != nil || fi.Size() != size {
+			continue
 		}
-		candidate, err := readLimited(filepath.Join(dir, name), limit)
-		if err != nil || !bytes.Equal(candidate, data) {
+		vsum, err := fileSHA256(filepath.Join(dir, name))
+		if err != nil || !bytes.Equal(vsum, sum) {
 			continue
 		}
 		sig, err := readLimited(filepath.Join(dir, name+".sig"), 1024)
 		if err != nil {
-			return nil, "", fmt.Errorf("signature for %s %s: %w", kind, name, err)
+			return "", fmt.Errorf("signature for %s %s: %w", kind, name, err)
 		}
-		if !key.Verify(data, sig) {
-			return nil, "", fmt.Errorf("%s %s: signature does not verify", kind, name)
+		if !verifyArtifactSignature(key, kind, name, sum, sig) {
+			return "", fmt.Errorf("%s %s: signature does not verify", kind, name)
 		}
-		return data, name, nil
+		return name, nil
 	}
-	return nil, "", fmt.Errorf("%s: current matches no signed version file", kind)
+	return "", fmt.Errorf("%s: current matches no signed version file", kind)
 }
 
 // readVerifiedArtefact is Host.Artefacts (module.VerifiedArtefacts).

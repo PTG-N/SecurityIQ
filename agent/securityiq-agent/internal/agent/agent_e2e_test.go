@@ -21,6 +21,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -441,7 +443,13 @@ func TestSignedRuleBundleUpdate(t *testing.T) {
 	sum := sha256.Sum256(bundle)
 	var tamper bool
 	cp.srv.Config.Handler.(*http.ServeMux).HandleFunc("/api/v1/agent-control/artifacts/", cp.authedGet(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-SecurityIQ-Artifact-Signature", base64.StdEncoding.EncodeToString(cp.sign(bundle)))
+		// Signed for this platform and arch (SR-07), over the version asked for.
+		version := path.Base(r.URL.Path)
+		sig := cp.sign(ArtifactSigningBytes(kindRuleBundle, version, runtime.GOOS, runtime.GOARCH, sum[:]))
+		if version == "9" { // signed for another kind: must be refused
+			sig = cp.sign(ArtifactSigningBytes(kindYaraSet, version, "", "", sum[:]))
+		}
+		w.Header().Set("X-SecurityIQ-Artifact-Signature", base64.StdEncoding.EncodeToString(sig))
 		if tamper {
 			w.Write(append([]byte(nil), bytes.Replace(bundle, []byte("low"), []byte("high"), 1)...))
 			return
@@ -478,6 +486,17 @@ func TestSignedRuleBundleUpdate(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(ArtifactPath(state, kindRuleBundle)); !bytes.Equal(got, bundle) {
 		t.Fatal("tampered artifact replaced the current bundle")
+	}
+	tamper = false
+
+	// SR-07: the same version again is idempotent; an older one is refused;
+	// a signature made for another kind is refused.
+	for i, c := range []struct{ version, want string }{{"2", "applied"}, {"1", "failed"}, {"9", "failed"}} {
+		cp.push(controlplane.ServerMessage{Update: &controlplane.UpdateNotice{Kind: kindRuleBundle, Version: c.version, SHA256: sum[:]}})
+		cp.waitFor(t, "status "+c.version, func() bool { return len(cp.updates) == 3+i })
+		if s := cp.updates[2+i]; s.State != c.want {
+			t.Fatalf("version %s: status %+v, want %s", c.version, s, c.want)
+		}
 	}
 }
 

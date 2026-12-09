@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -35,7 +36,7 @@ func TestReadVerifiedArtifact(t *testing.T) {
 		name string
 		data []byte
 	}{{"2026.12.01.1", v1}, {"2026.12.09.1", v2}} {
-		if err := installArtifact(state, kind, v.name, v.data, ed25519.Sign(priv, v.data)); err != nil {
+		if err := installArtifact(state, kind, v.name, v.data, signArt(priv, kind, v.name, v.data)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -97,7 +98,7 @@ func TestModulesReadVerifiedArtefacts(t *testing.T) {
 		t.Fatalf("not enrolled, nothing installed: got %v", err)
 	}
 	cat := []byte(`{"format":"securityiq.query-catalogue/v1"}`)
-	if err := installArtifact(state, kind, "1", cat, ed25519.Sign(priv, cat)); err != nil {
+	if err := installArtifact(state, kind, "1", cat, signArt(priv, kind, "1", cat)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := rt.ReadVerifiedArtefact(kind); err == nil || errors.Is(err, module.ErrNoArtefact) {
@@ -109,7 +110,7 @@ func TestModulesReadVerifiedArtefacts(t *testing.T) {
 		t.Fatalf("got %q %q %v", data, version, err)
 	}
 	bin := []byte("agent")
-	if err := installArtifact(state, kindAgentBinary, "9", bin, ed25519.Sign(priv, bin)); err != nil {
+	if err := installArtifact(state, kindAgentBinary, "9", bin, signArt(priv, kindAgentBinary, "9", bin)); err != nil {
 		t.Fatal(err)
 	}
 	for _, k := range []string{kindAgentBinary, kindSoftware, kindSoftwareManifest, "../x"} {
@@ -180,4 +181,10 @@ func TestControlModuleHandlesRefreshPolicy(t *testing.T) {
 	if len(got) != 1 || got[0] != command.RefreshPolicy {
 		t.Fatalf("control module handles %v", got)
 	}
+}
+
+// signArt signs an artefact over ArtifactSigningBytes for any platform.
+func signArt(priv ed25519.PrivateKey, kind, version string, data []byte) []byte {
+	sum := sha256.Sum256(data)
+	return ed25519.Sign(priv, ArtifactSigningBytes(kind, version, "", "", sum[:]))
 }

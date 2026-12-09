@@ -89,6 +89,8 @@ type Agent struct {
 	dropped     uint64
 	sem         chan struct{}
 	commandsRun sync.WaitGroup
+	// pendingUpdates holds the one not_before update waiting per kind.
+	pendingUpdates map[string]*pendingUpdate
 }
 
 // New prepares an agent. It does not touch the network.
