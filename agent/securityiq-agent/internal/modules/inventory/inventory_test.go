@@ -64,7 +64,7 @@ func start(t *testing.T, fs *fakeSweeps) (*Module, *moduletest.Runtime) {
 func changesOf(rt *moduletest.Runtime) map[string]events.Event {
 	out := map[string]events.Event{}
 	for _, e := range rt.Events() {
-		if e.Type != events.PolicyDrift || e.Raw["inventory_change"] != true {
+		if e.Type != events.InventoryChange || e.Raw["inventory_change"] != true {
 			continue
 		}
 		out[e.Raw["table"].(string)+"/"+e.Raw["change"].(string)+"/"+e.Raw["key"].(string)] = e

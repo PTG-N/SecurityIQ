@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.0.0 · proto `securityiq.agent.v1`
+Version: event schema 2.1.0 · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -20,6 +20,12 @@ code wins and this file is the bug.
 
 Each command type has exactly one owning module; the registry refuses a second.
 
+A module may also implement `module.EventObserver` to receive other modules'
+validated events of chosen types (no lane imports another). `prevent`
+observes `file_create`, `file_modify`, `file_rename`, `file_delete` and
+`fim_change` for on-access scanning and ransomware heuristics. Observers
+never see their own events; a panicking observer is marked failed.
+
 ## Event types
 
 | Type | Required payload | Typical module |
@@ -35,6 +41,7 @@ Each command type has exactly one owning module; the registry refuses a second.
 | `response_action` | `command_id` | respond |
 | `patch_status` | — | patch |
 | `policy_drift` | — | posture |
+| `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory |
 | `agent_health`, `agent_tamper` | — | core |
 
 Every event needs `event_key` (use `events.NewID`), `event_type`, `severity`,

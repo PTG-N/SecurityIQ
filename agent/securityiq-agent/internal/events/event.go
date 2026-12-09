@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.0.0"
+const SchemaVersion = "2.1.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -71,6 +71,9 @@ const (
 	ResponseAction Type = "response_action"
 	PatchStatus    Type = "patch_status"
 	PolicyDrift    Type = "policy_drift"
+	// InventoryChange: a row added, removed or changed between two inventory
+	// sweeps. raw_event carries table, change, key, before, after.
+	InventoryChange Type = "inventory_change"
 
 	// Agent self-reporting
 	AgentHealth Type = "agent_health"
@@ -84,7 +87,7 @@ var knownTypes = map[Type]bool{
 	RegistrySet: true, RegistryDelete: true,
 	Logon: true, Logoff: true,
 	DeviceConnect: true, DeviceBlocked: true,
-	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true,
+	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true, InventoryChange: true,
 	AgentHealth: true, AgentTamper: true,
 }
 

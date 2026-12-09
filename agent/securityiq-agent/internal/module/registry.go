@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/securityiq/agent/internal/command"
+	"github.com/securityiq/agent/internal/events"
 )
 
 // Registry owns the set of modules and routes commands and policy to them.
@@ -21,6 +22,7 @@ type Registry struct {
 	order    []string
 	handlers map[command.Type]string
 	status   map[string]Health // overrides for modules the registry stopped
+	watchers map[events.Type][]string
 	log      *log.Logger
 }
 
@@ -33,6 +35,7 @@ func NewRegistry(logger *log.Logger) *Registry {
 		modules:  map[string]Module{},
 		handlers: map[command.Type]string{},
 		status:   map[string]Health{},
+		watchers: map[events.Type][]string{},
 		log:      logger,
 	}
 }
@@ -62,9 +65,40 @@ func (r *Registry) Register(m Module) error {
 			r.handlers[t] = name
 		}
 	}
+	if o, ok := m.(EventObserver); ok {
+		for _, t := range o.Observes() {
+			if !events.Known(t) {
+				return fmt.Errorf("module %q observes unknown event type %q", name, t)
+			}
+		}
+		for _, t := range o.Observes() {
+			r.watchers[t] = append(r.watchers[t], name)
+		}
+	}
 	r.modules[name] = m
 	r.order = append(r.order, name)
 	return nil
+}
+
+// Notify fans a validated event out to the modules observing its type,
+// skipping the module that emitted it. A panicking observer is marked failed
+// and stops receiving events; the event itself is unaffected.
+func (r *Registry) Notify(e events.Event) {
+	r.mu.RLock()
+	names := r.watchers[e.Type]
+	r.mu.RUnlock()
+	for _, name := range names {
+		if name == e.Module {
+			continue
+		}
+		if st := r.statusOf(name); st == Failed || st == Unsupported || st == Disabled {
+			continue
+		}
+		o := r.get(name).(EventObserver)
+		if err := r.guard(name, func() error { o.Observe(e); return nil }); err != nil {
+			r.setStatus(name, Failed, "observe: "+err.Error())
+		}
+	}
 }
 
 // StartAll starts every supported module. A module that fails or panics on

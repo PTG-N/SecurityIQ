@@ -1,6 +1,6 @@
 # Proposal: `inventory_change` event type
 
-Lane: prevent · Status: proposed · Needs: core lane (`internal/events`,
+Lane: prevent · Status: applied by the core lane on 9 Dec 2026 · Needs: core lane (`internal/events`,
 `docs/agent/CONTRACTS.md`), control-plane lane (ingest
 mapping).
 

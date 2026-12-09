@@ -115,3 +115,50 @@ func TestApplyPolicyRoutesSections(t *testing.T) {
 		t.Fatalf("errs=%v policy=%s", errs, f.policy)
 	}
 }
+
+type watcher struct {
+	fake
+	got []events.Event
+}
+
+func (w *watcher) Observes() []events.Type { return []events.Type{events.FileCreate} }
+func (w *watcher) Observe(e events.Event) {
+	if e.Module == "boom" {
+		panic("observer bug")
+	}
+	w.got = append(w.got, e)
+}
+
+func TestNotifyFansOutToObservers(t *testing.T) {
+	r := module.NewRegistry(quiet())
+	w := &watcher{fake: fake{name: "prevent"}}
+	_ = r.Register(w)
+	file := func(mod string) events.Event {
+		return events.Event{Type: events.FileCreate, Module: mod, File: &events.File{Path: "/x"}}
+	}
+	r.Notify(file("telemetry"))
+	r.Notify(file("prevent")) // own event: skipped
+	r.Notify(events.Event{Type: events.ProcessStart, Module: "telemetry"})
+	if len(w.got) != 1 || w.got[0].Module != "telemetry" {
+		t.Fatalf("observer got %+v", w.got)
+	}
+	r.Notify(file("boom"))
+	if r.HealthReport()["prevent"].State != module.Failed {
+		t.Fatal("panicking observer not marked failed")
+	}
+	r.Notify(file("telemetry"))
+	if len(w.got) != 1 {
+		t.Fatal("failed observer still receives events")
+	}
+}
+
+type badWatcher struct{ fake }
+
+func (badWatcher) Observes() []events.Type { return []events.Type{"no_such_type"} }
+func (badWatcher) Observe(events.Event)    {}
+
+func TestRegisterRejectsUnknownObservedType(t *testing.T) {
+	if err := module.NewRegistry(quiet()).Register(&badWatcher{fake{name: "x"}}); err == nil {
+		t.Fatal("unknown observed type accepted")
+	}
+}

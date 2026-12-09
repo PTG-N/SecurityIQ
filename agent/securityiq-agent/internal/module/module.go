@@ -94,3 +94,15 @@ type CommandHandler interface {
 type PolicyConsumer interface {
 	ApplyPolicy(section json.RawMessage) error
 }
+
+// EventObserver is implemented by modules that consume other modules'
+// telemetry (for example prevent consuming telemetry's file events) without
+// importing them. The runtime calls Observe after an event validates and
+// before it is queued for upload, never for the observer's own events.
+// Observe must not block and must not keep pointers into e.
+type EventObserver interface {
+	// Observes lists the event types the module wants. Read once at
+	// registration.
+	Observes() []events.Type
+	Observe(e events.Event)
+}

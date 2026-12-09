@@ -681,3 +681,15 @@ func (m *Module) runScheduled(ctx context.Context) {
 	_ = writeFileAtomic(m.scheduleFile(), mustJSON(scheduleState{LastRun: m.now().UTC()}))
 	m.scheduled.Add(1)
 }
+
+// Observes implements module.EventObserver: prevent receives telemetry's file
+// events without importing the telemetry module.
+func (m *Module) Observes() []events.Type {
+	return []events.Type{events.FileCreate, events.FileModify, events.FileRename,
+		events.FileDelete, events.FIMChange}
+}
+
+// Observe implements module.EventObserver.
+func (m *Module) Observe(e events.Event) { m.OnFileEvent(e) }
+
+var _ module.EventObserver = (*Module)(nil)

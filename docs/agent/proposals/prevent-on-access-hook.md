@@ -1,6 +1,6 @@
 # Proposal: on-access scanning hook (telemetry → prevent)
 
-Lane: prevent · Status: proposed · Needs: core lane (module contract,
+Lane: prevent · Status: applied by the core lane on 9 Dec 2026 · Needs: core lane (module contract,
 cmd/agent wiring); telemetry lanes (no code change beyond emitting file
 events they already emit).
 

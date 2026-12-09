@@ -569,7 +569,7 @@ func (m *Module) SweepOnce(ctx context.Context) error {
 	sweepID := events.NewID(m.now())
 	for i, c := range changes {
 		if i >= p.MaxChanges {
-			m.emit(events.Event{Type: events.PolicyDrift, Severity: events.SevLow,
+			m.emit(events.Event{Type: events.InventoryChange, Severity: events.SevLow,
 				Raw: map[string]interface{}{"inventory_change": true, "change": "truncated",
 					"sweep_id": sweepID, "total_changes": len(changes), "emitted": p.MaxChanges}})
 			break
@@ -627,7 +627,7 @@ func (m *Module) emitChange(c Change, sweepID string) {
 		}
 		raw["changed_fields"] = fs
 	}
-	e := events.Event{Type: events.PolicyDrift, Severity: severity(c), Raw: raw,
+	e := events.Event{Type: events.InventoryChange, Severity: severity(c), Raw: raw,
 		Rule: &events.Rule{ID: "inventory." + c.Table + "." + c.Kind,
 			Description: fmt.Sprintf("%s %s: %s", c.Table, c.Kind, c.Key)}}
 	if c.Table == "local_admins" || c.Table == "users" {

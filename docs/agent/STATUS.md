@@ -35,15 +35,11 @@ macOS machine yet.
    `docs/agent/proposals/patch-command-deadline.md`
 4. **New command types** `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE`.
    `docs/agent/proposals/patch-software-commands.md`
-5. **New event type** `inventory_change` instead of `policy_drift`.
-   `docs/agent/proposals/prevent-inventory-event-type.md`
-6. **On-access hook** so telemetry file events reach `prevent`.
-   `docs/agent/proposals/prevent-on-access-hook.md`
-7. **Approval reference** passed explicitly from the decision gates to the
-   dispatcher. `docs/agent/proposals/control-plane-approval-ref.md`
 
-Applied at integration: `control-plane-raw-body.md`,
-`control-plane-posture-transition.md`.
+Applied: `control-plane-raw-body.md`, `control-plane-posture-transition.md`,
+`prevent-inventory-event-type.md` (event schema 2.1.0),
+`prevent-on-access-hook.md` (`module.EventObserver`). In progress:
+`control-plane-approval-ref.md` (control-plane round 2).
 
 ## Known gaps
 

@@ -130,6 +130,7 @@ func New(cfg Config) (*Agent, error) {
 			Logger: logger, Pipeline: agentrt.NewPipeline(20000), Governor: agentrt.NewGovernor(),
 		},
 	}
+	a.host.Notify = a.registry.Notify
 	if err := a.registry.Register(&controlModule{a: a}); err != nil {
 		return nil, err
 	}

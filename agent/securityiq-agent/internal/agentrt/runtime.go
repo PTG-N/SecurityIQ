@@ -63,6 +63,9 @@ type Host struct {
 	Logger   *log.Logger
 	Pipeline *Pipeline
 	Governor *Governor
+	// Notify, when set, receives every validated event before it is queued
+	// (module.Registry.Notify in production). It must not block.
+	Notify func(events.Event)
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -116,6 +119,9 @@ func (r *moduleRuntime) Emit(e events.Event) error {
 	if err := e.Validate(); err != nil {
 		r.host.Pipeline.invalid.Add(1)
 		return err
+	}
+	if r.host.Notify != nil {
+		r.host.Notify(e)
 	}
 	select {
 	case r.host.Pipeline.ch <- e:
