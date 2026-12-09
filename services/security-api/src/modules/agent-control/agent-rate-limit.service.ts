@@ -2,7 +2,7 @@ import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { TokenBucketLimiter } from './wire/rate-limit';
 
-export type AgentRateClass = 'session' | 'events' | 'enrol' | 'other';
+export type AgentRateClass = 'session' | 'events' | 'enrol' | 'other' | 'artefact';
 
 /** Per-device (per-address for enrolment) limits for agent endpoints. */
 @Injectable()
@@ -15,12 +15,18 @@ export class AgentRateLimitService {
       events: new TokenBucketLimiter(config.rate.events),
       enrol: new TokenBucketLimiter(config.rate.enrol),
       other: new TokenBucketLimiter(config.rate.other),
+      artefact: new TokenBucketLimiter(config.rate.artefact),
     };
   }
 
-  /** Throws 429 when `key` has exhausted its budget for `cls`. */
-  consume(cls: AgentRateClass, key: string): void {
+  /**
+   * Throws 429 when `key` has exhausted its budget for `cls`. With `res`,
+   * the answer carries `Retry-After` (whole seconds until the next token);
+   * the agent waits at least that long (WIRE.md "Artefact upload").
+   */
+  consume(cls: AgentRateClass, key: string, res?: { setHeader?: (name: string, value: string) => unknown }): void {
     if (!this.limiters[cls].take(key)) {
+      res?.setHeader?.('Retry-After', String(this.limiters[cls].retryAfterSeconds(key)));
       throw new HttpException({
         type: 'https://securityiq/errors/agent-rate-limited',
         title: 'Too many requests', status: HttpStatus.TOO_MANY_REQUESTS,

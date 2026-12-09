@@ -122,3 +122,20 @@ should accept chunks until that deadline plus a short grace period.
 - **Pre-signed object-storage URL in the command:** puts a URL in a command
   (CONTRACTS.md: never URLs in commands) and moves trust to the storage
   provider.
+
+## Status: control-plane part implemented (control-plane lane round 6, 9 Dec 2026)
+
+- Routes, checks and retries exactly as `WIRE.md` "Artefact upload",
+  including `429` + `Retry-After`, the status body
+  `{next, size, sha256, complete}` and idempotent `complete`.
+- Storage: `ArtefactUploadStore` with a filesystem implementation under
+  `AGENT_ARTEFACT_UPLOAD_DIR/<tenant>/`; object storage (tenant-scoped
+  bucket, server-side encryption) can replace the provider. Record:
+  `agent_artefact_upload` (migration `1735910000000`, forced RLS).
+- Size cap `AGENT_ARTEFACT_UPLOAD_MAX_BYTES` (200 MiB) is server-wide:
+  there is no tenant-settings mechanism yet, so "a tenant can set it lower"
+  is not implemented per tenant.
+- Retention `AGENT_ARTEFACT_RETENTION_DAYS` (30); incomplete uploads are
+  deleted after 24 hours; download `GET admin/artefacts/{ref}` needs
+  `response:execute` and is audited.
+

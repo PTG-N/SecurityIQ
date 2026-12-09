@@ -73,7 +73,22 @@ It copies `agent/securityiq-agent` to a temporary directory, adds
    arrives with `Content-Length`, no signature header, and is verified
    against the signed manifest; agent heap and server RSS growth are
    asserted small. A package changed in storage after publishing is refused
-   by the server (404) and the agent fails closed.
+   by the server (404) and the agent fails closed;
+4. **artefact upload** (`interop-upload.ts`, `interop/upload_test.go.tmpl`;
+   runs when the agent tree has `internal/controlplane/upload.go`, and
+   `INTEROP_AGENT_SRC` may point at another agent tree): a Node server serves
+   the three upload routes with the controller's own code (the guard's
+   bounded raw-body read and signature check, `artifacts/artefact-upload-flow.ts`
+   over the filesystem store and an in-memory repository). The **real Go
+   agent** uploads a 7-chunk bundle through `Runtime.UploadArtefact`, honours
+   `429` + `Retry-After` from the real token bucket and resumes from `next`
+   after an injected `503` without re-sending held chunks; the **real
+   `controlplane.Client`** upload calls (the agent's request signing over raw
+   chunk bytes, the GET URI and the complete JSON) drive a 3-chunk upload
+   through 404 status, idempotent and conflicting chunks, complete, repeated
+   complete (same ref) and a 409 on other values; a chunk signed over other
+   bytes is 401, another device's command 404, and a final-result sha256
+   mismatch 409. The stored bundles equal the originals.
 
 ## Postgres (`postgres.ts`)
 
@@ -98,3 +113,11 @@ four types insert as `response_action` rows with mode `agent_operation`,
 (`wire/approval-sql.ts`) approves only the same type, device and tenant with
 no failed gate in the batch, and a linked command goes accepted (24 h) →
 succeeded while its action goes executing → completed.
+Artefact uploads (migration `1735910000000-AgentArtefactUpload`, SQL in
+`wire/artefact-upload-sql.ts`): 8 concurrent claims for one command create
+exactly one upload, two racing completes apply once (30-day retention), the
+chunk-count, sha256, size, complete-state and command FK CHECKs, RLS
+isolation for reads and writes, no DELETE for `securityiq_app`, the
+24-hour incomplete sweep (abandoned; old rejected marked deleted; a 23-hour
+one kept), the retention sweep, and download only while complete and
+unexpired.

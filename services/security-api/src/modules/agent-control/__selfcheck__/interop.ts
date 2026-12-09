@@ -24,6 +24,12 @@
  *    software package published through the streamed upload: signed
  *    manifest, unsigned streamed package with Content-Length, verified by
  *    size and SHA-256; agent heap and server RSS stay flat.
+ * 4. Artefact upload (interop-upload.ts): the REAL agent uploads a bundle
+ *    through Runtime.UploadArtefact, and the real controlplane.Client upload
+ *    calls (the agent's request signing) drive another by hand, against the
+ *    control plane's own upload code. Runs when the agent tree has the
+ *    upload client (internal/controlplane/upload.go); INTEROP_AGENT_SRC may
+ *    point at another agent module tree (default: this repository's).
  */
 import { strict as assert } from 'node:assert';
 import { execFile, execFileSync } from 'node:child_process';
@@ -43,6 +49,7 @@ import type { CommandKeyProvider } from '../keys/providers';
 import { verifyCommandSignature } from '../wire/sigkey';
 import { manifestSigningBytes, parseSoftwareManifest } from '../wire/software-manifest';
 import { fakeKeyVault } from './fake-key-vault';
+import { artefactUpload } from './interop-upload';
 import { validateAgentParams } from '../wire/catalogue';
 import { commandSigningBytes, policySigningBytes } from '../wire/canonical';
 import { signCommand, toWireCommand } from '../wire/command-wire';
@@ -87,9 +94,11 @@ async function main() {
 
     // ── Go module copy with the test helper ──
     const mod = join(work, 'agent');
-    cpSync(join(root, 'agent/securityiq-agent'), mod, { recursive: true });
+    cpSync(process.env.INTEROP_AGENT_SRC || join(root, 'agent/securityiq-agent'), mod, { recursive: true });
     mkdirSync(join(mod, 'internal/interop'));
     writeFileSync(join(mod, 'internal/interop/interop_test.go'), readFileSync(join(root, SELF, 'interop/interop_test.go.tmpl')));
+    const hasUploadClient = existsSync(join(mod, 'internal/controlplane/upload.go'));
+    if (hasUploadClient) writeFileSync(join(mod, 'internal/interop/upload_test.go'), readFileSync(join(root, SELF, 'interop/upload_test.go.tmpl')));
     const go = (test: string) => execFileSync('go', ['test', '-count=1', '-v', '-run', `^${test}$`, './internal/interop/'], {
       cwd: mod, encoding: 'utf8',
       env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', INTEROP_DIR: data, INTEROP_DEVICE_ID: deviceId, INTEROP_TOKEN: token },
@@ -248,6 +257,10 @@ async function main() {
 
     // ── 3. The real agent fetches a streamed ~50 MB package from the control plane's artefact code ──
     await streamedPackage(mod, keyDir, deviceId, token);
+
+    // ── 4. Artefact upload: the real agent and client against the control plane's upload code ──
+    if (hasUploadClient) await artefactUpload(mod, work, TENANT, token, ok);
+    else console.log('SKIP artefact upload interop: this agent tree has no upload client (internal/controlplane/upload.go); set INTEROP_AGENT_SRC');
 
     console.log(`\n${passed} interop check(s) passed`);
   } finally {

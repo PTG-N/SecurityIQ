@@ -43,6 +43,17 @@ export function precheckSignature(i: SignatureInput): SignatureVerdict {
   return { ok: true, reason: 'ok', deviceId: i.headerDevice };
 }
 
+/**
+ * Whether the presented public key is the enrolled one (hex, as
+ * device_agent.public_key stores it). The guard checks this before it reads
+ * a raw body; verifyRequestSignature checks it again with the signature.
+ */
+export function presentedKeyIsEnrolled(i: SignatureInput, enrolledPublicKeyHex: string): boolean {
+  const enrolled = fromHex(enrolledPublicKeyHex, 32);
+  const presented = fromHex(i.headerPublicKey, 32);
+  return !!enrolled && !!presented && timingSafeEqual(enrolled, presented);
+}
+
 /** Full check against the enrolled key (hex, as device_agent.public_key stores it). */
 export function verifyRequestSignature(i: SignatureInput, enrolledPublicKeyHex: string): SignatureVerdict {
   const pre = precheckSignature(i);

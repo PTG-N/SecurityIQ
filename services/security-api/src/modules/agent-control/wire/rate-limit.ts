@@ -53,6 +53,18 @@ export class TokenBucketLimiter {
     }
   }
 
+  /**
+   * Whole seconds until `key` has a token again (at least 1): the
+   * Retry-After a refused caller is given.
+   */
+  retryAfterSeconds(key: string, nowMs: number = Date.now()): number {
+    const b = this.buckets.get(key);
+    if (!b) return 1;
+    const tokens = Math.min(this.cfg.burst, b.tokens + (Math.max(0, nowMs - b.updatedAt) / 1000) * this.cfg.ratePerSecond);
+    if (tokens >= 1) return 1;
+    return Math.max(1, Math.ceil((1 - tokens) / this.cfg.ratePerSecond));
+  }
+
   get size(): number {
     return this.buckets.size;
   }

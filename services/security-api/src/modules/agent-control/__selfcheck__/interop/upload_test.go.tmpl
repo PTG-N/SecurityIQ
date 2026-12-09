@@ -1,0 +1,214 @@
+// Go side of the artefact upload interop check (../interop-upload.ts).
+//
+// interop.ts writes this file as internal/interop/upload_test.go next to
+// interop_test.go (it reuses its probe module) when the agent tree has the
+// upload client (internal/controlplane/upload.go). TestArtefactUpload runs
+// against a Node server that serves the three upload routes with the
+// control plane's own code:
+//
+//  1. the REAL agent (agent.New + Run) uploads bundle B through
+//     Runtime.UploadArtefact (module.ArtefactUploads) and gets a ref;
+//  2. the REAL controlplane.Client upload calls, signing with the agent's
+//     identity (identity.Load), drive bundle A by hand and probe the refusals.
+//
+// It is a template (.tmpl) so it is never compiled in place.
+package interop
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/securityiq/agent/internal/agent"
+	"github.com/securityiq/agent/internal/controlplane"
+	"github.com/securityiq/agent/internal/identity"
+	"github.com/securityiq/agent/internal/module"
+)
+
+func hexSum(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func httpStatus(err error) int {
+	var he *controlplane.HTTPError
+	if errors.As(err, &he) {
+		return he.Status
+	}
+	if errors.Is(err, controlplane.ErrUnauthorized) {
+		return http.StatusUnauthorized
+	}
+	return 0
+}
+
+func TestArtefactUpload(t *testing.T) {
+	server := os.Getenv("INTEROP_SERVER")
+	dir := os.Getenv("INTEROP_UPLOAD_DIR")
+	if server == "" || dir == "" {
+		t.Skip("INTEROP_SERVER / INTEROP_UPLOAD_DIR not set: run through interop.ts")
+	}
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	bundleA, bundleB, bundleC := read("bundle-a.bin"), read("bundle-b.bin"), read("bundle-c.bin")
+	cmdA, cmdB, cmdC, cmdOther := os.Getenv("INTEROP_CMD_A"), os.Getenv("INTEROP_CMD_B"), os.Getenv("INTEROP_CMD_C"), os.Getenv("INTEROP_CMD_OTHER")
+
+	// ── 1. The real agent: enrol, then Runtime.UploadArtefact ──
+	state := t.TempDir()
+	p := &probe{rt: make(chan module.Runtime, 1)}
+	a, err := agent.New(agent.Config{ServerURL: server, StateDir: state, EnrolmentToken: os.Getenv("INTEROP_TOKEN"),
+		Modules: []module.Module{p}, Logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Error("agent did not stop")
+		}
+	}()
+	var rt module.Runtime
+	select {
+	case rt = <-p.rt:
+	case err := <-done:
+		t.Fatalf("agent stopped before starting modules: %v", err)
+	case <-time.After(60 * time.Second):
+		t.Fatal("agent did not enrol and start modules within 60 s")
+	}
+	up, ok := rt.(module.ArtefactUploads)
+	if !ok {
+		t.Fatal("the real runtime does not offer artefact uploads")
+	}
+	start := time.Now()
+	refB, err := up.UploadArtefact(ctx, cmdB, bytes.NewReader(bundleB), int64(len(bundleB)), hexSum(bundleB))
+	if err != nil {
+		t.Fatalf("agent upload of B failed: %v", err)
+	}
+	t.Logf("agent uploaded B (%d bytes, 7 chunks, 429s and one 503 on the way) in %s: artefact_ref %s", len(bundleB), time.Since(start).Round(time.Millisecond), refB)
+	// The same upload again: the server says complete, the agent completes again and gets the same ref.
+	again, err := up.UploadArtefact(ctx, cmdB, bytes.NewReader(bundleB), int64(len(bundleB)), hexSum(bundleB))
+	if err != nil || again != refB {
+		t.Fatalf("repeated agent upload of B: %q, %v (want %q)", again, err, refB)
+	}
+
+	// ── 2. The real client, signing with the agent's own identity ──
+	id, err := identity.Load(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := controlplane.New(controlplane.Options{BaseURL: server, DeviceID: id.DeviceID, Key: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, sum := int64(len(bundleA)), hexSum(bundleA)
+	chunk := func(i int) []byte {
+		end := (i + 1) * controlplane.UploadChunkSize
+		if end > len(bundleA) {
+			end = len(bundleA)
+		}
+		return bundleA[i*controlplane.UploadChunkSize : end]
+	}
+	send := func(cmd string, i int, b []byte, total int64, whole string) (*controlplane.UploadChunkAck, error) {
+		return cl.UploadChunk(ctx, cmd, i, b, controlplane.UploadHeaders{TotalSize: total, TotalSHA256: whole, ChunkSHA256: hexSum(b)})
+	}
+
+	st, err := cl.UploadStatus(ctx, cmdA)
+	if err != nil || st.Next != 0 || st.Complete {
+		t.Fatalf("status before any chunk: %+v %v (want 404 → next 0)", st, err)
+	}
+	for i := 0; i < 2; i++ {
+		ack, err := send(cmdA, i, chunk(i), size, sum)
+		if err != nil || ack.Received != i || ack.Next != i+1 {
+			t.Fatalf("chunk %d: %+v %v", i, ack, err)
+		}
+	}
+	st, err = cl.UploadStatus(ctx, cmdA)
+	if err != nil || st.Next != 2 || st.Size != size || st.SHA256 != sum || st.Complete {
+		t.Fatalf("status after 2 chunks: %+v %v", st, err)
+	}
+	if ack, err := send(cmdA, 1, chunk(1), size, sum); err != nil || ack.Next != 2 {
+		t.Fatalf("identical chunk again: %+v %v (want 200)", ack, err)
+	}
+	other := append([]byte(nil), chunk(1)...)
+	other[10] ^= 0xff
+	if _, err := send(cmdA, 1, other, size, sum); httpStatus(err) != http.StatusConflict {
+		t.Fatalf("different bytes at chunk 1: %v (want 409)", err)
+	}
+	if _, err := send(cmdA, 2, chunk(2), size, sum); err != nil {
+		t.Fatalf("chunk 2: %v", err)
+	}
+	req := controlplane.UploadComplete{Chunks: 3, Size: size, SHA256: sum, Format: controlplane.UploadFormat}
+	c1, err := cl.CompleteUpload(ctx, cmdA, req)
+	if err != nil || c1.ArtefactRef == "" {
+		t.Fatalf("complete: %+v %v", c1, err)
+	}
+	c2, err := cl.CompleteUpload(ctx, cmdA, req)
+	if err != nil || c2.ArtefactRef != c1.ArtefactRef {
+		t.Fatalf("repeated complete: %+v %v (want %s)", c2, err, c1.ArtefactRef)
+	}
+	bad := req
+	bad.SHA256 = strings.Repeat("ab", 32)
+	if _, err := cl.CompleteUpload(ctx, cmdA, bad); httpStatus(err) != http.StatusConflict {
+		t.Fatalf("complete with another sha256: %v (want 409)", err)
+	}
+	st, err = cl.UploadStatus(ctx, cmdA)
+	if err != nil || !st.Complete || st.Next != 3 || st.SHA256 != sum {
+		t.Fatalf("status after complete: %+v %v", st, err)
+	}
+	t.Logf("client: A in 3 chunks; status 404 → {next 2, size, sha256} → identical 200 → other bytes 409 → ref %s → same ref again → other sha 409", c1.ArtefactRef)
+
+	// A chunk whose signature covers other bytes: 401.
+	body := bundleC
+	path := "/api/v1/agent-control/artefact-uploads/" + cmdC + "/chunks/0"
+	hr, _ := http.NewRequestWithContext(ctx, http.MethodPost, server+path, bytes.NewReader(body))
+	hr.Header.Set("Content-Type", "application/octet-stream")
+	hr.Header.Set(controlplane.HeaderUploadTotalSize, strconv.Itoa(len(body)))
+	hr.Header.Set(controlplane.HeaderUploadSHA256, hexSum(body))
+	hr.Header.Set(controlplane.HeaderChunkSHA256, hexSum(body))
+	hr.Header.Set("X-SecurityIQ-Device", id.DeviceID)
+	hr.Header.Set("X-SecurityIQ-PublicKey", hex.EncodeToString(id.Public()))
+	hr.Header.Set("X-SecurityIQ-Signature", hex.EncodeToString(id.Sign(append([]byte("x"), body...))))
+	if resp, err := http.DefaultClient.Do(hr); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("chunk signed over other bytes: %v %v (want 401)", resp, err)
+	} else {
+		resp.Body.Close()
+	}
+	// Another device's command: 404.
+	if _, err := send(cmdOther, 0, bundleC, int64(len(bundleC)), hexSum(bundleC)); httpStatus(err) != http.StatusNotFound {
+		t.Fatalf("another device's command: %v (want 404)", err)
+	}
+	// C's final result reports another sha256: the chunk is taken, complete is refused.
+	if _, err := send(cmdC, 0, bundleC, int64(len(bundleC)), hexSum(bundleC)); err != nil {
+		t.Fatalf("chunk for C: %v", err)
+	}
+	if _, err := cl.CompleteUpload(ctx, cmdC, controlplane.UploadComplete{Chunks: 1, Size: int64(len(bundleC)), SHA256: hexSum(bundleC), Format: controlplane.UploadFormat}); httpStatus(err) != http.StatusConflict {
+		t.Fatalf("complete for C: %v (want 409: final result sha256 differs)", err)
+	}
+	t.Logf("refusals: other-bytes signature 401, another device's command 404, final-result sha256 mismatch 409")
+
+	refs, _ := json.Marshal(map[string]string{"a": c1.ArtefactRef, "b": refB})
+	if err := os.WriteFile(filepath.Join(dir, "go-refs.json"), refs, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

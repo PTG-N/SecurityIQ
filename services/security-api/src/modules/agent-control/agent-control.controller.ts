@@ -1,6 +1,6 @@
 import {
   Body, Controller, Get, HttpCode, Logger, NotFoundException, Param, Post, Query, Req, Res,
-  ServiceUnavailableException, UseGuards,
+  ServiceUnavailableException, UnsupportedMediaTypeException, UseGuards,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { Response } from 'express';
@@ -8,11 +8,13 @@ import { Public } from '../../common/auth/capabilities.guard';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AgentEventsService } from './agent-events.service';
 import { AgentRateLimitService } from './agent-rate-limit.service';
-import { AgentDevice, AgentRate, AgentRequestGuard, signatureInput } from './agent-request.guard';
+import { AgentArtefactUploadService } from './agent-artefact-upload.service';
+import { AgentDevice, AgentRate, AgentRawBody, AgentRequestGuard, signatureInput } from './agent-request.guard';
 import { AgentSessionService } from './agent-session.service';
 import { AgentDeviceContext } from './agent-tenancy';
 import { ArtifactStore, artifactToSign, parseArtifactRef, prepareSoftwarePackage, sendSoftwarePackage } from './artifacts/artifact-store';
 import { CommandKeyService, CommandKeyUnavailableError, CommandSigner } from './keys/command-key.service';
+import { ARTEFACT_CHUNK_BYTES } from './wire/artefact-upload';
 import { normaliseAddress } from './wire/request-auth';
 
 /**
@@ -39,12 +41,13 @@ export class AgentControlController {
     private readonly artifacts: ArtifactStore,
     private readonly keys: CommandKeyService,
     private readonly limits: AgentRateLimitService,
+    private readonly uploads: AgentArtefactUploadService,
   ) {}
 
   @Post('enrol')
   @HttpCode(200)
-  enrol(@Body() body: unknown, @Req() req: any) {
-    this.limits.consume('enrol', normaliseAddress(req.socket?.remoteAddress) || 'unknown');
+  enrol(@Body() body: unknown, @Req() req: any, @Res({ passthrough: true }) res: Response) {
+    this.limits.consume('enrol', normaliseAddress(req.socket?.remoteAddress) || 'unknown', res);
     return this.enrolment.enrol(body, signatureInput(req));
   }
 
@@ -136,5 +139,44 @@ export class AgentControlController {
     res.setHeader('X-SecurityIQ-Artifact-Signature', signature);
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).end(bytes);
+  }
+
+  // ── Artefact upload (WIRE.md "Artefact upload") ──────────────────────────
+
+  /**
+   * One chunk, raw `application/octet-stream`. The guard reads at most one
+   * chunk (4 MiB) and verifies the request signature over exactly those
+   * bytes; the chunk goes straight to the upload store. The whole bundle is
+   * never in memory.
+   */
+  @Post('artefact-uploads/:commandId/chunks/:index')
+  @HttpCode(200)
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('artefact')
+  @AgentRawBody(ARTEFACT_CHUNK_BYTES)
+  uploadChunk(
+    @AgentDevice() device: AgentDeviceContext,
+    @Param('commandId') commandId: string,
+    @Param('index') index: string,
+    @Req() req: any,
+  ) {
+    const type = String(req.headers?.['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/octet-stream') throw new UnsupportedMediaTypeException('Send the chunk as Content-Type: application/octet-stream.');
+    return this.uploads.chunk(device, commandId, index, req.headers ?? {}, req.rawBody as Buffer);
+  }
+
+  @Get('artefact-uploads/:commandId')
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('artefact')
+  uploadStatus(@AgentDevice() device: AgentDeviceContext, @Param('commandId') commandId: string) {
+    return this.uploads.status(device, commandId);
+  }
+
+  @Post('artefact-uploads/:commandId/complete')
+  @HttpCode(200)
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('artefact')
+  completeUpload(@AgentDevice() device: AgentDeviceContext, @Param('commandId') commandId: string, @Body() body: unknown) {
+    return this.uploads.complete(device, commandId, body);
   }
 }

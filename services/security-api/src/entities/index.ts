@@ -46,3 +46,4 @@ export * from './agent-policy.entity';
 export * from './agent-enrolment-token.entity';
 export * from './agent-enrolment-token-use.entity';
 export * from './agent-heartbeat.entity';
+export * from './agent-artefact-upload.entity';

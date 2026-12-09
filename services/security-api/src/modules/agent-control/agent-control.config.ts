@@ -5,6 +5,8 @@
  * touching process.env. Defaults are chosen to FAIL CLOSED: no key file means
  * no command signing, and production requires client certificates.
  */
+import { DEFAULT_ARTEFACT_RETENTION_DAYS, DEFAULT_ARTEFACT_UPLOAD_MAX_BYTES } from './wire/artefact-upload';
+
 export type KeyProviderName = 'file' | 'azure-keyvault' | 'azure-keyvault-wrapped' | 'none';
 
 /**
@@ -59,11 +61,24 @@ export interface AgentControlConfig {
    * tenant is listed here (empty: uploads disabled; fail closed).
    */
   softwarePublishTenants: string[];
+  /**
+   * Artefact uploads (WIRE.md "Artefact upload"): bundles are stored under
+   * this directory, per tenant. Empty: uploads are refused (503).
+   */
+  artefactUploadDir: string;
+  /**
+   * Largest bundle accepted, default 200 MiB. A server-wide value: there is
+   * no tenant-settings mechanism yet, so a tenant cannot lower it on its own.
+   */
+  artefactUploadMaxBytes: number;
+  /** Stored bundles are deleted this many days after upload (default 30). */
+  artefactRetentionDays: number;
   rate: {
     session: { ratePerSecond: number; burst: number };
     events: { ratePerSecond: number; burst: number };
     enrol: { ratePerSecond: number; burst: number };
     other: { ratePerSecond: number; burst: number };
+    artefact: { ratePerSecond: number; burst: number };
   };
 }
 
@@ -129,11 +144,16 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     artifactDir: env.AGENT_ARTIFACT_DIR ?? '',
     softwarePackageMaxBytes: num(env, 'AGENT_SOFTWARE_PACKAGE_MAX_BYTES', 2 * 1024 ** 3, 1024 * 1024, 16 * 1024 ** 3),
     softwarePublishTenants: (env.AGENT_SOFTWARE_PUBLISH_TENANTS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+    artefactUploadDir: (env.AGENT_ARTEFACT_UPLOAD_DIR ?? '').trim(),
+    artefactUploadMaxBytes: num(env, 'AGENT_ARTEFACT_UPLOAD_MAX_BYTES', DEFAULT_ARTEFACT_UPLOAD_MAX_BYTES, 1, 2 * 1024 ** 3),
+    artefactRetentionDays: num(env, 'AGENT_ARTEFACT_RETENTION_DAYS', DEFAULT_ARTEFACT_RETENTION_DAYS, 1, 3650),
     rate: {
       session: { ratePerSecond: num(env, 'AGENT_RATE_SESSION_PER_SEC', 2, 0.01, 1000), burst: num(env, 'AGENT_RATE_SESSION_BURST', 20, 1, 10000) },
       events: { ratePerSecond: num(env, 'AGENT_RATE_EVENTS_PER_SEC', 2, 0.01, 1000), burst: num(env, 'AGENT_RATE_EVENTS_BURST', 30, 1, 10000) },
       enrol: { ratePerSecond: num(env, 'AGENT_RATE_ENROL_PER_SEC', 0.2, 0.001, 1000), burst: num(env, 'AGENT_RATE_ENROL_BURST', 10, 1, 10000) },
       other: { ratePerSecond: num(env, 'AGENT_RATE_OTHER_PER_SEC', 0.5, 0.001, 1000), burst: num(env, 'AGENT_RATE_OTHER_BURST', 10, 1, 10000) },
+      // Chunk, status and complete calls: a 200 MiB bundle is 50 chunks.
+      artefact: { ratePerSecond: num(env, 'AGENT_RATE_ARTEFACT_PER_SEC', 2, 0.01, 1000), burst: num(env, 'AGENT_RATE_ARTEFACT_BURST', 60, 1, 10000) },
     },
   };
 }
