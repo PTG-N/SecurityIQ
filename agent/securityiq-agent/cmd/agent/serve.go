@@ -75,6 +75,7 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 	mods = append(mods, laneModules()...)
 
 	a, err := agent.New(agent.Config{
+		OnStarted:       notifyReady,
 		ServerURL:       cfg.ServerURL,
 		StateDir:        cfg.StateDir,
 		EnrolmentToken:  cfg.EnrolmentSecret,

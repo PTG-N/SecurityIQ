@@ -32,6 +32,10 @@ import (
 
 // Config configures the agent loop.
 type Config struct {
+	// OnStarted, when set, is called once after every module has started.
+	// respond re-applies a recorded isolation synchronously in Start, so this
+	// is when isolation is back in force (systemd READY=1 on Linux).
+	OnStarted      func()
 	ServerURL      string
 	StateDir       string
 	EnrolmentToken string
@@ -290,6 +294,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer cancel()
 	go a.host.Governor.Run(runCtx)
 	a.registry.StartAll(runCtx, a.host.ForModule)
+	if a.cfg.OnStarted != nil {
+		a.cfg.OnStarted()
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(1)

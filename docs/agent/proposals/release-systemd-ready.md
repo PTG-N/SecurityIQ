@@ -1,6 +1,6 @@
 # Proposal (release lane): tell systemd when isolation is back in force
 
-**For:** core lane (`internal/agent`, `cmd/agent/serve.go`). **Status:** proposed
+**For:** core lane (`internal/agent`, `cmd/agent/serve.go`). **Status:** applied by the core lane 9 Dec 2026 (unit now Type=notify); was proposed
 9 Dec 2026. Small, Linux-only behaviour; no contract change.
 
 ## Problem
