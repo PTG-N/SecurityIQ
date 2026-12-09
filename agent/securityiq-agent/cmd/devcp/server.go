@@ -95,6 +95,10 @@ type server struct {
 	// postureLog is posture.jsonl: every full posture report received.
 	postureLog *os.File
 	out        sync.Mutex
+	// upMu serialises artefact upload handling (upload.go).
+	upMu sync.Mutex
+	// uploadFault, in tests, may fail a chunk POST with a status code.
+	uploadFault func(commandID string, index int) int
 
 	agentLn, adminLn   net.Listener
 	agentSrv, adminSrv *http.Server
@@ -168,6 +172,7 @@ func newServer(o serveOptions) (*server, error) {
 	mux.HandleFunc(apiPrefix+"session", s.authed(s.handleSession))
 	mux.HandleFunc(apiPrefix+"events", s.authed(s.handleEvents))
 	mux.HandleFunc(apiPrefix+"artifacts/", s.handleArtifact)
+	mux.HandleFunc(apiPrefix+"artefact-uploads/", s.handleUpload)
 	// v1 posture path, reached over the same mTLS client (WIRE.md).
 	mux.HandleFunc(controlplane.PostureReportPath, s.authed(s.handlePostureReport))
 

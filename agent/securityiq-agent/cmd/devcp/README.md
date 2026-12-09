@@ -334,6 +334,37 @@ Mac (CPU is per core in `ps`, so the line divides by the number of cores):
 n=$(sysctl -n hw.ncpu); pid=$(pgrep -f 'securityiq-agent serve' | head -1); echo "time,cpu_percent,rss_mb" > ~/siq-test/agent-usage.csv; for i in $(seq 180); do ps -o %cpu=,rss= -p $pid | awk -v n=$n -v t=$(date +%H:%M:%S) '{printf "%s,%.2f,%.1f\n", t, $1/n, $2/1024}' >> ~/siq-test/agent-usage.csv; sleep 10; done
 ```
 
+### g) Collect a triage bundle and save the upload
+
+> The `collect` module starts uploading its bundle only once the collect
+> lane's change is merged. Until then the command succeeds, but nothing is
+> uploaded and `devcp uploads` stays empty.
+
+```powershell
+.\devcp.exe send first COLLECT_ARTEFACT artefactId=triage -wait 300
+.\devcp.exe uploads
+.\devcp.exe upload get <command_id> C:\siq-test\triage.bundle
+```
+
+`<command_id>` is the `COMMAND` column of `devcp uploads` (the same id that
+`send` printed).
+
+**Pass:**
+
+- `send` shows `ACCEPTED`, then `SUCCEEDED` with the bundle's `sha256`.
+- The devcp console shows `UPLOAD ... started` and then
+  `UPLOAD ... complete: <bytes> bytes, sha256 <hex>, ref devcp-artefact-...`.
+- `devcp uploads` shows the command as `complete`, all chunks held (for
+  example `1/1`), and the same SHA-256 as the command result.
+- `upload get` prints `saved ... (N bytes, sha256 ...)`. Check the file:
+  `Get-FileHash C:\siq-test\triage.bundle` (Mac: `shasum -a 256`) gives the
+  same hash.
+
+devcp stores uploads under `devcp-state\uploads\<command_id>\`. It checks
+every chunk's hash, the total size and SHA-256, and the `sha256` in the
+command's final result; a mismatch is refused and shown on the console.
+Bundles are capped at 200 MiB (the agent's `max_artefact_upload_bytes`).
+
 ---
 
 ## What does not work yet

@@ -35,6 +35,8 @@ Usage:
   devcp update  <device|first> <ARTIFACT_KIND_...> <version>
   devcp results [-n 20] [-json]
   devcp events  [-n 20] [-f] [-type TYPE] [-json]
+  devcp uploads [-json]   (artefact bundles uploaded by COLLECT_ARTEFACT)
+  devcp upload get <command_id> <out-file>
   devcp token   (prints the current enrolment token)
   devcp types   (lists the command catalogue)
 
@@ -81,6 +83,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = cmdResults(ctx, rest, stdout)
 	case "events":
 		err = cmdEvents(ctx, rest, stdout)
+	case "uploads":
+		err = cmdUploads(rest, stdout)
+	case "upload":
+		err = cmdUpload(rest, stdout)
 	case "token":
 		err = cmdToken(rest, stdout)
 	case "types":
