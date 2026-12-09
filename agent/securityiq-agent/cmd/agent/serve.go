@@ -83,6 +83,7 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 		Modules:         mods,
 		OnSessionOK:     healthWriter(cfg.StateDir),
 		MaxPackageBytes: cfg.MaxSoftwarePackageBytes,
+		MaxUploadBytes:  cfg.MaxArtefactUploadBytes,
 	})
 	if err != nil {
 		return err

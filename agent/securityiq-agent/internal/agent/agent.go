@@ -53,6 +53,9 @@ type Config struct {
 	// MaxPackageBytes caps a software package; default 2 GB
 	// (DefaultMaxPackageBytes). A manifest naming a larger size is refused.
 	MaxPackageBytes int64
+	// MaxUploadBytes caps one artefact upload; default 200 MiB
+	// (DefaultMaxUploadBytes). A larger artefact is refused before sending.
+	MaxUploadBytes int64
 }
 
 // Agent is one running agent.
@@ -65,6 +68,7 @@ type Agent struct {
 	registry *module.Registry
 	swMu     sync.Mutex // one software package download at a time
 	host     *agentrt.Host
+	uploads  *uploader
 	replay   *agentrt.ReplayStore
 	policies *policy.Store
 	spool    *spool.Spool
@@ -105,6 +109,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if cfg.MaxPackageBytes <= 0 {
 		cfg.MaxPackageBytes = DefaultMaxPackageBytes
+	}
+	if cfg.MaxUploadBytes <= 0 {
+		cfg.MaxUploadBytes = DefaultMaxUploadBytes
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -163,6 +170,8 @@ func New(cfg Config) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.uploads = newUploader(a.client, cfg.MaxUploadBytes)
+	a.host.Uploads = a.uploadArtefact
 	return a, nil
 }
 
