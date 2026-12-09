@@ -2,8 +2,9 @@
  * Pluggable signing backends for the control plane's two keys
  * (docs/agent/WIRE.md "Keys", docs/agent/proposals/control-plane-kms.md):
  *
- * - the COMMAND key (Ed25519, per tenant) signs commands, policy and
- *   artefacts — `CommandKeyProvider`;
+ * - the COMMAND key (per tenant) signs commands, policy and artefacts —
+ *   `CommandKeyProvider`. Ed25519 or ECDSA P-256 / ES256 (decision 8): in
+ *   production a non-exportable P-256 key in an Azure Key Vault Managed HSM;
  * - the DEVICE CA (per tenant) issues the agents' mTLS client certificates —
  *   `DeviceCaProvider`.
  *
@@ -15,21 +16,32 @@
  * Every provider FAILS CLOSED: a missing, unreadable, mismatched or
  * production-refused key is an error, never a fallback to another key.
  */
-import { readFileSync } from 'node:fs';
-import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
-import { loadPrivateKeyPem, rawPublicKey, signEd25519 } from '../wire/ed25519';
+import { commandKeyAlgorithm, commandPublicKeyBytes, signWithKey } from '../wire/sigkey';
+import type { CommandKeyAlgorithm } from '../wire/sigkey';
 import {
   issueClientCertificateWith, localCaSigner, parseCaCertificate,
 } from '../wire/x509';
 import type { CaSigner, IssuedCertificate, ParsedCaCert } from '../wire/x509';
 
-/** The tenant's command key: signs commands, policy and artefacts. */
+/**
+ * The tenant's command key: signs commands, policy and artefacts. Every
+ * signature the control plane makes for an agent goes through one of these.
+ */
 export interface CommandSigner {
-  /** Raw 32-byte Ed25519 public key, returned to agents at enrolment. */
-  publicKeyRaw(): Buffer;
+  readonly algorithm: CommandKeyAlgorithm;
+  /**
+   * EnrolResponse.command_public_key: 32 raw bytes (Ed25519) or DER SPKI
+   * (P-256). What the agent pins at enrolment (Go sigkey.Parse).
+   */
+  publicKeyBytes(): Buffer;
+  /** Ed25519 (64 bytes) or ES256 as 64-byte r||s, over `data` itself. */
   sign(data: Buffer): Promise<Buffer>;
 }
+
+export type { CommandKeyAlgorithm };
 
 /** Thrown whenever no command key can be used. Callers refuse; they never fall back. */
 export class CommandKeyUnavailableError extends Error {}
@@ -78,16 +90,38 @@ export function deviceCaFrom(ca: ParsedCaCert, signer: CaSigner, lifetimeSeconds
 
 // ── File-backed providers: DEVELOPMENT AND TEST ONLY ────────────────────────
 
+/** A CommandSigner over a local private key (file provider, tests). */
+export function localCommandSigner(key: KeyObject): CommandSigner {
+  const algorithm = commandKeyAlgorithm(key);
+  const pub = commandPublicKeyBytes(key);
+  return { algorithm, publicKeyBytes: () => Buffer.from(pub), sign: async (data: Buffer) => signWithKey(key, data) };
+}
+
 /**
- * One Ed25519 PKCS#8 PEM command key from AGENT_COMMAND_KEY_FILE, shared by
- * every tenant. REFUSED when NODE_ENV=production: a key file on disk is
- * exactly what the KMS exists to avoid.
+ * Generate a DEVELOPMENT command key as PKCS#8 PEM: Ed25519, or P-256 to
+ * exercise the same ES256 path as the Key Vault HSM key. Written with mode
+ * 0600 when `file` is given; never use the result in production.
+ */
+export function generateDevCommandKeyPem(algorithm: CommandKeyAlgorithm, file?: string): string {
+  const { privateKey } = algorithm === 'Ed25519'
+    ? generateKeyPairSync('ed25519')
+    : generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const pem = privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
+  if (file) writeFileSync(file, pem, { mode: 0o600, flag: 'wx' });
+  return pem;
+}
+
+/**
+ * One command key (Ed25519 or P-256 PKCS#8 PEM) from AGENT_COMMAND_KEY_FILE,
+ * shared by every tenant. DEVELOPMENT AND TEST ONLY: REFUSED when
+ * NODE_ENV=production — a key file on disk is exactly what the HSM exists to
+ * avoid.
  */
 export class FileCommandKeyProvider implements CommandKeyProvider {
   readonly name = 'file';
   private readonly file: string;
   private readonly production: boolean;
-  private key: KeyObject | null = null;
+  private signer: CommandSigner | null = null;
   private readonly onFirstUse: (msg: string) => void;
 
   constructor(opts: { file: string; production: boolean; warn?: (msg: string) => void }) {
@@ -100,18 +134,16 @@ export class FileCommandKeyProvider implements CommandKeyProvider {
     if (isProduction(this.production)) {
       throw new CommandKeyUnavailableError('AGENT_COMMAND_KEY_FILE is refused when NODE_ENV=production; use the azure-keyvault provider.');
     }
-    if (!this.key) {
+    if (!this.signer) {
       if (!this.file) throw new CommandKeyUnavailableError('AGENT_COMMAND_KEY_FILE is not set; refusing to sign.');
       try {
-        this.key = loadPrivateKeyPem(readFileSync(this.file));
+        this.signer = localCommandSigner(createPrivateKey(readFileSync(this.file)));
       } catch (err) {
         throw new CommandKeyUnavailableError(`cannot load AGENT_COMMAND_KEY_FILE: ${(err as Error).message}`);
       }
-      this.onFirstUse('Using the DEVELOPMENT command key file. Never use this outside development.');
+      this.onFirstUse(`Using the DEVELOPMENT ${this.signer.algorithm} command key file. Never use this outside development.`);
     }
-    const key = this.key;
-    const pub = rawPublicKey(key);
-    return { publicKeyRaw: () => Buffer.from(pub), sign: async (data: Buffer) => signEd25519(key, data) };
+    return this.signer;
   }
 }
 

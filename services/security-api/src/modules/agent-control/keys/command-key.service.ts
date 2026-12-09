@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.config';
-import { AzureCredential, KeyVaultClient, KeyVaultWrappedCommandKeyProvider } from './azure-key-vault';
+import {
+  AzureCredential, KeyVaultClient, KeyVaultCommandKeyProvider, KeyVaultWrappedCommandKeyProvider,
+} from './azure-key-vault';
 import {
   CommandKeyProvider, CommandKeyUnavailableError, CommandSigner, FileCommandKeyProvider,
 } from './providers';
@@ -21,12 +23,19 @@ export function keyVaultResource(vaultUrl: string): string {
  * Resolves the command key for a tenant through a CommandKeyProvider
  * (keys/providers.ts) chosen by AGENT_COMMAND_KEY_PROVIDER:
  *
- * - `file` (development/test): one Ed25519 PEM shared by every tenant.
- *   REFUSED when NODE_ENV=production.
- * - `azure-keyvault` (alias `kms`): per-tenant Ed25519 seed wrapped by an
- *   RSA-HSM key in Azure Key Vault (keys/azure-key-vault.ts). Key Vault cannot
- *   hold Ed25519 itself; see docs/agent/proposals/control-plane-kms.md.
+ * - `file` (development/test): one Ed25519 or P-256 PEM shared by every
+ *   tenant. REFUSED when NODE_ENV=production.
+ * - `azure-keyvault` (alias `kms`): per-tenant non-exportable EC-HSM P-256
+ *   key, ES256 signatures made inside Key Vault / Managed HSM (decision 8).
+ * - `azure-keyvault-wrapped`: DEPRECATED migration path — per-tenant Ed25519
+ *   seed wrapped by an RSA-HSM key, for tenants whose agents pinned an
+ *   Ed25519 key before decision 8.
  * - `none`: every call fails closed.
+ *
+ * Switching a tenant from an Ed25519 key to the HSM key changes the key its
+ * agents pinned at enrolment: they reject everything signed afterwards until
+ * they re-enrol. So `azure-keyvault` with a wrapped-key blob still configured
+ * is refused as ambiguous rather than silently re-keying the fleet.
  */
 @Injectable()
 export class CommandKeyService {
@@ -54,6 +63,25 @@ export class CommandKeyService {
         return new FileCommandKeyProvider({ file: c.commandKey.file, production: c.production, warn: (m) => this.logger.warn(m) });
       case 'azure-keyvault': {
         const kv = c.azureKeyVault;
+        if (kv.commandKeyBlob) {
+          this.unavailable = 'AGENT_COMMAND_KEY_PROVIDER=azure-keyvault (HSM ES256 key) but AGENT_AZURE_KV_COMMAND_KEY_BLOB '
+            + '(deprecated wrapped Ed25519 key) is also set. Agents enrolled under the wrapped key would reject every HSM signature: '
+            + 'keep AGENT_COMMAND_KEY_PROVIDER=azure-keyvault-wrapped until they are re-enrolled, then remove the blob setting.';
+          this.logger.error(this.unavailable);
+          return null;
+        }
+        try {
+          const client = new KeyVaultClient({ vaultUrl: kv.url, credential: new AzureCredential({ resource: keyVaultResource(kv.url) }) });
+          return new KeyVaultCommandKeyProvider({ client, keyTemplate: kv.commandKey, requireHsm: kv.requireHsm });
+        } catch (err) {
+          this.unavailable = `Key Vault command key is misconfigured: ${(err as Error).message}`;
+          this.logger.error(this.unavailable);
+          return null;
+        }
+      }
+      case 'azure-keyvault-wrapped': {
+        const kv = c.azureKeyVault;
+        this.logger.warn('AGENT_COMMAND_KEY_PROVIDER=azure-keyvault-wrapped is DEPRECATED (decision 8): the Ed25519 key is unwrapped into API memory. Migrate to the EC-HSM key.');
         try {
           const client = new KeyVaultClient({ vaultUrl: kv.url, credential: new AzureCredential({ resource: keyVaultResource(kv.url) }) });
           return new KeyVaultWrappedCommandKeyProvider({

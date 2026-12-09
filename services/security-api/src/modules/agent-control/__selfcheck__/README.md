@@ -48,8 +48,35 @@ It copies `agent/securityiq-agent` to a temporary directory, adds
    with the guard's functions (`wire/request-auth.ts`), the CSR parser (proof
    of possession, CN) and the event validator, and refuses tampered copies;
 2. TypeScript signs commands (`wire/command-wire.ts`, the code
-   `AgentCommandService.issue` uses), a policy and an artefact with the
-   file-backed `CommandKeyProvider`, and issues certificates from the Go CSR
-   with an Ed25519 CA and a P-256 CA (the Azure Key Vault shape); the **real
-   Go `command.Verifier`, `policy.Verify`, `crypto/x509` and
-   `Client.SetClientCertificate`** accept them and reject tampering.
+   `AgentCommandService.issue` uses; including `BLOCK_HASH` with `expiresAt`
+   and `INSTALL_SOFTWARE`/`UNINSTALL_SOFTWARE`), a policy and an artefact with
+   **every `CommandKeyProvider`**: Ed25519 file, P-256 file, and the Key Vault
+   EC-HSM ES256 provider (decision 8) against an in-process fake vault
+   (`fake-key-vault.ts`: digest in, 64-byte r||s out, as Key Vault answers).
+   It also issues certificates from the Go CSR with an Ed25519 CA and a P-256
+   CA. The **real Go `controlplane.Client.Enrol` (accepts each
+   `command_public_key`), `sigkey`, `command.Verifier`, `policy.Verify`,
+   `crypto/x509` and `Client.SetClientCertificate`** accept them and reject
+   tampering, replay and signatures made by another key. Each key set also
+   signs a software manifest over the `securityiq-software-manifest-v1`
+   signing bytes and a package raw (decision 4); Go checks
+   `agent.ManifestSigningBytes` equals the TS bytes, verifies both, decodes
+   `module.SoftwareManifest` and matches the package sha256/size.
+
+## Postgres (`postgres.ts`)
+
+Needs Node 22+, `psql` and a database already migrated (TypeORM, or CI):
+
+```bash
+PGURL=postgres://<owner>@<host>/<db> node --experimental-strip-types --no-warnings \
+  --import ./services/security-api/src/modules/agent-control/__selfcheck__/register.mjs \
+  services/security-api/src/modules/agent-control/__selfcheck__/postgres.ts
+```
+
+It runs the SAME SQL the services use, as `securityiq_app` under forced RLS:
+decision 9 — 12 concurrent enrolments against `max_devices` 3 consume exactly
+3 (with the row lock, and with the conditional UPDATE alone), single-use
+races, revocation, the 90-day / `use_count` / group CHECKs, the append-only
+`agent_enrolment_token_use`; decision 3 — the `accepted` and 24-hour deadline
+CHECKs, software command types, and the deadline sweep failing exactly the
+overdue accepted command with "no final result before deadline".

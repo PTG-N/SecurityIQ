@@ -137,7 +137,7 @@ describeDb('agent-control e2e (Postgres)', () => {
       AGENT_TRUSTED_PROXY_ADDRESSES: '127.0.0.1,::1',
       AGENT_SESSION_HOLD_SECONDS: '1', AGENT_SESSION_POLL_INTERVAL_MS: '100',
       AGENT_ARTIFACT_DIR: join(work, 'artifacts'),
-      AGENT_RATE_SESSION_BURST: '100', AGENT_RATE_OTHER_BURST: '100', AGENT_RATE_EVENTS_BURST: '100',
+      AGENT_RATE_SESSION_BURST: '100', AGENT_RATE_OTHER_BURST: '100', AGENT_RATE_EVENTS_BURST: '100', AGENT_RATE_ENROL_BURST: '100',
     });
 
     // ── Schema ──
@@ -183,7 +183,7 @@ describeDb('agent-control e2e (Postgres)', () => {
     const policies = app.get(AgentPolicyService);
 
     // 1. Operator creates a single-use enrolment token.
-    const { token } = await inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator', 'e2e', 1));
+    const { token } = await inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator', { label: 'e2e', ttl_hours: 1 }));
 
     // 2. Enrol with a real Ed25519 CSR, CN = device id, body signed by the device key.
     const enrolBody = {
@@ -340,6 +340,84 @@ describeDb('agent-control e2e (Postgres)', () => {
     expect(revoked).toBe(1);
     await post('session', { heartbeat: hello.heartbeat }, { fingerprint: certFingerprint }).expect(401);
     await post('session', { heartbeat: hello.heartbeat }, { fingerprint: newFingerprint }).expect(200);
+  });
+
+  it('fleet token (decision 9): concurrent enrolments never exceed max_devices; each use recorded', async () => {
+    const enrolment = app.get(AgentEnrolmentService);
+    const created = await inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator',
+      { kind: 'reusable', max_devices: 2, device_group: 'e2e-fleet', label: 'Intune wave e2e' }));
+    expect(created).toMatchObject({ kind: 'reusable', max_devices: 2, device_group: 'e2e-fleet' });
+    expect(Date.parse(created.expires_at) - Date.now()).toBeGreaterThan(29 * 86400_000);
+    await expect(inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator', { kind: 'reusable', expires_in_days: 91 })))
+      .rejects.toMatchObject({ status: 400 });
+
+    const enrolOne = () => {
+      const key = generateKeyPairSync('ed25519').privateKey;
+      const pub = rawPublicKey(key);
+      const id = deviceIdFromPublicKey(pub);
+      const raw = Buffer.from(JSON.stringify({
+        device_id: id, public_key: pub.toString('base64'), csr: buildCsr(key, id).toString('base64'),
+        hostname: `fleet-${id.slice(-4)}`, platform: 'windows', agent_version: '1.0.0',
+        enrolment_token: created.token, key_backend: 'KEY_BACKEND_TPM2',
+      }));
+      return request(http).post(`${API}/enrol`).set('Content-Type', 'application/json')
+        .set('X-SecurityIQ-Device', id).set('X-SecurityIQ-PublicKey', pub.toString('hex'))
+        .set('X-SecurityIQ-Signature', signEd25519(key, raw).toString('hex'))
+        .send(raw.toString('utf8')).then((r: any) => ({ status: r.status, id }));
+    };
+    // Eight devices at once against a limit of two.
+    const results = await Promise.all(Array.from({ length: 8 }, enrolOne));
+    const accepted = results.filter((r) => r.status === 200);
+    expect(accepted).toHaveLength(2);
+    expect(results.filter((r) => r.status === 403)).toHaveLength(6);
+
+    const [row] = await inTenant((m) => m.query('SELECT use_count, used_at FROM agent_enrolment_token WHERE id = $1', [created.id]));
+    expect(row).toMatchObject({ use_count: 2, used_at: null });
+    const uses = await inTenant((m) => enrolment.listTokenUses(m, tenantId, created.id));
+    expect(uses.map((u: any) => u.device_id).sort()).toEqual(accepted.map((r) => r.id).sort());
+    expect(uses.every((u: any) => u.device_group === 'e2e-fleet' && /^[0-9a-f]{64}$/.test(u.command_key_sha256))).toBe(true);
+    const listed = await inTenant((m) => enrolment.listTokens(m, tenantId, { includeInactive: true }));
+    expect(listed.find((t: any) => t.id === created.id)).toMatchObject({ status: 'exhausted', use_count: 2 });
+    expect(JSON.stringify(listed)).not.toContain(created.token.split('.')[2]);
+
+    await inTenant((m) => enrolment.revokeToken(m, tenantId, 'e2e-operator', created.id));
+    const afterRevoke = await enrolOne();
+    expect(afterRevoke.status).toBe(403);
+  });
+
+  it('accepted (decision 3): open until the final result or the deadline sweep; a late result is ignored and audited', async () => {
+    const commands = app.get(AgentCommandService);
+    const heartbeat = { sent_at: new Date().toISOString(), modules: [], spool_depth: 0, events_dropped: 0, cpu_percent: 0, rss_bytes: 0, isolated: false, clock_skew_ms: 0 };
+    const issue = () => inTenant((m) => commands.issueOperatorCommand(m, {
+      tenantId, deviceId, type: 'SCAN_PATH', params: { path: '/tmp' }, actor: 'e2e-operator' }));
+    const result = (id: string, status: string, detail: string) => post('session', {
+      heartbeat, update_status: [], command_results: [{ command_id: id, type: 'SCAN_PATH', status, detail, module: 'prevent',
+        finished_at: new Date().toISOString() }] }).expect(200);
+    const row = async (id: string) => (await inTenant((m) => m.query(
+      'SELECT status, accepted_at, final_deadline_at, expires_at, result FROM agent_command WHERE id = $1', [id])))[0];
+
+    // Accepted, then the final result with the same id closes it.
+    const a = await issue();
+    await result(a.id, 'COMMAND_STATUS_ACCEPTED', 'scan started');
+    let r = await row(a.id);
+    expect(r.status).toBe('accepted');
+    expect(new Date(r.final_deadline_at).getTime()).toBe(new Date(r.expires_at).getTime()); // not a long-running type
+    await result(a.id, 'COMMAND_STATUS_SUCCEEDED', 'scan done');
+    expect((await row(a.id)).status).toBe('succeeded');
+
+    // Accepted, then nothing: the sweep fails it at the deadline; a late result is ignored and audited.
+    const b = await issue();
+    await result(b.id, 'COMMAND_STATUS_ACCEPTED', 'scan started');
+    await asOwner(`UPDATE agent_command SET final_deadline_at = now() - interval '1 second' WHERE id = $1`, [b.id]);
+    expect(await inTenant((m) => commands.failOverdueAccepted(m, tenantId))).toBe(1);
+    r = await row(b.id);
+    expect(r).toMatchObject({ status: 'failed' });
+    expect(r.result).toMatchObject({ detail: 'no final result before deadline', deadline: true });
+    await result(b.id, 'COMMAND_STATUS_SUCCEEDED', 'scan done late');
+    expect((await row(b.id)).status).toBe('failed');
+    const [ignored] = await inTenant((m) => m.query(
+      `SELECT count(*)::int AS n FROM audit_log WHERE target_id = $1 AND action = 'agent.command_result_ignored'`, [b.id]));
+    expect(ignored.n).toBe(1);
   });
 
   it('isolates tenants: another tenant sees none of this device\'s rows', async () => {

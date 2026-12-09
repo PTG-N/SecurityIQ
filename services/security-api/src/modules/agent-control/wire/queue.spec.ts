@@ -1,5 +1,6 @@
 import {
-  applyResult, commandLifetimeSeconds, isDeliverable, normaliseResultStatus, responseEligibility,
+  NO_FINAL_RESULT_DETAIL, acceptedDeadline, applyResult, commandLifetimeSeconds, isDeliverable, normaliseResultStatus,
+  responseEligibility,
 } from './queue';
 
 const now = new Date('2026-12-08T10:00:00Z');
@@ -64,5 +65,41 @@ describe('response eligibility', () => {
     expect(responseEligibility({ ...ok, modules: [] }).reason).toMatch(/does not run/);
     expect(responseEligibility({ ...ok, modules: [{ module: 'respond', state: 'HEALTH_STATE_DEGRADED' }] }).reason).toMatch(/degraded/);
     expect(responseEligibility({ ...ok, supportedCommands: null }).reason).toMatch(/not declared/);
+  });
+});
+
+describe('long-running commands (decision 3)', () => {
+  it('reads ACCEPTED in both spellings', () => {
+    expect(normaliseResultStatus('COMMAND_STATUS_ACCEPTED')).toBe('accepted');
+    expect(normaliseResultStatus('accepted')).toBe('accepted');
+  });
+
+  it('accepted stays open for a final result with the same id; a repeat accepted is ignored', () => {
+    expect(applyResult('delivered', 'accepted')).toBe('accepted');
+    expect(applyResult('queued', 'accepted')).toBe('accepted');
+    expect(applyResult('accepted', 'succeeded')).toBe('succeeded');
+    expect(applyResult('accepted', 'failed')).toBe('failed');
+    expect(applyResult('accepted', 'accepted')).toBeNull();
+  });
+
+  it('a late final result after a terminal status (e.g. the deadline sweep) does not change it', () => {
+    expect(applyResult('failed', 'succeeded')).toBeNull();
+    expect(applyResult('succeeded', 'accepted')).toBeNull();
+  });
+
+  it('accepted commands are never re-delivered', () => {
+    const now = new Date();
+    expect(isDeliverable({ status: 'accepted', expiresAt: new Date(now.getTime() + 60_000) }, now)).toBe(false);
+  });
+
+  it('deadline: 24 h after issue for patch and software, else the normal expiry', () => {
+    const issued = new Date('2026-12-09T10:00:00Z');
+    const expires = new Date('2026-12-09T10:05:00Z');
+    for (const t of ['INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE']) {
+      expect(acceptedDeadline(t, issued, expires)).toEqual(new Date('2026-12-10T10:00:00Z'));
+    }
+    expect(acceptedDeadline('ISOLATE_ENDPOINT', issued, expires)).toEqual(expires);
+    expect(acceptedDeadline('SCAN_PATH', issued, expires)).toEqual(expires);
+    expect(NO_FINAL_RESULT_DETAIL).toBe('no final result before deadline');
   });
 });

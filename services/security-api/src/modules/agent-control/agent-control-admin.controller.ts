@@ -27,12 +27,33 @@ export class AgentControlAdminController {
     private readonly policies: AgentPolicyService,
   ) {}
 
+  /**
+   * Decision 9. Body: `kind` ('single_use' default | 'reusable'), `label`,
+   * `device_group`, `max_devices` (reusable only), `expires_in_days`
+   * (default 30, max 90; longer is refused) or the older `ttl_hours`.
+   * The response carries the plaintext token, once.
+   */
   @Post('enrolment-tokens')
   @Requires('endpoint:agent_manage')
-  @ApiOperation({ summary: 'Create a single-use enrolment token (shown once)' })
-  createToken(@CurrentUser() p: Principal, @Body() body: { label?: string; ttl_hours?: number }) {
-    return this.enrolment.createToken(this.ctx.manager, p.tenantId, p.userId,
-      typeof body?.label === 'string' ? body.label : null, Number(body?.ttl_hours ?? 24));
+  @ApiOperation({ summary: 'Create an enrolment token, single-use or reusable (the token is shown once)' })
+  createToken(@CurrentUser() p: Principal, @Body() body: Record<string, unknown>) {
+    return this.enrolment.createToken(this.ctx.manager, p.tenantId, p.userId, body ?? {});
+  }
+
+  @Get('enrolment-tokens')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'List enrolment tokens (never the token or its hash)' })
+  async listTokens(@CurrentUser() p: Principal, @Query('include_inactive') includeInactive?: string, @Query('limit') limit?: string) {
+    return { items: await this.enrolment.listTokens(this.ctx.manager, p.tenantId, {
+      includeInactive: includeInactive === 'true' || includeInactive === '1', limit: Number(limit ?? 200) || 200,
+    }) };
+  }
+
+  @Get('enrolment-tokens/:id/uses')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Devices enrolled with a token (review after a leak)' })
+  async tokenUses(@CurrentUser() p: Principal, @Param('id') id: string) {
+    return { items: await this.enrolment.listTokenUses(this.ctx.manager, p.tenantId, id) };
   }
 
   @Post('enrolment-tokens/:id/revoke')
@@ -70,7 +91,8 @@ export class AgentControlAdminController {
     const rows = await this.commands.listForDevice(this.ctx.manager, p.tenantId, deviceId, Number(limit ?? 100) || 100);
     return { items: rows.map((c) => ({ ...toWireCommand(c), status: c.status, result: c.result,
       issued_by: c.issuedBy, delivered_at: c.deliveredAt, delivery_count: c.deliveryCount,
-      finished_at: c.finishedAt, response_action_id: c.responseActionId })) };
+      finished_at: c.finishedAt, accepted_at: c.acceptedAt ?? null, final_deadline_at: c.finalDeadlineAt ?? null,
+      response_action_id: c.responseActionId })) };
   }
 
   @Post('devices/:deviceId/commands')
@@ -85,6 +107,27 @@ export class AgentControlAdminController {
       lifetimeSeconds: body?.lifetime_seconds, actor: p.userId,
     });
     return { ...toWireCommand(command), status: command.status };
+  }
+
+  /**
+   * Gated operations (software install/uninstall, patches, artefact
+   * collection): need `approval_ref`, a passed decision-gate evaluation of a
+   * response action of the same type for this device. Never a command line,
+   * URL or script: parameters are catalogue ids only.
+   */
+  @Post('devices/:deviceId/gated-commands')
+  @Requires('agent_command:issue')
+  @ApiOperation({ summary: 'Issue an approved gated operation (INSTALL_SOFTWARE, UNINSTALL_SOFTWARE, INSTALL_PATCHES, COLLECT_ARTEFACT)' })
+  async issueGatedCommand(
+    @CurrentUser() p: Principal, @Param('deviceId') deviceId: string,
+    @Body() body: { type?: string; params?: Record<string, unknown>; approval_ref?: string; lifetime_seconds?: number },
+  ) {
+    const command = await this.commands.issueGatedOperation(this.ctx.manager, {
+      tenantId: p.tenantId, deviceId, type: String(body?.type ?? ''), params: body?.params ?? {},
+      approvalRef: typeof body?.approval_ref === 'string' ? body.approval_ref : '',
+      lifetimeSeconds: body?.lifetime_seconds, actor: p.userId,
+    });
+    return { ...toWireCommand(command), status: command.status, response_action_id: command.responseActionId };
   }
 
   @Post('devices/:deviceId/certificates/:id/revoke')

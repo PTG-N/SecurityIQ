@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
@@ -12,16 +12,19 @@ import { ACTION_CATALOGUE, ActionType } from '../response/action-catalogue';
 import type { DispatchContext, DispatchResult } from '../response/dispatcher.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentWakeupService } from './agent-wakeup.service';
+import { ArtifactStore, softwarePackageAvailable } from './artifacts/artifact-store';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
-  AGENT_COMMAND_CATALOGUE, AGENT_RESPONSE_ACTIONS, AgentCommandType, MAX_COMMAND_LIFETIME_SECONDS,
+  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, AgentCommandType, MAX_COMMAND_LIFETIME_SECONDS,
   isAgentCommandType, toAgentParams, validateAgentParams,
 } from './wire/catalogue';
 import {
-  OPEN_STATUSES, applyResult, commandLifetimeSeconds, isDeliverable, normaliseResultStatus, responseEligibility,
+  NO_FINAL_RESULT_DETAIL, OPEN_STATUSES, failOverdueAcceptedSql, TERMINAL_STATUSES, UNFINISHED_STATUSES, acceptedDeadline, applyResult,
+  commandLifetimeSeconds, isDeliverable, normaliseResultStatus, responseEligibility,
 } from './wire/queue';
+import type { AgentCommandStatus } from './wire/queue';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_DETAIL = 4096;
@@ -57,6 +60,11 @@ export class CommandRefusedError extends Error {}
  *   `edr_delegate` in the server ACTION_CATALOGUE;
  * - parameters are exactly as the agent spec declares them;
  * - commands that need approval carry a PASSED decision_gate_evaluation id;
+ *   for a gated operation (software, patches, artefact collection) it must
+ *   approve a response action of the SAME type for the SAME device, with
+ *   every gate of that evaluation passed;
+ * - INSTALL_SOFTWARE names a package the artefact store can serve for the
+ *   device's platform: a valid manifest and bytes matching it (decision 4);
  * - the lifetime is at most 15 minutes and the signature covers it.
  */
 @Injectable()
@@ -70,6 +78,7 @@ export class AgentCommandService {
     private readonly audit: AuditService,
     private readonly wakeup: AgentWakeupService,
     private readonly ctx: TenantContext,
+    @Optional() private readonly artifacts?: ArtifactStore,
   ) {}
 
   /**
@@ -92,13 +101,22 @@ export class AgentCommandService {
     if (errors.length) throw new CommandRefusedError(`Invalid parameters for ${type}: ${errors.join('; ')}.`);
 
     const approvalRef = input.approvalRef ?? '';
+    let responseActionId = input.responseActionId ?? null;
     if (spec.needsApproval) {
       if (!UUID_RE.test(approvalRef)) throw new CommandRefusedError(`${type} requires a decision-gate approval reference.`);
-      const rows = await manager.query(
-        `SELECT 1 FROM decision_gate_evaluation WHERE id = $1 AND tenant_id = $2 AND passed`,
-        [approvalRef, tenantId],
-      );
-      if (!rows?.length) throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation.`);
+      if (AGENT_GATED_OPERATIONS.includes(type)) {
+        const approved = await this.gatedApproval(manager, tenantId, deviceId, type, approvalRef);
+        if (!approved) {
+          throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation approving ${type} for ${deviceId}.`);
+        }
+        responseActionId = responseActionId ?? approved.responseActionId;
+      } else {
+        const rows = await manager.query(
+          `SELECT 1 FROM decision_gate_evaluation WHERE id = $1 AND tenant_id = $2 AND passed`,
+          [approvalRef, tenantId],
+        );
+        if (!rows?.length) throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation.`);
+      }
     }
 
     const lifetime = commandLifetimeSeconds(input.lifetimeSeconds, this.config.commandLifetimeSeconds, MAX_COMMAND_LIFETIME_SECONDS);
@@ -106,6 +124,15 @@ export class AgentCommandService {
 
     const agent = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
     if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
+
+    if (type === 'INSTALL_SOFTWARE') {
+      // The package is two signed artefacts (manifest + bytes, version =
+      // softwareId). Refuse a command the agent could only fail: no store, no
+      // valid manifest for the platform, or no package matching it.
+      if (!this.artifacts || !(await softwarePackageAvailable(this.artifacts, params.softwareId, agent.platform))) {
+        throw new CommandRefusedError(`No approved software package '${params.softwareId}' is available for ${agent.platform}.`);
+      }
+    }
 
     const signer = await this.keys.signerFor(tenantId);
     const id = randomUUID();
@@ -115,7 +142,7 @@ export class AgentCommandService {
 
     const command = manager.create(AgentCommand, {
       id, tenantId, deviceId, type, params, approvalRef,
-      responseActionId: input.responseActionId ?? null,
+      responseActionId,
       issuedBy: input.actor,
       issuedAt: signed.issuedAt,
       expiresAt: signed.expiresAt,
@@ -127,7 +154,7 @@ export class AgentCommandService {
       tenantId, actor: input.actor, action: 'agent.command_issued',
       targetType: 'agent_command', targetId: id,
       payload: {
-        deviceId, type, params, approvalRef, responseActionId: input.responseActionId ?? null,
+        deviceId, type, params, approvalRef, responseActionId,
         expiresAt: command.expiresAt.toISOString(),
       },
     });
@@ -246,11 +273,62 @@ export class AgentCommandService {
     return final.id;
   }
 
+  /**
+   * The approval of a gated operation (AGENT_GATED_OPERATIONS: software,
+   * patches, artefact collection — approval-needing commands that are NOT
+   * edr_delegate response actions). `ref` must be a PASSED gate evaluation of
+   * a response action whose type is this command type and whose target is
+   * this device, and no gate of the same evaluation batch may have failed.
+   * An approval for something else (another type, another device) never
+   * authorises the command.
+   */
+  async gatedApproval(
+    manager: EntityManager, tenantId: string, deviceId: string, type: string, ref: string,
+  ): Promise<{ responseActionId: string } | null> {
+    if (!UUID_RE.test(ref)) return null;
+    const rows: Array<{ response_action_id: string }> = await manager.query(
+      `SELECT e.response_action_id
+         FROM decision_gate_evaluation e
+         JOIN response_action a ON a.id = e.response_action_id AND a.tenant_id = e.tenant_id
+        WHERE e.id = $1 AND e.tenant_id = $2 AND e.passed
+          AND a.action_type = $3 AND a.target_type = 'endpoint' AND a.target_id = $4
+          AND NOT EXISTS (SELECT 1 FROM decision_gate_evaluation f
+                           WHERE f.tenant_id = e.tenant_id AND f.response_action_id = e.response_action_id
+                             AND f.evaluated_at = e.evaluated_at AND NOT f.passed)`,
+      [ref, tenantId, type, deviceId],
+    );
+    return rows?.length === 1 ? { responseActionId: rows[0].response_action_id } : null;
+  }
+
+  /**
+   * Issue a gated operation (INSTALL_SOFTWARE, UNINSTALL_SOFTWARE,
+   * INSTALL_PATCHES, COLLECT_ARTEFACT) with its decision-gate approval
+   * reference. Decision 4: software install/uninstall need gate approval.
+   * See docs/agent/proposals/control-plane-gated-operations.md for how the
+   * response layer produces such approvals.
+   */
+  async issueGatedOperation(manager: EntityManager, input: IssueCommandInput): Promise<AgentCommand> {
+    if (!AGENT_GATED_OPERATIONS.includes(input.type as AgentCommandType)) {
+      throw new BadRequestException(
+        `'${input.type}' is not a gated operation. Gated operations: ${AGENT_GATED_OPERATIONS.join(', ')}. `
+        + 'Response actions go through the response layer and the dispatcher.',
+      );
+    }
+    try {
+      return await this.issue(manager, input);
+    } catch (err) {
+      if (err instanceof CommandRefusedError) throw new BadRequestException(err.message);
+      if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException(err.message);
+      throw err;
+    }
+  }
+
   // ── Delivery ───────────────────────────────────────────────────────────
 
   /** Take the commands due for this device and mark them delivered. */
   async takeDeliverable(manager: EntityManager, device: AgentDeviceContext, now = new Date()): Promise<AgentCommand[]> {
     await this.expireDue(manager, device.tenantId, device.deviceId);
+    await this.failOverdueAccepted(manager, device.tenantId, device.deviceId);
     const candidates = await manager.createQueryBuilder(AgentCommand, 'c')
       .where('c.tenantId = :tenantId', { tenantId: device.tenantId })
       .andWhere('c.deviceId = :deviceId', { deviceId: device.deviceId })
@@ -306,7 +384,37 @@ export class AgentCommandService {
     return expired.length;
   }
 
-  /** Every minute: expire due commands for every tenant (RLS forces the walk). */
+  /**
+   * Decision 3: an `accepted` command with no final result by its
+   * final_deadline_at (24 h after issue for patch/software, else its normal
+   * expiry) is failed with "no final result before deadline", audited, and a
+   * response action waiting on it is failed too. A final result arriving
+   * later is ignored and audited by recordResult.
+   */
+  async failOverdueAccepted(manager: EntityManager, tenantId: string, deviceId?: string): Promise<number> {
+    const params: unknown[] = deviceId ? [tenantId, NO_FINAL_RESULT_DETAIL, deviceId] : [tenantId, NO_FINAL_RESULT_DETAIL];
+    const failed = returningRows<{ id: string; type: string; device_id: string; response_action_id: string | null; final_deadline_at: Date }>(
+      await manager.query(
+        failOverdueAcceptedSql(!!deviceId),
+        params,
+      ),
+    );
+    for (const row of failed) {
+      await this.audit.append(manager, {
+        tenantId, actor: 'system', action: 'agent.command_deadline_passed',
+        targetType: 'agent_command', targetId: row.id,
+        payload: { deviceId: row.device_id, type: row.type, responseActionId: row.response_action_id,
+          finalDeadlineAt: new Date(row.final_deadline_at).toISOString(), detail: NO_FINAL_RESULT_DETAIL },
+      });
+      if (row.response_action_id) {
+        await this.settleResponseAction(manager, tenantId, row.response_action_id, row.id, 'failed',
+          `${NO_FINAL_RESULT_DETAIL}: the agent accepted the command but never reported its outcome.`);
+      }
+    }
+    return failed.length;
+  }
+
+  /** Every minute: expire due commands and fail overdue accepted ones, for every tenant (RLS forces the walk). */
   @Cron('0 * * * * *')
   async expireAllTenants(): Promise<void> {
     const tenants: Tenant[] = await this.dataSource.manager.find(Tenant);
@@ -315,6 +423,7 @@ export class AgentCommandService {
         await this.dataSource.transaction(async (manager) => {
           await bindTenant(manager, tenant.id);
           await this.expireDue(manager, tenant.id);
+          await this.failOverdueAccepted(manager, tenant.id);
         });
       } catch (err) {
         this.logger.error(`expiry sweep for tenant ${tenant.id} failed: ${err}`);
@@ -337,34 +446,81 @@ export class AgentCommandService {
       return 'ignored';
     }
     const reported = normaliseResultStatus(raw.status);
-    const next = applyResult(command.status, reported);
-    if (!next) return 'ignored';
+    const detail = String(raw.detail ?? '').slice(0, MAX_DETAIL);
+    const module = String(raw.module ?? '').slice(0, 64);
+    const previous = command.status as AgentCommandStatus;
+    const next = applyResult(previous, reported);
+    if (!next) {
+      await this.auditIgnoredResult(manager, device, command, reported, detail, module);
+      return 'ignored';
+    }
 
     const finished = typeof raw.finished_at === 'string' && !Number.isNaN(Date.parse(raw.finished_at))
       ? new Date(raw.finished_at) : new Date();
     let output: unknown = raw.output && typeof raw.output === 'object' ? raw.output : undefined;
     if (output !== undefined && Buffer.byteLength(JSON.stringify(output)) > MAX_OUTPUT_BYTES) output = { truncated: true };
     const result = {
-      status: next,
-      detail: String(raw.detail ?? '').slice(0, MAX_DETAIL),
-      module: String(raw.module ?? '').slice(0, 64),
+      status: next, detail, module,
       finished_at: finished.toISOString(),
       ...(output !== undefined ? { output } : {}),
     };
-    const previous = command.status;
-    await manager.update(AgentCommand, { id, tenantId: device.tenantId }, {
+
+    if (next === 'accepted') {
+      // Decision 3: started, outcome later with the same command id. Not a
+      // finish: no finished_at, and a waiting response action stays executing.
+      const deadline = acceptedDeadline(command.type, new Date(command.issuedAt), new Date(command.expiresAt));
+      const res = await manager.update(AgentCommand, { id, tenantId: device.tenantId, status: previous }, {
+        status: 'accepted', result, acceptedAt: new Date(), finalDeadlineAt: deadline,
+      });
+      if (!res?.affected) return 'ignored'; // another result moved it first
+      await this.audit.append(manager, {
+        tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.command_accepted',
+        targetType: 'agent_command', targetId: id,
+        payload: { type: command.type, previous, detail, module, finalDeadlineAt: deadline.toISOString(),
+          responseActionId: command.responseActionId },
+      });
+      return 'applied';
+    }
+
+    // Conditional on the status read above, so two results racing for one
+    // command cannot both apply.
+    const res = await manager.update(AgentCommand, { id, tenantId: device.tenantId, status: previous }, {
       status: next, result, finishedAt: finished,
     });
+    if (!res?.affected) return 'ignored';
     await this.audit.append(manager, {
       tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.command_result',
       targetType: 'agent_command', targetId: id,
-      payload: { type: command.type, previous, status: next, detail: result.detail, module: result.module,
+      payload: { type: command.type, previous, status: next, detail, module,
         responseActionId: command.responseActionId },
     });
     if (command.responseActionId) {
-      await this.settleResponseAction(manager, device.tenantId, command.responseActionId, id, next, result.detail);
+      await this.settleResponseAction(manager, device.tenantId, command.responseActionId, id, next, detail);
     }
     return 'applied';
+  }
+
+  /**
+   * A result that does not move the command. Exact repeats of the stored
+   * result (at-least-once delivery) are expected and not audited; anything
+   * else for a finished command — above all a late final result after the
+   * deadline sweep failed an accepted command — is audited, never applied.
+   */
+  private async auditIgnoredResult(
+    manager: EntityManager, device: AgentDeviceContext, command: AgentCommand,
+    reported: AgentCommandStatus | null, detail: string, module: string,
+  ): Promise<void> {
+    const status = command.status as AgentCommandStatus;
+    const stored = (command.result ?? {}) as Record<string, unknown>;
+    if (!reported || !TERMINAL_STATUSES.includes(status)) return; // e.g. a repeated `accepted` while running
+    if (reported === status && stored.detail === detail) return; // exact repeat
+    await this.audit.append(manager, {
+      tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.command_result_ignored',
+      targetType: 'agent_command', targetId: command.id,
+      payload: { type: command.type, status, reported, detail, module,
+        afterDeadline: stored.deadline === true, responseActionId: command.responseActionId },
+    });
+    this.logger.warn(`ignored late '${reported}' result for ${status} command ${command.id} from ${device.deviceId}`);
   }
 
   /**
@@ -437,8 +593,8 @@ export class AgentCommandService {
     }
   }
 
-  /** For tests and views: is any command still open for this device? */
+  /** For tests and views: how many commands still wait on this device (incl. accepted, running ones)? */
   async openCount(manager: EntityManager, tenantId: string, deviceId: string): Promise<number> {
-    return manager.count(AgentCommand, { where: { tenantId, deviceId, status: In(OPEN_STATUSES) } });
+    return manager.count(AgentCommand, { where: { tenantId, deviceId, status: In(UNFINISHED_STATUSES) } });
   }
 }

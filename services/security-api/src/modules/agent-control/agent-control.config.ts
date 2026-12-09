@@ -5,7 +5,7 @@
  * touching process.env. Defaults are chosen to FAIL CLOSED: no key file means
  * no command signing, and production requires client certificates.
  */
-export type KeyProviderName = 'file' | 'azure-keyvault' | 'none';
+export type KeyProviderName = 'file' | 'azure-keyvault' | 'azure-keyvault-wrapped' | 'none';
 
 /**
  * Azure Key Vault (docs/agent/proposals/control-plane-kms.md). `{tenant}` in a
@@ -14,9 +14,11 @@ export type KeyProviderName = 'file' | 'azure-keyvault' | 'none';
 export interface AzureKeyVaultConfig {
   /** https://<vault>.vault.azure.net (or a Managed HSM URL). */
   url: string;
-  /** RSA-HSM key that unwraps each tenant's Ed25519 command key (RSA-OAEP-256). */
+  /** EC-HSM P-256 key that signs commands, policy and artefacts (ES256), per tenant. Decision 8. */
+  commandKey: string;
+  /** DEPRECATED (azure-keyvault-wrapped only): RSA-HSM key that unwraps each tenant's Ed25519 command key. */
   commandUnwrapKey: string;
-  /** Path template of the wrapped command key blob (ciphertext only). */
+  /** DEPRECATED (azure-keyvault-wrapped only): path template of the wrapped command key blob. */
   commandKeyBlob: string;
   /** EC-HSM P-256 key that signs device certificates (ES256), per tenant. */
   deviceCaKey: string;
@@ -62,10 +64,11 @@ function num(env: Record<string, string | undefined>, key: string, fallback: num
   return n;
 }
 
-function provider(raw: string | undefined, hasFile: boolean): KeyProviderName {
+function provider(raw: string | undefined, hasFile: boolean, allowWrapped = false): KeyProviderName {
   const v = (raw ?? '').trim().toLowerCase();
   // 'kms' was the round-1 placeholder name; Quest Global's KMS is Azure Key Vault.
   if (v === 'kms' || v === 'azure-keyvault' || v === 'azure-key-vault' || v === 'keyvault') return 'azure-keyvault';
+  if (v === 'azure-keyvault-wrapped' && allowWrapped) return 'azure-keyvault-wrapped';
   if (v === 'file') return 'file';
   if (v === '' || v === 'auto') return hasFile ? 'file' : 'none';
   throw new Error(`unknown key provider '${raw}'`);
@@ -84,7 +87,7 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
   }
   return {
     production,
-    commandKey: { provider: provider(env.AGENT_COMMAND_KEY_PROVIDER, !!commandKeyFile), file: commandKeyFile },
+    commandKey: { provider: provider(env.AGENT_COMMAND_KEY_PROVIDER, !!commandKeyFile, true), file: commandKeyFile },
     deviceCa: {
       provider: provider(env.AGENT_DEVICE_CA_PROVIDER, !!(caKeyFile && caCertFile)),
       keyFile: caKeyFile,
@@ -92,6 +95,7 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     },
     azureKeyVault: {
       url: (env.AGENT_AZURE_KEYVAULT_URL ?? '').trim().replace(/\/+$/, ''),
+      commandKey: (env.AGENT_AZURE_KV_COMMAND_KEY ?? 'siq-command-key-{tenant}').trim(),
       commandUnwrapKey: (env.AGENT_AZURE_KV_COMMAND_UNWRAP_KEY ?? '').trim(),
       commandKeyBlob: (env.AGENT_AZURE_KV_COMMAND_KEY_BLOB ?? '').trim(),
       deviceCaKey: (env.AGENT_AZURE_KV_DEVICE_CA_KEY ?? 'siq-device-ca-{tenant}').trim(),
@@ -107,7 +111,8 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     sessionPollIntervalMs: num(env, 'AGENT_SESSION_POLL_INTERVAL_MS', 2000, 100, 25_000),
     commandLifetimeSeconds: num(env, 'AGENT_COMMAND_LIFETIME_SECONDS', 300, 30, 900),
     respondHeartbeatMaxAgeSeconds: num(env, 'AGENT_RESPOND_HEARTBEAT_MAX_AGE_SECONDS', 300, 30, 86400),
-    enrolmentTokenMaxTtlHours: num(env, 'AGENT_ENROLMENT_TOKEN_MAX_TTL_HOURS', 168, 1, 720),
+    // Decision 9: enrolment tokens expire within 90 days; this may lower that, never raise it.
+    enrolmentTokenMaxTtlHours: num(env, 'AGENT_ENROLMENT_TOKEN_MAX_TTL_HOURS', 2160, 1, 2160),
     artifactDir: env.AGENT_ARTIFACT_DIR ?? '',
     rate: {
       session: { ratePerSecond: num(env, 'AGENT_RATE_SESSION_PER_SEC', 2, 0.01, 1000), burst: num(env, 'AGENT_RATE_SESSION_BURST', 20, 1, 10000) },

@@ -6,11 +6,44 @@
  * database (see ../__selfcheck__). The services apply them in SQL/TypeORM.
  */
 
+import { LONG_RUNNING_DEADLINE_SECONDS } from './catalogue';
+import type { AgentCommandType } from './catalogue';
+
 export type AgentCommandStatus =
-  | 'queued' | 'delivered' | 'succeeded' | 'failed' | 'rejected' | 'unsupported' | 'expired';
+  | 'queued' | 'delivered' | 'accepted' | 'succeeded' | 'failed' | 'rejected' | 'unsupported' | 'expired';
 
 export const TERMINAL_STATUSES: AgentCommandStatus[] = ['succeeded', 'failed', 'rejected', 'unsupported', 'expired'];
+/** May still be delivered. (`accepted` is open too, but is never re-sent: the agent has it.) */
 export const OPEN_STATUSES: AgentCommandStatus[] = ['queued', 'delivered'];
+/** Waiting for an agent: not yet answered, or answered `accepted` and running (decision 3). */
+export const UNFINISHED_STATUSES: AgentCommandStatus[] = ['queued', 'delivered', 'accepted'];
+
+/** Detail recorded when an accepted command reaches its deadline with no final result. */
+export const NO_FINAL_RESULT_DETAIL = 'no final result before deadline';
+
+/**
+ * The deadline sweep: $1 tenant, $2 NO_FINAL_RESULT_DETAIL, $3 device (when
+ * `forDevice`). The accepted result is kept inside the new one.
+ */
+export function failOverdueAcceptedSql(forDevice: boolean): string {
+  return `UPDATE agent_command
+            SET status = 'failed', finished_at = now(), updated_at = now(),
+                result = jsonb_build_object('status', 'failed', 'detail', $2::text, 'module', '',
+                  'finished_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                  'deadline', true, 'accepted', result)
+          WHERE tenant_id = $1 ${forDevice ? 'AND device_id = $3' : ''} AND status = 'accepted' AND final_deadline_at <= now()
+          RETURNING id, type, device_id, response_action_id, final_deadline_at`;
+}
+
+/**
+ * Decision 3: until when an `accepted` command stays open. Long-running types
+ * (INSTALL_PATCHES, INSTALL_SOFTWARE, UNINSTALL_SOFTWARE) get 24 hours from
+ * issue; every other type keeps its normal expiry.
+ */
+export function acceptedDeadline(type: string, issuedAt: Date, expiresAt: Date): Date {
+  const seconds = LONG_RUNNING_DEADLINE_SECONDS[type as AgentCommandType];
+  return seconds ? new Date(issuedAt.getTime() + seconds * 1000) : new Date(expiresAt.getTime());
+}
 
 /**
  * A delivered command with no result is re-sent after this long (at-least-once
@@ -48,6 +81,7 @@ export function normaliseResultStatus(raw: unknown): AgentCommandStatus | null {
     case 'FAILED': return 'failed';
     case 'REJECTED': return 'rejected';
     case 'UNSUPPORTED': return 'unsupported';
+    case 'ACCEPTED': return 'accepted';
     default: return null;
   }
 }
@@ -59,12 +93,17 @@ export function normaliseResultStatus(raw: unknown): AgentCommandStatus | null {
  * - expired → the reported status as well: the agent may have executed the
  *   command just before it expired, and what actually happened outranks the
  *   server's timeout bookkeeping.
+ * - accepted → a FINAL status only (decision 3: the same command id reports
+ *   its outcome later); a repeated `accepted` is ignored.
  * - already terminal (other than expired) → ignored; at-least-once delivery
- *   means duplicate results are expected and must be idempotent.
+ *   means duplicate results are expected and must be idempotent. That
+ *   includes a late final result after the deadline sweep failed an accepted
+ *   command: the service audits it but does not change the outcome.
  */
 export function applyResult(current: AgentCommandStatus, reported: AgentCommandStatus | null): AgentCommandStatus | null {
   if (!reported) return null;
   if (current === 'queued' || current === 'delivered' || current === 'expired') return reported;
+  if (current === 'accepted') return reported === 'accepted' ? null : reported;
   return null;
 }
 

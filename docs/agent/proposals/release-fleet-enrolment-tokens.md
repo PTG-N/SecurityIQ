@@ -1,7 +1,14 @@
 # Proposal (release lane): fleet enrolment tokens for MDM rollouts
 
 **For:** control-plane lane (`services/security-api/src/modules/agent-control/`,
-new migration). **Status:** proposed, not applied.
+new migration). **Status:** applied by the control-plane lane (round 3) as
+**decision 9**, with these differences: the limit is `max_devices` (distinct
+devices; a device re-enrolling with the same token takes no new slot), the
+expiry is mandatory (default 30 days, max 90, longer refused), tokens may name
+a `device_group`, there is no `allowed_platforms`, and every use is a row in
+`agent_enrolment_token_use` (device id, group, command key hash) as well as an
+audit entry. Admin API: `POST/GET /api/v1/agent-control/admin/enrolment-tokens`,
+`GET …/:id/uses`, `POST …/:id/revoke`. Migration `1735880000000-AgentFleetEnrolmentTokens`.
 
 ## Problem
 

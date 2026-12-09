@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { ACTION_CATALOGUE } from '../../response/action-catalogue';
 import {
-  AGENT_COMMAND_CATALOGUE, AGENT_RESPONSE_ACTIONS, toAgentParams, validateAgentParams,
+  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, LONG_RUNNING_DEADLINE_SECONDS,
+  toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
 
@@ -43,12 +44,17 @@ describe('agent command catalogue matches command.go', () => {
 
 describe('response actions handed to the agent', () => {
   it('are edr_delegate in the server catalogue, need approval, and declare the same params', () => {
+    // The agent may take extra OPTIONAL params the server catalogue does not
+    // list (expiresAt on BLOCK_HASH/BLOCK_PROCESS, decision 1); every server
+    // param must exist on the agent with the same required flag.
     for (const type of AGENT_RESPONSE_ACTIONS) {
       const server = (ACTION_CATALOGUE as any)[type];
       expect(server.mode).toBe('edr_delegate');
       expect(AGENT_COMMAND_CATALOGUE[type].needsApproval).toBe(true);
-      expect(AGENT_COMMAND_CATALOGUE[type].params.map((p) => [p.name, p.required]).sort())
-        .toEqual(server.parameters.map((p: any) => [p.name, p.required]).sort());
+      const agent = new Map(AGENT_COMMAND_CATALOGUE[type].params.map((p) => [p.name, p.required]));
+      for (const sp of server.parameters) expect([sp.name, agent.get(sp.name)]).toEqual([sp.name, sp.required]);
+      const serverNames = new Set(server.parameters.map((sp: any) => sp.name));
+      for (const [name, required] of agent) if (!serverNames.has(name)) expect([type, name, required]).toEqual([type, name, false]);
     }
   });
 
@@ -65,6 +71,21 @@ describe('parameter validation mirrors the agent', () => {
     expect(validateAgentParams('TERMINATE_PROCESS', { pid: '4242', processName: 'evil.exe' })).toEqual([]);
     expect(validateAgentParams('ISOLATE_ENDPOINT', {})).toEqual([]);
     expect(validateAgentParams('INSTALL_PATCHES', { patchIds: 'kb1,kb2' })).toEqual([]);
+    expect(validateAgentParams('BLOCK_HASH', { sha256: 'ab'.repeat(32), expiresAt: '1765195200' })).toEqual([]);
+    expect(validateAgentParams('BLOCK_PROCESS', { processName: 'evil.exe', expiresAt: '9999999999' })).toEqual([]);
+    expect(validateAgentParams('INSTALL_SOFTWARE', { softwareId: '7zip.7zip-24.08' })).toEqual([]);
+    expect(validateAgentParams('UNINSTALL_SOFTWARE', { softwareId: 'vlc' })).toEqual([]);
+  });
+
+  it('software commands are gated operations: approval needed, not response actions', () => {
+    for (const t of ['INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE'] as const) {
+      expect(AGENT_COMMAND_CATALOGUE[t].needsApproval).toBe(true);
+      expect(AGENT_GATED_OPERATIONS).toContain(t);
+      expect(AGENT_RESPONSE_ACTIONS).not.toContain(t);
+      expect((ACTION_CATALOGUE as any)[t]).toBeUndefined();
+      expect(LONG_RUNNING_DEADLINE_SECONDS[t]).toBe(86400);
+    }
+    expect(LONG_RUNNING_DEADLINE_SECONDS.INSTALL_PATCHES).toBe(86400);
   });
 
   it.each([
@@ -80,6 +101,15 @@ describe('parameter validation mirrors the agent', () => {
     ['BLOCK_HASH', { sha256: 'AB'.repeat(32) }, /lowercase hex/],
     ['RUN_APPROVED_QUERY', { queryId: 'SELECT * FROM users' }, /catalogue id/],
     ['INSTALL_PATCHES', { patchIds: 'kb1,,kb2' }, /catalogue id/],
+    ['BLOCK_HASH', { sha256: 'ab'.repeat(32), expiresAt: '1765195200000' }, /Unix time in seconds/],
+    ['BLOCK_HASH', { sha256: 'ab'.repeat(32), expiresAt: '999999999' }, /Unix time in seconds/],
+    ['BLOCK_HASH', { sha256: 'ab'.repeat(32), expiresAt: '2026-12-09' }, /Unix time in seconds/],
+    ['BLOCK_PROCESS', { processName: 'x.exe', expiresAt: '10000000000' }, /Unix time in seconds/],
+    ['QUARANTINE_FILE', { path: '/tmp/x', expiresAt: '1765195200' }, /undeclared parameter "expiresAt"/],
+    ['INSTALL_SOFTWARE', {}, /missing parameter "softwareId"/],
+    ['INSTALL_SOFTWARE', { softwareId: 'https://evil.example/x.msi' }, /catalogue id/],
+    ['INSTALL_SOFTWARE', { softwareId: 'x', commandLine: '/quiet' }, /undeclared parameter "commandLine"/],
+    ['UNINSTALL_SOFTWARE', { softwareId: 'C:\\x.msi' }, /catalogue id/],
   ])('%s %j is rejected', (type, params, re) => {
     expect(validateAgentParams(type as string, params as any).join('; ')).toMatch(re as RegExp);
   });

@@ -4,15 +4,20 @@ import {
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
+import { createHash } from 'crypto';
 import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
-import { AgentCertificate, AgentEnrolmentToken, DeviceAgent, Endpoint } from '../../entities';
+import { AgentCertificate, AgentEnrolmentToken, AgentEnrolmentTokenUse, DeviceAgent, Endpoint } from '../../entities';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339, withTenant } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
 import { DeviceCaService } from './keys/device-ca.service';
 import { deviceIdFromPublicKey, fromBase64, verifyEd25519, fromHex } from './wire/ed25519';
 import { generateEnrolmentToken, hashEnrolmentToken, parseEnrolmentToken } from './wire/tokens';
+import {
+  CONSUME_TOKEN_SQL, CREATE_TOKEN_SQL, LOCK_USABLE_TOKEN_SQL, PRIOR_USE_SQL, RECORD_USE_SQL, REVOKE_TOKEN_SQL,
+  TokenRequestError, parseTokenRequest, tokenStatus,
+} from './wire/enrolment-tokens';
 import { parseAndVerifyCsr, pemOrDer } from './wire/x509';
 import { DEVICE_ID_RE, SignatureInput } from './wire/request-auth';
 
@@ -46,6 +51,8 @@ const REFUSED = {
   detail: 'The enrolment token was not accepted.',
 };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function text(v: unknown, max: number): string {
   return typeof v === 'string' ? v.slice(0, max) : '';
 }
@@ -63,11 +70,13 @@ function toPem(der: Buffer, label: string): string {
  *     agent signs the request body too, that signature verifies;
  *  3. a command key exists to give the agent, because an agent that cannot
  *     verify commands must not be enrolled.
- * Then, in ONE transaction under the token's tenant: the token is burned
- * (single use, atomically), the device key is bound, the certificate is
- * issued (or the CSR kept as pending when no CA is configured), and the
+ * Then, in ONE transaction under the token's tenant: the token is consumed
+ * (row locked; a single-use token is burned, a reusable one counts the
+ * device against its max_devices — decision 9), the device key is bound, the
+ * certificate is issued (or the CSR kept as pending when no CA is
+ * configured), the token use is recorded with the device id, and the
  * enrolment is audited. Any failure rolls the whole thing back, so a refused
- * enrolment never consumes the token.
+ * enrolment never consumes the token or a device slot.
  */
 @Injectable()
 export class AgentEnrolmentService {
@@ -126,7 +135,7 @@ export class AgentEnrolmentService {
 
     let commandPublicKey: Buffer;
     try {
-      commandPublicKey = (await this.keys.signerFor(tenantId)).publicKeyRaw();
+      commandPublicKey = (await this.keys.signerFor(tenantId)).publicKeyBytes();
     } catch (err) {
       if (err instanceof CommandKeyUnavailableError) {
         this.logger.error(`enrolment of ${deviceId} refused: ${err.message}`);
@@ -141,15 +150,8 @@ export class AgentEnrolmentService {
     return this.dataSource.transaction(async (manager) => {
       await bindTenant(manager, tenantId);
 
-      const burned = returningRows<{ id: string }>(await manager.query(
-        `UPDATE agent_enrolment_token
-            SET used_at = now(), used_by_device_id = $3, updated_at = now()
-          WHERE tenant_id = $1 AND token_hash = $2
-            AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
-          RETURNING id`,
-        [tenantId, hashEnrolmentToken(req.enrolment_token), deviceId],
-      ));
-      if (burned.length !== 1) throw new ForbiddenException(REFUSED);
+      const token = await this.consumeToken(manager, tenantId, hashEnrolmentToken(req.enrolment_token), deviceId);
+      if (!token) throw new ForbiddenException(REFUSED);
 
       let agent = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
       if (agent && agent.publicKey.toLowerCase() !== publicKeyHex) {
@@ -195,11 +197,18 @@ export class AgentEnrolmentService {
 
       const issued = await this.issueOrPend(manager, tenantId, deviceId, csr.spki, csrPem);
 
+      // Every use of a token, with the device id (decision 9). Append-only.
+      await manager.query(RECORD_USE_SQL, [
+        tenantId, token.id, deviceId, token.deviceGroup, hostname, platform, token.reenrolment,
+        createHash('sha256').update(commandPublicKey).digest('hex'),
+      ]);
       await this.audit.append(manager, {
         tenantId, actor: `device:${deviceId}`, action: 'agent.enrolled',
         targetType: 'device_agent', targetId: deviceId,
         payload: {
-          via: 'agent-control', hostname, platform, keyBackend, tokenId: burned[0].id,
+          via: 'agent-control', hostname, platform, keyBackend, tokenId: token.id, tokenKind: token.kind,
+          deviceGroup: token.deviceGroup, reenrolment: token.reenrolment,
+          tokenUses: token.useCount, tokenMaxDevices: token.maxDevices,
           certificate: issued ? { serial: issued.serial, notAfter: issued.notAfter.toISOString() } : 'pending',
         },
       });
@@ -216,6 +225,36 @@ export class AgentEnrolmentService {
         certificate_expires_at: issued ? rfc3339(issued.notAfter) : null,
       };
     });
+  }
+
+  /**
+   * Consume an enrolment token for `deviceId` inside the enrolment
+   * transaction (decision 9). The usable row is locked FOR UPDATE, so
+   * concurrent enrolments with the same token run one after another; the
+   * counter then moves by a conditional UPDATE that cannot pass max_devices
+   * (and the table CHECK refuses it as a last line). A device that already
+   * enrolled with this reusable token re-enrols without taking a new slot.
+   * Returns null for every refusal: unknown, revoked, expired, spent or full.
+   */
+  async consumeToken(manager: EntityManager, tenantId: string, tokenHash: string, deviceId: string): Promise<{
+    id: string; kind: string; deviceGroup: string | null; useCount: number; maxDevices: number | null; reenrolment: boolean;
+  } | null> {
+    const [row] = await manager.query(LOCK_USABLE_TOKEN_SQL, [tenantId, tokenHash]);
+    if (!row) return null;
+    const reenrolment = row.kind === 'reusable'
+      && (await manager.query(PRIOR_USE_SQL, [tenantId, row.id, deviceId])).length > 0;
+    const consumed = returningRows<{ id: string; kind: string; device_group: string | null; use_count: number; max_devices: number | null }>(
+      await manager.query(CONSUME_TOKEN_SQL, [tenantId, row.id, deviceId, reenrolment ? 0 : 1]),
+    );
+    if (consumed.length !== 1) {
+      this.logger.warn(`enrolment of ${deviceId} refused: token ${row.id} has no device slot left (${row.use_count}/${row.max_devices})`);
+      return null;
+    }
+    const c = consumed[0];
+    return {
+      id: c.id, kind: c.kind, deviceGroup: c.device_group, useCount: Number(c.use_count),
+      maxDevices: c.max_devices === null ? null : Number(c.max_devices), reenrolment,
+    };
   }
 
   /**
@@ -379,33 +418,75 @@ export class AgentEnrolmentService {
 
   // ── Operator side ──────────────────────────────────────────────────────
 
-  async createToken(
-    manager: EntityManager, tenantId: string, actor: string, label: string | null, ttlHours: number,
-  ): Promise<{ id: string; token: string; expires_at: string }> {
-    const hours = Number.isFinite(ttlHours) ? ttlHours : 24;
-    if (hours <= 0 || hours > this.config.enrolmentTokenMaxTtlHours) {
-      throw new BadRequestException(`ttl_hours must be between 1 and ${this.config.enrolmentTokenMaxTtlHours}.`);
+  /**
+   * Create an enrolment token (decision 9). The plaintext leaves the server
+   * exactly once, in this response; only its SHA-256 is stored. Expiry is
+   * mandatory (default 30 days, at most 90; longer is refused) and computed
+   * from the database clock, which the table CHECK also uses.
+   */
+  async createToken(manager: EntityManager, tenantId: string, actor: string, body: unknown): Promise<{
+    id: string; token: string; kind: string; device_group: string | null; max_devices: number | null; expires_at: string;
+  }> {
+    let req: ReturnType<typeof parseTokenRequest>;
+    try {
+      req = parseTokenRequest(body, this.config.enrolmentTokenMaxTtlHours);
+    } catch (err) {
+      if (err instanceof TokenRequestError) throw new BadRequestException(err.message);
+      throw err;
     }
     const { token, hash } = generateEnrolmentToken(tenantId);
-    const expiresAt = new Date(Date.now() + hours * 3600_000);
-    const row = manager.create(AgentEnrolmentToken, {
-      tenantId, tokenHash: hash, label: label ? label.slice(0, 200) : null, expiresAt,
-      usedAt: null, usedByDeviceId: null, revokedAt: null, createdBy: actor,
-    });
-    const saved = await manager.save(AgentEnrolmentToken, row);
+    const [row] = returningRows<{ id: string; expires_at: Date | string }>(await manager.query(CREATE_TOKEN_SQL, [
+      tenantId, req.kind, hash, req.label, req.deviceGroup, req.maxDevices, req.ttlHours, actor,
+    ]));
+    const expiresAt = new Date(row.expires_at);
     await this.audit.append(manager, {
-      tenantId, actor, action: 'agent.enrolment_token_created', targetType: 'agent_enrolment_token', targetId: saved.id,
-      payload: { label: saved.label, expiresAt: expiresAt.toISOString() },
+      tenantId, actor, action: 'agent.enrolment_token_created', targetType: 'agent_enrolment_token', targetId: row.id,
+      payload: { kind: req.kind, label: req.label, deviceGroup: req.deviceGroup, maxDevices: req.maxDevices, expiresAt: expiresAt.toISOString() },
     });
-    // The plaintext leaves the server exactly once, here.
-    return { id: saved.id, token, expires_at: expiresAt.toISOString() };
+    return {
+      id: row.id, token, kind: req.kind, device_group: req.deviceGroup, max_devices: req.maxDevices,
+      expires_at: expiresAt.toISOString(),
+    };
   }
 
+  /** Tokens of the tenant, newest first. Never the token, never its hash. */
+  async listTokens(manager: EntityManager, tenantId: string, opts: { includeInactive?: boolean; limit?: number } = {}) {
+    const rows = await manager.find(AgentEnrolmentToken, {
+      where: { tenantId }, order: { createdAt: 'DESC' }, take: Math.min(Math.max(opts.limit ?? 200, 1), 1000),
+    });
+    const now = new Date();
+    return rows
+      .map((t) => ({
+        id: t.id, kind: t.kind ?? 'single_use', label: t.label, device_group: t.deviceGroup ?? null,
+        max_devices: t.maxDevices ?? null, use_count: t.useCount ?? 0,
+        status: tokenStatus({ kind: t.kind ?? 'single_use', revokedAt: t.revokedAt, usedAt: t.usedAt,
+          expiresAt: new Date(t.expiresAt), maxDevices: t.maxDevices ?? null, useCount: t.useCount ?? 0 }, now),
+        expires_at: t.expiresAt, created_by: t.createdBy, created_at: t.createdAt,
+        last_used_at: t.lastUsedAt ?? t.usedAt ?? null, revoked_at: t.revokedAt, revoked_by: t.revokedBy ?? null,
+      }))
+      .filter((t) => opts.includeInactive || t.status === 'active');
+  }
+
+  /** Every device that enrolled with a token (for review after a leak). */
+  async listTokenUses(manager: EntityManager, tenantId: string, tokenId: string) {
+    if (!UUID_RE.test(tokenId)) return [];
+    const uses = await manager.find(AgentEnrolmentTokenUse, {
+      where: { tenantId, tokenId }, order: { usedAt: 'DESC' }, take: 5000,
+    });
+    return uses.map((u) => ({
+      device_id: u.deviceId, device_group: u.deviceGroup, hostname: u.hostname, platform: u.platform,
+      reenrolment: u.reenrolment, command_key_sha256: u.commandKeySha256, used_at: u.usedAt,
+    }));
+  }
+
+  /** Revoke a token: no further enrolments. Devices already enrolled stay enrolled. */
   async revokeToken(manager: EntityManager, tenantId: string, actor: string, id: string): Promise<void> {
-    const res = await manager.update(AgentEnrolmentToken, { id, tenantId, usedAt: IsNull(), revokedAt: IsNull() }, { revokedAt: new Date() });
-    if (!res.affected) throw new BadRequestException('Token not found, already used or already revoked.');
+    if (!UUID_RE.test(id)) throw new BadRequestException('Token not found, already used or already revoked.');
+    const rows = returningRows<{ id: string; kind: string; use_count: number }>(await manager.query(REVOKE_TOKEN_SQL, [tenantId, id, actor]));
+    if (rows.length !== 1) throw new BadRequestException('Token not found, already used or already revoked.');
     await this.audit.append(manager, {
       tenantId, actor, action: 'agent.enrolment_token_revoked', targetType: 'agent_enrolment_token', targetId: id,
+      payload: { kind: rows[0].kind, devicesEnrolled: Number(rows[0].use_count) },
     });
   }
 
