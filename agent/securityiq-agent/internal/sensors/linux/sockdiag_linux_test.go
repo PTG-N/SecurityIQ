@@ -104,6 +104,16 @@ func TestInetDiagRequestLayout(t *testing.T) {
 	if r[0] != syscall.AF_INET6 || r[1] != syscall.IPPROTO_UDP || ne.Uint32(r[4:]) != 1<<1|1<<7 {
 		t.Fatalf("request % x", r[:8])
 	}
+	// The socket id starts at offset 8 of inet_diag_req_v2: all zero but
+	// the cookie, INET_DIAG_NOCOOKIE.
+	for i := 8; i < 48; i++ {
+		if r[i] != 0 {
+			t.Fatalf("id byte %d = %d", i, r[i])
+		}
+	}
+	if ne.Uint32(r[48:]) != ^uint32(0) || ne.Uint32(r[52:]) != ^uint32(0) {
+		t.Fatalf("cookie % x", r[48:56])
+	}
 }
 
 // TestSockDiagMatchesProcNet runs for real: every TCP listener in

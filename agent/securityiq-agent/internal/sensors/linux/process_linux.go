@@ -144,6 +144,10 @@ type netlinkItem struct {
 	err  error // ReadProc error for exec items
 }
 
+// errExited marks a process that had already exited (a zombie) when its
+// exec was read: name and parent are known, path and command line are not.
+var errExited = errors.New("process exited before /proc could be read")
+
 // lossWindow is how long one ENOBUFS keeps the sensor reported as degraded.
 const lossWindow = 5 * time.Minute
 
@@ -223,9 +227,13 @@ func (s *ProcessSensor) readNetlink(ctx context.Context, pc *procConnector, q ch
 				continue
 			case ProcExec:
 				it.info, it.err = ReadProc(ev.TGID)
-				if it.err != nil {
+				switch {
+				case it.err != nil:
 					// Gone already: keep what the connector told us.
 					it.info = ProcInfo{PID: ev.TGID, PPID: parents[ev.TGID], UID: -1}
+				case it.info.Exe == "" && !it.info.KernelThread():
+					// A zombie: stat is still there, exe and cmdline are not.
+					it.err = errExited
 				}
 				delete(parents, ev.TGID)
 			case ProcExit:

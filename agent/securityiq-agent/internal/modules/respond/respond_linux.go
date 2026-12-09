@@ -15,7 +15,9 @@ import (
 //
 //	Terminate         pidfd_open + identity check + pidfd_send_signal(SIGKILL)
 //	Processes, Watch  /proc and the netlink proc connector (polling fallback)
-//	Isolate/Release   nftables table "inet securityiq_isolation" via nft -f
+//	Isolate/Release   nftables table "inet securityiq_isolation" via nft -f;
+//	                  Isolate then closes TCP connections the table no
+//	                  longer allows (SOCK_DESTROY), best effort
 //
 // Isolation and reboots: nftables rules live only in the kernel, so a reboot
 // drops the isolation table. The neutral module re-asserts a commanded
@@ -38,8 +40,17 @@ func init() {
 // production: lx.Firewall then uses only its fixed system paths.
 var nftOverride string
 
+// cutFlowsOverride replaces lx.DestroyTCP in tests, which must never close
+// the test machine's real connections.
+var cutFlowsOverride func(keep func(local, remote netip.AddrPort) bool) (int, error)
+
 func newLinuxResponder(rt module.Runtime) (Responder, error) {
-	return &linuxResponder{rt: rt, fw: lx.Firewall{Dir: rt.StateDir(), NFT: nftOverride}}, nil
+	fw := lx.Firewall{Dir: rt.StateDir(), NFT: nftOverride, CutFlows: cutFlowsOverride}
+	if nftOverride != "" && cutFlowsOverride == nil {
+		// A fake nft means a test: never touch real sockets.
+		fw.CutFlows = func(func(netip.AddrPort, netip.AddrPort) bool) (int, error) { return 0, nil }
+	}
+	return &linuxResponder{rt: rt, fw: fw}, nil
 }
 
 type linuxResponder struct {

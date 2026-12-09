@@ -18,6 +18,22 @@ import (
 // consulted, so a writable directory early in PATH cannot plant an nft.
 var nftCandidates = []string{"/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft", "/bin/nft"}
 
+// resolvConfPaths are read for the host's DNS servers at isolation time.
+// The second is systemd-resolved's list of upstream servers, which matters
+// when /etc/resolv.conf points at its 127.0.0.53 stub.
+var resolvConfPaths = []string{"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"}
+
+// Resolvers returns the host's configured DNS servers.
+func Resolvers() []netip.Addr {
+	var out []netip.Addr
+	for _, p := range resolvConfPaths {
+		if raw, err := os.ReadFile(p); err == nil && len(raw) < 1<<20 {
+			out = append(out, ParseResolvConf(string(raw))...)
+		}
+	}
+	return out
+}
+
 // Firewall applies and removes the isolation table with nft(8).
 type Firewall struct {
 	// Dir holds the generated ruleset file for the duration of one nft run.
@@ -25,6 +41,16 @@ type Firewall struct {
 	Dir string
 	// NFT overrides the binary (tests). Must be an absolute path.
 	NFT string
+	// Resolvers overrides how DNS servers are found (tests); nil reads
+	// resolv.conf.
+	Resolvers func() []netip.Addr
+	// CutFlows closes the TCP connections keep rejects; nil means
+	// DestroyTCP. Tests that fake nft must fake this too, or they would
+	// close the test machine's own connections.
+	CutFlows func(keep func(local, remote netip.AddrPort) bool) (int, error)
+	// OnCut, if set, is told how many connections were closed after an
+	// isolation and why closing stopped, if it did.
+	OnCut func(closed int, err error)
 }
 
 // FindNFT returns the nft binary or an error if none of the fixed paths has
@@ -48,14 +74,60 @@ func (fw Firewall) nft() (string, error) {
 	return FindNFT()
 }
 
-// Isolate loads IsolationRuleset(allow) in one nft transaction. Idempotent:
+// Isolate loads IsolationRuleset(allow, Resolvers()) in one nft transaction. Idempotent:
 // a second call replaces the table. On failure nothing is changed.
 func (fw Firewall) Isolate(ctx context.Context, allow []netip.Prefix) error {
-	rs, err := IsolationRuleset(allow)
+	find := fw.Resolvers
+	if find == nil {
+		find = Resolvers
+	}
+	resolvers := find()
+	rs, err := IsolationRuleset(allow, resolvers)
 	if err != nil {
 		return err
 	}
-	return fw.load(ctx, rs, false)
+	if err := fw.load(ctx, rs, false); err != nil {
+		return err
+	}
+	// The table now drops every packet of a flow that is not allowed,
+	// including flows opened before. Close those sockets too, so programs
+	// (a C2 implant) fail at once instead of retransmitting into the void.
+	// Best effort: the isolation stands either way.
+	cut := fw.CutFlows
+	if cut == nil {
+		cut = DestroyTCP
+	}
+	n, cerr := cut(KeepFlow(allow, resolvers))
+	if fw.OnCut != nil {
+		fw.OnCut(n, cerr)
+	}
+	return nil
+}
+
+// KeepFlow reports which connections survive isolation: loopback, the
+// allow list, and TCP/53 to a resolver - the same flows the ruleset lets
+// through.
+func KeepFlow(allow []netip.Prefix, resolvers []netip.Addr) func(local, remote netip.AddrPort) bool {
+	dns := map[netip.Addr]bool{}
+	for _, r := range resolvers {
+		dns[r.Unmap().WithZone("")] = true
+	}
+	return func(local, remote netip.AddrPort) bool {
+		ra := remote.Addr().Unmap().WithZone("")
+		if ra.IsLoopback() || local.Addr().Unmap().IsLoopback() {
+			return true
+		}
+		if remote.Port() == 53 && dns[ra] {
+			return true
+		}
+		for _, p := range allow {
+			if p.Contains(ra) || (p.Addr().Is4In6() && p.Bits() >= 96 &&
+				netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Contains(ra)) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // Release deletes the isolation table only. Releasing a host that is not

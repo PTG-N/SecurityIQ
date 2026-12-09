@@ -21,7 +21,8 @@ const (
 
 	inetDiagReqV2Len = 56 // family, protocol, ext, pad, states, inet_diag_sockid(48)
 	inetDiagMsgLen   = 72 // family, state, timer, retrans, sockid(48), expires, rqueue, wqueue, uid, inode
-	inetDiagSockID   = 4  // offset of inet_diag_sockid in both
+	inetDiagSockID   = 4  // offset of inet_diag_sockid in inet_diag_msg
+	reqSockID        = 8  // offset of inet_diag_sockid in inet_diag_req_v2
 )
 
 // errDiagUnsupported means the kernel has no inet_diag handler for this
@@ -51,8 +52,8 @@ func inetDiagRequest(family, proto uint8, seq uint32) []byte {
 	r[0], r[1] = family, proto
 	ne.PutUint32(r[4:], diagStates(proto))
 	// The socket id is zero: dump everything; cookie "no cookie" is ~0.
-	ne.PutUint32(r[inetDiagSockID+40:], ^uint32(0))
-	ne.PutUint32(r[inetDiagSockID+44:], ^uint32(0))
+	ne.PutUint32(r[reqSockID+40:], ^uint32(0))
+	ne.PutUint32(r[reqSockID+44:], ^uint32(0))
 	return b
 }
 
@@ -121,19 +122,26 @@ func decodeInetDiagMsg(m []byte, proto string) (Socket, bool) {
 	default:
 		return Socket{}, false
 	}
-	return Socket{
+	sk := Socket{
 		Proto:  proto,
 		Local:  netip.AddrPortFrom(src, sport),
 		Remote: netip.AddrPortFrom(dst, dport),
 		State:  state,
 		UID:    int64(ne.Uint32(m[64:])),
 		Inode:  uint64(ne.Uint32(m[68:])),
-	}, true
+		family: family,
+	}
+	copy(sk.diagID[:], id[:48])
+	return sk, true
 }
 
 // diagDump runs one dump on a fresh socket. A socket per dump keeps the
 // state trivial; the cost is four socket() calls per poll.
 func diagDump(family, proto uint8, seq uint32) ([]Socket, error) {
+	return diagDumpStates(family, proto, seq, diagStates(proto))
+}
+
+func diagDumpStates(family, proto uint8, seq uint32, states uint32) ([]Socket, error) {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, netlinkSockDiag)
 	if err != nil {
 		return nil, fmt.Errorf("sock_diag socket: %w", err)
@@ -142,7 +150,9 @@ func diagDump(family, proto uint8, seq uint32) ([]Socket, error) {
 	// A stuck kernel reply must not hang the sensor.
 	tv := syscall.Timeval{Sec: 5}
 	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
-	if err := syscall.Sendto(fd, inetDiagRequest(family, proto, seq), 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+	req := inetDiagRequest(family, proto, seq)
+	binary.NativeEndian.PutUint32(req[nlmsgHdrLen+4:], states)
+	if err := syscall.Sendto(fd, req, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
 		return nil, fmt.Errorf("sock_diag send: %w", err)
 	}
 	name := "tcp"
@@ -225,4 +235,98 @@ func readProcNetTable(file, proto string) ([]Socket, error) {
 	}
 	defer f.Close()
 	return parseProcNet(f, proto)
+}
+
+// sockDestroy is SOCK_DESTROY: close one socket by its inet_diag id
+// (CONFIG_INET_DIAG_DESTROY, CAP_NET_ADMIN).
+const sockDestroy = 21
+
+// ErrDestroyUnsupported means the kernel was built without
+// CONFIG_INET_DIAG_DESTROY or the agent lacks CAP_NET_ADMIN.
+var ErrDestroyUnsupported = errors.New("SOCK_DESTROY not supported (kernel without CONFIG_INET_DIAG_DESTROY, or no CAP_NET_ADMIN)")
+
+// tcpActiveStates is every TCP state with a live peer: not LISTEN, CLOSE or
+// TIME_WAIT (no socket left to close).
+const tcpActiveStates = (1<<12 - 1) &^ (1<<tcpListen | 1<<udpUnconnected | 1<<6 | 1)
+
+// DestroyTCP closes every open TCP connection (v4 and v6) for which keep
+// returns false. The local program sees ECONNABORTED; no packet is sent.
+// Isolation uses it so that a connection opened before ISOLATE_ENDPOINT
+// fails at once instead of stalling until TCP gives up.
+func DestroyTCP(keep func(local, remote netip.AddrPort) bool) (destroyed int, err error) {
+	seq := uint32(os.Getpid()) << 8
+	var firstErr error
+	for _, fam := range []uint8{syscall.AF_INET, syscall.AF_INET6} {
+		seq++
+		socks, err := diagDumpStates(fam, syscall.IPPROTO_TCP, seq, tcpActiveStates)
+		if err != nil {
+			if !errors.Is(err, errDiagUnsupported) && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, sk := range socks {
+			if keep(sk.Local, sk.Remote) {
+				continue
+			}
+			seq++
+			switch err := destroyOne(sk, seq); {
+			case err == nil:
+				destroyed++
+			case errors.Is(err, ErrDestroyUnsupported):
+				return destroyed, err
+			case errors.Is(err, syscall.ENOENT):
+				// Closed meanwhile.
+			default:
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	return destroyed, firstErr
+}
+
+func destroyOne(sk Socket, seq uint32) error {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, netlinkSockDiag)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	tv := syscall.Timeval{Sec: 5}
+	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
+	ne := binary.NativeEndian
+	b := make([]byte, nlmsgHdrLen+inetDiagReqV2Len)
+	ne.PutUint32(b[0:], uint32(len(b)))
+	ne.PutUint16(b[4:], sockDestroy)
+	ne.PutUint16(b[6:], syscall.NLM_F_REQUEST|syscall.NLM_F_ACK)
+	ne.PutUint32(b[8:], seq)
+	r := b[nlmsgHdrLen:]
+	r[0], r[1] = sk.family, syscall.IPPROTO_TCP
+	ne.PutUint32(r[4:], ^uint32(0))
+	copy(r[reqSockID:], sk.diagID[:])
+	if err := syscall.Sendto(fd, b, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+		return err
+	}
+	buf := make([]byte, 4096)
+	for {
+		n, from, err := syscall.Recvfrom(fd, buf, 0)
+		if err != nil {
+			return err
+		}
+		if !fromKernel(from) || n < nlmsgHdrLen+4 || ne.Uint32(buf[8:]) != seq {
+			continue
+		}
+		if ne.Uint16(buf[4:]) != syscall.NLMSG_ERROR {
+			return errors.New("sock_destroy: unexpected reply")
+		}
+		switch errno := syscall.Errno(-int32(ne.Uint32(buf[nlmsgHdrLen:]))); errno {
+		case 0:
+			return nil
+		case syscall.EOPNOTSUPP, syscall.EPERM, syscall.EINVAL:
+			return fmt.Errorf("%w: %v", ErrDestroyUnsupported, errno)
+		default:
+			return fmt.Errorf("sock_destroy: %w", errno)
+		}
+	}
 }

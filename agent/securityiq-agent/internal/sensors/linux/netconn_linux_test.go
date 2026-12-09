@@ -92,6 +92,7 @@ func TestNetworkSensorSeesRealListenerAndConnection(t *testing.T) {
 	defer c.Close()
 	before := len(rt.Events())
 	s.Poll()
+	s.Poll() // an accepted socket still in the listen queue is reported on its second sighting
 	var out, in bool
 	for _, e := range rt.Events()[before:] {
 		if e.Type != events.NetConnect {
@@ -108,9 +109,20 @@ func TestNetworkSensorSeesRealListenerAndConnection(t *testing.T) {
 		t.Errorf("connection not seen both ways (out=%v in=%v): %+v", out, in, rt.Events()[before:])
 	}
 	// A second poll with nothing new reports nothing.
-	n := len(rt.Events())
+	// (Other programs on the machine may open sockets meanwhile: count only
+	// this test's port.)
+	ours := func() int {
+		n := 0
+		for _, e := range rt.Events() {
+			if e.Network != nil && (e.Network.SrcPort == port || e.Network.DstPort == port) {
+				n++
+			}
+		}
+		return n
+	}
+	n := ours()
 	s.Poll()
-	if len(rt.Events()) != n {
+	if ours() != n {
 		t.Errorf("duplicate events on unchanged sockets")
 	}
 	if bad := rt.Invalid(); len(bad) > 0 {

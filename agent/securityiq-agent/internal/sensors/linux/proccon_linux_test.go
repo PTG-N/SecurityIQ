@@ -116,6 +116,9 @@ func TestProcessSensorShortLivedProcesses(t *testing.T) {
 		}
 		if _, ok := e.Raw["enrichment"]; ok {
 			partial++
+			if e.Process.Name != "" && e.Process.Name != "true" {
+				t.Errorf("pid %d: partial name %q", pid, e.Process.Name)
+			}
 		} else if !strings.HasSuffix(e.Process.Path, "/true") {
 			t.Errorf("pid %d: path %q", pid, e.Process.Path)
 		}

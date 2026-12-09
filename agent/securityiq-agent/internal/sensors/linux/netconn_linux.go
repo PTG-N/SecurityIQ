@@ -28,6 +28,10 @@ type Socket struct {
 	State  uint8
 	UID    int64
 	Inode  uint64
+
+	// From inet_diag only: the kernel's socket id, for SOCK_DESTROY.
+	family uint8
+	diagID [48]byte
 }
 
 const (
@@ -185,6 +189,10 @@ type NetworkSensor struct {
 	em   *emitter
 	st   status
 	seen map[sockKey]bool
+	// unowned holds flows seen with inode 0: an accepted connection still
+	// in the listen queue has no file yet. They are reported once they get
+	// one, or on their second sighting.
+	unowned map[sockKey]bool
 
 	mu     sync.Mutex
 	source string // sourceSockDiag or sourceProcNet, after the first poll
@@ -193,7 +201,6 @@ type NetworkSensor struct {
 type sockKey struct {
 	proto         string
 	local, remote netip.AddrPort
-	inode         uint64
 }
 
 // NewNetworkSensor builds a network sensor.
@@ -201,7 +208,7 @@ func NewNetworkSensor(sink Sink, moduleName string, cfg NetworkConfig) *NetworkS
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 10 * time.Second
 	}
-	return &NetworkSensor{cfg: cfg, em: newEmitter(sink, moduleName), seen: map[sockKey]bool{}}
+	return &NetworkSensor{cfg: cfg, em: newEmitter(sink, moduleName), seen: map[sockKey]bool{}, unowned: map[sockKey]bool{}}
 }
 
 // Health reports the sensor's state.
@@ -272,17 +279,25 @@ func (s *NetworkSensor) Poll() {
 		}
 	}
 	current := make(map[sockKey]bool, len(socks))
+	unowned := map[sockKey]bool{}
 	var fresh []Socket
 	for _, sk := range socks {
 		if !s.interesting(sk) {
 			continue
 		}
-		k := sockKey{sk.Proto, sk.Local, sk.Remote, sk.Inode}
-		current[k] = true
-		if !s.seen[k] {
-			fresh = append(fresh, sk)
+		k := sockKey{sk.Proto, sk.Local, sk.Remote}
+		if s.seen[k] {
+			current[k] = true
+			continue
 		}
+		if sk.Inode == 0 && !s.unowned[k] {
+			unowned[k] = true
+			continue
+		}
+		current[k] = true
+		fresh = append(fresh, sk)
 	}
+	s.unowned = unowned
 	s.seen = current
 	if len(fresh) == 0 {
 		return
