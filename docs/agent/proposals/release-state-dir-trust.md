@@ -2,8 +2,29 @@
 
 - **From:** release lane, round 3 (security review 2026-12-10, SR-06 and SR-10)
 - **For:** core lane (`internal/config`, `internal/agent`, `cmd/agent`, `docs/`)
-- **Status:** proposed. The installer side is done on `lane/release`; nothing
-  here blocks it, because the installers write the state path explicitly.
+- **Status (core round 6, 9 Dec 2026):** asks 1 and 2 APPLIED; ask 3
+  ACCEPTED for the windows, linux and macos lanes (quarantine code is
+  theirs); ask 4 no change (agreed); ask 5 NOT APPLIED by core
+  (`docs/AGENT-DEPLOYMENT.md` is outside `docs/agent/`; listed for the release
+  lane in `core-ca-pin.md`).
+  - Ask 1: `config.defaultStateDir` on darwin is
+    `/Library/Application Support/SecurityIQ`.
+  - Ask 2: `config.SecureStateDir` runs in `identity.Load` (so `serve`,
+    `join`, `enrol`, `run`, `status`) and at the start of `apply-update`.
+    Unix: the directory and every parent owned by root (or the agent's own
+    euid, for development runs), no group/other write unless root-owned and
+    sticky, no symlinks inside, every entry owned by root or the agent; the
+    directory is repaired to 0700 and group/other write bits are removed.
+    Windows: owner SYSTEM, Administrators, TrustedInstaller or the agent's
+    account (GetNamedSecurityInfoW), the same for each direct child, and a
+    protected DACL whose allow entries grant write only to those; otherwise
+    the DACL is replaced with a protected SYSTEM + Administrators (+ the
+    agent's account) DACL. No dev or test flag is needed: the agent's own
+    account is trusted, and in production that is root or SYSTEM.
+  - Until ask 3 lands, regular files directly inside
+    `modules/respond/quarantine/` are exempt from the owner check, as in the
+    installers (`config.QuarantineDir`).
+  - The Windows part compiles and vets but has not run on a Windows VM.
 
 ## What the installers now do
 

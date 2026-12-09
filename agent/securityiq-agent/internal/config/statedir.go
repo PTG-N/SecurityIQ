@@ -13,6 +13,11 @@ import (
 // state holds the command key, staged binaries and verified artefacts.
 var ErrUnsafeStateDir = errors.New("unsafe state directory")
 
+// QuarantineDir is the respond module's quarantine store relative to the
+// state directory. Samples in it keep their original owner, so the
+// ownership check exempts regular files directly inside it.
+const QuarantineDir = "modules/respond/quarantine"
+
 // SecureStateDir creates the state directory if it is missing and checks
 // that nobody but the agent's account and the administrators can change it.
 //

@@ -71,6 +71,15 @@ func TestSecureStateDirUnix(t *testing.T) {
 	if err := SecureStateDir(filepath.Join(other, "state")); !errors.Is(err, ErrUnsafeStateDir) {
 		t.Errorf("parent owned by another user: got %v", err)
 	}
+	// A quarantined sample keeps its owner and does not block start-up.
+	q := filepath.Join(dir, QuarantineDir)
+	os.MkdirAll(q, 0o700)
+	sample := filepath.Join(q, "q1.bin")
+	os.WriteFile(sample, []byte("x"), 0o600)
+	os.Chown(sample, nobody, nobody)
+	if err := SecureStateDir(dir); err != nil {
+		t.Errorf("quarantined sample owned by its user: %v", err)
+	}
 	planted := filepath.Join(dir, "identity.json")
 	os.WriteFile(planted, []byte("{}"), 0o600)
 	os.Chown(planted, nobody, nobody)
