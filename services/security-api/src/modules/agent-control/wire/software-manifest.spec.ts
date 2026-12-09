@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync } from 'crypto';
 import {
-  GOLDEN_MANIFEST_BODY, GOLDEN_MANIFEST_SIGNING_BYTES, manifestSigningBytes, packageMatchesManifest, parseSoftwareManifest,
+  DEFAULT_MAX_PACKAGE_BYTES, GOLDEN_MANIFEST_BODY, GOLDEN_MANIFEST_SIGNING_BYTES, manifestSigningBytes, packageMatchesManifest, parseSoftwareManifest,
 } from './software-manifest';
 import { commandPublicKeyBytes, signWithKey, verifyCommandSignature } from './sigkey';
 
@@ -45,13 +45,22 @@ describe('manifest validation mirrors the agent', () => {
     ['unknown format', valid({ format: 'exe' }), /format/],
     ['upper-case sha256', valid({ sha256: 'AB'.repeat(32) }), /sha256/],
     ['zero size', valid({ size: 0 }), /size/],
-    ['size over 100 MB', valid({ size: 100 * 1024 * 1024 + 1 }), /size/],
+    ['size over the default 2 GB cap', valid({ size: 2 * 1024 ** 3 + 1 }), /size must be 1–2147483648/],
     ['no product name', valid({ product: {} }), /product\.name/],
     ['MSI without product code', valid({ uninstall: {} }), /MSI manifest must carry/],
     ['malformed product code', valid({ uninstall: { msi_product_code: 'not-a-guid' } }), /GUID/],
   ])('refuses %s', (_n, m, re) => {
     expect(parseSoftwareManifest(body(m as object), { id: '7zip.7zip-24.08', platform: 'windows', arch: 'amd64' }).errors.join('; '))
       .toMatch(re as RegExp);
+  });
+
+  it('accepts sizes up to the 2 GB default (the agent streams packages) and honours a configured cap', () => {
+    expect(DEFAULT_MAX_PACKAGE_BYTES).toBe(2 * 1024 ** 3);
+    const expectFor = { id: '7zip.7zip-24.08', platform: 'windows', arch: 'amd64' };
+    expect(parseSoftwareManifest(body(valid({ size: 150 * 1024 * 1024 })), expectFor).errors).toEqual([]);
+    expect(parseSoftwareManifest(body(valid({ size: 2 * 1024 ** 3 })), expectFor).errors).toEqual([]);
+    expect(parseSoftwareManifest(body(valid({ size: 150 * 1024 * 1024 })), { ...expectFor, maxPackageBytes: 100 * 1024 * 1024 }).errors.join())
+      .toMatch(/size must be 1–104857600/);
   });
 
   it('refuses non-JSON and oversized bodies', () => {

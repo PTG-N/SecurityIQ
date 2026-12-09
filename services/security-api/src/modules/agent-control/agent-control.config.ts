@@ -46,6 +46,19 @@ export interface AgentControlConfig {
   respondHeartbeatMaxAgeSeconds: number;
   enrolmentTokenMaxTtlHours: number;
   artifactDir: string;
+  /**
+   * Software package cap (WIRE.md "Software packages"): served packages and
+   * uploads larger than this are refused. Default 2 GB, the agent's default
+   * `max_software_package_bytes`; a higher value also needs agents configured
+   * with a higher cap, or they refuse the manifest.
+   */
+  softwarePackageMaxBytes: number;
+  /**
+   * Tenants whose operators may upload software packages. The artefact store
+   * is shared by every tenant, so uploads are refused unless the uploader's
+   * tenant is listed here (empty: uploads disabled; fail closed).
+   */
+  softwarePublishTenants: string[];
   rate: {
     session: { ratePerSecond: number; burst: number };
     events: { ratePerSecond: number; burst: number };
@@ -114,6 +127,8 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     // Decision 9: enrolment tokens expire within 90 days; this may lower that, never raise it.
     enrolmentTokenMaxTtlHours: num(env, 'AGENT_ENROLMENT_TOKEN_MAX_TTL_HOURS', 2160, 1, 2160),
     artifactDir: env.AGENT_ARTIFACT_DIR ?? '',
+    softwarePackageMaxBytes: num(env, 'AGENT_SOFTWARE_PACKAGE_MAX_BYTES', 2 * 1024 ** 3, 1024 * 1024, 16 * 1024 ** 3),
+    softwarePublishTenants: (env.AGENT_SOFTWARE_PUBLISH_TENANTS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     rate: {
       session: { ratePerSecond: num(env, 'AGENT_RATE_SESSION_PER_SEC', 2, 0.01, 1000), burst: num(env, 'AGENT_RATE_SESSION_BURST', 20, 1, 10000) },
       events: { ratePerSecond: num(env, 'AGENT_RATE_EVENTS_PER_SEC', 2, 0.01, 1000), burst: num(env, 'AGENT_RATE_EVENTS_BURST', 30, 1, 10000) },

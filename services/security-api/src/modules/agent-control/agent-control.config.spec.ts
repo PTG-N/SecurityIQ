@@ -33,4 +33,15 @@ describe('agent-control config', () => {
     expect(loadAgentControlConfig({ AGENT_AZURE_KEYVAULT_URL: 'https://v.vault.azure.net/' }).azureKeyVault.url).toBe('https://v.vault.azure.net');
     expect(loadAgentControlConfig({}).certificateSupersedeGraceSeconds).toBe(86400);
   });
+
+  it('caps software packages at 2 GB by default, configurable, and disables uploads unless tenants are named', () => {
+    const d = loadAgentControlConfig({});
+    expect(d.softwarePackageMaxBytes).toBe(2 * 1024 ** 3);
+    expect(d.softwarePublishTenants).toEqual([]);
+    expect(loadAgentControlConfig({ AGENT_SOFTWARE_PACKAGE_MAX_BYTES: '524288000' }).softwarePackageMaxBytes).toBe(500 * 1024 * 1024);
+    expect(() => loadAgentControlConfig({ AGENT_SOFTWARE_PACKAGE_MAX_BYTES: '1000' })).toThrow(/out of range/);
+    expect(() => loadAgentControlConfig({ AGENT_SOFTWARE_PACKAGE_MAX_BYTES: String(17 * 1024 ** 3) })).toThrow(/out of range/);
+    expect(() => loadAgentControlConfig({ AGENT_SOFTWARE_PACKAGE_MAX_BYTES: '2GB' })).toThrow(/out of range/);
+    expect(loadAgentControlConfig({ AGENT_SOFTWARE_PUBLISH_TENANTS: ' a , b,' }).softwarePublishTenants).toEqual(['a', 'b']);
+  });
 });

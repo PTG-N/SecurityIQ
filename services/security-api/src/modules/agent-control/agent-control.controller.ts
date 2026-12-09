@@ -11,7 +11,7 @@ import { AgentRateLimitService } from './agent-rate-limit.service';
 import { AgentDevice, AgentRate, AgentRequestGuard, signatureInput } from './agent-request.guard';
 import { AgentSessionService } from './agent-session.service';
 import { AgentDeviceContext } from './agent-tenancy';
-import { ArtifactStore, artifactToSign, parseArtifactRef } from './artifacts/artifact-store';
+import { ArtifactStore, artifactToSign, parseArtifactRef, prepareSoftwarePackage, sendSoftwarePackage } from './artifacts/artifact-store';
 import { CommandKeyService, CommandKeyUnavailableError, CommandSigner } from './keys/command-key.service';
 import { normaliseAddress } from './wire/request-auth';
 
@@ -95,10 +95,28 @@ export class AgentControlController {
   ) {
     const ref = parseArtifactRef(kind, version, platform, arch);
     if (!ref) throw new NotFoundException('No such artefact.');
+    if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE') {
+      // Streamed from storage with Content-Length and NO signature: the agent
+      // checks size and SHA-256 against the signed manifest (WIRE.md
+      // "Software packages"). Served only when they match the manifest here
+      // too; no command-key call per download.
+      const pkg = await prepareSoftwarePackage(this.artifacts, ref);
+      if ('refused' in pkg) {
+        this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${pkg.refused}`);
+        throw new NotFoundException('No such artefact.');
+      }
+      try {
+        await sendSoftwarePackage(res, pkg.opened);
+      } catch (err) {
+        // Headers are sent; the response is destroyed and the agent discards the short body.
+        this.logger.warn(`software package ${ref.version} to ${device.deviceId} aborted: ${(err as Error)?.message ?? err}`);
+      }
+      return;
+    }
     const bytes = await this.artifacts.get(ref);
     if (!bytes) throw new NotFoundException('No such artefact.');
     // Software manifests are signed over their domain-separated signing
-    // bytes; packages only when they match their manifest (decision 4).
+    // bytes; every other kind raw (decision 4).
     const prepared = await artifactToSign(this.artifacts, ref, bytes);
     if ('refused' in prepared) {
       this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${prepared.refused}`);
