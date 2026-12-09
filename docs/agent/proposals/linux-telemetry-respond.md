@@ -75,3 +75,70 @@ connection alive through isolation. Suggest the Windows (WFP) and macOS
 Kernel threads are never listed or killed. On kernels without `pidfd_open`
 (RHEL 8, 4.18) the kill falls back to `kill(2)` guarded by the process start
 time read before and after the identity check.
+
+---
+
+# Round 2 (10 Dec 2026)
+
+Linux lane round 2 closed the user-mode telemetry and respond gaps in its
+own files (`internal/sensors/linux/`, `*_linux.go`). VM steps are in
+`linux-test-guide.md`. The items below need another owner.
+
+## 6. What the Linux sensor now emits, per source (core: CONTRACTS.md, STATUS.md)
+
+| Events | Source | Notes |
+| --- | --- | --- |
+| `process_start`, `process_exit` | netlink proc connector; `/proc` polling without CAP_NET_ADMIN | Fork events give the parent of processes that exit before `/proc` can be read (`raw_event.enrichment` = partial). Datagrams not sent by the kernel are dropped and keep health degraded. ENOBUFS resyncs from `/proc` and degrades health for 5 min. |
+| `network_connect`, `network_listen` | `NETLINK_SOCK_DIAG` snapshot diff, TCP/UDP, v4/v6; `/proc/net` per table where inet_diag cannot dump it | Owner pid from `/proc/*/fd` (budget-checked). Flows shorter than the poll interval (10 s) are missed. `raw_event.sensor` = `sock_diag` or `proc_net`. |
+| `dns_query` | systemd-resolved query monitor (varlink, root-only socket, systemd 252+) | Ubuntu 24.04 yes; Ubuntu 22.04 (systemd 249) and RHEL 9 (resolved off by default) no: the DNS part reports `disabled`. No process attribution. Queries that bypass resolved are not seen. No packet capture, no raw sockets. |
+| `logon`, `logoff` | wtmp; utmp names sessions open at start-up; utmp snapshot diff where wtmp is absent | |
+| `logon` with `raw_event.outcome = "failure"`, severity low | btmp (sshd, login) | su/sudo/polkit failures are only in syslog or the journal and are **not** read: the journal is binary and usually compressed (zstd/lz4/xz), which the standard library cannot read, and free-text auth logs are not parsed. |
+| `file_create`, `file_modify`, `file_rename` (old path), `file_delete` | inotify on `fim.paths` | Writes without close reported after 2 s quiet. `IN_Q_OVERFLOW` triggers a rescan against a size/mtime/inode index (100k files cap), `raw_event.trigger = overflow_rescan`. 8192-watch cap. |
+
+Proposal: add the logon-failure convention to CONTRACTS.md "Event types":
+"`logon` with `raw_event.outcome` = `success` | `failure`". Windows 4625
+could use the same. Also add `file_modify` to the telemetry default
+`event_types` (windows lane, `policy.go`): Linux and Windows both emit it,
+but the default list leaves it out.
+
+## 7. Isolation: closed pre-existing flows, DNS to resolvers only (windows lane: `Responder` doc; core: STATUS.md)
+
+`Firewall.Isolate` now:
+
+1. loads the table; DNS is allowed only to the resolvers in
+   `/etc/resolv.conf` and `/run/systemd/resolve/resolv.conf` (never port 53
+   to any address), matching the Windows WFP plan;
+2. closes every TCP connection the table no longer allows with
+   `SOCK_DESTROY` (inet_diag). The program sees ECONNABORTED at once.
+
+Every packet of a non-allowed flow was already dropped (no blanket
+`ct state established` accept), so step 2 changes only how fast an
+implant notices. Conntrack entries are not flushed: `nft` has no command
+for it, `conntrack(8)` is another binary we do not run, and no rule
+accepts them. `reject with tcp reset` in the output chain was tried and
+does not work: the kernel does not deliver the generated reset to the
+local socket.
+
+Limitation: `SOCK_DESTROY` needs `CONFIG_INET_DIAG_DESTROY`. Where it is
+missing, old flows stall (blocked) until TCP times out.
+
+Proposal (windows lane, neutral `respond`): let `Responder.Isolate` return
+a small result (`closed_flows int`, `flow_cut_error string`) that the
+module puts in the `response_action` event's `raw_event`. Today the Linux
+responder has nowhere to report it except the `OnCut` callback.
+
+## 8. Security review SR-03 / SR-04 on Linux (windows lane, prevent lane)
+
+- SR-03: the Linux respond files have **no** quarantine or restore file
+  operations; those are in the neutral `quarantine.go` (windows lane).
+  Nothing to change on the Linux side. The Linux open helpers the review
+  asks for (`openat2` with `RESOLVE_NO_SYMLINKS|RESOLVE_BENEATH`) can live
+  in `internal/sensors/linux` if the windows lane wants them: ask.
+- SR-04: the Linux FIM watcher already rejects relative and unclean paths
+  and ignores paths not starting with `/`. Round 2 adds: roots on network
+  or FUSE filesystems (NFS, SMB/CIFS, FUSE, 9p, AFS, Ceph, Lustre, GPFS,
+  …, by statfs magic) are refused and named in health; recursion does not
+  descend into such a mount; changed files are hashed with
+  `O_NOFOLLOW|O_NONBLOCK`. Proposal (windows lane, `policy.go`): reject
+  `fim.paths` entries starting with `\\` or `//` in `ParseConfig`, for all
+  OSes.
