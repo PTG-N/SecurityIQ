@@ -232,7 +232,19 @@ func newHashCache(maxSize int64) *hashCache {
 // HashFile returns the lowercase hex SHA-256 of path, or "" with a reason
 // when the file is too large, not regular, or unreadable.
 func (h *hashCache) HashFile(path string) (string, error) {
-	f, err := os.Open(path)
+	return h.hashFile(path, 0)
+}
+
+// HashFileNoFollow hashes path only if it is itself a regular file: a
+// symlink swapped in after the event is not followed, and a FIFO or device
+// cannot block the open (O_NONBLOCK) before the regular-file check refuses
+// it. FIM uses it on paths that users can change.
+func (h *hashCache) HashFileNoFollow(path string) (string, error) {
+	return h.hashFile(path, syscall.O_NOFOLLOW|syscall.O_NONBLOCK)
+}
+
+func (h *hashCache) hashFile(path string, flags int) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|flags, 0)
 	if err != nil {
 		return "", err
 	}
