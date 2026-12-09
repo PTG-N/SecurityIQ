@@ -109,6 +109,27 @@ export class AgentControlAdminController {
     return { ...toWireCommand(command), status: command.status };
   }
 
+  /**
+   * Gated operations (software install/uninstall, patches, artefact
+   * collection): need `approval_ref`, a passed decision-gate evaluation of a
+   * response action of the same type for this device. Never a command line,
+   * URL or script: parameters are catalogue ids only.
+   */
+  @Post('devices/:deviceId/gated-commands')
+  @Requires('agent_command:issue')
+  @ApiOperation({ summary: 'Issue an approved gated operation (INSTALL_SOFTWARE, UNINSTALL_SOFTWARE, INSTALL_PATCHES, COLLECT_ARTEFACT)' })
+  async issueGatedCommand(
+    @CurrentUser() p: Principal, @Param('deviceId') deviceId: string,
+    @Body() body: { type?: string; params?: Record<string, unknown>; approval_ref?: string; lifetime_seconds?: number },
+  ) {
+    const command = await this.commands.issueGatedOperation(this.ctx.manager, {
+      tenantId: p.tenantId, deviceId, type: String(body?.type ?? ''), params: body?.params ?? {},
+      approvalRef: typeof body?.approval_ref === 'string' ? body.approval_ref : '',
+      lifetimeSeconds: body?.lifetime_seconds, actor: p.userId,
+    });
+    return { ...toWireCommand(command), status: command.status, response_action_id: command.responseActionId };
+  }
+
   @Post('devices/:deviceId/certificates/:id/revoke')
   @Requires('endpoint:agent_manage')
   async revokeCertificate(

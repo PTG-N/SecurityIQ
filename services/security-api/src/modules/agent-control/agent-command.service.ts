@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
@@ -12,11 +12,12 @@ import { ACTION_CATALOGUE, ActionType } from '../response/action-catalogue';
 import type { DispatchContext, DispatchResult } from '../response/dispatcher.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentWakeupService } from './agent-wakeup.service';
+import { ArtifactStore, parseArtifactRef } from './artifacts/artifact-store';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
-  AGENT_COMMAND_CATALOGUE, AGENT_RESPONSE_ACTIONS, AgentCommandType, MAX_COMMAND_LIFETIME_SECONDS,
+  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, AgentCommandType, MAX_COMMAND_LIFETIME_SECONDS,
   isAgentCommandType, toAgentParams, validateAgentParams,
 } from './wire/catalogue';
 import {
@@ -59,6 +60,11 @@ export class CommandRefusedError extends Error {}
  *   `edr_delegate` in the server ACTION_CATALOGUE;
  * - parameters are exactly as the agent spec declares them;
  * - commands that need approval carry a PASSED decision_gate_evaluation id;
+ *   for a gated operation (software, patches, artefact collection) it must
+ *   approve a response action of the SAME type for the SAME device, with
+ *   every gate of that evaluation passed;
+ * - INSTALL_SOFTWARE names a package the artefact store can serve for the
+ *   device's platform (decision 4: packages are signed artefacts);
  * - the lifetime is at most 15 minutes and the signature covers it.
  */
 @Injectable()
@@ -72,6 +78,7 @@ export class AgentCommandService {
     private readonly audit: AuditService,
     private readonly wakeup: AgentWakeupService,
     private readonly ctx: TenantContext,
+    @Optional() private readonly artifacts?: ArtifactStore,
   ) {}
 
   /**
@@ -94,13 +101,22 @@ export class AgentCommandService {
     if (errors.length) throw new CommandRefusedError(`Invalid parameters for ${type}: ${errors.join('; ')}.`);
 
     const approvalRef = input.approvalRef ?? '';
+    let responseActionId = input.responseActionId ?? null;
     if (spec.needsApproval) {
       if (!UUID_RE.test(approvalRef)) throw new CommandRefusedError(`${type} requires a decision-gate approval reference.`);
-      const rows = await manager.query(
-        `SELECT 1 FROM decision_gate_evaluation WHERE id = $1 AND tenant_id = $2 AND passed`,
-        [approvalRef, tenantId],
-      );
-      if (!rows?.length) throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation.`);
+      if (AGENT_GATED_OPERATIONS.includes(type)) {
+        const approved = await this.gatedApproval(manager, tenantId, deviceId, type, approvalRef);
+        if (!approved) {
+          throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation approving ${type} for ${deviceId}.`);
+        }
+        responseActionId = responseActionId ?? approved.responseActionId;
+      } else {
+        const rows = await manager.query(
+          `SELECT 1 FROM decision_gate_evaluation WHERE id = $1 AND tenant_id = $2 AND passed`,
+          [approvalRef, tenantId],
+        );
+        if (!rows?.length) throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation.`);
+      }
     }
 
     const lifetime = commandLifetimeSeconds(input.lifetimeSeconds, this.config.commandLifetimeSeconds, MAX_COMMAND_LIFETIME_SECONDS);
@@ -108,6 +124,15 @@ export class AgentCommandService {
 
     const agent = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
     if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
+
+    if (type === 'INSTALL_SOFTWARE') {
+      // The package is a signed artefact (version = softwareId). Refuse a
+      // command the agent could only fail: no store, or nothing to serve.
+      const ref = parseArtifactRef('ARTIFACT_KIND_SOFTWARE_PACKAGE', params.softwareId, agent.platform);
+      if (!ref || !this.artifacts || !(await this.artifacts.exists(ref))) {
+        throw new CommandRefusedError(`No approved software package '${params.softwareId}' is available for ${agent.platform}.`);
+      }
+    }
 
     const signer = await this.keys.signerFor(tenantId);
     const id = randomUUID();
@@ -117,7 +142,7 @@ export class AgentCommandService {
 
     const command = manager.create(AgentCommand, {
       id, tenantId, deviceId, type, params, approvalRef,
-      responseActionId: input.responseActionId ?? null,
+      responseActionId,
       issuedBy: input.actor,
       issuedAt: signed.issuedAt,
       expiresAt: signed.expiresAt,
@@ -129,7 +154,7 @@ export class AgentCommandService {
       tenantId, actor: input.actor, action: 'agent.command_issued',
       targetType: 'agent_command', targetId: id,
       payload: {
-        deviceId, type, params, approvalRef, responseActionId: input.responseActionId ?? null,
+        deviceId, type, params, approvalRef, responseActionId,
         expiresAt: command.expiresAt.toISOString(),
       },
     });
@@ -246,6 +271,56 @@ export class AgentCommandService {
     if (!rows?.length || rows.some((r) => !r.passed)) return null;
     const final = rows.find((r) => r.gate === FINAL_GATE) ?? [...rows].sort((a, b) => a.id.localeCompare(b.id))[0];
     return final.id;
+  }
+
+  /**
+   * The approval of a gated operation (AGENT_GATED_OPERATIONS: software,
+   * patches, artefact collection — approval-needing commands that are NOT
+   * edr_delegate response actions). `ref` must be a PASSED gate evaluation of
+   * a response action whose type is this command type and whose target is
+   * this device, and no gate of the same evaluation batch may have failed.
+   * An approval for something else (another type, another device) never
+   * authorises the command.
+   */
+  async gatedApproval(
+    manager: EntityManager, tenantId: string, deviceId: string, type: string, ref: string,
+  ): Promise<{ responseActionId: string } | null> {
+    if (!UUID_RE.test(ref)) return null;
+    const rows: Array<{ response_action_id: string }> = await manager.query(
+      `SELECT e.response_action_id
+         FROM decision_gate_evaluation e
+         JOIN response_action a ON a.id = e.response_action_id AND a.tenant_id = e.tenant_id
+        WHERE e.id = $1 AND e.tenant_id = $2 AND e.passed
+          AND a.action_type = $3 AND a.target_type = 'endpoint' AND a.target_id = $4
+          AND NOT EXISTS (SELECT 1 FROM decision_gate_evaluation f
+                           WHERE f.tenant_id = e.tenant_id AND f.response_action_id = e.response_action_id
+                             AND f.evaluated_at = e.evaluated_at AND NOT f.passed)`,
+      [ref, tenantId, type, deviceId],
+    );
+    return rows?.length === 1 ? { responseActionId: rows[0].response_action_id } : null;
+  }
+
+  /**
+   * Issue a gated operation (INSTALL_SOFTWARE, UNINSTALL_SOFTWARE,
+   * INSTALL_PATCHES, COLLECT_ARTEFACT) with its decision-gate approval
+   * reference. Decision 4: software install/uninstall need gate approval.
+   * See docs/agent/proposals/control-plane-gated-operations.md for how the
+   * response layer produces such approvals.
+   */
+  async issueGatedOperation(manager: EntityManager, input: IssueCommandInput): Promise<AgentCommand> {
+    if (!AGENT_GATED_OPERATIONS.includes(input.type as AgentCommandType)) {
+      throw new BadRequestException(
+        `'${input.type}' is not a gated operation. Gated operations: ${AGENT_GATED_OPERATIONS.join(', ')}. `
+        + 'Response actions go through the response layer and the dispatcher.',
+      );
+    }
+    try {
+      return await this.issue(manager, input);
+    } catch (err) {
+      if (err instanceof CommandRefusedError) throw new BadRequestException(err.message);
+      if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException(err.message);
+      throw err;
+    }
   }
 
   // ── Delivery ───────────────────────────────────────────────────────────

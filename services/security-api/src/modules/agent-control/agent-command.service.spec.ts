@@ -22,6 +22,8 @@ function keyPair() {
  */
 function fakeManager(opts: {
   agent?: any; heartbeat?: any; gates?: any[]; passedGate?: boolean; action?: any;
+  /** Gated-operation approvals: [{ id, type, deviceId, responseActionId, batchPassed }]. */
+  gated?: Array<{ id: string; type: string; deviceId: string; responseActionId: string; batchPassed?: boolean }>;
 } = {}) {
   const inserted: any[] = [];
   const updated: any[] = [];
@@ -44,6 +46,11 @@ function fakeManager(opts: {
     },
     query: async (sql: string, params: unknown[] = []) => {
       queries.push(sql);
+      if (sql.includes('JOIN response_action a')) {
+        const g = (opts.gated ?? []).find((x) => x.id === params[0] && x.type === params[2] && x.deviceId === params[3]
+          && x.batchPassed !== false);
+        return g ? [{ response_action_id: g.responseActionId }] : [];
+      }
       if (sql.includes('response_action_id = $3 AND passed')) {
         // Explicit approval check: a passed evaluation of THIS action.
         const hit = (opts.gates ?? []).find((g: any) => g.id === params[0] && g.passed
@@ -59,7 +66,7 @@ function fakeManager(opts: {
   return manager;
 }
 
-function build(opts: { signer?: any; config?: Record<string, string> } = {}) {
+function build(opts: { signer?: any; config?: Record<string, string>; artifacts?: any } = {}) {
   const config = loadAgentControlConfig({ NODE_ENV: 'test', ...(opts.config ?? {}) });
   const kp = keyPair();
   const keys = {
@@ -72,7 +79,7 @@ function build(opts: { signer?: any; config?: Record<string, string> } = {}) {
   const wakeup = new AgentWakeupService();
   const ctx: any = { isBound: false, tenantId: undefined, manager: undefined };
   const dataSource: any = {};
-  const service = new AgentCommandService(dataSource, config, keys as any, audit as any, wakeup, ctx);
+  const service = new AgentCommandService(dataSource, config, keys as any, audit as any, wakeup, ctx, opts.artifacts);
   return { service, keys, audit, wakeup, ctx, dataSource, pub: kp.pub };
 }
 
@@ -372,5 +379,73 @@ describe('AgentCommandService results and expiry', () => {
       m.command = { id, tenantId: TENANT, deviceId: DEVICE, type: 'ISOLATE_ENDPOINT', status: 'delivered' };
       expect(await service.recordResult(m, device, { command_id: id, status: 'succeeded' })).toBe('ignored');
     });
+  });
+});
+
+describe('gated operations: software, patches, artefacts (decision 4)', () => {
+  const ACTION = '55555555-5555-4555-8555-555555555555';
+  const store = (available: string[]) => ({
+    exists: jest.fn(async (ref: any) => available.includes(`${ref.kind}/${ref.version}/${ref.platform}`)),
+  });
+  const approval = (type: string, extra: object = {}) => ({ id: GATE, type, deviceId: DEVICE, responseActionId: ACTION, ...extra });
+
+  it('issues INSTALL_SOFTWARE bound to a passed approval of INSTALL_SOFTWARE for this device, with the package available', async () => {
+    const artifacts = store(['ARTIFACT_KIND_SOFTWARE_PACKAGE/vlc/windows']);
+    const { service, audit } = build({ artifacts });
+    const m = fakeManager({ agent: activeAgent, gated: [approval('INSTALL_SOFTWARE')] });
+    const cmd = await service.issueGatedOperation(m, {
+      tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: GATE, actor: 'op',
+    });
+    expect(cmd).toMatchObject({ type: 'INSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: GATE, responseActionId: ACTION });
+    expect(m.queries.some((q: string) => /a\.action_type = \$3 AND a\.target_type = 'endpoint' AND a\.target_id = \$4/.test(q)
+      && /NOT EXISTS/.test(q))).toBe(true);
+    expect(audit.append).toHaveBeenCalledWith(m, expect.objectContaining({ action: 'agent.command_issued' }));
+  });
+
+  it('issues UNINSTALL_SOFTWARE (no package needed) and INSTALL_PATCHES the same way', async () => {
+    const { service } = build({ artifacts: store([]) });
+    for (const [type, params] of [['UNINSTALL_SOFTWARE', { softwareId: 'vlc' }], ['INSTALL_PATCHES', { patchIds: 'kb5040442' }]] as const) {
+      const m = fakeManager({ agent: activeAgent, gated: [approval(type)] });
+      await expect(service.issueGatedOperation(m, { tenantId: TENANT, deviceId: DEVICE, type, params, approvalRef: GATE, actor: 'op' }))
+        .resolves.toMatchObject({ type });
+    }
+  });
+
+  it.each([
+    ['no approval reference', { approvalRef: '' }, [], /requires a decision-gate approval/],
+    ['an approval of another type (a response action)', {}, [{ type: 'ISOLATE_ENDPOINT' }], /approving INSTALL_SOFTWARE/],
+    ['an approval for another device', {}, [{ deviceId: 'DEV-FFFFFFFFFFFFFFFF' }], /approving INSTALL_SOFTWARE/],
+    ['an approval whose batch had a failed gate', {}, [{ batchPassed: false }], /approving INSTALL_SOFTWARE/],
+    ['a package the store does not have', { params: { softwareId: 'notepadplusplus' } }, [{}], /No approved software package/],
+    ['a softwareId longer than an artefact version', { params: { softwareId: 'a'.repeat(70) } }, [{}], /No approved software package/],
+    ['a URL instead of a catalogue id', { params: { softwareId: 'https://x/y.msi' } }, [{}], /catalogue id/],
+  ])('refuses %s', async (_name, patch, approvals, re) => {
+    const { service } = build({ artifacts: store(['ARTIFACT_KIND_SOFTWARE_PACKAGE/vlc/windows']) });
+    const gated = (approvals as object[]).map((a) => ({ ...approval('INSTALL_SOFTWARE'), ...a }));
+    const m = fakeManager({ agent: activeAgent, gated });
+    await expect(service.issueGatedOperation(m, {
+      tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: GATE, actor: 'op',
+      ...(patch as object),
+    })).rejects.toThrow(re as RegExp);
+    expect(m.inserted).toHaveLength(0);
+  });
+
+  it('fails closed with no artefact store', async () => {
+    const { service } = build();
+    const m = fakeManager({ agent: activeAgent, gated: [approval('INSTALL_SOFTWARE')] });
+    await expect(service.issueGatedOperation(m, {
+      tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: GATE, actor: 'op',
+    })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('is not a back door for response actions or ungated commands, and the operator path refuses gated ones', async () => {
+    const { service } = build();
+    for (const type of ['ISOLATE_ENDPOINT', 'REFRESH_POLICY', 'RUN_COMMAND']) {
+      await expect(service.issueGatedOperation(fakeManager({ agent: activeAgent }), {
+        tenantId: TENANT, deviceId: DEVICE, type, approvalRef: GATE, actor: 'op' })).rejects.toThrow(/not a gated operation/);
+    }
+    await expect(service.issueOperatorCommand(fakeManager({ agent: activeAgent }), {
+      tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_SOFTWARE', params: { softwareId: 'vlc' }, actor: 'op',
+    })).rejects.toThrow(/decision-gate approval/);
   });
 });
