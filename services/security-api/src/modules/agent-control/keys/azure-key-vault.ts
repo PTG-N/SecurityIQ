@@ -3,37 +3,33 @@
  * runtime dependency of the API needs the architect's approval, and the REST
  * surface used here is five calls).
  *
- * ── Ed25519 and Key Vault ────────────────────────────────────────────────────
- * Azure Key Vault and Managed HSM do NOT support Ed25519/EdDSA: key types are
- * RSA, EC (P-256, P-256K, P-384, P-521) and oct; signing algorithms are RS*,
- * PS*, ES* (and HS* for oct-HSM). There is no OKP key type and no `EdDSA` alg
- * on `/keys/{name}/sign`. (Azure Cloud HSM can hold Ed25519 keys, but only
- * through PKCS#11 / a native client, not a REST API this service can call.)
- * So, honestly:
+ * ── Keys (decision 8, docs/agent/decisions/2026-12-09-decisions-1-4-8-9.md) ──
+ * Azure Key Vault and Managed HSM do NOT support Ed25519/EdDSA (RSA, EC and
+ * oct keys only). The agent therefore accepts ECDSA P-256 / ES256 too
+ * (agent internal/sigkey), and:
  *
- * - DEVICE CA → a non-exportable **EC-HSM P-256** key signs certificates with
- *   ES256. The leaf certificates keep the agents' Ed25519 keys; only the
- *   issuer signature is ECDSA, which Go's crypto/x509 and every TLS proxy
- *   verify. The CA key never leaves the HSM. (`KeyVaultDeviceCaProvider`)
- * - COMMAND KEY → the agent verifies Ed25519 only (contract: WIRE.md), so the
- *   Ed25519 key is kept as a 32-byte seed **wrapped by an RSA-HSM key** in Key
- *   Vault (RSA-OAEP-256). The API unwraps it on use and holds the plaintext
- *   key in process memory for at most `cacheSeconds`. The ciphertext alone is
- *   useless without Key Vault `unwrapKey` permission, every unwrap is in the
- *   Key Vault audit log, and access can be revoked centrally — but the key
- *   DOES exist in API memory, which is weaker than "never leaves the KMS".
- *   (`KeyVaultWrappedCommandKeyProvider`)
- *   docs/agent/proposals/control-plane-kms.md proposes the contract change
- *   (agent accepts ES256 P-256 command signatures, stdlib crypto/ecdsa) that
- *   would let the command key stay in the HSM too.
+ * - COMMAND KEY → a non-exportable **EC-HSM P-256** key per tenant. Signing =
+ *   SHA-256 of the signed bytes, then `POST /keys/{name}/{version}/sign` with
+ *   `alg: ES256`; Key Vault returns the 64-byte r||s (base64url), which is the
+ *   signature the agent receives. The public key is read once (x, y → DER
+ *   SPKI) and is `command_public_key`. The key never leaves the HSM.
+ *   (`KeyVaultCommandKeyProvider`)
+ * - DEVICE CA → a non-exportable EC-HSM P-256 key signs certificates with
+ *   ES256. (`KeyVaultDeviceCaProvider`)
+ * - DEPRECATED, migration only: `KeyVaultWrappedCommandKeyProvider`, an
+ *   Ed25519 seed wrapped by an RSA-HSM key and unwrapped into API memory. It
+ *   exists so tenants whose agents pinned an Ed25519 key keep working until
+ *   those agents are re-enrolled under the HSM key. Do not provision new
+ *   tenants with it.
  *
  * Plain TypeScript (no decorators, no parameter properties) so it loads under
  * `node --experimental-strip-types` for the self-check.
  */
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, verify as nodeVerify } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { rawPublicKey, signEd25519 } from '../wire/ed25519';
+import { p256SpkiFromXY } from '../wire/sigkey';
 import { ecdsaRawToDer, parseCaCertificate } from '../wire/x509';
 import type { CaSigner, ParsedCaCert } from '../wire/x509';
 import {
@@ -151,6 +147,8 @@ export interface KeyVaultKey {
   crv?: string;
   x?: Buffer;
   y?: Buffer;
+  /** key_ops as Key Vault reports them (absent = not reported). */
+  keyOps?: string[];
   enabled: boolean;
 }
 
@@ -178,6 +176,7 @@ export class KeyVaultClient {
     return {
       kid: k.kid, kty: String(k.kty ?? ''), crv: k.crv,
       x: k.x ? fromB64url(k.x) : undefined, y: k.y ? fromB64url(k.y) : undefined,
+      keyOps: Array.isArray(k.key_ops) ? k.key_ops.map(String) : undefined,
       enabled: body?.attributes?.enabled !== false,
     };
   }
@@ -291,7 +290,83 @@ export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
   }
 }
 
-// ── Command key: Ed25519 seed wrapped by an RSA-HSM key ──────────────────────
+// ── Command key: EC-HSM P-256, ES256 (decision 8) ────────────────────────────
+
+/**
+ * Per-tenant command key that is a non-exportable P-256 key in Key Vault /
+ * Managed HSM. The key version is pinned the first time a tenant's key is
+ * read: agents pin the public key at enrolment, so a new key version
+ * appearing in the vault must not silently change what signs (rotation is an
+ * explicit operator step: forget() or a restart, then re-enrolment).
+ *
+ * Every signature is checked against the pinned public key before it is
+ * returned, so a Key Vault answer from the wrong key, or a truncated one, is
+ * an error rather than a command the agent will reject.
+ */
+export class KeyVaultCommandKeyProvider implements CommandKeyProvider {
+  readonly name = 'azure-keyvault';
+  private readonly client: KeyVaultClient;
+  private readonly keyTemplate: string;
+  private readonly requireHsm: boolean;
+  private readonly pinned = new Map<string, { kid: string; spki: Buffer }>();
+
+  constructor(opts: { client: KeyVaultClient; keyTemplate: string; requireHsm: boolean }) {
+    this.client = opts.client;
+    this.keyTemplate = opts.keyTemplate;
+    this.requireHsm = opts.requireHsm;
+  }
+
+  async signerFor(tenantId: string): Promise<CommandSigner> {
+    let entry = this.pinned.get(tenantId);
+    if (!entry) {
+      try {
+        entry = await this.load(tenantId);
+      } catch (err) {
+        throw new CommandKeyUnavailableError(`Key Vault command key for tenant ${tenantId}: ${(err as Error).message}`);
+      }
+      this.pinned.set(tenantId, entry);
+    }
+    const { kid, spki } = entry;
+    const client = this.client;
+    const publicKey = createPublicKey({ key: spki, format: 'der', type: 'spki' });
+    return {
+      algorithm: 'ES256',
+      publicKeyBytes: () => Buffer.from(spki),
+      sign: async (data: Buffer) => {
+        let sig: Buffer;
+        try {
+          sig = await client.sign(kid, 'ES256', createHash('sha256').update(data).digest());
+        } catch (err) {
+          throw new CommandKeyUnavailableError(`Key Vault ES256 sign failed for tenant ${tenantId}: ${(err as Error).message}`);
+        }
+        if (sig.length !== 64 || !nodeVerify('sha256', data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, sig)) {
+          throw new CommandKeyUnavailableError(`Key Vault returned a signature that does not verify with the command key of tenant ${tenantId}`);
+        }
+        return sig;
+      },
+    };
+  }
+
+  /** Drop pinned keys (after an operator rotates a tenant's key). */
+  forget(tenantId?: string): void {
+    if (tenantId) this.pinned.delete(tenantId);
+    else this.pinned.clear();
+  }
+
+  private async load(tenantId: string): Promise<{ kid: string; spki: Buffer }> {
+    if (!this.keyTemplate.includes('{tenant}')) throw new Error('AGENT_AZURE_KV_COMMAND_KEY must contain {tenant}: one key per tenant');
+    const key = await this.client.getKey(keyVaultName(this.keyTemplate, tenantId));
+    if (!key.enabled) throw new Error('the command key is disabled');
+    if (key.kty !== 'EC-HSM' && (this.requireHsm || key.kty !== 'EC')) {
+      throw new Error(`the command key must be EC-HSM (got ${key.kty || 'unknown'})`);
+    }
+    if (key.crv !== 'P-256' || !key.x || !key.y) throw new Error('the command key must be P-256');
+    if (key.keyOps && !key.keyOps.includes('sign')) throw new Error("the command key does not permit 'sign'");
+    return { kid: key.kid, spki: p256SpkiFromXY(key.x, key.y) };
+  }
+}
+
+// ── DEPRECATED command key: Ed25519 seed wrapped by an RSA-HSM key ───────────
 
 export const WRAPPED_KEY_FORMAT = 'securityiq-wrapped-ed25519-v1';
 
@@ -314,6 +389,7 @@ export interface WrappedCommandKey {
  * inside this call. Run once per tenant (and on rotation) by an operator with
  * `wrapKey` permission; the API itself needs only `unwrapKey` and `get`.
  */
+/** @deprecated Decision 8: provision an EC-HSM P-256 key instead (KeyVaultCommandKeyProvider). */
 export async function createWrappedCommandKey(client: KeyVaultClient, wrapKeyName: string, tenantId: string): Promise<WrappedCommandKey> {
   const key = await client.getKey(wrapKeyName);
   if (!key.kty.startsWith('RSA')) throw new Error('the wrapping key must be RSA');
@@ -333,8 +409,14 @@ export async function createWrappedCommandKey(client: KeyVaultClient, wrapKeyNam
   }
 }
 
+/**
+ * @deprecated Decision 8. MIGRATION PATH ONLY: keeps tenants whose agents
+ * pinned an Ed25519 command key working until they are re-enrolled under the
+ * HSM key. The Ed25519 key is unwrapped into API memory, which is weaker than
+ * KeyVaultCommandKeyProvider, where the key never leaves the HSM.
+ */
 export class KeyVaultWrappedCommandKeyProvider implements CommandKeyProvider {
-  readonly name = 'azure-keyvault';
+  readonly name = 'azure-keyvault-wrapped';
   private readonly client: KeyVaultClient;
   private readonly unwrapKeyName: string;
   private readonly blobTemplate: string;
@@ -367,7 +449,7 @@ export class KeyVaultWrappedCommandKeyProvider implements CommandKeyProvider {
       if (this.cacheMs > 0) this.cache.set(tenantId, entry);
     }
     const { key, pub } = entry;
-    return { publicKeyRaw: () => Buffer.from(pub), sign: async (data: Buffer) => signEd25519(key, data) };
+    return { algorithm: 'Ed25519', publicKeyBytes: () => Buffer.from(pub), sign: async (data: Buffer) => signEd25519(key, data) };
   }
 
   /** Drop every unwrapped key (rotation, or Key Vault access revoked). */

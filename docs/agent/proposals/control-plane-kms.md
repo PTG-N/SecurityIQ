@@ -1,8 +1,16 @@
 # Proposal (control-plane lane): Azure Key Vault for the command key and device CA
 
-**Status:** server side implemented by the control-plane lane on 9 Dec 2026
-(`services/security-api/src/modules/agent-control/keys/`). One contract change
-is **proposed** for the core lane and the architect (section 3).
+**Status: RESOLVED by decision 8** (`docs/agent/decisions/2026-12-09-decisions-1-4-8-9.md`).
+The agent accepts ES256 (`internal/sigkey`), and the control plane now signs
+commands, policy and artefacts with a non-exportable **EC-HSM P-256** key per
+tenant (`KeyVaultCommandKeyProvider`, `AGENT_COMMAND_KEY_PROVIDER=azure-keyvault`):
+SHA-256 digest → `POST /keys/{name}/{version}/sign` with `alg: ES256` → the
+64-byte r||s is the signature; the public key is read once as DER SPKI and is
+`command_public_key`. The wrapped-Ed25519 provider below is kept only as a
+**deprecated migration path** (`azure-keyvault-wrapped`) for tenants whose
+agents pinned an Ed25519 key; such agents must re-enrol to move to the HSM
+key. Go interop for all three providers: `__selfcheck__/interop.ts`.
+Sections 1–3 are kept as the record of why.
 
 ## 1. Finding: Key Vault cannot sign with Ed25519
 

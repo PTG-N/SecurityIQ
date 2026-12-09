@@ -75,7 +75,7 @@ function build(dataSource: any, opts: { ca?: boolean; key?: boolean } = {}) {
   const keys = {
     signerFor: jest.fn(async () => {
       if (opts.key === false) throw new CommandKeyUnavailableError('no key');
-      return { publicKeyRaw: () => cmd, sign: async () => Buffer.alloc(64) };
+      return { algorithm: 'Ed25519', publicKeyBytes: () => cmd, sign: async () => Buffer.alloc(64) };
     }),
   };
   const { privateKey: caKey } = generateKeyPairSync('ed25519');

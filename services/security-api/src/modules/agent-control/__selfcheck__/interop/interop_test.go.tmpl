@@ -38,6 +38,7 @@ import (
 	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/policy"
+	"github.com/securityiq/agent/internal/sigkey"
 )
 
 type deviceKey struct {
@@ -157,16 +158,49 @@ func TestAgentRequests(t *testing.T) {
 	t.Logf("recorded %d signed requests from the real controlplane.Client", len(reqs))
 }
 
-type serverOutput struct {
+type keySet struct {
+	Name             string                       `json:"name"`
+	Algorithm        string                       `json:"algorithm"`
 	CommandPublicKey string                       `json:"command_public_key"` // base64, as in EnrolResponse
 	Session          controlplane.SessionResponse `json:"session_response"`
 	ArtifactB64      string                       `json:"artifact_b64"`
 	ArtifactSig      string                       `json:"artifact_sig"`
-	Certificates     []struct {
+}
+
+type serverOutput struct {
+	KeySets      []keySet `json:"key_sets"`
+	Certificates []struct {
 		Name     string `json:"name"`
 		ChainPEM string `json:"chain_pem"` // base64 of the PEM chain, as in EnrolResponse
 		CAPEM    string `json:"ca_pem"`
 	} `json:"certificates"`
+}
+
+// enrolWith runs the REAL controlplane.Client.Enrol against a server that
+// answers with the TypeScript command_public_key: the agent must accept it.
+func enrolWith(t *testing.T, key deviceKey, cmdKey []byte) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"accepted": true, "command_public_key": cmdKey})
+	}))
+	defer srv.Close()
+	c, err := controlplane.New(controlplane.Options{BaseURL: srv.URL, DeviceID: key.id, Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := controlplane.CSR(key.id, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Enrol(context.Background(), controlplane.EnrolRequest{
+		DeviceID: key.id, PublicKey: key.Public(), CSR: csr, Hostname: "interop-host", Platform: "linux",
+		AgentVersion: "1.2.3", EnrolmentToken: os.Getenv("INTEROP_TOKEN"), KeyBackend: "software",
+	})
+	if err != nil {
+		t.Fatalf("agent refuses the enrolment response: %v", err)
+	}
+	if string(resp.CommandPublicKey) != string(cmdKey) {
+		t.Fatal("command key changed in transit")
+	}
 }
 
 func TestVerifyServer(t *testing.T) {
@@ -181,52 +215,86 @@ func TestVerifyServer(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	cmdKey, err := base64.StdEncoding.DecodeString(out.CommandPublicKey)
-	if err != nil || len(cmdKey) != ed25519.PublicKeySize {
-		t.Fatal("bad command key")
+	if len(out.KeySets) < 3 {
+		t.Fatalf("expected Ed25519, P-256 and Key Vault key sets, got %d", len(out.KeySets))
 	}
-	seen := map[string]bool{}
-	v := &command.Verifier{DeviceID: key.id, ServerKey: cmdKey, Seen: func(id string) bool { s := seen[id]; seen[id] = true; return s }}
-	nCmd, nPol := 0, 0
-	for _, m := range out.Session.Messages {
-		switch {
-		case m.Command != nil:
-			c := *m.Command
-			if err := v.Verify(c); err != nil {
-				t.Fatalf("command %s %s rejected: %v", c.Type, c.ID, err)
-			}
-			if err := v.Verify(c); err == nil {
-				t.Fatal("replay accepted")
-			}
-			bad := c
-			bad.ID = c.ID + "x"
-			bad.ApprovalRef = c.ApprovalRef + "0"
-			if bad.ApprovalRef == "0" {
-				bad.Params = map[string]string{"x": "y"}
-			}
-			if err := v.Verify(bad); err == nil {
-				t.Fatal("tampered command accepted")
-			}
-			nCmd++
-		case m.Policy != nil:
-			doc := m.Policy.Document()
-			if err := policy.Verify(doc, cmdKey); err != nil {
-				t.Fatalf("policy rejected: %v", err)
-			}
-			doc.Version = "999"
-			if err := policy.Verify(doc, cmdKey); err == nil {
-				t.Fatal("tampered policy accepted")
-			}
-			nPol++
+	keys := make([]sigkey.PublicKey, len(out.KeySets))
+	for i, ks := range out.KeySets {
+		b, err := base64.StdEncoding.DecodeString(ks.CommandPublicKey)
+		if err != nil {
+			t.Fatal(err)
 		}
+		k, err := sigkey.Parse(b)
+		if err != nil {
+			t.Fatalf("%s: %v", ks.Name, err)
+		}
+		if k.Algorithm() != ks.Algorithm {
+			t.Fatalf("%s: agent sees %s, server says %s", ks.Name, k.Algorithm(), ks.Algorithm)
+		}
+		enrolWith(t, key, b)
+		keys[i] = k
 	}
-	if nCmd == 0 || nPol == 0 {
-		t.Fatalf("expected commands and a policy, got %d and %d", nCmd, nPol)
-	}
-	art, _ := base64.StdEncoding.DecodeString(out.ArtifactB64)
-	sig, _ := base64.StdEncoding.DecodeString(out.ArtifactSig)
-	if !ed25519.Verify(cmdKey, art, sig) {
-		t.Fatal("artefact signature rejected")
+
+	for i, ks := range out.KeySets {
+		cmdKey := keys[i]
+		other := keys[(i+1)%len(keys)]
+		seen := map[string]bool{}
+		v := &command.Verifier{DeviceID: key.id, ServerKey: cmdKey, Seen: func(id string) bool { s := seen[id]; seen[id] = true; return s }}
+		vOther := &command.Verifier{DeviceID: key.id, ServerKey: other}
+		nCmd, nPol := 0, 0
+		var types []string
+		for _, m := range ks.Session.Messages {
+			switch {
+			case m.Command != nil:
+				c := *m.Command
+				if err := vOther.Verify(c); err == nil {
+					t.Fatalf("%s: command verified under another key", ks.Name)
+				}
+				if err := v.Verify(c); err != nil {
+					t.Fatalf("%s: command %s %s rejected: %v", ks.Name, c.Type, c.ID, err)
+				}
+				if err := v.Verify(c); err == nil {
+					t.Fatal("replay accepted")
+				}
+				bad := c
+				bad.ID = c.ID + "x"
+				bad.ApprovalRef = c.ApprovalRef + "0"
+				if bad.ApprovalRef == "0" {
+					bad.Params = map[string]string{"x": "y"}
+				}
+				if err := v.Verify(bad); err == nil {
+					t.Fatal("tampered command accepted")
+				}
+				types = append(types, string(c.Type))
+				nCmd++
+			case m.Policy != nil:
+				doc := m.Policy.Document()
+				if err := policy.Verify(doc, cmdKey); err != nil {
+					t.Fatalf("%s: policy rejected: %v", ks.Name, err)
+				}
+				if err := policy.Verify(doc, other); err == nil {
+					t.Fatalf("%s: policy verified under another key", ks.Name)
+				}
+				doc.Version = "999"
+				if err := policy.Verify(doc, cmdKey); err == nil {
+					t.Fatal("tampered policy accepted")
+				}
+				nPol++
+			}
+		}
+		if nCmd == 0 || nPol == 0 {
+			t.Fatalf("%s: expected commands and a policy, got %d and %d", ks.Name, nCmd, nPol)
+		}
+		art, _ := base64.StdEncoding.DecodeString(ks.ArtifactB64)
+		sig, _ := base64.StdEncoding.DecodeString(ks.ArtifactSig)
+		if !cmdKey.Verify(art, sig) {
+			t.Fatalf("%s: artefact signature rejected", ks.Name)
+		}
+		if cmdKey.Verify(append(art, ' '), sig) || other.Verify(art, sig) {
+			t.Fatalf("%s: artefact signature verified for other bytes or key", ks.Name)
+		}
+		t.Logf("%s (%s, %d-byte key, %d-byte signatures): %d commands [%s], %d policy, 1 artefact verified",
+			ks.Name, cmdKey.Algorithm(), len(cmdKey.Bytes()), len(sig), nCmd, strings.Join(types, " "), nPol)
 	}
 
 	for _, c := range out.Certificates {
@@ -259,5 +327,5 @@ func TestVerifyServer(t *testing.T) {
 		}
 		t.Logf("%s: %s-signed chain verifies for clientAuth; agent accepts it", c.Name, leaf.SignatureAlgorithm)
 	}
-	t.Logf("verified %d commands, %d policy, 1 artefact, %d certificates", nCmd, nPol, len(out.Certificates))
+	t.Logf("verified %d key sets and %d certificates", len(out.KeySets), len(out.Certificates))
 }

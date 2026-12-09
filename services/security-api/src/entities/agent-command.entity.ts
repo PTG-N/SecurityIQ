@@ -40,7 +40,7 @@ export class AgentCommand extends TenantEntity {
   @Column({ name: 'expires_at', type: 'timestamptz' })
   expiresAt: Date;
 
-  /** Base64 Ed25519 over the canonical signing bytes. */
+  /** Base64 signature over the canonical signing bytes: Ed25519, or ES256 r||s (decision 8). */
   @Column({ type: 'text' })
   signature: string;
 

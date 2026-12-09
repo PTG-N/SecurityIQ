@@ -126,7 +126,7 @@ export class AgentEnrolmentService {
 
     let commandPublicKey: Buffer;
     try {
-      commandPublicKey = (await this.keys.signerFor(tenantId)).publicKeyRaw();
+      commandPublicKey = (await this.keys.signerFor(tenantId)).publicKeyBytes();
     } catch (err) {
       if (err instanceof CommandKeyUnavailableError) {
         this.logger.error(`enrolment of ${deviceId} refused: ${err.message}`);

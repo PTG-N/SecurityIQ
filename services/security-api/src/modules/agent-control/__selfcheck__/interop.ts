@@ -11,10 +11,12 @@
  *    functions (wire/request-auth.ts), the CSR parser and the event validator,
  *    and refuses tampered copies.
  * 2. TypeScript signs commands (wire/command-wire.ts — the code
- *    AgentCommandService.issue uses), a policy and an artefact with the
- *    file-backed CommandKeyProvider, and issues client certificates from the
+ *    AgentCommandService.issue uses), a policy and an artefact with every
+ *    CommandKeyProvider: Ed25519 and P-256 files, and the Key Vault EC-HSM
+ *    ES256 provider against a fake vault (decision 8); and issues client certificates from the
  *    Go CSR with an Ed25519 CA and a P-256 CA (the Azure Key Vault shape);
- *    Go verifies them with command.Verifier, policy.Verify, crypto/x509 and
+ *    Go verifies them with controlplane.Client.Enrol (key acceptance),
+ *    sigkey, command.Verifier, policy.Verify, crypto/x509 and
  *    Client.SetClientCertificate, and refuses tampered copies.
  */
 import { strict as assert } from 'node:assert';
@@ -23,9 +25,13 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { FileCommandKeyProvider, FileDeviceCaProvider } from '../keys/providers';
+import { KeyVaultCommandKeyProvider } from '../keys/azure-key-vault';
+import { FileCommandKeyProvider, FileDeviceCaProvider, generateDevCommandKeyPem } from '../keys/providers';
+import type { CommandKeyProvider } from '../keys/providers';
+import { verifyCommandSignature } from '../wire/sigkey';
+import { fakeKeyVault } from './fake-key-vault';
 import { validateAgentParams } from '../wire/catalogue';
-import { policySigningBytes } from '../wire/canonical';
+import { commandSigningBytes, policySigningBytes } from '../wire/canonical';
 import { signCommand, toWireCommand } from '../wire/command-wire';
 import { deviceIdFromPublicKey, fromBase64, rawPublicKey, verifyEd25519 } from '../wire/ed25519';
 import { isInventoryHistory, validateEvent } from '../wire/events';
@@ -124,40 +130,67 @@ async function main() {
     ok('ts: the request signatures of the real Go controlplane.Client verify (enrol, renew, session, events, GET artefact); tampered copies fail');
     ok('ts: Go CSRs verify (proof of possession, CN = device id); Go events (incl. inventory_change) pass server validation');
 
-    // ── 2. TypeScript signs, Go verifies ──
+    // ── 2. TypeScript signs, Go verifies — with every command key provider ──
+    // Ed25519 and P-256 file keys (development) and the Key Vault EC-HSM key
+    // (decision 8: SHA-256 digest -> /keys/{name}/{version}/sign ES256 ->
+    // 64-byte r||s), against an in-process fake vault.
     const keyDir = join(work, 'keys');
     mkdirSync(keyDir);
-    const cmdKey = generateKeyPairSync('ed25519').privateKey;
-    writeFileSync(join(keyDir, 'command.pem'), cmdKey.export({ format: 'pem', type: 'pkcs8' }) as string);
-    const commandKeys = new FileCommandKeyProvider({ file: join(keyDir, 'command.pem'), production: false });
-    const signer = await commandKeys.signerFor(TENANT);
+    writeFileSync(join(keyDir, 'command-ed25519.pem'), generateDevCommandKeyPem('Ed25519'));
+    generateDevCommandKeyPem('ES256', join(keyDir, 'command-p256.pem'));
+    const vault = fakeKeyVault(TENANT);
+    const providers: Array<{ name: string; provider: CommandKeyProvider; algorithm: string }> = [
+      { name: 'file-ed25519', provider: new FileCommandKeyProvider({ file: join(keyDir, 'command-ed25519.pem'), production: false }), algorithm: 'Ed25519' },
+      { name: 'file-p256', provider: new FileCommandKeyProvider({ file: join(keyDir, 'command-p256.pem'), production: false }), algorithm: 'ES256' },
+      { name: 'keyvault-hsm-p256', provider: new KeyVaultCommandKeyProvider({ client: vault.client, keyTemplate: 'siq-command-key-{tenant}', requireHsm: true }), algorithm: 'ES256' },
+    ];
 
     const now = Math.floor(Date.now() / 1000);
     const specs: Array<{ type: string; params: Record<string, string>; approvalRef: string }> = [
       { type: 'QUARANTINE_FILE', params: { path: 'C:\\Users\\x\\évil.exe', sha256: 'ab'.repeat(32) }, approvalRef: randomUUID() },
       { type: 'TERMINATE_PROCESS', params: { pid: '4242', processName: 'évil & co.exe' }, approvalRef: randomUUID() },
       { type: 'ISOLATE_ENDPOINT', params: {}, approvalRef: randomUUID() },
+      { type: 'BLOCK_HASH', params: { sha256: 'cd'.repeat(32), expiresAt: String(now + 7 * 86400) }, approvalRef: randomUUID() },
+      { type: 'INSTALL_SOFTWARE', params: { softwareId: '7zip.7zip-24.08' }, approvalRef: randomUUID() },
+      { type: 'UNINSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: randomUUID() },
       { type: 'REFRESH_POLICY', params: {}, approvalRef: '' },
     ];
-    const messages: unknown[] = [];
-    for (const s of specs) {
-      assert.deepEqual(validateAgentParams(s.type, s.params), [], s.type);
-      const signed = await signCommand((b) => signer.sign(b), {
-        id: randomUUID(), type: s.type, deviceId, approvalRef: s.approvalRef, params: s.params, issuedAtSec: now, lifetimeSeconds: 300,
-      });
-      messages.push({ command: toWireCommand(signed) });
-    }
     const sections: Record<string, Buffer> = {
       posture: Buffer.from('{"interval_minutes":60}'),
       respond: Buffer.from('{ "b": [1, 2],  "a": "é <&>" }'),
     };
-    const policySig = await signer.sign(policySigningBytes('7', sections));
-    messages.push({ policy: {
-      version: '7',
-      sections: Object.fromEntries(Object.entries(sections).map(([k, v]) => [k, v.toString('base64')])),
-      signature: policySig.toString('base64'),
-    } });
     const artefact = Buffer.from('{"bundle_id":"interop","rules":[]}');
+    const keySets: unknown[] = [];
+    for (const { name, provider, algorithm } of providers) {
+      const signer = await provider.signerFor(TENANT);
+      assert.equal(signer.algorithm, algorithm, name);
+      const messages: unknown[] = [];
+      for (const s of specs) {
+        assert.deepEqual(validateAgentParams(s.type, s.params), [], s.type);
+        const signed = await signCommand((b) => signer.sign(b), {
+          id: randomUUID(), type: s.type, deviceId, approvalRef: s.approvalRef, params: s.params, issuedAtSec: now, lifetimeSeconds: 300,
+        });
+        assert.ok(verifyCommandSignature(signer.publicKeyBytes(), commandSigningBytes({
+          id: signed.id, type: signed.type, device_id: deviceId, approval_ref: s.approvalRef,
+          issued_at: now, expires_at: now + 300, params: s.params,
+        }), Buffer.from(signed.signature, 'base64')), `${name} ${s.type} (ts verify)`);
+        messages.push({ command: toWireCommand(signed) });
+      }
+      const policySig = await signer.sign(policySigningBytes('7', sections));
+      messages.push({ policy: {
+        version: '7',
+        sections: Object.fromEntries(Object.entries(sections).map(([k, v]) => [k, v.toString('base64')])),
+        signature: policySig.toString('base64'),
+      } });
+      keySets.push({
+        name, algorithm,
+        command_public_key: signer.publicKeyBytes().toString('base64'),
+        session_response: { messages, poll_after_seconds: 0 },
+        artifact_b64: artefact.toString('base64'),
+        artifact_sig: (await signer.sign(artefact)).toString('base64'),
+      });
+    }
+    assert.equal(vault.signCalls(), specs.length + 2, 'every Key Vault signature came from the vault');
 
     const certificates: Array<{ name: string; chain_pem: string; ca_pem: string }> = [];
     for (const [name, key] of [
@@ -176,18 +209,12 @@ async function main() {
         certificates.push({ name: `${name}, ${i === 0 ? 'enrol' : 'renew'}`, chain_pem: Buffer.from(cert.chainPem).toString('base64'), ca_pem: caPem });
       }
     }
-    writeFileSync(join(data, 'server.json'), JSON.stringify({
-      command_public_key: signer.publicKeyRaw().toString('base64'),
-      session_response: { messages, poll_after_seconds: 0 },
-      artifact_b64: artefact.toString('base64'),
-      artifact_sig: (await signer.sign(artefact)).toString('base64'),
-      certificates,
-    }));
+    writeFileSync(join(data, 'server.json'), JSON.stringify({ key_sets: keySets, certificates }));
     const log2 = go('TestVerifyServer');
     if (!/--- PASS: TestVerifyServer/.test(log2)) throw new Error(log2);
     for (const line of log2.split('\n').filter((l) => /interop_test\.go:\d+:/.test(l))) console.log(`     go: ${line.replace(/^\s*interop_test\.go:\d+:\s*/, '')}`);
-    ok('go: command.Verifier accepts the 4 TS-signed commands (UTF-8 params, approval refs) and rejects replay and tampering');
-    ok('go: policy.Verify accepts the TS-signed policy (raw section bytes) and rejects a changed version; artefact signature verifies');
+    ok(`go: for Ed25519 file, P-256 file and Key Vault HSM ES256 keys, controlplane.Client.Enrol accepts command_public_key and command.Verifier accepts the ${specs.length} TS-signed commands (incl. BLOCK_HASH expiresAt, INSTALL/UNINSTALL_SOFTWARE); replay, tampering and the other key's signatures are rejected`);
+    ok('go: policy.Verify accepts each TS-signed policy (raw section bytes) and rejects a changed version; each artefact signature verifies with sigkey');
     ok('go: certificates issued from the Go CSR by Ed25519 and P-256 CAs verify for clientAuth and Client.SetClientCertificate accepts them');
     console.log(`\n${passed} interop check(s) passed`);
   } finally {

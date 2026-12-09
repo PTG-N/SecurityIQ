@@ -7,9 +7,11 @@ import { join } from 'path';
 import { verifyEd25519 } from '../wire/ed25519';
 import { buildCsr, buildSelfSignedCa, parseAndVerifyCsr } from '../wire/x509';
 import {
-  AzureCredential, KeyVaultClient, KeyVaultDeviceCaProvider, KeyVaultWrappedCommandKeyProvider, createWrappedCommandKey,
-  keyVaultName,
+  AzureCredential, KeyVaultClient, KeyVaultCommandKeyProvider, KeyVaultDeviceCaProvider, KeyVaultWrappedCommandKeyProvider,
+  createWrappedCommandKey, keyVaultName,
 } from './azure-key-vault';
+import { commandSigningBytes } from '../wire/canonical';
+import { parseCommandPublicKey, verifyCommandSignature } from '../wire/sigkey';
 import { CommandKeyUnavailableError, DeviceCaUnavailableError } from './providers';
 
 const VAULT = 'https://siq-test.vault.azure.net';
@@ -23,7 +25,7 @@ const unb64url = (s: string) => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '
  * (RSA-OAEP-256), GET secrets. Keys are real node:crypto keys, so signatures
  * and ciphertexts are genuine.
  */
-function fakeVault(opts: { ecKty?: string; rsaKty?: string } = {}) {
+function fakeVault(opts: { ecKty?: string; rsaKty?: string; cmdKty?: string; cmdCurve?: 'P-256' | 'P-384'; cmdOps?: string[] } = {}) {
   const keys = new Map<string, { kty: string; priv: KeyObject; version: string }>();
   const secrets = new Map<string, string>();
   const calls: Array<{ method: string; url: string; auth: string }> = [];
@@ -32,6 +34,8 @@ function fakeVault(opts: { ecKty?: string; rsaKty?: string } = {}) {
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
   add(`siq-device-ca-${TENANT}`, opts.ecKty ?? 'EC-HSM', ec);
   add('siq-command-wrap', opts.rsaKty ?? 'RSA-HSM', rsa);
+  const cmd = generateKeyPairSync('ec', { namedCurve: opts.cmdCurve ?? 'P-256' }).privateKey;
+  add(`siq-command-key-${TENANT}`, opts.cmdKty ?? 'EC-HSM', cmd);
   secrets.set(`siq-device-ca-cert-${TENANT}`, buildSelfSignedCa(ec, 'SecurityIQ Device CA (kv test)', new Date(), 365 * 86400));
 
   const json = (status: number, body: unknown) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
@@ -53,7 +57,8 @@ function fakeVault(opts: { ecKty?: string; rsaKty?: string } = {}) {
     const kid = `${VAULT}/keys/${parts[1]}/${k.version}`;
     if ((init.method ?? 'GET') === 'GET') {
       const jwk: any = createPublicKey(k.priv).export({ format: 'jwk' });
-      return json(200, { key: { ...jwk, kid, kty: k.kty }, attributes: { enabled: true } });
+      const ops = parts[1].startsWith('siq-command-key-') && opts.cmdOps ? { key_ops: opts.cmdOps } : {};
+      return json(200, { key: { ...jwk, kid, kty: k.kty, ...ops }, attributes: { enabled: true } });
     }
     const body = JSON.parse(init.body);
     const value = unb64url(body.value);
@@ -71,7 +76,7 @@ function fakeVault(opts: { ecKty?: string; rsaKty?: string } = {}) {
     }
   };
   const client = new KeyVaultClient({ vaultUrl: VAULT, credential: new AzureCredential({ env: {}, fetch: fetch as any }), fetch: fetch as any });
-  return { client, calls, keys, secrets, ec };
+  return { client, calls, keys, secrets, ec, cmd };
 }
 
 /**
@@ -190,7 +195,66 @@ describe('KeyVaultDeviceCaProvider (EC-HSM P-256, ES256)', () => {
   });
 });
 
-describe('KeyVaultWrappedCommandKeyProvider (Ed25519 seed wrapped by RSA-HSM)', () => {
+describe('KeyVaultCommandKeyProvider (EC-HSM P-256, ES256; decision 8)', () => {
+  const mk = (v: ReturnType<typeof fakeVault>, requireHsm = true) =>
+    new KeyVaultCommandKeyProvider({ client: v.client, keyTemplate: 'siq-command-key-{tenant}', requireHsm });
+
+  it('signs the SHA-256 digest inside Key Vault and returns the 64-byte r||s; command_public_key is DER SPKI', async () => {
+    const v = fakeVault();
+    const signer = await mk(v).signerFor(TENANT);
+    expect(signer.algorithm).toBe('ES256');
+    const spki = signer.publicKeyBytes();
+    expect(spki.length).toBe(91);
+    expect(spki).toEqual(createPublicKey(v.cmd).export({ format: 'der', type: 'spki' }));
+    expect(parseCommandPublicKey(spki)?.algorithm).toBe('ES256');
+
+    const bytes = commandSigningBytes({
+      id: 'cmd-1', type: 'INSTALL_SOFTWARE', device_id: 'DEV-0123456789ABCDEF', approval_ref: 'gate-1',
+      issued_at: 1765195200, expires_at: 1765195500, params: { softwareId: 'vlc' },
+    });
+    const sig = await signer.sign(bytes);
+    expect(sig.length).toBe(64);
+    expect(verifyCommandSignature(spki, bytes, sig)).toBe(true);
+    expect(verifyCommandSignature(spki, Buffer.concat([bytes, Buffer.from('x')]), sig)).toBe(false);
+    // The vault saw a digest, never the signed bytes, and the pinned version.
+    const sign = v.calls.filter((c) => c.method === 'POST' && c.url.includes('/sign'));
+    expect(sign).toHaveLength(1);
+    expect(sign[0].url).toMatch(new RegExp(`/keys/siq-command-key-${TENANT}/abc123/sign\\?api-version=7\\.4$`));
+  });
+
+  it('reads the public key once per tenant and pins its version', async () => {
+    const v = fakeVault();
+    const p = mk(v);
+    await p.signerFor(TENANT);
+    await p.signerFor(TENANT);
+    const gets = () => v.calls.filter((c) => c.method === 'GET' && c.url.includes('/keys/siq-command-key-')).length;
+    expect(gets()).toBe(1);
+    p.forget(TENANT);
+    await p.signerFor(TENANT);
+    expect(gets()).toBe(2);
+  });
+
+  it('refuses a signature that does not verify with the pinned key', async () => {
+    const v = fakeVault();
+    const signer = await mk(v).signerFor(TENANT);
+    // The key in the vault changes under the pinned public key (e.g. a new version).
+    v.keys.set(`siq-command-key-${TENANT}`, { kty: 'EC-HSM', priv: generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey, version: 'abc123' });
+    await expect(signer.sign(Buffer.from('x'))).rejects.toBeInstanceOf(CommandKeyUnavailableError);
+  });
+
+  it('fails closed: software key when HSM required, wrong curve, no sign op, missing key, no {tenant}', async () => {
+    await expect(mk(fakeVault({ cmdKty: 'EC' })).signerFor(TENANT)).rejects.toThrow(/EC-HSM/);
+    expect((await mk(fakeVault({ cmdKty: 'EC' }), false).signerFor(TENANT)).algorithm).toBe('ES256');
+    await expect(mk(fakeVault({ cmdCurve: 'P-384' })).signerFor(TENANT)).rejects.toThrow(/P-256/);
+    await expect(mk(fakeVault({ cmdOps: ['verify'] })).signerFor(TENANT)).rejects.toThrow(/sign/);
+    expect((await mk(fakeVault({ cmdOps: ['sign', 'verify'] })).signerFor(TENANT)).algorithm).toBe('ES256');
+    await expect(mk(fakeVault()).signerFor('22222222-2222-4222-8222-222222222222')).rejects.toBeInstanceOf(CommandKeyUnavailableError);
+    await expect(new KeyVaultCommandKeyProvider({ client: fakeVault().client, keyTemplate: 'one-key', requireHsm: true }).signerFor(TENANT))
+      .rejects.toThrow(/\{tenant\}/);
+  });
+});
+
+describe('KeyVaultWrappedCommandKeyProvider (DEPRECATED: Ed25519 seed wrapped by RSA-HSM)', () => {
   function blobDir() {
     return mkdtempSync(join(tmpdir(), 'siq-kv-'));
   }
@@ -205,9 +269,10 @@ describe('KeyVaultWrappedCommandKeyProvider (Ed25519 seed wrapped by RSA-HSM)', 
       client: v.client, unwrapKeyName: 'siq-command-wrap', blobTemplate: join(dir, 'command-{tenant}.json'), cacheSeconds: 60, requireHsm: true,
     });
     const signer = await p.signerFor(TENANT);
-    expect(signer.publicKeyRaw()).toEqual(Buffer.from(blob.public_key, 'base64'));
+    expect(signer.algorithm).toBe('Ed25519');
+    expect(signer.publicKeyBytes()).toEqual(Buffer.from(blob.public_key, 'base64'));
     const sig = await signer.sign(Buffer.from('policy'));
-    expect(verifyEd25519(signer.publicKeyRaw(), Buffer.from('policy'), sig)).toBe(true);
+    expect(verifyEd25519(signer.publicKeyBytes(), Buffer.from('policy'), sig)).toBe(true);
     const unwraps = () => v.calls.filter((c) => c.url.includes('/unwrapkey')).length;
     await p.signerFor(TENANT);
     expect(unwraps()).toBe(1); // cached within cacheSeconds

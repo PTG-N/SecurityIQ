@@ -4,7 +4,9 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { loadAgentControlConfig } from '../agent-control.config';
 import { rawPublicKey, verifyEd25519 } from '../wire/ed25519';
+import { verifyCommandSignature } from '../wire/sigkey';
 import { CommandKeyService, CommandKeyUnavailableError } from './command-key.service';
+import { generateDevCommandKeyPem } from './providers';
 
 function keyFile(): { path: string; pub: Buffer } {
   const { privateKey } = generateKeyPairSync('ed25519');
@@ -19,7 +21,8 @@ describe('CommandKeyService', () => {
     const { path, pub } = keyFile();
     const svc = new CommandKeyService(loadAgentControlConfig({ NODE_ENV: 'development', AGENT_COMMAND_KEY_FILE: path }));
     const signer = await svc.signerFor('t');
-    expect(signer.publicKeyRaw()).toEqual(pub);
+    expect(signer.algorithm).toBe('Ed25519');
+    expect(signer.publicKeyBytes()).toEqual(pub);
     expect(verifyEd25519(pub, Buffer.from('x'), await signer.sign(Buffer.from('x')))).toBe(true);
   });
 
@@ -51,18 +54,48 @@ describe('CommandKeyService', () => {
   });
 
   it('uses an injected provider instead of configuration', async () => {
-    const provider = { name: 'hsm', signerFor: jest.fn(async () => ({ publicKeyRaw: () => Buffer.alloc(32), sign: async () => Buffer.alloc(64) })) };
+    const provider = { name: 'hsm', signerFor: jest.fn(async () => ({ algorithm: 'ES256' as const, publicKeyBytes: () => Buffer.alloc(91), sign: async () => Buffer.alloc(64) })) };
     const svc = new CommandKeyService(loadAgentControlConfig({}), provider);
     await svc.signerFor('tenant-x');
     expect(provider.signerFor).toHaveBeenCalledWith('tenant-x');
   });
 
-  it('refuses a non-Ed25519 key', async () => {
-    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  it('signs ES256 (64-byte r||s) with a development P-256 key; command_public_key is DER SPKI', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'siq-key-'));
-    const path = join(dir, 'ec.pem');
-    writeFileSync(path, privateKey.export({ format: 'pem', type: 'pkcs8' }) as string);
+    const path = join(dir, 'p256.pem');
+    generateDevCommandKeyPem('ES256', path);
+    const signer = await new CommandKeyService(loadAgentControlConfig({ AGENT_COMMAND_KEY_FILE: path })).signerFor('t');
+    expect(signer.algorithm).toBe('ES256');
+    expect(signer.publicKeyBytes()).toHaveLength(91);
+    const sig = await signer.sign(Buffer.from('x'));
+    expect(sig).toHaveLength(64);
+    expect(verifyCommandSignature(signer.publicKeyBytes(), Buffer.from('x'), sig)).toBe(true);
+    // Never overwrites an existing key file.
+    expect(() => generateDevCommandKeyPem('Ed25519', path)).toThrow();
+  });
+
+  it.each([
+    ['P-384', () => generateKeyPairSync('ec', { namedCurve: 'P-384' }).privateKey],
+    ['RSA', () => generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey],
+  ])('refuses a %s key', async (_name, gen) => {
+    const dir = mkdtempSync(join(tmpdir(), 'siq-key-'));
+    const path = join(dir, 'k.pem');
+    writeFileSync(path, (gen as () => any)().export({ format: 'pem', type: 'pkcs8' }) as string);
     await expect(new CommandKeyService(loadAgentControlConfig({ AGENT_COMMAND_KEY_FILE: path })).signerFor('t'))
-      .rejects.toThrow(/not Ed25519/);
+      .rejects.toThrow(/Ed25519 or ECDSA P-256/);
+  });
+
+  it('refuses azure-keyvault while a deprecated wrapped-key blob is still configured (no silent re-key)', async () => {
+    const svc = new CommandKeyService(loadAgentControlConfig({
+      AGENT_COMMAND_KEY_PROVIDER: 'azure-keyvault', AGENT_AZURE_KEYVAULT_URL: 'https://v.vault.azure.net',
+      AGENT_AZURE_KV_COMMAND_KEY_BLOB: '/kv/command-{tenant}.json' }));
+    await expect(svc.signerFor('t')).rejects.toThrow(/azure-keyvault-wrapped/);
+  });
+
+  it('selects the deprecated wrapped provider only when named explicitly', () => {
+    expect(loadAgentControlConfig({ AGENT_COMMAND_KEY_PROVIDER: 'azure-keyvault-wrapped' }).commandKey.provider).toBe('azure-keyvault-wrapped');
+    expect(loadAgentControlConfig({ AGENT_COMMAND_KEY_PROVIDER: 'kms' }).commandKey.provider).toBe('azure-keyvault');
+    expect(loadAgentControlConfig({}).azureKeyVault.commandKey).toBe('siq-command-key-{tenant}');
+    expect(() => loadAgentControlConfig({ AGENT_DEVICE_CA_PROVIDER: 'azure-keyvault-wrapped' })).toThrow(/unknown key provider/);
   });
 });

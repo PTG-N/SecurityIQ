@@ -48,8 +48,13 @@ It copies `agent/securityiq-agent` to a temporary directory, adds
    with the guard's functions (`wire/request-auth.ts`), the CSR parser (proof
    of possession, CN) and the event validator, and refuses tampered copies;
 2. TypeScript signs commands (`wire/command-wire.ts`, the code
-   `AgentCommandService.issue` uses), a policy and an artefact with the
-   file-backed `CommandKeyProvider`, and issues certificates from the Go CSR
-   with an Ed25519 CA and a P-256 CA (the Azure Key Vault shape); the **real
-   Go `command.Verifier`, `policy.Verify`, `crypto/x509` and
-   `Client.SetClientCertificate`** accept them and reject tampering.
+   `AgentCommandService.issue` uses; including `BLOCK_HASH` with `expiresAt`
+   and `INSTALL_SOFTWARE`/`UNINSTALL_SOFTWARE`), a policy and an artefact with
+   **every `CommandKeyProvider`**: Ed25519 file, P-256 file, and the Key Vault
+   EC-HSM ES256 provider (decision 8) against an in-process fake vault
+   (`fake-key-vault.ts`: digest in, 64-byte r||s out, as Key Vault answers).
+   It also issues certificates from the Go CSR with an Ed25519 CA and a P-256
+   CA. The **real Go `controlplane.Client.Enrol` (accepts each
+   `command_public_key`), `sigkey`, `command.Verifier`, `policy.Verify`,
+   `crypto/x509` and `Client.SetClientCertificate`** accept them and reject
+   tampering, replay and signatures made by another key.

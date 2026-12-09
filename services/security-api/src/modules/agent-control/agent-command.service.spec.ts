@@ -64,7 +64,7 @@ function build(opts: { signer?: any; config?: Record<string, string> } = {}) {
   const kp = keyPair();
   const keys = {
     signerFor: jest.fn(async () => opts.signer ?? ({
-      publicKeyRaw: () => kp.pub,
+      algorithm: 'Ed25519', publicKeyBytes: () => kp.pub,
       sign: async (b: Buffer) => signEd25519(kp.privateKey, b),
     })),
   };

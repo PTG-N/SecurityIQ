@@ -47,7 +47,7 @@ export function toWireCommand(c: StoredCommandFields): WireCommand {
   };
 }
 
-/** Sign a command: whole Unix seconds, canonical bytes, base64 Ed25519 signature. */
+/** Sign a command: whole Unix seconds, canonical bytes, base64 signature (Ed25519 or ES256 r||s). */
 export async function signCommand(
   sign: (data: Buffer) => Promise<Buffer>,
   c: { id: string; type: string; deviceId: string; approvalRef: string; params: Record<string, string>; issuedAtSec: number; lifetimeSeconds: number },
