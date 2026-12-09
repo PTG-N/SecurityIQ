@@ -18,7 +18,8 @@
  *   DispatcherService (decision 7: explicit approval reference) → command
  *   delivered, signature checked → agent result settles the action → events
  *   (telemetry + inventory_change) → signed artefact GET → certificate renewal
- *   → revoke-on-supersede.
+ *   → revoke-on-supersede; and an agent_operation (INSTALL_PATCHES) from gates
+ *   to a completed response action through accepted (decision 3).
  */
 import { INestApplication } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -418,6 +419,58 @@ describeDb('agent-control e2e (Postgres)', () => {
     const [ignored] = await inTenant((m) => m.query(
       `SELECT count(*)::int AS n FROM audit_log WHERE target_id = $1 AND action = 'agent.command_result_ignored'`, [b.id]));
     expect(ignored.n).toBe(1);
+  });
+
+  it('agent_operation: INSTALL_PATCHES approved by the gates → command with approval_ref → accepted → succeeded → action completed', async () => {
+    const at = new Date().toISOString();
+    // No certificate header: AGENT_REQUIRE_CLIENT_CERT is false here, and test 1 revoked the first certificate.
+    const send = (body: object) => post('session', body, { fingerprint: '' }).expect(200);
+    const heartbeat = { sent_at: at, modules: [{ module: 'patch', state: 'HEALTH_STATE_HEALTHY', since: at }],
+      spool_depth: 0, events_dropped: 0, cpu_percent: 0.2, rss_bytes: 20_000_000, isolated: false, clock_skew_ms: 0 };
+    await send({ hello: { device_id: deviceId, agent_version: '1.0.0', event_schema_version: '2.1.0', policy_version: '0',
+      modules: ['patch'], supported_commands: ['INSTALL_PATCHES'] }, heartbeat, command_results: [], update_status: [] });
+
+    const actionId = randomUUID();
+    const gateId = await inTenant(async (m) => {
+      await m.query(
+        `INSERT INTO response_action (id, tenant_id, action_key, action_type, target_type, target_id, mode, automation_level, reversible, status, requested_by, approved_by, parameters)
+         VALUES ($1, $2, $3, 'INSTALL_PATCHES', 'endpoint', $4, 'agent_operation', 'one_click_approve', false, 'approved', 'e2e', '{e2e-approver}', '{"patchIds":"kb5034441,kb5034122"}')`,
+        [actionId, tenantId, `RESP-OP-${actionId.slice(0, 6)}`, deviceId]);
+      const rows = await m.query(
+        `INSERT INTO decision_gate_evaluation (tenant_id, response_action_id, gate, passed, detail)
+         SELECT $1, $2, g, true, 'e2e' FROM unnest(ARRAY['identity_confidence','reversibility','owner_review']) AS g RETURNING id, gate`,
+        [tenantId, actionId]);
+      return rows.find((r: any) => r.gate === 'owner_review').id;
+    });
+    const dispatcher = new DispatcherService({ get: () => undefined } as any, app.get(ConfigService), ds, undefined, app.get(AgentCommandService));
+    const dispatched = await inTenant(async (m) => {
+      const action = await m.findOne(entities.ResponseAction, { where: { id: actionId, tenantId } });
+      const r = await dispatcher.dispatch(action, { approvalRef: gateId, manager: m });
+      await m.update(entities.ResponseAction, { id: actionId, tenantId }, { status: 'executing', executedAt: new Date() });
+      return r;
+    });
+    expect(dispatched).toMatchObject({ dispatched: true, target: 'securityiq-agent' });
+
+    const polled = await send({ heartbeat, command_results: [], update_status: [] });
+    const cmd = polled.body.messages.map((m: any) => m.command).find((c: any) => c?.id === dispatched.reference);
+    expect(cmd).toMatchObject({ type: 'INSTALL_PATCHES', device_id: deviceId, approval_ref: gateId, params: { patchIds: 'kb5034441,kb5034122' } });
+    expect(verifyEd25519(commandKey, commandSigningBytes({
+      id: cmd.id, type: cmd.type, device_id: cmd.device_id, approval_ref: cmd.approval_ref,
+      issued_at: new Date(cmd.issued_at), expires_at: new Date(cmd.expires_at), params: cmd.params,
+    }), Buffer.from(cmd.signature, 'base64'))).toBe(true);
+
+    const result = (status: string, detail: string) => send({ heartbeat, update_status: [], command_results: [
+      { command_id: cmd.id, type: cmd.type, status, detail, module: 'patch', finished_at: new Date().toISOString() }] });
+    await result('COMMAND_STATUS_ACCEPTED', 'installing');
+    const [accepted] = await inTenant((m) => m.query(
+      `SELECT c.status, extract(epoch FROM c.final_deadline_at - c.issued_at)::int AS secs, a.status AS action FROM agent_command c
+         JOIN response_action a ON a.id = c.response_action_id WHERE c.id = $1`, [cmd.id]));
+    expect(accepted).toMatchObject({ status: 'accepted', secs: 86400, action: 'executing' });
+
+    await result('COMMAND_STATUS_SUCCEEDED', '2 patches installed');
+    const settled = await inTenant((m) => m.findOne(entities.ResponseAction, { where: { id: actionId, tenantId } }));
+    expect(settled.status).toBe('completed');
+    expect(settled.outcome).toMatchObject({ agentCommandId: cmd.id, agentStatus: 'succeeded' });
   });
 
   it('isolates tenants: another tenant sees none of this device\'s rows', async () => {

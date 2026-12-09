@@ -15,9 +15,11 @@ import { AgentWakeupService } from './agent-wakeup.service';
 import { ArtifactStore, softwarePackageAvailable } from './artifacts/artifact-store';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
+import { EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from './wire/approval-sql';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
-  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, AgentCommandType, MAX_COMMAND_LIFETIME_SECONDS,
+  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, AgentCommandType, GATED_OPERATION_MODULE,
+  MAX_COMMAND_LIFETIME_SECONDS,
   isAgentCommandType, toAgentParams, validateAgentParams,
 } from './wire/catalogue';
 import {
@@ -56,8 +58,8 @@ export class CommandRefusedError extends Error {}
  * Builds, validates, signs and queues agent commands, and records their results.
  *
  * The rules (docs/agent/WIRE.md "Server rules before issuing a command"):
- * - the type is in the agent catalogue and, for a response action, is
- *   `edr_delegate` in the server ACTION_CATALOGUE;
+ * - the type is in the agent catalogue and, if the server ACTION_CATALOGUE
+ *   lists it, is `edr_delegate` there (a gated operation: `agent_operation`);
  * - parameters are exactly as the agent spec declares them;
  * - commands that need approval carry a PASSED decision_gate_evaluation id;
  *   for a gated operation (software, patches, artefact collection) it must
@@ -92,8 +94,9 @@ export class AgentCommandService {
     const spec = AGENT_COMMAND_CATALOGUE[type];
 
     const serverSpec = (ACTION_CATALOGUE as Record<string, { mode: string }>)[type];
-    if (serverSpec && serverSpec.mode !== 'edr_delegate') {
-      throw new CommandRefusedError(`${type} is a '${serverSpec.mode}' action in the server catalogue, not 'edr_delegate'.`);
+    const expectedMode = AGENT_GATED_OPERATIONS.includes(type) ? 'agent_operation' : 'edr_delegate';
+    if (serverSpec && serverSpec.mode !== expectedMode) {
+      throw new CommandRefusedError(`${type} is a '${serverSpec.mode}' action in the server catalogue, not '${expectedMode}'.`);
     }
 
     const params = toAgentParams(input.params);
@@ -108,6 +111,10 @@ export class AgentCommandService {
         const approved = await this.gatedApproval(manager, tenantId, deviceId, type, approvalRef);
         if (!approved) {
           throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation approving ${type} for ${deviceId}.`);
+        }
+        // The approval and the action the command settles must be the same.
+        if (responseActionId && responseActionId !== approved.responseActionId) {
+          throw new CommandRefusedError(`Approval reference ${approvalRef} approves another response action, not ${responseActionId}.`);
         }
         responseActionId = responseActionId ?? approved.responseActionId;
       } else {
@@ -232,9 +239,17 @@ export class AgentCommandService {
       }
     };
 
-    // Inside a request the dispatcher runs within ResponseService.execute's
-    // transaction. Use that connection: the gate evaluations it just wrote are
-    // not yet visible to any other. An explicitly passed manager wins.
+    return this.inActionTransaction(action, dispatch, run);
+  }
+
+  /**
+   * Inside a request the dispatcher runs within ResponseService.execute's
+   * transaction. Use that connection: the gate evaluations it just wrote are
+   * not yet visible to any other. An explicitly passed manager wins.
+   */
+  private inActionTransaction<T>(
+    action: ResponseAction, dispatch: DispatchContext | undefined, run: (m: EntityManager) => Promise<T>,
+  ): Promise<T> {
     if (dispatch?.manager) return run(dispatch.manager);
     if (this.ctx.isBound && this.ctx.tenantId === action.tenantId) return run(this.ctx.manager);
     return this.dataSource.transaction(async (manager) => {
@@ -243,14 +258,100 @@ export class AgentCommandService {
     });
   }
 
+  /**
+   * The `agent_operation` execution path (INSTALL_SOFTWARE,
+   * UNINSTALL_SOFTWARE, INSTALL_PATCHES, COLLECT_ARTEFACT) for a response
+   * action whose decision gates passed. Mirrors dispatchResponseAction, but
+   * there is no other system to fall back to, so it ALWAYS returns a result:
+   * either a queued command or an honest "approved but NOT enforced".
+   *
+   * Issues through `issue`, so the gated-operation rules still apply there:
+   * the approval must be a passed evaluation of a response action of this
+   * type for this device with no failed gate in its batch, and a software
+   * install needs a valid signed package for the device's platform.
+   * The command row carries the response action id, so the agent's final
+   * result (after `accepted`, decision 3) settles the action.
+   */
+  async dispatchGatedOperation(action: ResponseAction, dispatch?: DispatchContext): Promise<DispatchResult> {
+    const type = action.actionType as ActionType;
+    const notEnforced = (why: string): DispatchResult => ({
+      dispatched: false, target: 'securityiq-agent', reference: null,
+      detail: `${why} The action is approved and recorded but has NOT been enforced.`,
+    });
+    if (!AGENT_GATED_OPERATIONS.includes(type as AgentCommandType) || ACTION_CATALOGUE[type]?.mode !== 'agent_operation') {
+      return notEnforced(`${String(action.actionType).slice(0, 64)} is not an agent operation; refusing to issue it.`);
+    }
+    // Defence in depth behind the gates: never at an automatic level, and
+    // only with at least one recorded human approval.
+    const level = String(action.automationLevel ?? '');
+    if (level === 'pre_authorized' || level === 'automatic_low_impact') {
+      return notEnforced(`${type} may not run at '${level}'; its ceiling is '${ACTION_CATALOGUE[type].maxAutomationLevel}'.`);
+    }
+    if (!Array.isArray(action.approvedBy) || action.approvedBy.length === 0) {
+      return notEnforced(`${type} needs an explicit human approval, and this action has none.`);
+    }
+    if (action.targetType !== 'endpoint' || !action.targetId) {
+      return notEnforced(`${type} targets one endpoint; this action targets '${String(action.targetType).slice(0, 32)}'.`);
+    }
+
+    // Only the parameters the agent declares, as the strings it signs.
+    const declared = AGENT_COMMAND_CATALOGUE[type as AgentCommandType].params.map((p) => p.name);
+    const raw = action.parameters ?? {};
+    const extra = Object.keys(raw).filter((k) => !declared.includes(k));
+    if (extra.length) return notEnforced(`Unexpected parameter(s) ${extra.slice(0, 5).join(', ')} for ${type}.`);
+    const params: Record<string, unknown> = {};
+    for (const name of declared) if (raw[name] !== undefined) params[name] = raw[name];
+
+    const module = GATED_OPERATION_MODULE[type];
+    const run = async (manager: EntityManager): Promise<DispatchResult> => {
+      const deviceId = action.targetId;
+      const agent = await manager.findOne(DeviceAgent, { where: { tenantId: action.tenantId, deviceId } });
+      if (!agent) return notEnforced(`Device ${deviceId} has no enrolled SecurityIQ agent, and nothing else can perform ${type}.`);
+      const hb = await manager.findOne(AgentHeartbeat, { where: { tenantId: action.tenantId, deviceId } });
+      const eligibility = responseEligibility({
+        agentStatus: agent.status,
+        heartbeatReceivedAt: hb?.receivedAt ?? null,
+        modules: hb?.moduleHealth ?? null,
+        supportedCommands: hb?.supportedCommands ?? null,
+        commandType: type,
+        now: new Date(),
+        maxHeartbeatAgeMs: this.config.respondHeartbeatMaxAgeSeconds * 1000,
+        module,
+      });
+      if (!eligibility.eligible) {
+        this.logger.log(`action ${action.actionKey}: ${type} not issued: ${eligibility.reason}`);
+        return notEnforced(`The SecurityIQ agent cannot take ${type}: ${eligibility.reason}.`);
+      }
+
+      const approvalRef = dispatch?.approvalRef !== undefined
+        ? await this.checkExplicitApproval(manager, action, dispatch.approvalRef)
+        : await this.approvalRefFor(manager, action);
+      if (!approvalRef) {
+        return notEnforced(dispatch?.approvalRef !== undefined
+          ? `Approval reference '${String(dispatch.approvalRef).slice(0, 64)}' is not a passed decision-gate evaluation of this action; the agent command was NOT issued.`
+          : 'No passed decision-gate evaluation was found for this action; the agent command was NOT issued.');
+      }
+      try {
+        const command = await this.issue(manager, {
+          tenantId: action.tenantId, deviceId, type, params, approvalRef,
+          responseActionId: action.id, actor: 'dispatcher',
+        });
+        return {
+          dispatched: true, target: 'securityiq-agent', reference: command.id,
+          detail: `Signed ${type} command ${command.id} queued for ${deviceId}; it expires at ${command.expiresAt.toISOString()}. Queued is not completed: the agent's final result decides the outcome.`,
+        };
+      } catch (err) {
+        if (err instanceof CommandRefusedError || err instanceof CommandKeyUnavailableError) return notEnforced(err.message);
+        throw err;
+      }
+    };
+    return this.inActionTransaction(action, dispatch, run);
+  }
+
   /** An explicit approval reference is valid only as a passed evaluation of this very action. */
   async checkExplicitApproval(manager: EntityManager, action: ResponseAction, ref: unknown): Promise<string | null> {
     if (typeof ref !== 'string' || !UUID_RE.test(ref)) return null;
-    const rows = await manager.query(
-      `SELECT id FROM decision_gate_evaluation
-        WHERE id = $1 AND tenant_id = $2 AND response_action_id = $3 AND passed`,
-      [ref, action.tenantId, action.id],
-    );
+    const rows = await manager.query(EXPLICIT_APPROVAL_SQL, [ref, action.tenantId, action.id]);
     return rows?.length ? ref : null;
   }
 
@@ -286,17 +387,7 @@ export class AgentCommandService {
     manager: EntityManager, tenantId: string, deviceId: string, type: string, ref: string,
   ): Promise<{ responseActionId: string } | null> {
     if (!UUID_RE.test(ref)) return null;
-    const rows: Array<{ response_action_id: string }> = await manager.query(
-      `SELECT e.response_action_id
-         FROM decision_gate_evaluation e
-         JOIN response_action a ON a.id = e.response_action_id AND a.tenant_id = e.tenant_id
-        WHERE e.id = $1 AND e.tenant_id = $2 AND e.passed
-          AND a.action_type = $3 AND a.target_type = 'endpoint' AND a.target_id = $4
-          AND NOT EXISTS (SELECT 1 FROM decision_gate_evaluation f
-                           WHERE f.tenant_id = e.tenant_id AND f.response_action_id = e.response_action_id
-                             AND f.evaluated_at = e.evaluated_at AND NOT f.passed)`,
-      [ref, tenantId, type, deviceId],
-    );
+    const rows: Array<{ response_action_id: string }> = await manager.query(GATED_APPROVAL_SQL, [ref, tenantId, type, deviceId]);
     return rows?.length === 1 ? { responseActionId: rows[0].response_action_id } : null;
   }
 

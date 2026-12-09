@@ -12,12 +12,16 @@
  * Checks: decision 9 (12 concurrent enrolments vs max_devices 3, the
  * conditional UPDATE alone, single-use races, revocation, the CHECKs, the
  * append-only use table, RLS) and decision 3 (accepted status and deadline
- * CHECKs, the deadline sweep, software command types).
+ * CHECKs, the deadline sweep, software command types), and agent operations
+ * as response actions (migration 1735900000000: the widened action_type and
+ * mode CHECKs; the approval SQL the dispatcher's agent_operation branch runs;
+ * a command linked to its action through accepted → succeeded → completed).
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import * as T from '../wire/enrolment-tokens';
-import { NO_FINAL_RESULT_DETAIL, failOverdueAcceptedSql } from '../wire/queue';
+import { EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from '../wire/approval-sql';
+import { NO_FINAL_RESULT_DETAIL, acceptedDeadline, failOverdueAcceptedSql } from '../wire/queue';
 
 const URL = process.env.PGURL ?? '';
 if (!URL) {
@@ -117,6 +121,60 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
   check('sweep: a running accepted command within its deadline stays accepted',
     psql(`SELECT status FROM agent_command WHERE id = '${running}'`) === 'accepted');
   check('sweep: other tenants untouched (RLS)', psql(asApp('99999999-9999-4999-8999-999999999999', sub(failOverdueAcceptedSql(false), ['99999999-9999-4999-8999-999999999999', NO_FINAL_RESULT_DETAIL]) + ';')) === '');
+
+  // ── Agent operations as response actions (gated operations) ──
+  const devB = 'DEV-00000000000000BB';
+  const insertAction = (type: string, mode = 'agent_operation', device = devB) => psql(asApp(tenant, `INSERT INTO response_action
+      (tenant_id, action_key, action_type, target_type, target_id, mode, automation_level, reversible, status, requested_by, approved_by, parameters)
+      VALUES ('${tenant}', 'RESP-${randomUUID().slice(0, 8)}', '${type}', 'endpoint', '${device}', '${mode}', 'one_click_approve', false,
+              'approved', 'analyst', '{ciso}', '{}') RETURNING id;`)).split('\n')[0];
+  const ops: Record<string, string> = {};
+  for (const t of ['INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE', 'INSTALL_PATCHES', 'COLLECT_ARTEFACT']) ops[t] = insertAction(t);
+  check('migration: the four agent operations insert as securityiq_app with mode agent_operation',
+    Object.values(ops).every((id) => /^[0-9a-f-]{36}$/.test(id)));
+  check('migration: existing values still allowed (ISOLATE_ENDPOINT, edr_delegate)', /^[0-9a-f-]{36}$/.test(insertAction('ISOLATE_ENDPOINT', 'edr_delegate')));
+  mustFail('CHECK: still no RUN_COMMAND response action', asApp(tenant, `INSERT INTO response_action
+      (tenant_id, action_key, action_type, target_type, target_id, mode, requested_by)
+      VALUES ('${tenant}', 'RESP-X1', 'RUN_COMMAND', 'endpoint', '${devB}', 'agent_operation', 'a');`), /response_action_type_ck/);
+  mustFail('CHECK: still no script mode', asApp(tenant, `INSERT INTO response_action
+      (tenant_id, action_key, action_type, target_type, target_id, mode, requested_by)
+      VALUES ('${tenant}', 'RESP-X2', 'INSTALL_PATCHES', 'endpoint', '${devB}', 'script', 'a');`), /response_mode_ck/);
+
+  // One gate batch per transaction (same now()), as ResponseService.execute writes it.
+  const gateBatch = (actionId: string, failed: string[] = []) => psql(asApp(tenant, ['identity_confidence', 'reversibility', 'owner_review']
+    .map((g) => `INSERT INTO decision_gate_evaluation (tenant_id, response_action_id, gate, passed, detail)
+      VALUES ('${tenant}', '${actionId}', '${g}', ${!failed.includes(g)}, 'selfcheck') RETURNING id;`).join('\n'))).split('\n');
+  const patchGates = gateBatch(ops.INSTALL_PATCHES);
+  const finalGate = patchGates[patchGates.length - 1];
+  const gated = (ref: string, type: string, device: string, t = tenant) => psql(asApp(t, sub(GATED_APPROVAL_SQL, [ref, t, type, device]) + ';'));
+  check('approval: the final gate approves INSTALL_PATCHES on this device', gated(finalGate, 'INSTALL_PATCHES', devB) === ops.INSTALL_PATCHES);
+  check('approval: not another type', gated(finalGate, 'INSTALL_SOFTWARE', devB) === '');
+  check('approval: not another device', gated(finalGate, 'INSTALL_PATCHES', devA) === '');
+  check('approval: not from another tenant (RLS)', gated(finalGate, 'INSTALL_PATCHES', devB, '99999999-9999-4999-8999-999999999999') === '');
+  const swGates = gateBatch(ops.INSTALL_SOFTWARE, ['reversibility']);
+  check('approval: a passed gate in a batch with a failed gate approves nothing', gated(swGates[2], 'INSTALL_SOFTWARE', devB) === '');
+  const explicit = (ref: string, actionId: string) => psql(asApp(tenant, sub(EXPLICIT_APPROVAL_SQL, [ref, tenant, actionId]) + ';'));
+  check('explicit approval: an evaluation of THIS action', explicit(finalGate, ops.INSTALL_PATCHES) === finalGate);
+  check('explicit approval: not of another action', explicit(finalGate, ops.COLLECT_ARTEFACT) === '');
+
+  // The command, linked to the action, through accepted (24 h) to succeeded; the action completes.
+  const cmdId = randomUUID();
+  psql(asApp(tenant, `UPDATE response_action SET status = 'executing', executed_at = now() WHERE id = '${ops.INSTALL_PATCHES}';
+    INSERT INTO agent_command (id, tenant_id, device_id, type, params, approval_ref, response_action_id, issued_by, issued_at, expires_at, signature, status)
+      VALUES ('${cmdId}', '${tenant}', '${devB}', 'INSTALL_PATCHES', '{"patchIds":"kb1,kb2"}', '${finalGate}', '${ops.INSTALL_PATCHES}',
+              'dispatcher', date_trunc('second', now()), date_trunc('second', now()) + interval '15 minutes', 'c2ln', 'queued');`));
+  const issuedAt = new Date(psql(`SELECT to_char(issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM agent_command WHERE id = '${cmdId}'`));
+  const deadline = acceptedDeadline('INSTALL_PATCHES', issuedAt, new Date(issuedAt.getTime() + 900_000));
+  psql(asApp(tenant, `UPDATE agent_command SET status = 'accepted', accepted_at = now(), final_deadline_at = '${deadline.toISOString()}'
+      WHERE id = '${cmdId}' AND status = 'queued';`));
+  check('command: accepted with the 24 h deadline of decision 3',
+    psql(`SELECT status, extract(epoch FROM final_deadline_at - issued_at)::int FROM agent_command WHERE id = '${cmdId}'`) === 'accepted|86400');
+  psql(asApp(tenant, `UPDATE agent_command SET status = 'succeeded', finished_at = now() WHERE id = '${cmdId}' AND status = 'accepted';
+    UPDATE response_action SET status = 'completed', completed_at = now() WHERE id = '${ops.INSTALL_PATCHES}' AND status = 'executing';`));
+  const done = psql(asApp(tenant, `SELECT c.status, a.status, c.approval_ref = '${finalGate}' FROM agent_command c
+      JOIN response_action a ON a.id = c.response_action_id WHERE c.id = '${cmdId}';`));
+  check('command: succeeded, linked action completed, approval_ref is the final gate', done === 'succeeded|completed|t', done);
+
   console.log(failures ? `\n${failures} FAILED` : '\nall Postgres checks passed');
   process.exit(failures ? 1 : 0);
 })();

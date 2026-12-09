@@ -1,9 +1,9 @@
 import { DispatcherService } from '../response/dispatcher.service';
 
 /**
- * The edr_delegate branch with the SecurityIQ agent wired in. Lives here
- * (not in dispatcher.service.spec.ts) because that spec belongs to the
- * response layer; this lane owns only the edr_delegate branch.
+ * The edr_delegate and agent_operation branches with the SecurityIQ agent
+ * wired in. Lives here (not in dispatcher.service.spec.ts) because that spec
+ * belongs to the response layer; this lane owns only these two branches.
  */
 function action(overrides: Record<string, unknown> = {}) {
   return {
@@ -67,5 +67,41 @@ describe('edr_delegate with the SecurityIQ agent', () => {
       await build(agent).dispatch(action({ actionType: type }));
     }
     expect(agent.dispatchResponseAction).not.toHaveBeenCalled();
+  });
+});
+
+describe('agent_operation (software, patches, artefact collection)', () => {
+  const op = (over: Record<string, unknown> = {}) => action({
+    actionType: 'INSTALL_PATCHES', mode: 'agent_operation', parameters: { patchIds: 'kb1' }, approvedBy: ['ciso'], ...over });
+
+  it('goes to dispatchGatedOperation with the gates\' approval reference and transaction, never to EDR', async () => {
+    const agent = { dispatchGatedOperation: jest.fn().mockResolvedValue({
+      dispatched: true, target: 'securityiq-agent', reference: 'cmd-9', detail: 'queued' }), dispatchResponseAction: jest.fn() };
+    const edr = { dispatch: jest.fn() };
+    const ctx = { approvalRef: '22222222-2222-4222-8222-222222222222', manager: { marker: 'tx' } } as any;
+    for (const type of ['INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE', 'INSTALL_PATCHES', 'COLLECT_ARTEFACT']) {
+      const result = await build(agent, edr).dispatch(op({ actionType: type }), ctx);
+      expect(result).toMatchObject({ dispatched: true, target: 'securityiq-agent', reference: 'cmd-9' });
+    }
+    expect(agent.dispatchGatedOperation).toHaveBeenCalledTimes(4);
+    expect(agent.dispatchGatedOperation.mock.calls[0][1]).toBe(ctx);
+    expect(agent.dispatchResponseAction).not.toHaveBeenCalled();
+    expect(edr.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('returns the agent path\'s "NOT enforced" outcome as is', async () => {
+    const agent = { dispatchGatedOperation: jest.fn().mockResolvedValue({
+      dispatched: false, target: 'securityiq-agent', reference: null, detail: "the agent's 'patch' module is degraded. The action is approved and recorded but has NOT been enforced." }) };
+    const result = await build(agent).dispatch(op());
+    expect(result).toMatchObject({ dispatched: false, reference: null });
+    expect(result.detail).toMatch(/has NOT been enforced/);
+  });
+
+  it('with no agent-control wired: approved but NOT enforced, even when an EDR connector exists', async () => {
+    const edr = { dispatch: jest.fn() };
+    const result = await build(undefined, edr).dispatch(op({ actionType: 'INSTALL_SOFTWARE', parameters: { softwareId: 'vlc' } }));
+    expect(result).toMatchObject({ dispatched: false, target: 'agent_operation', reference: null });
+    expect(result.detail).toMatch(/requires the SecurityIQ agent.*has NOT been enforced/);
+    expect(edr.dispatch).not.toHaveBeenCalled();
   });
 });

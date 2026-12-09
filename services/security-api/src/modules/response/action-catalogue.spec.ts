@@ -21,6 +21,8 @@ describe('the catalogue is a closed set', () => {
       'DISABLE_AGENT_ACTION', 'REVOKE_SESSION', 'REVOKE_TOOL_ACCESS',
       // Agentic SecOps
       'CREATE_INCIDENT', 'REQUEST_HUMAN_APPROVAL',
+      // Agent operations (approved 9 Dec 2026)
+      'COLLECT_ARTEFACT', 'INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE',
     ].sort());
   });
 
@@ -34,7 +36,7 @@ describe('the catalogue is a closed set', () => {
 
   it('never delegates to the endpoint agent — always to a managing system, the policy plane, or SecurityIQ itself', () => {
     for (const spec of Object.values(ACTION_CATALOGUE)) {
-      expect(['mdm_delegate', 'edr_delegate', 'network_delegate', 'policy_enforce', 'internal', 'recommend'])
+      expect(['mdm_delegate', 'edr_delegate', 'network_delegate', 'policy_enforce', 'internal', 'agent_operation', 'recommend'])
         .toContain(spec.mode);
     }
   });
@@ -143,5 +145,61 @@ describe('isKnownAction', () => {
   it('narrows correctly', () => {
     expect(isKnownAction('ISOLATE_ENDPOINT')).toBe(true);
     expect(isKnownAction('RUN_COMMAND')).toBe(false);
+  });
+});
+
+describe('agent operations (software, patches, artefact collection)', () => {
+  const OPS = ['INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE', 'INSTALL_PATCHES', 'COLLECT_ARTEFACT'] as const;
+
+  it('are exactly the agent_operation actions, device-scoped, irreversible, response:execute, one-click at most', () => {
+    const ops = Object.values(ACTION_CATALOGUE).filter((a) => a.mode === 'agent_operation').map((a) => a.type).sort();
+    expect(ops).toEqual([...OPS].sort());
+    for (const t of OPS) {
+      expect(ACTION_CATALOGUE[t]).toMatchObject({
+        type: t, mode: 'agent_operation', capability: 'response:execute', blastRadius: 'device',
+        maxAutomationLevel: 'one_click_approve', reversible: false,
+      });
+    }
+  });
+
+  it('take catalogue ids only, under the agent catalogue parameter names', () => {
+    expect(ACTION_CATALOGUE.INSTALL_SOFTWARE.parameters.map((p) => [p.name, p.type, p.required])).toEqual([['softwareId', 'catalog_id', true]]);
+    expect(ACTION_CATALOGUE.UNINSTALL_SOFTWARE.parameters.map((p) => [p.name, p.type, p.required])).toEqual([['softwareId', 'catalog_id', true]]);
+    expect(ACTION_CATALOGUE.INSTALL_PATCHES.parameters.map((p) => [p.name, p.type, p.required])).toEqual([['patchIds', 'catalog_id_list', true]]);
+    expect(ACTION_CATALOGUE.COLLECT_ARTEFACT.parameters.map((p) => [p.name, p.type, p.required])).toEqual([['artefactId', 'catalog_id', true]]);
+  });
+
+  it('accept well-formed catalogue ids', () => {
+    expect(validateAction('INSTALL_SOFTWARE', { softwareId: '7zip.7zip-24.08' }).valid).toBe(true);
+    expect(validateAction('UNINSTALL_SOFTWARE', { softwareId: 'vlc' }).valid).toBe(true);
+    expect(validateAction('INSTALL_PATCHES', { patchIds: 'kb5034441,kb5034122' }).valid).toBe(true);
+    expect(validateAction('COLLECT_ARTEFACT', { artefactId: 'windows.prefetch' }).valid).toBe(true);
+  });
+
+  it.each([
+    ['INSTALL_SOFTWARE', { softwareId: 'https://evil.example/x.msi' }, /not a valid catalog_id/],
+    ['INSTALL_SOFTWARE', { softwareId: 'C:\\temp\\x.msi' }, /not a valid catalog_id/],
+    ['INSTALL_SOFTWARE', { softwareId: '7zip; rm -rf /' }, /not a valid catalog_id/],
+    ['INSTALL_SOFTWARE', { softwareId: 'Upper' }, /not a valid catalog_id/],
+    ['INSTALL_SOFTWARE', {}, /Missing required parameter 'softwareId'/],
+    ['INSTALL_SOFTWARE', { softwareId: 'vlc', command: 'msiexec /i x' }, /Unexpected parameter 'command'/],
+    ['INSTALL_PATCHES', { patchIds: 'kb1,,kb2' }, /not a valid catalog_id_list/],
+    ['INSTALL_PATCHES', { patchIds: 'kb1, kb2' }, /not a valid catalog_id_list/],
+    ['INSTALL_PATCHES', { patchIds: ['kb1', 'kb2'] }, /must be a string/],
+    ['COLLECT_ARTEFACT', { artefactId: '/etc/shadow' }, /not a valid catalog_id/],
+    ['COLLECT_ARTEFACT', { artefactId: 'x'.repeat(129) }, /not a valid catalog_id/],
+  ])('%s refuses %j', (type, params, re) => {
+    const result = validateAction(type as string, params as any);
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(' ')).toMatch(re as RegExp);
+  });
+
+  it('may never be pre-authorised or automatic', () => {
+    for (const t of OPS) {
+      const params = t === 'INSTALL_PATCHES' ? { patchIds: 'kb1' } : t === 'COLLECT_ARTEFACT' ? { artefactId: 'a' } : { softwareId: 'a' };
+      expect(validateAction(t, params, 'one_click_approve').valid).toBe(true);
+      expect(validateAction(t, params, 'pre_authorized').valid).toBe(false);
+      expect(validateAction(t, params, 'automatic_low_impact').errors[0]).toMatch(/ceiling is 'one_click_approve'/);
+    }
   });
 });

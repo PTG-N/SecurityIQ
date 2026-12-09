@@ -43,9 +43,9 @@ Server side merged too:
 - the accepted status with a 24-hour deadline
 - signed software manifests
 
-Software, patch and collection commands stay refused until the response
-layer adds them to its action catalogue
-(`proposals/control-plane-gated-operations.md`).
+Software, patch and collection commands can now be approved through the
+decision gates as `agent_operation` response actions and reach agents
+(`proposals/control-plane-gated-operations.md`, applied).
 
 Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to verify on a real VM:
 

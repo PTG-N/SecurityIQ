@@ -1,8 +1,8 @@
 # Proposal (control-plane lane): decision-gate approvals for gated agent operations
 
 **For:** the response layer owner (`services/security-api/src/modules/response/`)
-and the architect. **Status:** proposed. The control-plane side is
-implemented and fails closed until this lands.
+and the architect. **Status:** applied (approved 9 Dec 2026 by the programme
+owner; implemented by the control-plane lane, round 4). See "Applied" below.
 
 ## Today (implemented, round 3)
 
@@ -49,3 +49,24 @@ is refused. That is the safe default, not a working feature.
    id, exactly as decision 7 does for `edr_delegate`.
 
 No change to the agent or the wire contract is needed.
+
+## Applied (round 4)
+
+- `ACTION_CATALOGUE` has the four types with mode `agent_operation`,
+  capability `response:execute`, blast radius `device`, ceiling
+  `one_click_approve`, all **irreversible** (so the reversibility gate always
+  demands a human approval and refuses pre-authorised or automatic runs), and
+  parameters `softwareId` / `patchIds` / `artefactId` of the new parameter
+  types `catalog_id` / `catalog_id_list` (the agent's regex).
+- Migration `1735900000000-ResponseAgentOperations` widens the
+  `response_action` `action_type` and `mode` CHECKs (additive).
+- `DispatcherService` `case 'agent_operation'` calls
+  `AgentCommandService.dispatchGatedOperation`, which requires an enrolled
+  agent whose `software` / `patch` / `collect` module is healthy and declares
+  the command, then issues through `issue` (the gated-approval rules above
+  still apply) with the gate evaluation id and the action link. Every other
+  case returns "approved and recorded but has NOT been enforced".
+- The agent's final result after `accepted` settles the action to completed
+  or failed (decision 3), as for `edr_delegate`.
+- No agent module claims `COLLECT_ARTEFACT` yet, so it is approved but not
+  enforced until one named `collect` does.
