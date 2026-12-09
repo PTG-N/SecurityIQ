@@ -315,6 +315,13 @@ func (m *Module) emitFileResult(r FileResult, trigger, scanID, commandID string)
 	m.emit(events.Event{Type: events.ScanResult, Severity: sev, File: file, Rule: rule,
 		ResponseStatus: events.RespDetected, CommandID: commandID, Raw: raw})
 	if r.Verdict == VerdictMalicious {
+		// Detection only: QUARANTINE_FILE needs approval through the decision
+		// gates, and no policy allows automatic quarantine yet
+		// (docs/agent/proposals/prevent-auto-quarantine.md). The console can
+		// raise the approval with these parameters; for an archive member it
+		// is the archive on disk that is quarantined.
+		raw["recommended_action"] = map[string]interface{}{"type": "QUARANTINE_FILE",
+			"params": map[string]interface{}{"path": r.Path, "sha256": r.SHA256}}
 		f2 := *file
 		r2 := *rule
 		m.emit(events.Event{Type: events.Detection, Severity: sev, File: &f2, Rule: &r2,

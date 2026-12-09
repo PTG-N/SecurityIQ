@@ -202,3 +202,20 @@ func TestEntropyBudget(t *testing.T) {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+func TestStarterPackerRules(t *testing.T) {
+	rs, err := CompileRules(starterSources(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upx := buildPE(t, peOpts{textName: "UPX0", dataName: "UPX1"})
+	res := (&Engine{Rules: rs, Hashes: NewHashSet()}).ScanBytes("upx.exe", upx)
+	if res.Verdict != VerdictSuspicious || topFinding(res).Rule != "SIQ_PE_UPX_Packed" {
+		t.Fatalf("upx = %+v", res)
+	}
+	for _, clean := range [][]byte{buildPE(t, peOpts{}), buildPE(t, peOpts{noisyText: true}), buildELF(t, nil)} {
+		if got := rs.Scan(clean, int64(len(clean))); len(got) != 0 {
+			t.Errorf("clean executable matched %v", matchedNames(got))
+		}
+	}
+}

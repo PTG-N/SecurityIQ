@@ -278,3 +278,27 @@ func TestNewPolicyKeysValidation(t *testing.T) {
 		}
 	}
 }
+
+// Detections stay detection-only but carry the gated quarantine request
+// the console can raise for approval; for an archive member it names the
+// archive on disk.
+func TestDetectionRecommendsGatedQuarantine(t *testing.T) {
+	f := newFixture(t)
+	f.apply(nil)
+	dir := t.TempDir()
+	zp := filepath.Join(dir, "bundle.zip")
+	writeFile(t, zp, mkZip(t, member{name: "inner/x.bin", data: f.bad}))
+	f.m.Execute(f.ctx, scanCmd(dir))
+	dets := eventsOf(f.rt, events.Detection)
+	if len(dets) != 1 {
+		t.Fatalf("detections = %d", len(dets))
+	}
+	ra, _ := dets[0].Raw["recommended_action"].(map[string]interface{})
+	params, _ := ra["params"].(map[string]interface{})
+	if ra["type"] != "QUARANTINE_FILE" || params["path"] != zp || dets[0].ResponseStatus != events.RespDetected {
+		t.Fatalf("raw = %v", dets[0].Raw)
+	}
+	if _, err := os.Stat(zp); err != nil {
+		t.Fatal("prevent moved or deleted the file")
+	}
+}

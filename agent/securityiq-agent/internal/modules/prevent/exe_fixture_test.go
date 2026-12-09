@@ -18,6 +18,7 @@ type peOpts struct {
 	dll        bool
 	is32       bool
 	textName   string // default ".text"
+	dataName   string // default ".idata"
 	noisyText  bool   // fill .text with pseudo-random bytes (entropy ~8)
 	imports    []string
 	textMarker []byte // placed at the start of .text
@@ -28,6 +29,9 @@ func buildPE(t testing.TB, o peOpts) []byte {
 	t.Helper()
 	if o.textName == "" {
 		o.textName = ".text"
+	}
+	if o.dataName == "" {
+		o.dataName = ".idata"
 	}
 	if o.imports == nil {
 		o.imports = []string{"VirtualAlloc", "CreateRemoteThread"}
@@ -77,7 +81,7 @@ func buildPE(t testing.TB, o peOpts) []byte {
 		return s
 	}
 	must(binary.Write(&b, binary.LittleEndian, sec(o.textName, textRVA, textOff, pe.IMAGE_SCN_CNT_CODE|pe.IMAGE_SCN_MEM_EXECUTE|pe.IMAGE_SCN_MEM_READ)))
-	must(binary.Write(&b, binary.LittleEndian, sec(".idata", idataRVA, idOff, pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_MEM_READ|pe.IMAGE_SCN_MEM_WRITE)))
+	must(binary.Write(&b, binary.LittleEndian, sec(o.dataName, idataRVA, idOff, pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_MEM_READ|pe.IMAGE_SCN_MEM_WRITE)))
 	out := make([]byte, idOff+secSize)
 	copy(out, b.Bytes())
 
