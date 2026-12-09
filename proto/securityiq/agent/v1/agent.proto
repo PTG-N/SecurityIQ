@@ -225,6 +225,7 @@ enum ArtifactKind {
   ARTIFACT_KIND_QUERY_CATALOGUE = 5;
   ARTIFACT_KIND_SOFTWARE_PACKAGE = 6; // version = softwareId; fetched on demand and streamed; bound by the manifest sha256+size, no signature of its own needed (WIRE.md)
   ARTIFACT_KIND_SOFTWARE_MANIFEST = 7; // version = softwareId; JSON, signed over the securityiq-software-manifest-v1 signing bytes
+  ARTIFACT_KIND_HASH_SET = 8; // prevent hash set (proposals/prevent-policy.md); modules read it through module.VerifiedArtefacts
 }
 
 message UpdateNotice {

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // ErrNothingStaged means no agent binary is waiting to be applied.
@@ -31,12 +29,9 @@ type StagedBinary struct {
 // The bytes are returned so the caller writes exactly what was verified
 // (the agent may stage a newer binary while the caller runs).
 func StagedAgentBinary(stateDir string) (*StagedBinary, error) {
-	dir := filepath.Join(stateDir, "artifacts", kindAgentBinary)
-	data, err := readLimited(filepath.Join(dir, "current"), artifactLimits[kindAgentBinary])
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(ArtifactPath(stateDir, kindAgentBinary)); errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNothingStaged
-	}
-	if err != nil {
+	} else if err != nil {
 		return nil, err
 	}
 	creds, err := loadCredentials(stateDir)
@@ -50,31 +45,12 @@ func StagedAgentBinary(stateDir string) (*StagedBinary, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(dir)
+	verified, version, err := ReadVerifiedArtifact(stateDir, key, kindAgentBinary)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("staged agent binary: %w", err)
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if !e.Type().IsRegular() || name == "current" || strings.HasPrefix(name, ".") ||
-			strings.HasSuffix(name, ".sig") || !versionRe.MatchString(name) {
-			continue
-		}
-		candidate, err := readLimited(filepath.Join(dir, name), artifactLimits[kindAgentBinary])
-		if err != nil || !bytes.Equal(candidate, data) {
-			continue
-		}
-		sig, err := readLimited(filepath.Join(dir, name+".sig"), 1024)
-		if err != nil {
-			return nil, fmt.Errorf("signature for %s: %w", name, err)
-		}
-		if !key.Verify(data, sig) {
-			return nil, fmt.Errorf("staged agent binary %s: signature does not verify", name)
-		}
-		sum := sha256.Sum256(data)
-		return &StagedBinary{Version: name, SHA256: hex.EncodeToString(sum[:]), Data: data}, nil
-	}
-	return nil, errors.New("staged agent binary matches no signed version file")
+	sum := sha256.Sum256(verified)
+	return &StagedBinary{Version: version, SHA256: hex.EncodeToString(sum[:]), Data: verified}, nil
 }
 
 func readLimited(path string, limit int64) ([]byte, error) {

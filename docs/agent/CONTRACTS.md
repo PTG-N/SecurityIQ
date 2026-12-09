@@ -35,6 +35,16 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | --- | --- | --- | --- |
 | `module.SoftwarePackages` | `FetchSoftwarePackage(ctx, softwareId)` | `software` | `agentrt.Host.Packages` → signed manifest + streamed package (WIRE.md "Software packages") |
 | `module.ArtefactUploads` | `UploadArtefact(ctx, commandID, r io.ReaderAt, size, sha256) (ref, error)` | `collect` | `agentrt.Host.Uploads` → chunked upload (WIRE.md "Artefact upload") |
+| `module.VerifiedArtefacts` | `ReadVerifiedArtefact(kind) (data []byte, version string, err error)` | `collect` (query catalogue), `prevent` (YARA and hash sets), `patch` (catalogue) — adoption is up to each lane | `agentrt.Host.Artefacts` → `agent.ReadVerifiedArtifact`: `<kind>/current` must equal a `<kind>/<version>` whose `.sig` verifies with the stored command key, on every call |
+
+`ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
+`ARTIFACT_KIND_RULE_BUNDLE`, `_YARA_SET`, `_PATCH_CATALOGUE`,
+`_QUERY_CATALOGUE` and `_HASH_SET` (new, proto value 8). Agent binaries and
+software packages are refused. `module.ErrNoArtefact` means nothing of that
+kind is installed (use built-in defaults); any other error means an
+artefact exists but did not verify, and the module must refuse it, never
+read the file itself. Modules never get the command key.
+`moduletest.Runtime.Artefacts` serves fake artefacts in unit tests.
 
 `UploadArtefact` hashes `r` once and refuses a size or SHA-256 mismatch
 before sending anything; it then sends 4 MiB chunks from the server's

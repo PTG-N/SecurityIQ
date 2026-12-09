@@ -23,6 +23,7 @@ const (
 	kindYaraSet        = "ARTIFACT_KIND_YARA_SET"
 	kindPatchCatalogue = "ARTIFACT_KIND_PATCH_CATALOGUE"
 	kindQueryCatalogue = "ARTIFACT_KIND_QUERY_CATALOGUE"
+	kindHashSet        = "ARTIFACT_KIND_HASH_SET"
 	// Software packages are fetched on demand by fetchSoftwarePackage,
 	// never pushed through an UpdateNotice.
 	kindSoftware = "ARTIFACT_KIND_SOFTWARE_PACKAGE"
@@ -34,6 +35,7 @@ var artifactLimits = map[string]int64{
 	kindYaraSet:        50 << 20,
 	kindPatchCatalogue: 20 << 20,
 	kindQueryCatalogue: 5 << 20,
+	kindHashSet:        50 << 20,
 }
 
 // DefaultMaxPackageBytes caps a software package (Config.MaxPackageBytes).
@@ -42,9 +44,9 @@ const DefaultMaxPackageBytes int64 = 2 << 30
 
 var versionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)
 
-// ArtifactPath is where the verified, current artefact of a kind lives.
-// Modules read from here (e.g. prevent reads the YARA set); only this file
-// writes it.
+// ArtifactPath is where the current artefact of a kind lives. Only this file
+// writes it. Modules do not read it directly: they call
+// module.VerifiedArtefacts, which re-verifies the bytes (artefacts.go).
 func ArtifactPath(stateDir, kind string) string {
 	return filepath.Join(stateDir, "artifacts", kind, "current")
 }
