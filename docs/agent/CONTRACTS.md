@@ -58,6 +58,10 @@ MITRE techniques look like `T1059` or `T1059.001`.
 - Signed with Ed25519 by the control-plane command key over
   `Command.SigningBytes()`, a length-prefixed encoding (not JSON) defined in
   `docs/agent/WIRE.md`.
+- `BLOCK_HASH` and `BLOCK_PROCESS` take an optional `expiresAt` (Unix
+  seconds); the block lifts itself then (decision 1).
+- A long-running command may return `accepted` and report its final status
+  later through `Runtime.CompleteCommand` (decision 3).
 - Lifetime at most 15 minutes; issued no more than 2 minutes in the future.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate

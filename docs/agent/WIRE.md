@@ -58,6 +58,24 @@ SessionResponse { messages: ServerMessage[], poll_after_seconds: number }
 - A command not acknowledged within its `expires_at` is marked expired by the
   server and never re-sent.
 
+## Signing keys: Ed25519 or P-256 (decision 8)
+
+`EnrolResponse.command_public_key` is either a 32-byte raw Ed25519 key or a
+DER SubjectPublicKeyInfo holding an ECDSA P-256 key. Every signature below
+(commands, policy, artefacts) is then either a 64-byte Ed25519 signature, or
+an ES256 signature: ECDSA P-256 over SHA-256 of the signed bytes, as the
+64-byte `r||s` form that Azure Key Vault returns (ASN.1 DER is also
+accepted). P-256 lets the key stay inside a Key Vault Managed HSM. Agent:
+`internal/sigkey`.
+
+## Long-running commands (decision 3)
+
+A module may answer a command with `COMMAND_STATUS_ACCEPTED`: the work has
+started and will outlast the command deadline. The final status arrives in a
+later `CommandResult` with the same `command_id`. The server keeps such a
+command open until the final result or a per-type deadline (24 hours for
+`INSTALL_PATCHES`) and then marks it failed.
+
 ## Command signature
 
 The server signs every `Command` with the tenant's command key (Ed25519). The

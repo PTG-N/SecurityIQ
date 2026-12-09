@@ -3,7 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -93,7 +92,7 @@ func (a *Agent) handleUpdate(ctx context.Context, n controlplane.UpdateNotice) {
 		return
 	}
 	key, err := a.creds.commandKey()
-	if err != nil || !ed25519.Verify(key, data, sig) {
+	if err != nil || !key.Verify(data, sig) {
 		report("failed", "artifact signature does not verify")
 		return
 	}

@@ -8,10 +8,10 @@
 package policy
 
 import (
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/securityiq/agent/internal/sigkey"
 	"os"
 	"path/filepath"
 	"sort"
@@ -68,14 +68,14 @@ func (d Document) Number() (uint64, error) {
 var ErrStale = errors.New("policy version is not newer than the one in force")
 
 // Verify checks the signature and that each section is valid JSON.
-func Verify(d Document, key ed25519.PublicKey) error {
-	if len(key) != ed25519.PublicKeySize {
+func Verify(d Document, key sigkey.PublicKey) error {
+	if !key.Valid() {
 		return errors.New("no command key: refusing policy")
 	}
 	if _, err := d.Number(); err != nil {
 		return err
 	}
-	if !ed25519.Verify(key, d.SigningBytes(), d.Signature) {
+	if !key.Verify(d.SigningBytes(), d.Signature) {
 		return errors.New("policy signature does not verify")
 	}
 	for name, raw := range d.Sections {
@@ -94,7 +94,7 @@ type Store struct {
 
 // OpenStore loads the last applied policy from dir, re-verifying it.
 // A file that no longer verifies is ignored (and reported), never trusted.
-func OpenStore(dir string, key ed25519.PublicKey) (*Store, error) {
+func OpenStore(dir string, key sigkey.PublicKey) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func OpenStore(dir string, key ed25519.PublicKey) (*Store, error) {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return s, fmt.Errorf("stored policy unreadable: %w", err)
 	}
-	if key != nil {
+	if key.Valid() {
 		if err := Verify(d, key); err != nil {
 			return s, fmt.Errorf("stored policy rejected: %w", err)
 		}
@@ -131,7 +131,7 @@ func (s *Store) CurrentVersion() string {
 }
 
 // Accept verifies d, checks it is newer, and persists it atomically.
-func (s *Store) Accept(d Document, key ed25519.PublicKey) error {
+func (s *Store) Accept(d Document, key sigkey.PublicKey) error {
 	if err := Verify(d, key); err != nil {
 		return err
 	}

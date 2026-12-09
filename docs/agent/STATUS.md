@@ -23,35 +23,13 @@ macOS machine yet.
 | `patch` + `software` | patch | Done | Fixture tests; apt read-only check on Linux. Windows Update and macOS need VMs |
 | `agent-control` server module, migration, dispatcher branch | control-plane | Written | 184 specs run with a stand-in runner; Go↔TS signatures cross-checked. Not yet run with Nest + Postgres |
 
-## Decisions needed (architect)
+## Decisions
 
-1. **Block-list enforcement outside a command handler** (`respond`): kills
-   newly started blocked processes in user mode. Conflicts with CLAUDE.md
-   rule 7. Off via `enforce_blocklist: false` until decided.
-   `docs/agent/proposals/windows-respond-policy.md`
-2. **Ransomware canary files in user folders** (`prevent`): off by default
-   (rule 7). Options in `docs/agent/proposals/prevent-policy.md`.
-3. **Long-running patch installs** exceed the 5-minute command deadline.
-   `docs/agent/proposals/patch-command-deadline.md`
-4. **New command types** `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE`.
-   `docs/agent/proposals/patch-software-commands.md`
-
-Applied: `control-plane-raw-body.md`, `control-plane-posture-transition.md`,
-`prevent-inventory-event-type.md` (event schema 2.1.0),
-`prevent-on-access-hook.md` (`module.EventObserver`). In progress:
-`control-plane-approval-ref.md` (control-plane round 2).
-
-8. **Command-signing key in Azure.** Azure Key Vault cannot hold Ed25519
-   keys. Today the Ed25519 command key is stored wrapped by a Key Vault HSM
-   key and decrypted into API memory for up to an hour, which is weaker than
-   "never leaves the KMS". Proposed: the agent also accepts P-256 (ECDSA)
-   signatures, so the key can stay inside the HSM. Standard library only.
-   `docs/agent/proposals/control-plane-kms.md`
-
-9. **Fleet enrolment tokens.** Tokens are single-use, so one Intune package
-   or Jamf policy enrols one device. Proposed: per-device tokens issued by
-   the MDM, or a multi-use token bound to a tenant, an expiry and a device
-   count. `docs/agent/proposals/release-fleet-enrolment-tokens.md`
+Decisions 1–4, 8 and 9 were approved on 9 Dec 2026, with safeguards
+recorded in `docs/agent/decisions/2026-12-09-decisions-1-4-8-9.md`. A Quest
+Global security lead must countersign them before production. The agent
+contracts for 1, 3 and 8 are in. Server and module work for all six is in
+progress (round 3).
 
 ## Known gaps
 

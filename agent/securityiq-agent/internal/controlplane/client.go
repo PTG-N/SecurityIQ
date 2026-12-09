@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/securityiq/agent/internal/sigkey"
 	"io"
 	"net/http"
 	"net/url"
@@ -145,8 +146,8 @@ func (c *Client) Enrol(ctx context.Context, req EnrolRequest) (*EnrolResponse, e
 	if !resp.Accepted {
 		return nil, fmt.Errorf("enrolment refused: %s", resp.Message)
 	}
-	if len(resp.CommandPublicKey) != ed25519.PublicKeySize {
-		return nil, errors.New("enrolment response carries no valid command key")
+	if _, err := sigkey.Parse(resp.CommandPublicKey); err != nil {
+		return nil, fmt.Errorf("enrolment response: %w", err)
 	}
 	return &resp, nil
 }

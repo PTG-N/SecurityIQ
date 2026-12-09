@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/securityiq/agent/internal/sigkey"
 	"testing"
 )
 
@@ -28,7 +29,8 @@ func TestSigningBytesGolden(t *testing.T) {
 }
 
 func TestStoreAcceptsNewerAndPersists(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(nil)
+	edPub, priv, _ := ed25519.GenerateKey(nil)
+	pub := sigkey.FromEd25519(edPub)
 	dir := t.TempDir()
 	s, err := OpenStore(dir, pub)
 	if err != nil {
@@ -50,19 +52,20 @@ func TestStoreAcceptsNewerAndPersists(t *testing.T) {
 }
 
 func TestRejectsTamperingAndBadInput(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(nil)
-	otherPub, _, _ := ed25519.GenerateKey(nil)
+	edPub, priv, _ := ed25519.GenerateKey(nil)
+	edOther, _, _ := ed25519.GenerateKey(nil)
+	pub, otherPub := sigkey.FromEd25519(edPub), sigkey.FromEd25519(edOther)
 	good := sign(priv, doc("3"))
 
 	tampered := good
 	tampered.Sections = map[string]json.RawMessage{"telemetry": json.RawMessage(`{"fim":[]}`), "respond": good.Sections["respond"]}
 	cases := map[string]struct {
 		d   Document
-		key ed25519.PublicKey
+		key sigkey.PublicKey
 	}{
 		"tampered section": {tampered, pub},
 		"wrong key":        {good, otherPub},
-		"no key":           {good, nil},
+		"no key":           {good, sigkey.PublicKey{}},
 		"bad version":      {sign(priv, doc("v3")), pub},
 		"invalid json":     {sign(priv, Document{Version: "4", Sections: map[string]json.RawMessage{"x": json.RawMessage(`{`)}}), pub},
 	}

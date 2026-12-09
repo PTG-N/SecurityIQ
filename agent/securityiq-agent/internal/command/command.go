@@ -19,9 +19,9 @@
 package command
 
 import (
-	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"github.com/securityiq/agent/internal/sigkey"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -66,6 +66,8 @@ const (
 	KindSHA256    ParamKind = "sha256"
 	KindCatalogID ParamKind = "catalog_id"
 	KindIDList    ParamKind = "catalog_id_list"
+	// KindUnixTime is a Unix timestamp in seconds (e.g. a block's expiry).
+	KindUnixTime ParamKind = "unix_time"
 )
 
 // Param declares one parameter.
@@ -88,12 +90,14 @@ type Spec struct {
 var catalogue = map[Type]Spec{
 	TerminateProcess: {Type: TerminateProcess, NeedsApproval: true,
 		Params: []Param{{"pid", KindPID, true}, {"processName", KindName, true}}},
+	// expiresAt (optional): the block lifts itself at that time, so a block
+	// set during an investigation cannot outlive it by accident. Decision 1.
 	BlockProcess: {Type: BlockProcess, NeedsApproval: true, Reversible: true, ReversedBy: UnblockProcess,
-		Params: []Param{{"processName", KindName, true}}},
+		Params: []Param{{"processName", KindName, true}, {"expiresAt", KindUnixTime, false}}},
 	QuarantineFile: {Type: QuarantineFile, NeedsApproval: true, Reversible: true, ReversedBy: RestoreFile,
 		Params: []Param{{"path", KindPath, true}, {"sha256", KindSHA256, false}}},
 	BlockHash: {Type: BlockHash, NeedsApproval: true, Reversible: true, ReversedBy: UnblockHash,
-		Params: []Param{{"sha256", KindSHA256, true}}},
+		Params: []Param{{"sha256", KindSHA256, true}, {"expiresAt", KindUnixTime, false}}},
 	IsolateEndpoint: {Type: IsolateEndpoint, NeedsApproval: true, Reversible: true, ReversedBy: ReleaseIsolation},
 
 	UnblockProcess:   {Type: UnblockProcess, NeedsApproval: true, Params: []Param{{"processName", KindName, true}}},
@@ -185,6 +189,10 @@ const (
 	Failed      Status = "failed"
 	Rejected    Status = "rejected"    // failed verification; nothing was attempted
 	Unsupported Status = "unsupported" // valid, but no module on this platform handles it
+	// Accepted means the work started and will outlast the command deadline
+	// (a patch install). The module reports the final status later, with the
+	// same command id, through module.Runtime.CompleteCommand. Decision 3.
+	Accepted Status = "accepted"
 )
 
 // Result is reported for every command received, including rejected ones.
@@ -201,8 +209,9 @@ type Result struct {
 
 // Verifier checks commands before any module sees them.
 type Verifier struct {
-	DeviceID  string
-	ServerKey ed25519.PublicKey
+	DeviceID string
+	// ServerKey is the control plane's command key (Ed25519 or P-256).
+	ServerKey sigkey.PublicKey
 	Now       func() time.Time
 	// Seen returns true if id was already executed; it must also record id.
 	// Backed by durable state so a restart cannot replay a command.
@@ -220,10 +229,10 @@ func (v *Verifier) Verify(c Command) error {
 	reject := func(format string, a ...interface{}) error {
 		return fmt.Errorf("%w: %s", ErrRejected, fmt.Sprintf(format, a...))
 	}
-	if len(v.ServerKey) != ed25519.PublicKeySize {
+	if !v.ServerKey.Valid() {
 		return reject("no server command key configured")
 	}
-	if !ed25519.Verify(v.ServerKey, c.SigningBytes(), c.Signature) {
+	if !v.ServerKey.Verify(c.SigningBytes(), c.Signature) {
 		return reject("bad signature")
 	}
 	if c.DeviceID != v.DeviceID {
@@ -327,6 +336,12 @@ func checkKind(k ParamKind, v string) error {
 			if !catalogIDRe.MatchString(id) {
 				return fmt.Errorf("%q is not a catalogue id", id)
 			}
+		}
+	case KindUnixTime:
+		n, err := strconv.ParseInt(v, 10, 64)
+		// 2001-09-09 .. 2286-11-20: rejects milliseconds and nonsense.
+		if err != nil || n < 1_000_000_000 || n > 9_999_999_999 {
+			return errors.New("must be a Unix time in seconds")
 		}
 	default:
 		return fmt.Errorf("unknown parameter kind %q", k)

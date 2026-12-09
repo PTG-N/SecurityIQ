@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -69,7 +68,7 @@ func StagedAgentBinary(stateDir string) (*StagedBinary, error) {
 		if err != nil {
 			return nil, fmt.Errorf("signature for %s: %w", name, err)
 		}
-		if !ed25519.Verify(key, data, sig) {
+		if !key.Verify(data, sig) {
 			return nil, fmt.Errorf("staged agent binary %s: signature does not verify", name)
 		}
 		sum := sha256.Sum256(data)

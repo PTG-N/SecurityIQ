@@ -183,6 +183,8 @@ enum CommandStatus {
   COMMAND_STATUS_FAILED = 2;
   COMMAND_STATUS_REJECTED = 3;
   COMMAND_STATUS_UNSUPPORTED = 4;
+  // Started; the final status follows later with the same command_id.
+  COMMAND_STATUS_ACCEPTED = 5;
 }
 
 message CommandResult {

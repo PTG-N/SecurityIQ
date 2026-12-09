@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
 )
@@ -66,6 +67,8 @@ type Host struct {
 	// Notify, when set, receives every validated event before it is queued
 	// (module.Registry.Notify in production). It must not block.
 	Notify func(events.Event)
+	// Complete, when set, receives late command results (Accepted commands).
+	Complete func(command.Result)
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -131,6 +134,18 @@ func (r *moduleRuntime) Emit(e events.Event) error {
 		r.host.Pipeline.dropped.Add(1)
 		return ErrQueueFull
 	}
+}
+
+// CompleteCommand forwards a late command result, stamped with this module.
+func (r *moduleRuntime) CompleteCommand(res command.Result) {
+	if res.CommandID == "" || r.host.Complete == nil {
+		return
+	}
+	res.Module = r.name
+	if res.FinishedAt.IsZero() {
+		res.FinishedAt = time.Now().UTC()
+	}
+	r.host.Complete(res)
 }
 
 type alwaysAllow struct{}

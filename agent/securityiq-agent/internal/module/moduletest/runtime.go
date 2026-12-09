@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
 )
@@ -17,14 +18,30 @@ var _ module.Runtime = (*Runtime)(nil)
 // Runtime records emitted events and rejects invalid ones exactly as the real
 // runtime does, so a module that passes here will not be dropped in the field.
 type Runtime struct {
-	Device  string
-	Host    string
-	Dir     string
-	Module  string // module name stamped on events; default "test-module"
-	Deny    bool   // when true, Budget().Allow() returns false
-	mu      sync.Mutex
-	events  []events.Event
-	invalid []error
+	Device    string
+	Host      string
+	Dir       string
+	Module    string // module name stamped on events; default "test-module"
+	Deny      bool   // when true, Budget().Allow() returns false
+	mu        sync.Mutex
+	events    []events.Event
+	invalid   []error
+	completed []command.Result
+}
+
+// CompleteCommand records late results so tests can assert on them.
+func (r *Runtime) CompleteCommand(res command.Result) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	res.Module = r.ModuleName()
+	r.completed = append(r.completed, res)
+}
+
+// Completed returns the late results reported so far.
+func (r *Runtime) Completed() []command.Result {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]command.Result(nil), r.completed...)
 }
 
 func (r *Runtime) DeviceID() string {

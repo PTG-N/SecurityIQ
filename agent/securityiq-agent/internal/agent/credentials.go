@@ -1,12 +1,13 @@
 package agent
 
 import (
-	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"github.com/securityiq/agent/internal/sigkey"
 	"os"
 	"path/filepath"
 	"time"
@@ -52,12 +53,16 @@ func (c *credentials) save(stateDir string) error {
 	return os.Rename(tmp, credentialsPath(stateDir))
 }
 
-func (c *credentials) commandKey() (ed25519.PublicKey, error) {
+func (c *credentials) commandKey() (sigkey.PublicKey, error) {
 	b, err := hex.DecodeString(c.CommandPublicKey)
-	if err != nil || len(b) != ed25519.PublicKeySize {
-		return nil, errors.New("stored command key is invalid")
+	if err != nil {
+		return sigkey.PublicKey{}, errors.New("stored command key is invalid")
 	}
-	return ed25519.PublicKey(b), nil
+	k, err := sigkey.Parse(b)
+	if err != nil {
+		return sigkey.PublicKey{}, fmt.Errorf("stored command key: %w", err)
+	}
+	return k, nil
 }
 
 // renewDue reports whether 70% of the certificate's lifetime has passed.

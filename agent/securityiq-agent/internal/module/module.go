@@ -59,6 +59,10 @@ type Runtime interface {
 	// Budget reports whether the module may do optional work right now
 	// (CPU and memory caps, battery saver). Hot loops must check it.
 	Budget() Budget
+	// CompleteCommand reports the final result of a command whose Execute
+	// returned command.Accepted. CommandID must be set; the runtime stamps
+	// the module name and finish time.
+	CompleteCommand(r command.Result)
 }
 
 // Budget is the resource governor's verdict.

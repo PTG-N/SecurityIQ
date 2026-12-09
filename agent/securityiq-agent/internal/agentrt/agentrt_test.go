@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
 )
@@ -165,5 +166,17 @@ func TestEmitRedactsSecrets(t *testing.T) {
 	got := h.Pipeline.Drain(1)[0]
 	if got.Process.CmdLine != "env SECURITYIQ_ENROLMENT_SECRET=[REDACTED] dpkg -i x.deb" || got.Raw["CommandLine"] != "x --token=[REDACTED]" {
 		t.Fatalf("not redacted: %q %v", got.Process.CmdLine, got.Raw)
+	}
+}
+
+func TestCompleteCommandStampsAndForwards(t *testing.T) {
+	h := host(t, 1)
+	var got []command.Result
+	h.Complete = func(r command.Result) { got = append(got, r) }
+	rt := h.ForModule(named("patch"))
+	rt.CompleteCommand(command.Result{CommandID: "c1", Status: command.Succeeded})
+	rt.CompleteCommand(command.Result{Status: command.Succeeded}) // no id: dropped
+	if len(got) != 1 || got[0].Module != "patch" || got[0].FinishedAt.IsZero() {
+		t.Fatalf("got %+v", got)
 	}
 }

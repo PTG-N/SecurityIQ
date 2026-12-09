@@ -93,6 +93,7 @@ func FromResult(r command.Result) CommandResult {
 		command.Failed:      "COMMAND_STATUS_FAILED",
 		command.Rejected:    "COMMAND_STATUS_REJECTED",
 		command.Unsupported: "COMMAND_STATUS_UNSUPPORTED",
+		command.Accepted:    "COMMAND_STATUS_ACCEPTED",
 	}[r.Status]
 	if status == "" {
 		status = "COMMAND_STATUS_FAILED"

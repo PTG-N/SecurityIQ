@@ -3,7 +3,9 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -34,22 +36,26 @@ import (
 // ── Fake control plane ───────────────────────────────────────────────────
 
 type fakeCP struct {
-	t        *testing.T
-	srv      *httptest.Server
-	caCert   *x509.Certificate
-	caKey    ed25519.PrivateKey
-	cmdPub   ed25519.PublicKey
-	cmdPriv  ed25519.PrivateKey
-	token    string
-	mu       sync.Mutex
-	enrols   int
-	queue    []controlplane.ServerMessage
-	results  []controlplane.CommandResult
-	acks     []controlplane.PolicyAck
-	hellos   []controlplane.Hello
-	batches  []events.Batch
-	updates  []controlplane.UpdateStatus
-	deviceID string
+	t       *testing.T
+	srv     *httptest.Server
+	caCert  *x509.Certificate
+	caKey   ed25519.PrivateKey
+	cmdPub  ed25519.PublicKey
+	cmdPriv ed25519.PrivateKey
+	// cmdKeyBytes is sent at enrolment; sign signs with the matching key.
+	// Ed25519 by default; useP256 switches both to ECDSA P-256 (ES256).
+	cmdKeyBytes []byte
+	sign        func([]byte) []byte
+	token       string
+	mu          sync.Mutex
+	enrols      int
+	queue       []controlplane.ServerMessage
+	results     []controlplane.CommandResult
+	acks        []controlplane.PolicyAck
+	hellos      []controlplane.Hello
+	batches     []events.Batch
+	updates     []controlplane.UpdateStatus
+	deviceID    string
 }
 
 func newFakeCP(t *testing.T) *fakeCP {
@@ -67,6 +73,8 @@ func newFakeCP(t *testing.T) *fakeCP {
 	f.caCert, _ = x509.ParseCertificate(der)
 	f.caKey = caPriv
 	f.cmdPub, f.cmdPriv, _ = ed25519.GenerateKey(rand.Reader)
+	f.cmdKeyBytes = f.cmdPub
+	f.sign = func(m []byte) []byte { return ed25519.Sign(f.cmdPriv, m) }
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/agent-control/enrol", f.enrol)
@@ -134,7 +142,7 @@ func (f *fakeCP) enrol(w http.ResponseWriter, r *http.Request) {
 	f.enrols++
 	f.deviceID = req.DeviceID
 	json.NewEncoder(w).Encode(controlplane.EnrolResponse{
-		Accepted: true, TenantID: "tenant-1", CommandPublicKey: f.cmdPub,
+		Accepted: true, TenantID: "tenant-1", CommandPublicKey: f.cmdKeyBytes,
 		ClientCertificate: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 	})
 }
@@ -214,7 +222,7 @@ func (f *fakeCP) signedCommand(id string, typ command.Type, params map[string]st
 	f.mu.Unlock()
 	c := command.Command{ID: id, Type: typ, DeviceID: dev, Params: params, ApprovalRef: "gate-1",
 		IssuedAt: time.Now().Add(-time.Second), ExpiresAt: time.Now().Add(5 * time.Minute)}
-	c.Signature = ed25519.Sign(f.cmdPriv, c.SigningBytes())
+	c.Signature = f.sign(c.SigningBytes())
 	return &c
 }
 
@@ -225,7 +233,7 @@ func (f *fakeCP) signedPolicy(version string, sections map[string]string) *contr
 		d.Sections[k] = json.RawMessage(v)
 		w.Sections[k] = []byte(v)
 	}
-	w.Signature = ed25519.Sign(f.cmdPriv, d.SigningBytes())
+	w.Signature = f.sign(d.SigningBytes())
 	return w
 }
 
@@ -433,7 +441,7 @@ func TestSignedRuleBundleUpdate(t *testing.T) {
 	sum := sha256.Sum256(bundle)
 	var tamper bool
 	cp.srv.Config.Handler.(*http.ServeMux).HandleFunc("/api/v1/agent-control/artifacts/", cp.authedGet(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-SecurityIQ-Artifact-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(cp.cmdPriv, bundle)))
+		w.Header().Set("X-SecurityIQ-Artifact-Signature", base64.StdEncoding.EncodeToString(cp.sign(bundle)))
 		if tamper {
 			w.Write(append([]byte(nil), bytes.Replace(bundle, []byte("low"), []byte("high"), 1)...))
 			return
@@ -470,5 +478,63 @@ func TestSignedRuleBundleUpdate(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(ArtifactPath(state, kindRuleBundle)); !bytes.Equal(got, bundle) {
 		t.Fatal("tampered artifact replaced the current bundle")
+	}
+}
+
+// useP256 switches the fake control plane to an ECDSA P-256 command key
+// that signs in the 64-byte r||s form Azure Key Vault returns (decision 8).
+func (f *fakeCP) useP256(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	f.cmdKeyBytes = der
+	f.sign = func(m []byte) []byte {
+		h := sha256.Sum256(m)
+		r, s, err := ecdsa.Sign(rand.Reader, priv, h[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make([]byte, 64)
+		r.FillBytes(out[:32])
+		s.FillBytes(out[32:])
+		return out
+	}
+}
+
+func TestAgentWithP256CommandKey(t *testing.T) {
+	cp := newFakeCP(t)
+	cp.useP256(t)
+	k := &killer{}
+	a, err := New(Config{ServerURL: cp.srv.URL, StateDir: t.TempDir(), EnrolmentToken: "single-use-token",
+		RootCAs: cp.rootCAs(), Modules: []module.Module{k}, Logger: log.New(io.Discard, "", 0),
+		MaxBackoff: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	cp.waitFor(t, "hello", func() bool { return len(cp.hellos) == 1 })
+
+	cp.push(controlplane.ServerMessage{Policy: cp.signedPolicy("1", map[string]string{"respond": `{}`})})
+	cp.waitFor(t, "policy ack", func() bool { return len(cp.acks) == 1 })
+	if len(cp.acks[0].ModuleErrors) != 0 {
+		t.Fatalf("P-256 policy refused: %+v", cp.acks[0])
+	}
+	good := cp.signedCommand("p256-1", command.TerminateProcess, map[string]string{"pid": "4242", "processName": "evil.exe"})
+	bad := cp.signedCommand("p256-2", command.TerminateProcess, map[string]string{"pid": "4242", "processName": "evil.exe"})
+	bad.Signature[10] ^= 0xff
+	cp.push(controlplane.ServerMessage{Command: good})
+	cp.push(controlplane.ServerMessage{Command: bad})
+	cp.waitFor(t, "two results", func() bool { return len(cp.results) == 2 })
+	got := map[string]string{}
+	for _, r := range cp.results {
+		got[r.CommandID] = r.Status
+	}
+	if got["p256-1"] != "COMMAND_STATUS_SUCCEEDED" || got["p256-2"] != "COMMAND_STATUS_REJECTED" {
+		t.Fatalf("results = %v", got)
 	}
 }

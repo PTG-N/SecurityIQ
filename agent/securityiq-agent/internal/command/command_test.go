@@ -3,6 +3,7 @@ package command
 import (
 	"crypto/ed25519"
 	"errors"
+	"github.com/securityiq/agent/internal/sigkey"
 	"runtime"
 	"strings"
 	"testing"
@@ -20,7 +21,7 @@ func fixture(t *testing.T) (ed25519.PrivateKey, *Verifier, map[string]bool) {
 	seen := map[string]bool{}
 	v := &Verifier{
 		DeviceID:  "DEV-AAAA",
-		ServerKey: pub,
+		ServerKey: sigkey.FromEd25519(pub),
 		Now:       func() time.Time { return t0 },
 		Seen: func(id string) bool {
 			if seen[id] {
@@ -104,7 +105,7 @@ func TestVerifyRejectsReplay(t *testing.T) {
 
 func TestVerifyWithoutServerKeyFailsClosed(t *testing.T) {
 	priv, v, _ := fixture(t)
-	v.ServerKey = nil
+	v.ServerKey = sigkey.PublicKey{}
 	if err := v.Verify(signed(priv, base())); !errors.Is(err, ErrRejected) {
 		t.Fatalf("expected rejection without key, got %v", err)
 	}
@@ -116,12 +117,14 @@ func TestParamKinds(t *testing.T) {
 		KindSHA256:    {strings.Repeat("a", 64)},
 		KindCatalogID: {"proc-open-sockets", "kb5031234"},
 		KindIDList:    {"kb1,kb2"},
+		KindUnixTime:  {"1765195200"},
 	}
 	bad := map[ParamKind][]string{
 		KindPath:      {"relative/x", `C:\a\..\windows\x`, "/tmp/../etc/shadow"},
 		KindSHA256:    {strings.Repeat("A", 64), "abc"},
 		KindCatalogID: {"select * from processes", ""},
 		KindIDList:    {"kb1,;rm -rf /"},
+		KindUnixTime:  {"1765195200000", "-1", "soon"},
 	}
 	// A Unix absolute path is absolute only on a Unix agent; a Windows agent
 	// rightly refuses it.
