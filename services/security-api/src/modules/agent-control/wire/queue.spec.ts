@@ -92,12 +92,13 @@ describe('long-running commands (decision 3)', () => {
     expect(isDeliverable({ status: 'accepted', expiresAt: new Date(now.getTime() + 60_000) }, now)).toBe(false);
   });
 
-  it('deadline: 24 h after issue for patch and software, else the normal expiry', () => {
+  it('deadline: 24 h after issue for patch and software, 2 h for COLLECT_ARTEFACT, else the normal expiry', () => {
     const issued = new Date('2026-12-09T10:00:00Z');
     const expires = new Date('2026-12-09T10:05:00Z');
     for (const t of ['INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE']) {
       expect(acceptedDeadline(t, issued, expires)).toEqual(new Date('2026-12-10T10:00:00Z'));
     }
+    expect(acceptedDeadline('COLLECT_ARTEFACT', issued, expires)).toEqual(new Date('2026-12-09T12:00:00Z'));
     expect(acceptedDeadline('ISOLATE_ENDPOINT', issued, expires)).toEqual(expires);
     expect(acceptedDeadline('SCAN_PATH', issued, expires)).toEqual(expires);
     expect(NO_FINAL_RESULT_DETAIL).toBe('no final result before deadline');

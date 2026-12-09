@@ -167,6 +167,41 @@ describe('agent_operation end to end: gates → dispatch → command → accepte
     expect(action.failureReason).toMatch(/exit 1603/);
   });
 
+  it('COLLECT_ARTEFACT: needs a healthy collect module; accepted stays open 2 h, then the result settles the action', async () => {
+    // Not enforced while collect is absent (only respond healthy) or degraded.
+    for (const hb of [
+      { ...heartbeat('respond', 'COLLECT_ARTEFACT'), moduleHealth: [{ module: 'respond', state: 'healthy' }] },
+      heartbeat('collect', 'COLLECT_ARTEFACT', 'degraded'),
+    ]) {
+      const db = memoryDb({ agent: activeAgent, heartbeat: hb, endpoint });
+      const { response } = services(db);
+      const p = await response.propose(analyst as any, { actionType: 'COLLECT_ARTEFACT', targetId: DEVICE, parameters: { artefactId: 'windows.prefetch' } });
+      await response.approve(ciso as any, p.actionKey);
+      const { dispatch } = await response.execute(analyst as any, p.actionKey);
+      expect(dispatch).toMatchObject({ dispatched: false, reference: null });
+      expect(dispatch.detail).toMatch(/'collect' module/);
+      expect(dispatch.detail).toMatch(/has NOT been enforced/);
+      expect(db.rows.AgentCommand).toHaveLength(0);
+    }
+
+    const db = memoryDb({ agent: activeAgent, heartbeat: heartbeat('collect', 'COLLECT_ARTEFACT'), endpoint });
+    const { response, commands } = services(db);
+    const p = await response.propose(analyst as any, { actionType: 'COLLECT_ARTEFACT', targetId: DEVICE, parameters: { artefactId: 'windows.prefetch' } });
+    await response.approve(ciso as any, p.actionKey);
+    const { action, dispatch } = await response.execute(analyst as any, p.actionKey);
+    expect(dispatch).toMatchObject({ dispatched: true, target: 'securityiq-agent' });
+    const cmd = db.rows.AgentCommand[0];
+    expect(cmd).toMatchObject({ type: 'COLLECT_ARTEFACT', params: { artefactId: 'windows.prefetch' }, responseActionId: action.id });
+    cmd.status = 'delivered';
+    const dev = { tenantId: TENANT, deviceId: DEVICE, platform: 'windows' };
+    expect(await commands.recordResult(db, dev, { command_id: cmd.id, status: 'COMMAND_STATUS_ACCEPTED', detail: 'collecting', module: 'collect' })).toBe('applied');
+    expect(cmd.status).toBe('accepted');
+    expect(cmd.finalDeadlineAt.getTime() - new Date(cmd.issuedAt).getTime()).toBe(2 * 3600_000);
+    expect(action.status).toBe('executing');
+    expect(await commands.recordResult(db, dev, { command_id: cmd.id, status: 'COMMAND_STATUS_SUCCEEDED', detail: 'uploaded', module: 'collect' })).toBe('applied');
+    expect(action.status).toBe('completed');
+  });
+
   it('with the owning module unhealthy: approved and recorded, NOT enforced, no command', async () => {
     const db = memoryDb({ agent: activeAgent, heartbeat: heartbeat('patch', 'INSTALL_PATCHES', 'degraded'), endpoint });
     const { response } = services(db);

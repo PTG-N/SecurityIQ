@@ -120,6 +120,17 @@ describe('parameter validation mirrors the agent', () => {
     expect(LONG_RUNNING_DEADLINE_SECONDS.INSTALL_PATCHES).toBe(86400);
   });
 
+  it('COLLECT_ARTEFACT is long-running with a 2-hour deadline, taken by the collect module', () => {
+    expect(LONG_RUNNING_DEADLINE_SECONDS.COLLECT_ARTEFACT).toBe(2 * 3600);
+    expect(GATED_OPERATION_MODULE.COLLECT_ARTEFACT).toBe('collect');
+    expect(AGENT_GATED_OPERATIONS).toContain('COLLECT_ARTEFACT');
+    // Every long-running deadline fits the agent_command_deadline_ck CHECK (24 h).
+    for (const s of Object.values(LONG_RUNNING_DEADLINE_SECONDS)) expect(s!).toBeLessThanOrEqual(86400);
+    // Short-lived types are not listed.
+    expect(LONG_RUNNING_DEADLINE_SECONDS.ISOLATE_ENDPOINT).toBeUndefined();
+    expect(LONG_RUNNING_DEADLINE_SECONDS.SCAN_PATH).toBeUndefined();
+  });
+
   it.each([
     ['RUN_COMMAND', {}, /unknown command type/],
     ['ISOLATE_ENDPOINT', { script: 'rm -rf /' }, /undeclared parameter "script"/],
