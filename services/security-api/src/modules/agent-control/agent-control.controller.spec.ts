@@ -44,7 +44,7 @@ describe('AgentControlController.artifact', () => {
     put('ARTIFACT_KIND_YARA_SET', '5', 'any-any', 'rule r { condition: true }');
     const store = new FilesystemArtifactStore(loadAgentControlConfig({ AGENT_ARTIFACT_DIR: dir }));
     const controller = new AgentControlController(
-      {} as any, {} as any, {} as any, store, { signerFor } as any, { consume: () => undefined } as any,
+      {} as any, {} as any, {} as any, store, { signerFor } as any, { consume: () => undefined } as any, {} as any,
     );
     server = createServer(async (req, res: any) => {
       res.status = (c: number) => { res.statusCode = c; return res; };

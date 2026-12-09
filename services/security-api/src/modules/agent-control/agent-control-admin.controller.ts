@@ -1,13 +1,15 @@
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpException, Inject,
-  NotFoundException, Param, PayloadTooLargeException, Post, Query, Req, ServiceUnavailableException,
+  Logger, NotFoundException, Optional, Param, PayloadTooLargeException, Post, Query, Req, Res, ServiceUnavailableException,
 } from '@nestjs/common';
+import { pipeline } from 'node:stream/promises';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuditService } from '../../common/audit/audit.service';
 import { Requires } from '../../common/auth/capabilities.guard';
 import { CurrentUser, Principal } from '../../common/auth/principal';
 import { TenantContext } from '../../common/tenancy/tenant-context';
 import { AgentCertificate, AgentHeartbeat, AgentPolicy, DeviceAgent } from '../../entities';
+import { AgentArtefactUploadService } from './agent-artefact-upload.service';
 import { AgentCommandService, toWireCommand } from './agent-command.service';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
@@ -26,6 +28,8 @@ import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 @ApiTags('agent-control')
 @Controller('api/v1/agent-control/admin')
 export class AgentControlAdminController {
+  private readonly logger = new Logger('agent-control-admin');
+
   constructor(
     private readonly ctx: TenantContext,
     private readonly enrolment: AgentEnrolmentService,
@@ -34,6 +38,7 @@ export class AgentControlAdminController {
     private readonly artifacts: ArtifactStore,
     private readonly audit: AuditService,
     @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
+    @Optional() private readonly uploads?: AgentArtefactUploadService,
   ) {}
 
   /**
@@ -206,6 +211,44 @@ export class AgentControlAdminController {
       payload: { sha256: m.sha256, size: m.size, format: m.format, platform: m.platform, arch: m.arch ?? 'any', product: m.product },
     });
     return { software_id: m.id, platform: m.platform, arch: m.arch ?? 'any', sha256: m.sha256, size: m.size, manifest: m };
+  }
+
+  // ── Artefacts uploaded by agents (WIRE.md "Artefact upload") ────────────
+
+  @Get('devices/:deviceId/artefacts')
+  @Requires('endpoint:read')
+  @ApiOperation({ summary: 'Artefact bundles uploaded by a device (metadata only; downloading needs response:execute)' })
+  async listArtefacts(@CurrentUser() p: Principal, @Param('deviceId') deviceId: string, @Query('limit') limit?: string) {
+    if (!this.uploads) throw new ServiceUnavailableException('Artefact uploads are not available.');
+    return { items: await this.uploads.listForDevice(this.ctx.manager, p.tenantId, deviceId, Number(limit ?? 100) || 100) };
+  }
+
+  /**
+   * Download a collected bundle by its `artefact_ref`. Forensic data, so
+   * `response:execute`, like issuing the collection; tenant-scoped (RLS and
+   * the query) and audited (`agent.artefact_downloaded`) before a byte is
+   * sent. Streamed from storage with Content-Length and its SHA-256.
+   */
+  @Get('artefacts/:artefactId')
+  @Requires('response:execute')
+  @ApiOperation({ summary: 'Download an artefact bundle uploaded by an agent (streamed, audited)' })
+  async downloadArtefact(@CurrentUser() p: Principal, @Param('artefactId') artefactId: string, @Res() res: any) {
+    if (!this.uploads) throw new ServiceUnavailableException('Artefact uploads are not available.');
+    const found = await this.uploads.openForDownload(this.ctx.manager, p.tenantId, p.userId, String(artefactId ?? ''));
+    if (!found) throw new NotFoundException('No such artefact (unknown, not complete, expired or deleted).');
+    const { row, opened } = found;
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(opened.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${row.commandId}.bundle"`);
+    res.setHeader('X-SecurityIQ-Artefact-Sha256', row.sha256);
+    res.setHeader('X-SecurityIQ-Artefact-Format', row.format ?? '');
+    res.setHeader('Cache-Control', 'no-store');
+    // Not awaited: the tenant transaction (and its audit record) commits when
+    // this handler returns instead of staying open for the whole download.
+    pipeline(opened.stream, res).catch((err) => {
+      this.logger.warn(`artefact ${artefactId} download by ${p.userId} aborted: ${(err as Error)?.message ?? err}`);
+    });
   }
 }
 
