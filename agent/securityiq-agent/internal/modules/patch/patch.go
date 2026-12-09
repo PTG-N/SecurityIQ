@@ -9,6 +9,12 @@
 // maintenance window, and never reboot unless policy says
 // "if_required_in_window".
 //
+// INSTALL_PATCHES is a long-running command (decision 3): Execute checks the
+// ids, the maintenance window and that no other install runs, then returns
+// command.Accepted. The install runs in the background (waiting for
+// rt.Budget(), cancelled by Stop) and its final Succeeded/Failed result is
+// reported through rt.CompleteCommand with the same command id.
+//
 // Platforms: Windows Update Agent (wua.go + wua.ps1), apt and dnf (Linux),
 // softwareupdate (macOS). All processes start through the runner package.
 package patch
@@ -57,6 +63,9 @@ type Module struct {
 	// FirstDelay is the delay before the first scheduled assessment; zero
 	// means a random 30 s – 3 min so a fleet restart does not stampede.
 	FirstDelay time.Duration
+	// BudgetPoll is how often a waiting install re-checks rt.Budget();
+	// zero means 30 s.
+	BudgetPoll time.Duration
 
 	mu       sync.Mutex
 	pol      *policy
@@ -71,7 +80,21 @@ type Module struct {
 	opMu       sync.Mutex // serialises provider operations (package managers lock)
 	installing atomic.Bool
 	jobs       sync.WaitGroup
+	job        *installJob // the running install, if any (under mu)
+	stopLoop   context.CancelFunc
 }
+
+// installJob is one accepted INSTALL_PATCHES running in the background
+// (decision 3). Its final result is reported exactly once.
+type installJob struct {
+	c      command.Command
+	cancel context.CancelFunc
+	once   sync.Once
+	base   map[string]interface{}
+}
+
+// errStopping is the detail of an install cancelled by Stop or shutdown.
+const errStopping = "agent stopping"
 
 // New returns a patch module for this platform.
 func New() *Module { return &Module{} }
@@ -176,8 +199,9 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 	if err != nil {
 		return err
 	}
+	ctx, stopLoop := context.WithCancel(ctx)
 	m.mu.Lock()
-	m.rt, m.ctx, m.provider = rt, ctx, prov
+	m.rt, m.ctx, m.provider, m.stopLoop = rt, ctx, prov, stopLoop
 	m.kick = make(chan struct{}, 1)
 	m.done = make(chan struct{})
 	m.mu.Unlock()
@@ -213,24 +237,61 @@ func (m *Module) loop(ctx context.Context, rt module.Runtime, delay time.Duratio
 	}
 }
 
-// Stop implements module.Module: waits for the loop, and for a running
-// install job up to ctx (an install is never killed by Stop itself; the
-// agent's context cancellation bounds it).
+// Stop implements module.Module: it cancels a running install, which then
+// completes as Failed with the detail "agent stopping", and waits for the
+// loop and the install up to ctx. If the install does not wind down in
+// time, Stop reports that final result itself.
 func (m *Module) Stop(ctx context.Context) error {
-	if m.done != nil {
-		select {
-		case <-m.done:
-		case <-ctx.Done():
-			return nil
-		}
+	m.mu.Lock()
+	j, stopLoop := m.job, m.stopLoop
+	m.mu.Unlock()
+	if j != nil {
+		j.cancel()
+	}
+	if stopLoop != nil {
+		stopLoop()
 	}
 	wait := make(chan struct{})
 	go func() { m.jobs.Wait(); close(wait) }()
 	select {
 	case <-wait:
 	case <-ctx.Done():
+		if j != nil {
+			m.complete(j, m.stoppingResult(j))
+		}
+		return nil
+	}
+	if m.done != nil {
+		select {
+		case <-m.done:
+		case <-ctx.Done():
+		}
 	}
 	return nil
+}
+
+// complete reports the job's final result once.
+func (m *Module) complete(j *installJob, r command.Result) {
+	j.once.Do(func() {
+		m.mu.Lock()
+		rt := m.rt
+		m.mu.Unlock()
+		r.CommandID, r.Type, r.Module = j.c.ID, j.c.Type, m.Name()
+		if r.FinishedAt.IsZero() {
+			r.FinishedAt = time.Now().UTC()
+		}
+		if rt != nil {
+			rt.CompleteCommand(r)
+		}
+	})
+}
+
+func (m *Module) stoppingResult(j *installJob) command.Result {
+	out := map[string]interface{}{"state": "cancelled"}
+	for k, v := range j.base {
+		out[k] = v
+	}
+	return command.Result{Status: command.Failed, Detail: errStopping, Output: out, FinishedAt: time.Now().UTC()}
 }
 
 // Trigger requests an assessment now.
@@ -458,8 +519,7 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 	}
 	pol := m.policy()
 	now := m.now()
-	open, closes := pol.inWindow(now)
-	if !open {
+	if open, _ := pol.inWindow(now); !open {
 		out := map[string]interface{}{"reason": "outside_maintenance_window"}
 		detail := "outside maintenance window: no window is configured in the patch policy"
 		if next := pol.nextWindow(now); !next.IsZero() {
@@ -469,18 +529,89 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 		return fail(detail, out)
 	}
 	if !m.installing.CompareAndSwap(false, true) {
-		return fail("another INSTALL_PATCHES is still running on this device", map[string]interface{}{"reason": "busy"})
-	}
-	release := true
-	defer func() {
-		if release {
-			m.installing.Store(false)
+		m.mu.Lock()
+		running := ""
+		if m.job != nil {
+			running = " (command " + m.job.c.ID + ")"
 		}
+		m.mu.Unlock()
+		return fail("another INSTALL_PATCHES"+running+" is still running on this device; only one install runs at a time",
+			map[string]interface{}{"reason": "busy"})
+	}
+
+	// Accepted (decision 3): the install runs in the background on the
+	// module's context, not the command's, because a package manager must
+	// never be killed when a command deadline passes. Its final status is
+	// reported through rt.CompleteCommand with this command id.
+	if mctx == nil {
+		mctx = context.Background()
+	}
+	jctx, cancel := context.WithCancel(mctx)
+	j := &installJob{c: c, cancel: cancel, base: map[string]interface{}{"provider": prov.Name(), "dry_run": pol.cfg.DryRun}}
+	m.mu.Lock()
+	m.job = j
+	m.mu.Unlock()
+	m.jobs.Add(1)
+	go func() {
+		defer m.jobs.Done()
+		defer m.installing.Store(false)
+		defer func() {
+			m.mu.Lock()
+			if m.job == j {
+				m.job = nil
+			}
+			m.mu.Unlock()
+		}()
+		defer cancel()
+		m.complete(j, m.installJobRun(jctx, rt, prov, pol, j, ids))
 	}()
+	res.Status, res.Detail, res.FinishedAt = command.Accepted, "install accepted; the final result follows with this command id", time.Now().UTC()
+	res.Output = map[string]interface{}{"state": "running", "provider": prov.Name(), "requested": len(ids)}
+	return res
+}
+
+// installJobRun waits for the resource budget, refreshes a stale
+// assessment, plans against policy and installs. It returns the final
+// result; cancellation (Stop, shutdown) yields "agent stopping".
+func (m *Module) installJobRun(ctx context.Context, rt module.Runtime, prov Provider, pol *policy, j *installJob, ids []string) command.Result {
+	c := j.c
+	fail := func(detail string, out map[string]interface{}) command.Result {
+		return command.Result{Status: command.Failed, Detail: detail, Output: out, FinishedAt: time.Now().UTC()}
+	}
+	poll := m.BudgetPoll
+	if poll <= 0 {
+		poll = 30 * time.Second
+	}
+	for !rt.Budget().Allow() {
+		if open, _ := pol.inWindow(m.now()); !open {
+			return fail("the resource budget did not allow the install before the maintenance window closed; nothing was installed",
+				map[string]interface{}{"reason": "budget"})
+		}
+		t := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return m.stoppingResult(j)
+		case <-t.C:
+		}
+	}
+	if ctx.Err() != nil {
+		return m.stoppingResult(j)
+	}
+	now := m.now()
+	open, closes := pol.inWindow(now)
+	if !open {
+		return fail("maintenance window closed before the install could start; nothing was installed",
+			map[string]interface{}{"reason": "outside_maintenance_window"})
+	}
 
 	a := m.Latest()
 	if a == nil || now.Sub(a.AssessedAt) > staleAfter || a.Provider != prov.Name() {
+		var err error
 		if a, err = m.Assess(ctx, "pre_install"); err != nil {
+			if ctx.Err() != nil {
+				return m.stoppingResult(j)
+			}
 			return fail("cannot assess before install: "+err.Error(), nil)
 		}
 	}
@@ -514,38 +645,9 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 	}
 	if len(plan) == 0 {
 		base["outcomes"] = outcomesRaw(outcomes)
-		res.Status, res.Detail, res.Output, res.FinishedAt = command.Succeeded, "nothing to install: no requested id is missing", base, time.Now().UTC()
-		return res
+		return command.Result{Status: command.Succeeded, Detail: "nothing to install: no requested id is missing", Output: base, FinishedAt: time.Now().UTC()}
 	}
-
-	// The install runs on the module's context, not the command's: a
-	// package manager must never be killed because a command deadline
-	// passed. The handler waits for it as long as the command allows.
-	if mctx == nil {
-		mctx = context.Background()
-	}
-	done := make(chan command.Result, 1)
-	release = false
-	m.jobs.Add(1)
-	go func() {
-		defer m.jobs.Done()
-		defer m.installing.Store(false)
-		done <- m.runInstall(mctx, rt, prov, pol, c, plan, outcomes, closes, base)
-	}()
-
-	wait := ctx
-	if dl, ok := ctx.Deadline(); ok {
-		var cancel context.CancelFunc
-		wait, cancel = context.WithDeadline(context.Background(), dl.Add(-5*time.Second))
-		defer cancel()
-	}
-	select {
-	case r := <-done:
-		return r
-	case <-wait.Done():
-		base["state"] = "running"
-		return fail("install is still running past the command deadline; its outcome will arrive as a patch_status event with this command_id", base)
-	}
+	return m.runInstall(ctx, rt, prov, pol, c, plan, outcomes, closes, base)
 }
 
 func (m *Module) runInstall(ctx context.Context, rt module.Runtime, prov Provider, pol *policy, c command.Command,
@@ -556,6 +658,16 @@ func (m *Module) runInstall(ctx context.Context, rt module.Runtime, prov Provide
 	got, err := prov.Install(ictx, plan, dry)
 	m.opMu.Unlock()
 	cancel()
+	if ctx.Err() != nil {
+		// Stop or shutdown: report what is known, without re-assessing or
+		// rebooting.
+		base["state"] = "cancelled"
+		if len(got) > 0 {
+			base["outcomes"] = outcomesRaw(append(outcomes, got...))
+		}
+		return command.Result{CommandID: c.ID, Type: c.Type, Module: m.Name(), Status: command.Failed,
+			Detail: errStopping, Output: base, FinishedAt: time.Now().UTC()}
+	}
 	if err != nil {
 		got = nil
 		for _, u := range plan {

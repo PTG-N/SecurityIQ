@@ -134,6 +134,39 @@ func installCmd(ids string) command.Command {
 	return command.Command{ID: "cmd-1", Type: command.InstallPatches, Params: map[string]string{"patchIds": ids}, ApprovalRef: "gate-1"}
 }
 
+// run executes c and, when it is accepted, waits for its final result
+// through the runtime's CompleteCommand (decision 3).
+func run(t *testing.T, m *Module, c command.Command) command.Result {
+	t.Helper()
+	rt := m.rt.(*moduletest.Runtime)
+	before := len(rt.Completed())
+	res := m.Execute(context.Background(), c)
+	if res.Status != command.Accepted {
+		return res
+	}
+	if res.CommandID != c.ID || res.Output["state"] != "running" {
+		t.Fatalf("accepted result %+v", res)
+	}
+	return waitCompleted(t, rt, before)
+}
+
+func waitCompleted(t *testing.T, rt *moduletest.Runtime, before int) command.Result {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if done := rt.Completed(); len(done) > before {
+			r := done[len(done)-1]
+			if r.Module != "patch" || r.Type != command.InstallPatches || r.FinishedAt.IsZero() {
+				t.Fatalf("completion %+v", r)
+			}
+			return r
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("no final result reported through CompleteCommand")
+	return command.Result{}
+}
+
 func noInvalid(t *testing.T, rt *moduletest.Runtime) {
 	t.Helper()
 	if inv := rt.Invalid(); len(inv) != 0 {
@@ -230,7 +263,7 @@ func TestInstallOutsideWindowRefused(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates()}
 	monday := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	m, _ := newModule(t, fp, windowPolicy+`}`, monday)
-	res := m.Execute(context.Background(), installCmd("kb5032190"))
+	res := run(t, m, installCmd("kb5032190"))
 	if res.Status != command.Failed || !strings.Contains(res.Detail, "outside maintenance window") ||
 		res.Output["next_window"] != "2026-12-12T22:00:00Z" {
 		t.Fatalf("%+v", res)
@@ -243,7 +276,7 @@ func TestInstallOutsideWindowRefused(t *testing.T) {
 func TestInstallWithNoWindowConfigured(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates()}
 	m, _ := newModule(t, fp, `{}`, inWindowTime)
-	res := m.Execute(context.Background(), installCmd("kb5032190"))
+	res := run(t, m, installCmd("kb5032190"))
 	if res.Status != command.Failed || !strings.Contains(res.Detail, "no window is configured") {
 		t.Fatalf("%+v", res)
 	}
@@ -253,7 +286,7 @@ func TestInstallHappyPath(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates()}
 	m, rt := newModule(t, fp, windowPolicy+`}`, inWindowTime)
 	_, _ = m.Assess(context.Background(), "scheduled")
-	res := m.Execute(context.Background(), installCmd("kb5032190,kb5032007,kb5032190"))
+	res := run(t, m, installCmd("kb5032190,kb5032007,kb5032190"))
 	if res.Status != command.Succeeded {
 		t.Fatalf("%+v", res)
 	}
@@ -290,14 +323,14 @@ func TestInstallHappyPath(t *testing.T) {
 func TestInstallRebootOnlyWhenPolicyAllows(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates()}
 	m, _ := newModule(t, fp, windowPolicy+`, "reboot": "if_required_in_window"}`, inWindowTime)
-	res := m.Execute(context.Background(), installCmd("kb5032190"))
+	res := run(t, m, installCmd("kb5032190"))
 	if res.Status != command.Succeeded || fp.reboots != 1 || res.Output["reboot_scheduled"] != true {
 		t.Fatalf("%+v reboots=%d", res, fp.reboots)
 	}
 	// No reboot needed → none scheduled.
 	fp2 := &fakeProvider{missing: sampleUpdates()}
 	m2, _ := newModule(t, fp2, windowPolicy+`, "reboot": "if_required_in_window"}`, inWindowTime)
-	if res := m2.Execute(context.Background(), installCmd("kb5032007")); res.Status != command.Succeeded || fp2.reboots != 0 {
+	if res := run(t, m2, installCmd("kb5032007")); res.Status != command.Succeeded || fp2.reboots != 0 {
 		t.Fatalf("%+v reboots=%d", res, fp2.reboots)
 	}
 }
@@ -306,7 +339,7 @@ func TestInstallRefusesUnapprovedOrExcluded(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates()}
 	m, _ := newModule(t, fp, windowPolicy+`, "excluded_ids": ["kb5032007"]}`, inWindowTime)
 	for _, ids := range []string{"kb5032190,kb5032007", "wu-b7c8d9e0-2222-4333-8444-555566667777"} {
-		res := m.Execute(context.Background(), installCmd(ids))
+		res := run(t, m, installCmd(ids))
 		if res.Status != command.Failed || !strings.Contains(res.Detail, "refused") {
 			t.Fatalf("%s: %+v", ids, res)
 		}
@@ -319,7 +352,7 @@ func TestInstallRefusesUnapprovedOrExcluded(t *testing.T) {
 func TestInstallUnknownIDIsNotMissing(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates()}
 	m, _ := newModule(t, fp, windowPolicy+`}`, inWindowTime)
-	res := m.Execute(context.Background(), installCmd("kb1111111"))
+	res := run(t, m, installCmd("kb1111111"))
 	if res.Status != command.Succeeded || !strings.Contains(res.Detail, "nothing to install") || len(fp.installs) != 0 {
 		t.Fatalf("%+v", res)
 	}
@@ -332,11 +365,11 @@ func TestInstallUnknownIDIsNotMissing(t *testing.T) {
 func TestInstallRejectsBadIDs(t *testing.T) {
 	m, _ := newModule(t, &fakeProvider{missing: sampleUpdates()}, windowPolicy+`}`, inWindowTime)
 	for _, ids := range []string{"", "KB5032190", "kb1;reboot", "kb1,,kb2"} {
-		if res := m.Execute(context.Background(), installCmd(ids)); res.Status != command.Failed {
+		if res := run(t, m, installCmd(ids)); res.Status != command.Failed {
 			t.Errorf("%q: %+v", ids, res)
 		}
 	}
-	if res := m.Execute(context.Background(), command.Command{ID: "x", Type: command.ScanPath}); res.Status != command.Unsupported {
+	if res := run(t, m, command.Command{ID: "x", Type: command.ScanPath}); res.Status != command.Unsupported {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -344,7 +377,7 @@ func TestInstallRejectsBadIDs(t *testing.T) {
 func TestDryRunSimulatesOnly(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates()}
 	m, rt := newModule(t, fp, windowPolicy+`, "dry_run": true, "reboot": "if_required_in_window"}`, inWindowTime)
-	res := m.Execute(context.Background(), installCmd("kb5032190"))
+	res := run(t, m, installCmd("kb5032190"))
 	if res.Status != command.Succeeded || fp.dryRuns != 1 || len(fp.installs) != 0 || fp.reboots != 0 {
 		t.Fatalf("%+v installs=%v reboots=%d", res, fp.installs, fp.reboots)
 	}
@@ -359,7 +392,7 @@ func TestDryRunSimulatesOnly(t *testing.T) {
 func TestPerIDFailuresReported(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates(), failIDs: map[string]bool{"kb5032007": true}}
 	m, rt := newModule(t, fp, windowPolicy+`}`, inWindowTime)
-	res := m.Execute(context.Background(), installCmd("kb5032190,kb5032007"))
+	res := run(t, m, installCmd("kb5032190,kb5032007"))
 	if res.Status != command.Failed || res.Detail[:20] != "1 of 2 updates faile" {
 		t.Fatalf("%+v", res)
 	}
@@ -372,7 +405,7 @@ func TestPerIDFailuresReported(t *testing.T) {
 func TestUnknownOutcomesVerifiedByReassessment(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates(), unknown: true, failIDs: map[string]bool{"kb5032007": true}}
 	m, _ := newModule(t, fp, windowPolicy+`}`, inWindowTime)
-	res := m.Execute(context.Background(), installCmd("kb5032190,kb5032007"))
+	res := run(t, m, installCmd("kb5032190,kb5032007"))
 	got := map[string]string{}
 	for _, o := range res.Output["outcomes"].([]interface{}) {
 		om := o.(map[string]interface{})
@@ -389,7 +422,7 @@ func TestStaleAssessmentRefreshedBeforeInstall(t *testing.T) {
 	m.mu.Lock()
 	m.last = &Assessment{AssessedAt: inWindowTime.Add(-48 * time.Hour), Provider: "fake"}
 	m.mu.Unlock()
-	if res := m.Execute(context.Background(), installCmd("kb5032190")); res.Status != command.Succeeded {
+	if res := run(t, m, installCmd("kb5032190")); res.Status != command.Succeeded {
 		t.Fatalf("%+v", res)
 	}
 	if fp.assessCalls < 2 { // pre-install + post-install
@@ -397,37 +430,124 @@ func TestStaleAssessmentRefreshedBeforeInstall(t *testing.T) {
 	}
 }
 
-func TestConcurrentInstallRefusedAndDeadline(t *testing.T) {
+func TestConcurrentInstallRefusedFast(t *testing.T) {
 	fp := &fakeProvider{missing: sampleUpdates(), block: make(chan struct{})}
 	m, rt := newModule(t, fp, windowPolicy+`}`, inWindowTime)
 	_, _ = m.Assess(context.Background(), "scheduled")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5100*time.Millisecond)
-	defer cancel()
-	first := make(chan command.Result, 1)
-	go func() { first <- m.Execute(ctx, installCmd("kb5032190")) }()
-	time.Sleep(100 * time.Millisecond)
-	if res := m.Execute(context.Background(), installCmd("kb5032007")); res.Status != command.Failed || res.Output["reason"] != "busy" {
+	first := m.Execute(context.Background(), installCmd("kb5032190"))
+	if first.Status != command.Accepted || first.CommandID != "cmd-1" {
+		t.Fatalf("first install: %+v", first)
+	}
+	second := installCmd("kb5032007")
+	second.ID = "cmd-2"
+	start := time.Now()
+	res := m.Execute(context.Background(), second)
+	if res.Status != command.Failed || res.Output["reason"] != "busy" || !strings.Contains(res.Detail, "cmd-1") ||
+		!strings.Contains(res.Detail, "only one install") || time.Since(start) > time.Second {
 		t.Fatalf("second install: %+v", res)
 	}
-	// The first command's deadline passes while the install is blocked.
-	res := <-first
-	if res.Status != command.Failed || res.Output["state"] != "running" {
-		t.Fatalf("deadline result %+v", res)
+	if len(rt.Completed()) != 0 {
+		t.Fatal("completed before the install finished")
 	}
 	close(fp.block) // the install finishes in the background
-	deadline := time.Now().Add(5 * time.Second)
-	for len(eventsOfKind(rt, "install")) == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	r := waitCompleted(t, rt, 0)
+	if r.CommandID != "cmd-1" || r.Status != command.Succeeded {
+		t.Fatalf("final %+v", r)
 	}
 	if e := eventsOfKind(rt, "install"); len(e) != 1 || e[0].CommandID != "cmd-1" {
-		t.Fatalf("background completion not reported: %+v", e)
+		t.Fatalf("install events %+v", e)
 	}
+	deadline := time.Now().Add(5 * time.Second)
 	for m.installing.Load() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	if m.installing.Load() {
 		t.Fatal("install flag not released")
+	}
+	// A new install is accepted once the first is done.
+	third := installCmd("kb5032007")
+	third.ID = "cmd-3"
+	if r := run(t, m, third); r.Status != command.Succeeded || r.CommandID != "cmd-3" {
+		t.Fatalf("third %+v", r)
+	}
+}
+
+func TestStopCancelsInstall(t *testing.T) {
+	fp := &fakeProvider{missing: sampleUpdates(), block: make(chan struct{})}
+	m, rt := newModule(t, fp, windowPolicy+`}`, inWindowTime)
+	_, _ = m.Assess(context.Background(), "scheduled")
+	if res := m.Execute(context.Background(), installCmd("kb5032190")); res.Status != command.Accepted {
+		t.Fatalf("%+v", res)
+	}
+	time.Sleep(20 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	done := rt.Completed()
+	if len(done) != 1 || done[0].CommandID != "cmd-1" || done[0].Status != command.Failed || done[0].Detail != "agent stopping" {
+		t.Fatalf("completions %+v", done)
+	}
+	if len(fp.installs) != 0 {
+		t.Fatalf("install recorded after cancel: %v", fp.installs)
+	}
+	_ = m.Stop(context.Background())
+	if n := len(rt.Completed()); n != 1 {
+		t.Fatalf("completed %d times", n)
+	}
+}
+
+func TestInstallWaitsForBudget(t *testing.T) {
+	fp := &fakeProvider{missing: sampleUpdates()}
+	m := &Module{Providers: []Provider{fp}, Now: func() time.Time { return inWindowTime }, FirstDelay: time.Hour, BudgetPoll: 5 * time.Millisecond}
+	if err := m.ApplyPolicy(json.RawMessage(windowPolicy + `}`)); err != nil {
+		t.Fatal(err)
+	}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: "patch", Deny: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := m.Start(ctx, rt); err != nil {
+		t.Fatal(err)
+	}
+	if res := m.Execute(context.Background(), installCmd("kb5032190")); res.Status != command.Accepted {
+		t.Fatalf("%+v", res)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(fp.installs) != 0 || fp.assessCalls != 0 || len(rt.Completed()) != 0 {
+		t.Fatal("install ran while over budget")
+	}
+	_ = m.Stop(context.Background())
+	if done := rt.Completed(); len(done) != 1 || done[0].Detail != "agent stopping" {
+		t.Fatalf("%+v", done)
+	}
+}
+
+func TestBudgetWaitEndsWithWindow(t *testing.T) {
+	fp := &fakeProvider{missing: sampleUpdates()}
+	var mu sync.Mutex
+	now := inWindowTime
+	m := &Module{Providers: []Provider{fp}, FirstDelay: time.Hour, BudgetPoll: 5 * time.Millisecond,
+		Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}
+	if err := m.ApplyPolicy(json.RawMessage(windowPolicy + `}`)); err != nil {
+		t.Fatal(err)
+	}
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: "patch", Deny: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); _ = m.Stop(context.Background()) })
+	if err := m.Start(ctx, rt); err != nil {
+		t.Fatal(err)
+	}
+	if res := m.Execute(context.Background(), installCmd("kb5032190")); res.Status != command.Accepted {
+		t.Fatalf("%+v", res)
+	}
+	mu.Lock()
+	now = inWindowTime.Add(6 * time.Hour) // window closed
+	mu.Unlock()
+	r := waitCompleted(t, rt, 0)
+	if r.Status != command.Failed || r.Output["reason"] != "budget" || len(fp.installs) != 0 {
+		t.Fatalf("%+v", r)
 	}
 }
 
