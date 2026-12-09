@@ -23,11 +23,13 @@ type Config struct {
 	AllowHosts []string `json:"allow_hosts"`
 	// EnforceBlocklist enables user-mode enforcement of BLOCK_PROCESS and
 	// BLOCK_HASH entries (terminate matching new processes, and sweep running
-	// ones when an entry is added). Default false: automatic kills outside a
-	// command handler wait for the architect's decision on CLAUDE.md rule 7
-	// (docs/agent/proposals/windows-respond-policy.md). While false the
-	// module never starts a process watch and never terminates anything for
-	// a block entry; BLOCK_* commands only record the entry.
+	// ones when an entry is added). Default false; the signed policy turns
+	// it on per device group (decision 1, docs/agent/decisions/
+	// 2026-12-09-decisions-1-4-8-9.md, an approved exception to CLAUDE.md
+	// rule 7). While false the module never starts a process watch and
+	// never terminates anything for a block entry; BLOCK_* commands only
+	// record the entry and report it. Protected system processes and the
+	// agent itself are never killed either way (CheckTerminate).
 	EnforceBlocklist bool `json:"enforce_blocklist"`
 	// QuarantineMaxBytes refuses to quarantine larger files (disk budget).
 	QuarantineMaxBytes int64 `json:"quarantine_max_bytes"`

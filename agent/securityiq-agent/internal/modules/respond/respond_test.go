@@ -259,7 +259,7 @@ func TestBlockProcessPersistsSweepsAndEnforces(t *testing.T) {
 	}
 
 	// Persistence: a new module on the same state dir sees the entry.
-	bl, err := loadBlockList(rt.Dir)
+	bl, err := loadBlockList(rt.Dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestBlockProcessPersistsSweepsAndEnforces(t *testing.T) {
 	if r := m.Execute(ctx, cmd(command.UnblockProcess, map[string]string{"processName": "miner.exe"})); r.Status != command.Succeeded || r.Output["removed"] != false {
 		t.Fatalf("second unblock %+v", r)
 	}
-	bl, _ = loadBlockList(rt.Dir)
+	bl, _ = loadBlockList(rt.Dir, nil)
 	if n, _ := bl.Counts(); n != 0 {
 		t.Fatal("unblock not persisted")
 	}
