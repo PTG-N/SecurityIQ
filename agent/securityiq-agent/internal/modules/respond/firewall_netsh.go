@@ -116,8 +116,15 @@ func netshPrefix(p netip.Prefix) string {
 // maxRemoteIPsPerRule keeps each remoteip= list short.
 const maxRemoteIPsPerRule = 16
 
-// isolationRuleArgs builds the argument lists that add every allow rule.
+// isolationRuleArgs builds the argument lists that add every allow rule,
+// with DNS and DHCP allowed.
 func isolationRuleArgs(allow []netip.Prefix) [][]string {
+	return isolationRuleArgsOpts(allow, DefaultIsolationOptions())
+}
+
+// isolationRuleArgsOpts is isolationRuleArgs honouring opts.AllowDNS and
+// opts.AllowDHCP.
+func isolationRuleArgsOpts(allow []netip.Prefix, opts IsolationOptions) [][]string {
 	add := func(extra ...string) []string {
 		base := []string{"advfirewall", "firewall", "add", "rule", "name=" + isolationRuleName}
 		return append(base, append(extra, "enable=yes", "profile=any")...)
@@ -134,9 +141,15 @@ func isolationRuleArgs(allow []netip.Prefix) [][]string {
 			add("dir=out", "action=allow", list),
 			add("dir=in", "action=allow", list))
 	}
+	if opts.AllowDNS {
+		out = append(out,
+			add("dir=out", "action=allow", "protocol=UDP", "remoteport=53"),
+			add("dir=out", "action=allow", "protocol=TCP", "remoteport=53"))
+	}
+	if !opts.AllowDHCP {
+		return out
+	}
 	out = append(out,
-		add("dir=out", "action=allow", "protocol=UDP", "remoteport=53"),
-		add("dir=out", "action=allow", "protocol=TCP", "remoteport=53"),
 		add("dir=out", "action=allow", "protocol=UDP", "localport=68", "remoteport=67"),
 		add("dir=in", "action=allow", "protocol=UDP", "localport=68", "remoteport=67"),
 		add("dir=out", "action=allow", "protocol=UDP", "localport=546", "remoteport=547"),
@@ -169,10 +182,13 @@ func setStateArgs(profile string, on bool) []string {
 type netshFirewall struct {
 	run       netshRunner
 	statePath string
+	// opts: respond.isolation; the netsh path honours allow_dns and
+	// allow_dhcp (allow_agent needs WFP's application-id condition).
+	opts IsolationOptions
 }
 
 func newNetshFirewall(stateDir string, run netshRunner) *netshFirewall {
-	return &netshFirewall{run: run, statePath: filepath.Join(stateDir, "isolation.json")}
+	return &netshFirewall{run: run, statePath: filepath.Join(stateDir, "isolation.json"), opts: DefaultIsolationOptions()}
 }
 
 func (f *netshFirewall) readRecord() (*isolationRecord, error) {
@@ -252,7 +268,7 @@ func (f *netshFirewall) Isolate(ctx context.Context, allow []netip.Prefix) error
 	}
 	// Re-isolation replaces the allow rules with the current list.
 	_, _ = f.run(ctx, deleteRuleArgs()...)
-	for _, args := range isolationRuleArgs(allow) {
+	for _, args := range isolationRuleArgsOpts(allow, f.opts) {
 		if _, err := f.run(ctx, args...); err != nil {
 			return fail(fmt.Errorf("add isolation rule: %w", err))
 		}

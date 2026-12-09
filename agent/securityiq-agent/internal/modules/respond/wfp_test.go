@@ -41,7 +41,7 @@ func findFilters(plan []wfpFilterSpec, layer wfpLayer, prefix string) []wfpFilte
 }
 
 func TestWFPPlanShape(t *testing.T) {
-	plan, err := buildWFPPlan(pfx("203.0.113.10", "10.20.0.0/16", "2001:db8::/64"), addrs("10.0.0.53", "fd00::53"))
+	plan, err := testPlan(pfx("203.0.113.10", "10.20.0.0/16", "2001:db8::/64"), addrs("10.0.0.53", "fd00::53"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestWFPPlanShape(t *testing.T) {
 }
 
 func TestWFPPlanNoResolversNoOpenDNS(t *testing.T) {
-	plan, err := buildWFPPlan(pfx("203.0.113.10"), nil)
+	plan, err := testPlan(pfx("203.0.113.10"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,31 +149,31 @@ func TestWFPPlanNoResolversNoOpenDNS(t *testing.T) {
 }
 
 func TestWFPPlanRefusals(t *testing.T) {
-	if _, err := buildWFPPlan(nil, nil); err == nil {
+	if _, err := testPlan(nil, nil); err == nil {
 		t.Fatal("empty allow accepted")
 	}
-	if _, err := buildWFPPlan([]netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, nil); err == nil {
+	if _, err := testPlan([]netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, nil); err == nil {
 		t.Fatal("/0 accepted")
 	}
-	if _, err := buildWFPPlan([]netip.Prefix{{}}, nil); err == nil {
+	if _, err := testPlan([]netip.Prefix{{}}, nil); err == nil {
 		t.Fatal("invalid prefix accepted")
 	}
 	many := make([]netip.Prefix, 0, 600)
 	for i := 0; i < 600; i++ {
 		many = append(many, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 1}), 32))
 	}
-	if _, err := buildWFPPlan(many, nil); err == nil {
+	if _, err := testPlan(many, nil); err == nil {
 		t.Fatal("oversized plan accepted")
 	}
 }
 
 func TestWFPPlanDeterministic(t *testing.T) {
-	a, _ := buildWFPPlan(pfx("10.1.1.1", "10.0.0.0/8", "10.1.1.1"), addrs("10.0.0.53", "10.0.0.53", "0.0.0.0"))
-	b, _ := buildWFPPlan(pfx("10.0.0.0/8", "10.1.1.1"), addrs("10.0.0.53"))
+	a, _ := testPlan(pfx("10.1.1.1", "10.0.0.0/8", "10.1.1.1"), addrs("10.0.0.53", "10.0.0.53", "0.0.0.0"))
+	b, _ := testPlan(pfx("10.0.0.0/8", "10.1.1.1"), addrs("10.0.0.53"))
 	if planSignature(a) != planSignature(b) {
 		t.Fatal("same inputs gave different plans")
 	}
-	c, _ := buildWFPPlan(pfx("10.0.0.0/8"), addrs("10.0.0.53"))
+	c, _ := testPlan(pfx("10.0.0.0/8"), addrs("10.0.0.53"))
 	if planSignature(a) == planSignature(c) {
 		t.Fatal("different inputs gave the same signature")
 	}
@@ -181,7 +181,7 @@ func TestWFPPlanDeterministic(t *testing.T) {
 		t.Fatal("duplicate or unspecified resolver kept")
 	}
 	// v4-mapped allow entries are treated as IPv4.
-	m, err := buildWFPPlan([]netip.Prefix{netip.MustParsePrefix("::ffff:10.1.1.1/128")}, nil)
+	m, err := testPlan([]netip.Prefix{netip.MustParsePrefix("::ffff:10.1.1.1/128")}, nil)
 	if err != nil || len(findFilters(m, wfpConnectV4, "permit host 10.1.1.1/32")) != 1 {
 		t.Fatalf("mapped %v", err)
 	}
@@ -314,7 +314,7 @@ func TestWFPIsolateReleaseExactKeys(t *testing.T) {
 	eng.filters[foreign] = wfpFilterSpec{Key: foreign, Name: "foreign"}
 	fw := newWFPFirewall(dir, eng.opener(), func() ([]netip.Addr, error) { return addrs("10.0.0.53"), nil })
 	ctx := context.Background()
-	n, err := fw.Isolate(ctx, pfx("203.0.113.10"))
+	n, err := fw.Isolate(ctx, pfx("203.0.113.10"), DefaultIsolationOptions())
 	if err != nil || n == 0 || len(eng.filters) != n+1 || !eng.sublayer {
 		t.Fatalf("n=%d err=%v filters=%d", n, err, len(eng.filters))
 	}
@@ -326,7 +326,7 @@ func TestWFPIsolateReleaseExactKeys(t *testing.T) {
 		t.Fatalf("%+v", rec)
 	}
 	// Idempotent: same plan, nothing added.
-	if n2, err := fw.Isolate(ctx, pfx("203.0.113.10")); err != nil || n2 != 0 || len(eng.filters) != n+1 {
+	if n2, err := fw.Isolate(ctx, pfx("203.0.113.10"), DefaultIsolationOptions()); err != nil || n2 != 0 || len(eng.filters) != n+1 {
 		t.Fatalf("re-isolate added %d (%v)", n2, err)
 	}
 	// Somebody deletes two of our filters: repaired under the same keys.
@@ -335,7 +335,7 @@ func TestWFPIsolateReleaseExactKeys(t *testing.T) {
 	if m, _ := fw.Verify(); m != 2 {
 		t.Fatalf("verify missing=%d", m)
 	}
-	if n3, err := fw.Isolate(ctx, pfx("203.0.113.10")); err != nil || n3 != 2 {
+	if n3, err := fw.Isolate(ctx, pfx("203.0.113.10"), DefaultIsolationOptions()); err != nil || n3 != 2 {
 		t.Fatalf("repair added %d (%v)", n3, err)
 	}
 	if _, ok := eng.filters[rec.Filters[0].Key]; !ok {
@@ -363,11 +363,11 @@ func TestWFPReplaceOnNewAllowList(t *testing.T) {
 	eng := newFakeWFP()
 	fw := newWFPFirewall(t.TempDir(), eng.opener(), nil)
 	ctx := context.Background()
-	if _, err := fw.Isolate(ctx, pfx("203.0.113.10")); err != nil {
+	if _, err := fw.Isolate(ctx, pfx("203.0.113.10"), DefaultIsolationOptions()); err != nil {
 		t.Fatal(err)
 	}
 	first, _ := fw.readRecord()
-	n, err := fw.Isolate(ctx, pfx("203.0.113.10", "198.51.100.0/24"))
+	n, err := fw.Isolate(ctx, pfx("203.0.113.10", "198.51.100.0/24"), DefaultIsolationOptions())
 	if err != nil || n != len(eng.filters) {
 		t.Fatalf("n=%d filters=%d err=%v", n, len(eng.filters), err)
 	}
@@ -387,20 +387,20 @@ func TestWFPFailedTransactionLeavesNothing(t *testing.T) {
 	eng := newFakeWFP()
 	fw := newWFPFirewall(dir, eng.opener(), nil)
 	eng.failAdd = 3
-	if _, err := fw.Isolate(context.Background(), pfx("203.0.113.10")); err == nil {
+	if _, err := fw.Isolate(context.Background(), pfx("203.0.113.10"), DefaultIsolationOptions()); err == nil {
 		t.Fatal("expected failure")
 	}
 	if len(eng.filters) != 0 || fw.Isolated() {
 		t.Fatalf("partial state: %d filters, record=%v", len(eng.filters), fw.Isolated())
 	}
 	// A failed replace keeps the previous isolation and its record.
-	if _, err := fw.Isolate(context.Background(), pfx("203.0.113.10")); err != nil {
+	if _, err := fw.Isolate(context.Background(), pfx("203.0.113.10"), DefaultIsolationOptions()); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := fw.readRecord()
 	count := len(eng.filters)
 	eng.failAdd = 2
-	if _, err := fw.Isolate(context.Background(), pfx("198.51.100.1")); err == nil {
+	if _, err := fw.Isolate(context.Background(), pfx("198.51.100.1"), DefaultIsolationOptions()); err == nil {
 		t.Fatal("expected failure")
 	}
 	after, _ := fw.readRecord()
@@ -411,7 +411,7 @@ func TestWFPFailedTransactionLeavesNothing(t *testing.T) {
 	eng2 := newFakeWFP()
 	eng2.failOpen = errors.New("access denied")
 	fw2 := newWFPFirewall(t.TempDir(), eng2.opener(), nil)
-	if _, err := fw2.Isolate(context.Background(), pfx("203.0.113.10")); err == nil || fw2.Isolated() {
+	if _, err := fw2.Isolate(context.Background(), pfx("203.0.113.10"), DefaultIsolationOptions()); err == nil || fw2.Isolated() {
 		t.Fatal("isolated without an engine")
 	}
 }
@@ -421,13 +421,13 @@ func TestWFPCrashBeforeFinalRecordStillReleasesExactly(t *testing.T) {
 	eng := newFakeWFP()
 	fw := newWFPFirewall(dir, eng.opener(), nil)
 	ctx := context.Background()
-	if _, err := fw.Isolate(ctx, pfx("203.0.113.10")); err != nil {
+	if _, err := fw.Isolate(ctx, pfx("203.0.113.10"), DefaultIsolationOptions()); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := fw.readRecord()
 	// Simulate: a replace wrote its pending record (new keys + stale old
 	// keys) and committed, then the agent died before finalising.
-	plan, _ := buildWFPPlan(pfx("198.51.100.1"), nil)
+	plan, _ := testPlan(pfx("198.51.100.1"), nil)
 	pending := &wfpRecord{Version: 1, Signature: planSignature(plan)}
 	_ = eng.Begin()
 	for i := range plan {
@@ -445,7 +445,7 @@ func TestWFPCrashBeforeFinalRecordStillReleasesExactly(t *testing.T) {
 	}
 	// Restart re-asserts with the same allow list: the stale list forces a
 	// clean replace instead of a "repair".
-	if _, err := fw.Isolate(ctx, pfx("198.51.100.1")); err != nil {
+	if _, err := fw.Isolate(ctx, pfx("198.51.100.1"), DefaultIsolationOptions()); err != nil {
 		t.Fatal(err)
 	}
 	if rec, _ := fw.readRecord(); len(rec.Stale) != 0 || len(eng.filters) != len(rec.Filters) {
@@ -460,10 +460,14 @@ func TestWFPCorruptRecordRefuses(t *testing.T) {
 	dir := t.TempDir()
 	fw := newWFPFirewall(dir, newFakeWFP().opener(), nil)
 	_ = os.WriteFile(fw.statePath, []byte("{"), 0o600)
-	if _, err := fw.Isolate(context.Background(), pfx("203.0.113.10")); err == nil {
+	if _, err := fw.Isolate(context.Background(), pfx("203.0.113.10"), DefaultIsolationOptions()); err == nil {
 		t.Fatal("isolated over a corrupt record")
 	}
 	if err := fw.Release(context.Background()); err == nil {
 		t.Fatal("released with a corrupt record")
 	}
+}
+
+func testPlan(allow []netip.Prefix, resolvers []netip.Addr) ([]wfpFilterSpec, error) {
+	return buildWFPPlan(wfpPlanInput{Allow: allow, Resolvers: resolvers, Opts: DefaultIsolationOptions()})
 }

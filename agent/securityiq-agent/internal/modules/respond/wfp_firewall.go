@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/securityiq/agent/internal/sensors/etw/wfp"
 )
 
 // errWFPNotFound is returned by wfpEngine.DeleteFilter for a missing key.
@@ -56,13 +58,20 @@ type wfpRecord struct {
 	Stale     []wfpGUID `json:"stale,omitempty"`
 	Allow     []string  `json:"allow"`
 	Resolvers []string  `json:"resolvers,omitempty"`
-	AppliedAt time.Time `json:"applied_at"`
+	// AgentApp is the agent's application id as text (the NT device path
+	// the agent permit matches), empty when no agent permit was added.
+	AgentApp  string           `json:"agent_app,omitempty"`
+	Options   IsolationOptions `json:"options"`
+	AppliedAt time.Time        `json:"applied_at"`
 }
 
 // wfpFirewall implements Isolate / Release / Verify over an engine.
 type wfpFirewall struct {
 	open      wfpOpener
 	resolvers func() ([]netip.Addr, error)
+	// appID returns the agent executable's WFP application id; nil (or an
+	// error) means no agent permit, which is stricter, never looser.
+	appID     func() ([]byte, error)
 	statePath string
 	newKey    func() (wfpGUID, error)
 }
@@ -87,6 +96,16 @@ func (f *wfpFirewall) readRecord() (*wfpRecord, error) {
 	return &r, nil
 }
 
+// FilterCount returns the number of recorded filters (0 when not isolated
+// or the record is unreadable).
+func (f *wfpFirewall) FilterCount() int {
+	rec, err := f.readRecord()
+	if err != nil || rec == nil {
+		return 0
+	}
+	return len(rec.Filters)
+}
+
 // Isolated reports whether a WFP isolation record exists.
 func (f *wfpFirewall) Isolated() bool {
 	_, err := os.Stat(f.statePath)
@@ -97,14 +116,20 @@ func (f *wfpFirewall) Isolated() bool {
 // recorded plan matches, only missing filters are re-added under their
 // recorded keys; otherwise the old filters are replaced in one transaction.
 // It reports how many filters it (re-)added.
-func (f *wfpFirewall) Isolate(ctx context.Context, allow []netip.Prefix) (added int, err error) {
+func (f *wfpFirewall) Isolate(ctx context.Context, allow []netip.Prefix, opts IsolationOptions) (added int, err error) {
 	var resolvers []netip.Addr
-	if f.resolvers != nil {
+	if f.resolvers != nil && opts.AllowDNS {
 		// A failure to read resolvers is not fatal: DNS then only reaches
 		// the allow hosts (which the allow-host permits cover).
 		resolvers, _ = f.resolvers()
 	}
-	plan, err := buildWFPPlan(allow, resolvers)
+	var appID []byte
+	if f.appID != nil && opts.AllowAgent {
+		if id, err := f.appID(); err == nil && wfp.ValidAppID(id) {
+			appID = id
+		}
+	}
+	plan, err := buildWFPPlan(wfpPlanInput{Allow: allow, Resolvers: resolvers, AgentAppID: appID, Opts: opts})
 	if err != nil {
 		return 0, err
 	}
@@ -130,7 +155,8 @@ func (f *wfpFirewall) Isolate(ctx context.Context, allow []netip.Prefix) (added 
 			return 0, err
 		}
 	}
-	rec := &wfpRecord{Version: 1, Signature: sig, Filters: plan, AppliedAt: time.Now().UTC()}
+	rec := &wfpRecord{Version: 1, Signature: sig, Filters: plan, AppliedAt: time.Now().UTC(),
+		AgentApp: wfp.AppIDString(appID), Options: opts}
 	for _, p := range allow {
 		rec.Allow = append(rec.Allow, p.String())
 	}

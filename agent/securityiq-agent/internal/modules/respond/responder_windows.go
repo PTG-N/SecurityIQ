@@ -30,7 +30,9 @@ type winResponder struct {
 	logf    func(string, ...interface{})
 
 	mu       sync.Mutex
+	opts     IsolationOptions
 	degraded string // why isolation runs on the netsh fallback, if it does
+	active   string // which mechanism enforces the isolation, for health
 }
 
 func newWindowsResponder(rt module.Runtime) (Responder, error) {
@@ -39,11 +41,23 @@ func newWindowsResponder(rt module.Runtime) (Responder, error) {
 		wfp:     newWFPFirewall(rt.StateDir(), openWFPEngine, systemDNSResolvers),
 		pollGap: 2 * time.Second,
 		logf:    rt.Logger().Printf,
+		opts:    DefaultIsolationOptions(),
 	}
-	if w.fw.Isolated() {
-		w.degraded = "isolated with the netsh fallback (pre-existing firewall allow rules stay effective)"
+	w.wfp.appID = agentAppID
+	switch {
+	case w.fw.Isolated():
+		w.degraded = "isolation: netsh fallback active (pre-existing firewall allow rules stay effective)"
+	case w.wfp.Isolated():
+		w.active = fmt.Sprintf("isolation: WFP active, %d persistent filters", w.wfp.FilterCount())
 	}
 	return w, nil
+}
+
+// SetIsolationOptions takes respond.isolation before each Isolate.
+func (w *winResponder) SetIsolationOptions(o IsolationOptions) {
+	w.mu.Lock()
+	w.opts = o
+	w.mu.Unlock()
 }
 
 // Terminate opens pid once with PROCESS_TERMINATE |
@@ -155,7 +169,11 @@ func (w *winResponder) Watch(ctx context.Context, fn func(ProcInfo)) error {
 // then reports degraded: netsh cannot override existing allow rules.
 // Repeating Isolate re-asserts it: missing WFP filters are re-added.
 func (w *winResponder) Isolate(ctx context.Context, allow []netip.Prefix) error {
-	added, werr := w.wfp.Isolate(ctx, allow)
+	w.mu.Lock()
+	opts := w.opts
+	w.mu.Unlock()
+	w.fw.opts = opts
+	added, werr := w.wfp.Isolate(ctx, allow, opts)
 	if werr == nil {
 		if added > 0 && w.logf != nil {
 			w.logf("respond: WFP isolation: %d filters added", added)
@@ -166,7 +184,7 @@ func (w *winResponder) Isolate(ctx context.Context, allow []netip.Prefix) error 
 				w.logf("respond: removing netsh fallback isolation: %v", err)
 			}
 		}
-		w.setDegraded("")
+		w.setState("", fmt.Sprintf("isolation: WFP active, %d persistent filters", w.wfp.FilterCount()))
 		return nil
 	}
 	if w.logf != nil {
@@ -175,7 +193,7 @@ func (w *winResponder) Isolate(ctx context.Context, allow []netip.Prefix) error 
 	if err := w.fw.Isolate(ctx, allow); err != nil {
 		return fmt.Errorf("WFP isolation: %v; netsh fallback: %w", werr, err)
 	}
-	w.setDegraded("isolated with the netsh fallback because WFP failed (" + werr.Error() + "); pre-existing firewall allow rules stay effective")
+	w.setState("isolation: netsh fallback active because WFP failed ("+werr.Error()+"); pre-existing firewall allow rules stay effective", "")
 	return nil
 }
 
@@ -184,22 +202,26 @@ func (w *winResponder) Isolate(ctx context.Context, allow []netip.Prefix) error 
 func (w *winResponder) ReleaseIsolation(ctx context.Context) error {
 	err := errors.Join(w.wfp.Release(ctx), w.fw.ReleaseIsolation(ctx))
 	if err == nil {
-		w.setDegraded("")
+		w.setState("", "")
 	}
 	return err
 }
 
-func (w *winResponder) setDegraded(why string) {
+func (w *winResponder) setState(degraded, active string) {
 	w.mu.Lock()
-	w.degraded = why
+	w.degraded, w.active = degraded, active
 	w.mu.Unlock()
 }
 
-// IsolationHealth reports a degraded isolation (netsh fallback in use).
+// IsolationHealth reports which mechanism enforces an isolation: WFP
+// (healthy) or the netsh fallback (degraded). Empty when not isolated.
 func (w *winResponder) IsolationHealth() (bool, string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.degraded != "", w.degraded
+	if w.degraded != "" {
+		return true, w.degraded
+	}
+	return false, w.active
 }
 
 // netshPath is the absolute path of netsh.exe in the system directory, so

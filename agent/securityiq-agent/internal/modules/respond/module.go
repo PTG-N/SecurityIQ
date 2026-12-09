@@ -644,10 +644,14 @@ func (m *Module) restore(c command.Command) (events.Event, map[string]interface{
 func (m *Module) isolate(ctx context.Context, c command.Command) (events.Event, map[string]interface{}, error) {
 	m.mu.Lock()
 	hosts := append([]string(nil), m.cfg.AllowHosts...)
+	opts := m.cfg.Isolation
 	m.mu.Unlock()
 	out := map[string]interface{}{}
 	allow, err := resolveAllowHosts(ctx, hosts, m.lookup)
 	if err == nil {
+		if o, ok := m.resp.(isolationOptioner); ok {
+			o.SetIsolationOptions(opts)
+		}
 		err = m.resp.Isolate(ctx, allow)
 	}
 	var list []string
@@ -659,7 +663,7 @@ func (m *Module) isolate(ctx context.Context, c command.Command) (events.Event, 
 		// Record the intent so the isolation is re-asserted at start-up.
 		// The isolation itself is in effect, so a record failure is
 		// reported, not turned into a command failure.
-		if werr := writeIntent(m.rt.StateDir(), c.ID, allow); werr != nil {
+		if werr := writeIntentOpts(m.rt.StateDir(), c.ID, allow, &opts); werr != nil {
 			out["detail"] = "isolated, but the re-apply record could not be written: " + werr.Error()
 			m.mu.Lock()
 			m.isoErr = werr
@@ -723,8 +727,14 @@ func (m *Module) Health() module.Health {
 		detail = "block-list enforcement disabled by policy"
 	}
 	if h, ok := m.resp.(isolationHealther); ok && state == module.Healthy {
-		if deg, why := h.IsolationHealth(); deg {
+		deg, why := h.IsolationHealth()
+		switch {
+		case deg:
 			state, detail = module.Degraded, why
+		case why != "" && detail == "":
+			detail = why
+		case why != "":
+			detail += "; " + why
 		}
 	}
 	if state != m.state {

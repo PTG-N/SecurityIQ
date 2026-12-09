@@ -8,8 +8,8 @@ package respond
 // 386 wfp_other_windows.go reports WFP unavailable and the responder uses
 // the netsh fallback.
 //
-// Struct layouts follow fwptypes.h / fwpmtypes.h; TestWFPStructLayout and
-// the compile-time checks below pin their sizes and offsets.
+// Struct layouts follow fwptypes.h / fwpmtypes.h and live in the
+// OS-neutral package internal/sensors/etw/wfp, tested on every runner.
 //
 // Memory: every pointer handed to fwpuclnt points into Go memory that is
 // kept alive (runtime.KeepAlive) until the call returns; fwpuclnt copies
@@ -20,12 +20,14 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"runtime"
 	"syscall"
 	"unsafe"
 
 	"github.com/securityiq/agent/internal/sensors/etw"
+	"github.com/securityiq/agent/internal/sensors/etw/wfp"
 )
 
 var (
@@ -35,131 +37,26 @@ var (
 	fwpuclnt = syscall.NewLazyDLL(filepath.Join(etw.SystemRoot(), "System32", "fwpuclnt.dll"))
 	iphlpapi = syscall.NewLazyDLL(filepath.Join(etw.SystemRoot(), "System32", "iphlpapi.dll"))
 
-	procFwpmEngineOpen0                 = fwpuclnt.NewProc("FwpmEngineOpen0")
-	procFwpmEngineClose0                = fwpuclnt.NewProc("FwpmEngineClose0")
-	procFwpmTransactionBegin0           = fwpuclnt.NewProc("FwpmTransactionBegin0")
-	procFwpmTransactionCommit0          = fwpuclnt.NewProc("FwpmTransactionCommit0")
-	procFwpmTransactionAbort0           = fwpuclnt.NewProc("FwpmTransactionAbort0")
-	procFwpmProviderAdd0                = fwpuclnt.NewProc("FwpmProviderAdd0")
-	procFwpmProviderDeleteByKey0        = fwpuclnt.NewProc("FwpmProviderDeleteByKey0")
-	procFwpmSubLayerAdd0                = fwpuclnt.NewProc("FwpmSubLayerAdd0")
-	procFwpmSubLayerDeleteByKey0        = fwpuclnt.NewProc("FwpmSubLayerDeleteByKey0")
-	procFwpmFilterAdd0                  = fwpuclnt.NewProc("FwpmFilterAdd0")
-	procFwpmFilterDeleteByKey0          = fwpuclnt.NewProc("FwpmFilterDeleteByKey0")
-	procFwpmFilterGetByKey0             = fwpuclnt.NewProc("FwpmFilterGetByKey0")
-	procFwpmFreeMemory0                 = fwpuclnt.NewProc("FwpmFreeMemory0")
-	procGetAdaptersAddresses            = iphlpapi.NewProc("GetAdaptersAddresses")
-	errWFPAlreadyExists          uint32 = 0x80320009 // FWP_E_ALREADY_EXISTS
-	errWFPFilterNotFound         uint32 = 0x80320003 // FWP_E_FILTER_NOT_FOUND
-	errWFPProviderNotFound       uint32 = 0x80320005 // FWP_E_PROVIDER_NOT_FOUND
-	errWFPSubLayerNotFound       uint32 = 0x80320007 // FWP_E_SUBLAYER_NOT_FOUND
-	errWFPNotFoundGeneric        uint32 = 0x80320008 // FWP_E_NOT_FOUND
-	errWFPInUse                  uint32 = 0x8032000A // FWP_E_IN_USE
+	procFwpmEngineOpen0           = fwpuclnt.NewProc("FwpmEngineOpen0")
+	procFwpmEngineClose0          = fwpuclnt.NewProc("FwpmEngineClose0")
+	procFwpmTransactionBegin0     = fwpuclnt.NewProc("FwpmTransactionBegin0")
+	procFwpmTransactionCommit0    = fwpuclnt.NewProc("FwpmTransactionCommit0")
+	procFwpmTransactionAbort0     = fwpuclnt.NewProc("FwpmTransactionAbort0")
+	procFwpmProviderAdd0          = fwpuclnt.NewProc("FwpmProviderAdd0")
+	procFwpmProviderDeleteByKey0  = fwpuclnt.NewProc("FwpmProviderDeleteByKey0")
+	procFwpmSubLayerAdd0          = fwpuclnt.NewProc("FwpmSubLayerAdd0")
+	procFwpmSubLayerDeleteByKey0  = fwpuclnt.NewProc("FwpmSubLayerDeleteByKey0")
+	procFwpmFilterAdd0            = fwpuclnt.NewProc("FwpmFilterAdd0")
+	procFwpmFilterDeleteByKey0    = fwpuclnt.NewProc("FwpmFilterDeleteByKey0")
+	procFwpmFilterGetByKey0       = fwpuclnt.NewProc("FwpmFilterGetByKey0")
+	procFwpmFreeMemory0           = fwpuclnt.NewProc("FwpmFreeMemory0")
+	procFwpmGetAppIdFromFileName0 = fwpuclnt.NewProc("FwpmGetAppIdFromFileName0")
+	procGetAdaptersAddresses      = iphlpapi.NewProc("GetAdaptersAddresses")
 )
 
-const (
-	rpcCAuthnWinNT = 10 // RPC_C_AUTHN_WINNT
-
-	fwpmProviderFlagPersistent = 0x1 // FWPM_PROVIDER_FLAG_PERSISTENT
-	fwpmSubLayerFlagPersistent = 0x1 // FWPM_SUBLAYER_FLAG_PERSISTENT
-	fwpmFilterFlagPersistent   = 0x1 // FWPM_FILTER_FLAG_PERSISTENT
-
-	// FWP_DATA_TYPE
-	fwpUint8     = 1
-	fwpUint16    = 2
-	fwpUint32    = 3
-	fwpV4AddrMsk = 0x100
-	fwpV6AddrMsk = 0x101
-)
-
-type fwpByteBlob struct {
-	size uint32
-	data *byte
-}
-
-type fwpmDisplayData0 struct {
-	name        *uint16
-	description *uint16
-}
-
-type fwpmProvider0 struct {
-	providerKey  wfpGUID
-	displayData  fwpmDisplayData0
-	flags        uint32
-	providerData fwpByteBlob
-	serviceName  *uint16
-}
-
-type fwpmSubLayer0 struct {
-	subLayerKey  wfpGUID
-	displayData  fwpmDisplayData0
-	flags        uint32
-	providerKey  *wfpGUID
-	providerData fwpByteBlob
-	weight       uint16
-}
-
-// fwpValue0 is FWP_VALUE0 / FWP_CONDITION_VALUE0: a type tag and a
-// pointer-sized union (small integers in the low bits, else a pointer).
-type fwpValue0 struct {
-	typ   uint32
-	value uintptr
-}
-
-type fwpmFilterCondition0 struct {
-	fieldKey       wfpGUID
-	matchType      uint32
-	conditionValue fwpValue0
-}
-
-type fwpmAction0 struct {
-	typ        uint32
-	filterType wfpGUID // union with calloutKey
-}
-
-type fwpmFilter0 struct {
-	filterKey           wfpGUID
-	displayData         fwpmDisplayData0
-	flags               uint32
-	providerKey         *wfpGUID
-	providerData        fwpByteBlob
-	layerKey            wfpGUID
-	subLayerKey         wfpGUID
-	weight              fwpValue0
-	numFilterConditions uint32
-	filterCondition     *fwpmFilterCondition0
-	action              fwpmAction0
-	providerContext     [2]uint64 // union { UINT64 rawContext; GUID providerContextKey; }
-	reserved            *wfpGUID
-	filterID            uint64
-	effectiveWeight     fwpValue0
-}
-
-type fwpV4AddrAndMask struct {
-	addr uint32 // host byte order
-	mask uint32
-}
-
-type fwpV6AddrAndMask struct {
-	addr         [16]byte
-	prefixLength uint8
-}
-
-// Compile-time layout checks (64-bit SDK sizes).
-var (
-	_ [unsafe.Sizeof(fwpmProvider0{}) - 64]byte
-	_ [64 - unsafe.Sizeof(fwpmProvider0{})]byte
-	_ [unsafe.Sizeof(fwpmSubLayer0{}) - 72]byte
-	_ [72 - unsafe.Sizeof(fwpmSubLayer0{})]byte
-	_ [unsafe.Sizeof(fwpmFilterCondition0{}) - 40]byte
-	_ [40 - unsafe.Sizeof(fwpmFilterCondition0{})]byte
-	_ [unsafe.Sizeof(fwpmFilter0{}) - 200]byte
-	_ [200 - unsafe.Sizeof(fwpmFilter0{})]byte
-	_ [unsafe.Offsetof(fwpmFilter0{}.action) - 128]byte
-	_ [128 - unsafe.Offsetof(fwpmFilter0{}.action)]byte
-	_ [unsafe.Offsetof(fwpmFilter0{}.providerContext) - 152]byte
-	_ [152 - unsafe.Offsetof(fwpmFilter0{}.providerContext)]byte
-)
+// The structures and constants come from internal/sensors/etw/wfp, where
+// their layouts are unit-tested on every runner (TestGoLayout, TestCLayout64)
+// and checked at compile time for amd64 and arm64 (layout64.go).
 
 // wfpErr wraps a fwpuclnt return code.
 type wfpErr struct {
@@ -172,7 +69,7 @@ func (e *wfpErr) Error() string { return fmt.Sprintf("%s: 0x%08X", e.op, e.code)
 func (e *wfpErr) Is(target error) bool {
 	if target == errWFPNotFound {
 		switch e.code {
-		case errWFPFilterNotFound, errWFPNotFoundGeneric, errWFPProviderNotFound, errWFPSubLayerNotFound:
+		case wfp.ErrFilterNotFound, wfp.ErrNotFound, wfp.ErrProviderNotFound, wfp.ErrSubLayerNotFound:
 			return true
 		}
 	}
@@ -207,7 +104,7 @@ type winWFPEngine struct {
 // reboot. Requires administrator rights for any change.
 func openWFPEngine() (wfpEngine, error) {
 	var h uintptr
-	if err := wfpCall("FwpmEngineOpen0", procFwpmEngineOpen0, 0, rpcCAuthnWinNT, 0, 0, uintptr(unsafe.Pointer(&h))); err != nil {
+	if err := wfpCall("FwpmEngineOpen0", procFwpmEngineOpen0, 0, wfp.RPCCAuthnWinNT, 0, 0, uintptr(unsafe.Pointer(&h))); err != nil {
 		return nil, err
 	}
 	return &winWFPEngine{h: h}, nil
@@ -243,28 +140,28 @@ func utf16(s string) *uint16 {
 }
 
 func (e *winWFPEngine) EnsureProviderAndSubLayer() error {
-	provKey := wfpProviderKey
-	prov := fwpmProvider0{
-		providerKey: provKey,
-		displayData: fwpmDisplayData0{name: utf16(wfpProviderName), description: utf16("Network isolation by the SecurityIQ agent")},
-		flags:       fwpmProviderFlagPersistent,
+	provKey := wfp.GUID(wfpProviderKey)
+	prov := wfp.Provider0{
+		ProviderKey: provKey,
+		DisplayData: wfp.DisplayData0{Name: utf16(wfpProviderName), Description: utf16("Network isolation by the SecurityIQ agent")},
+		Flags:       wfp.ProviderFlagPersistent,
 	}
 	err := wfpCall("FwpmProviderAdd0", procFwpmProviderAdd0, e.h, uintptr(unsafe.Pointer(&prov)), 0)
 	runtime.KeepAlive(&prov)
-	if err != nil && wfpCode(err) != errWFPAlreadyExists {
+	if err != nil && wfpCode(err) != wfp.ErrAlreadyExists {
 		return err
 	}
-	sub := fwpmSubLayer0{
-		subLayerKey: wfpSubLayerKey,
-		displayData: fwpmDisplayData0{name: utf16(wfpSubLayerName), description: utf16("Block-all with permits for the control plane, DHCP and DNS")},
-		flags:       fwpmSubLayerFlagPersistent,
-		providerKey: &provKey,
-		weight:      wfpSubLayerWeight,
+	sub := wfp.SubLayer0{
+		SubLayerKey: wfp.GUID(wfpSubLayerKey),
+		DisplayData: wfp.DisplayData0{Name: utf16(wfpSubLayerName), Description: utf16("Block-all with permits for the control plane, the agent, DHCP and DNS")},
+		Flags:       wfp.SubLayerFlagPersistent,
+		ProviderKey: &provKey,
+		Weight:      wfpSubLayerWeight,
 	}
 	err = wfpCall("FwpmSubLayerAdd0", procFwpmSubLayerAdd0, e.h, uintptr(unsafe.Pointer(&sub)), 0)
 	runtime.KeepAlive(&sub)
 	runtime.KeepAlive(&provKey)
-	if err != nil && wfpCode(err) != errWFPAlreadyExists {
+	if err != nil && wfpCode(err) != wfp.ErrAlreadyExists {
 		return err
 	}
 	return nil
@@ -272,46 +169,45 @@ func (e *winWFPEngine) EnsureProviderAndSubLayer() error {
 
 // condition converts one plan condition; pins collects objects whose
 // address is stored as uintptr and must stay alive until the call returns.
-func condition(c wfpCondition, pins *[]interface{}) (fwpmFilterCondition0, error) {
-	out := fwpmFilterCondition0{fieldKey: c.Field.key(), matchType: uint32(c.Match)}
-	if out.fieldKey.IsZero() {
+func condition(c wfpCondition, pins *[]interface{}) (wfp.FilterCondition0, error) {
+	out := wfp.FilterCondition0{FieldKey: wfp.GUID(c.Field.key()), MatchType: uint32(c.Match)}
+	if out.FieldKey.IsZero() {
 		return out, fmt.Errorf("unknown condition field %q", c.Field)
 	}
 	switch c.Field {
 	case fieldRemoteAddr:
-		p := c.Prefix.Masked()
-		if !p.IsValid() {
+		if m, ok := wfp.V4Mask(c.Prefix); ok {
+			*pins = append(*pins, &m)
+			out.ConditionValue = wfp.Value0{Type: wfp.DataV4AddrMask, Value: uintptr(unsafe.Pointer(&m))}
+		} else if m, ok := wfp.V6Mask(c.Prefix); ok {
+			*pins = append(*pins, &m)
+			out.ConditionValue = wfp.Value0{Type: wfp.DataV6AddrMask, Value: uintptr(unsafe.Pointer(&m))}
+		} else {
 			return out, errors.New("invalid address condition")
 		}
-		if p.Addr().Is4() {
-			a := p.Addr().As4()
-			m := &fwpV4AddrAndMask{
-				addr: uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8 | uint32(a[3]),
-				mask: ^uint32(0) << (32 - p.Bits()),
-			}
-			if p.Bits() == 0 {
-				m.mask = 0
-			}
-			*pins = append(*pins, m)
-			out.conditionValue = fwpValue0{typ: fwpV4AddrMsk, value: uintptr(unsafe.Pointer(m))}
-		} else {
-			m := &fwpV6AddrAndMask{addr: p.Addr().As16(), prefixLength: uint8(p.Bits())}
-			*pins = append(*pins, m)
-			out.conditionValue = fwpValue0{typ: fwpV6AddrMsk, value: uintptr(unsafe.Pointer(m))}
+	case fieldAppID:
+		if !wfp.ValidAppID(c.Blob) {
+			return out, errors.New("invalid application id condition")
 		}
+		data := append([]byte(nil), c.Blob...)
+		blob := &wfp.ByteBlob{Size: uint32(len(data)), Data: &data[0]}
+		*pins = append(*pins, blob, data)
+		out.ConditionValue = wfp.Value0{Type: wfp.DataByteBlob, Value: uintptr(unsafe.Pointer(blob))}
 	case fieldProtocol:
-		out.conditionValue = fwpValue0{typ: fwpUint8, value: uintptr(c.U8)}
+		out.ConditionValue = wfp.Value0{Type: wfp.DataUint8, Value: uintptr(c.U8)}
 	case fieldLocalPort, fieldRemotePort:
-		out.conditionValue = fwpValue0{typ: fwpUint16, value: uintptr(c.U16)}
+		out.ConditionValue = wfp.Value0{Type: wfp.DataUint16, Value: uintptr(c.U16)}
 	case fieldFlags:
-		out.conditionValue = fwpValue0{typ: fwpUint32, value: uintptr(c.U32)}
+		out.ConditionValue = wfp.Value0{Type: wfp.DataUint32, Value: uintptr(c.U32)}
+	default:
+		return out, fmt.Errorf("unsupported condition field %q", c.Field)
 	}
 	return out, nil
 }
 
 func (e *winWFPEngine) AddFilter(f wfpFilterSpec) error {
 	var pins []interface{}
-	conds := make([]fwpmFilterCondition0, 0, len(f.Conditions))
+	conds := make([]wfp.FilterCondition0, 0, len(f.Conditions))
 	for _, c := range f.Conditions {
 		fc, err := condition(c, &pins)
 		if err != nil {
@@ -319,23 +215,23 @@ func (e *winWFPEngine) AddFilter(f wfpFilterSpec) error {
 		}
 		conds = append(conds, fc)
 	}
-	provKey := wfpProviderKey
-	flt := fwpmFilter0{
-		filterKey:   f.Key,
-		displayData: fwpmDisplayData0{name: utf16("SecurityIQ isolation: " + f.Name), description: utf16("Removed only by RELEASE_ISOLATION")},
-		flags:       fwpmFilterFlagPersistent,
-		providerKey: &provKey,
-		layerKey:    f.Layer.key(),
-		subLayerKey: wfpSubLayerKey,
-		weight:      fwpValue0{typ: fwpUint8, value: uintptr(f.Weight)},
-		action:      fwpmAction0{typ: f.Action.code()},
+	provKey := wfp.GUID(wfpProviderKey)
+	flt := wfp.Filter0{
+		FilterKey:   wfp.GUID(f.Key),
+		DisplayData: wfp.DisplayData0{Name: utf16("SecurityIQ isolation: " + f.Name), Description: utf16("Removed only by RELEASE_ISOLATION")},
+		Flags:       wfp.FilterFlagPersistent,
+		ProviderKey: &provKey,
+		LayerKey:    wfp.GUID(f.Layer.key()),
+		SubLayerKey: wfp.GUID(wfpSubLayerKey),
+		Weight:      wfp.Value0{Type: wfp.DataUint8, Value: uintptr(f.Weight)},
+		Action:      wfp.Action0{Type: f.Action.code()},
 	}
-	if flt.layerKey.IsZero() {
+	if flt.LayerKey.IsZero() {
 		return fmt.Errorf("unknown layer %q", f.Layer)
 	}
 	if len(conds) > 0 {
-		flt.numFilterConditions = uint32(len(conds))
-		flt.filterCondition = &conds[0]
+		flt.NumFilterConditions = uint32(len(conds))
+		flt.FilterCondition = &conds[0]
 	}
 	var id uint64
 	err := wfpCall("FwpmFilterAdd0", procFwpmFilterAdd0, e.h, uintptr(unsafe.Pointer(&flt)), 0, uintptr(unsafe.Pointer(&id)))
@@ -374,7 +270,7 @@ func (e *winWFPEngine) RemoveProviderAndSubLayer() error {
 	sk, pk := wfpSubLayerKey, wfpProviderKey
 	ignorable := func(err error) bool {
 		c := wfpCode(err)
-		return err == nil || c == errWFPInUse || errors.Is(err, errWFPNotFound)
+		return err == nil || c == wfp.ErrInUse || errors.Is(err, errWFPNotFound)
 	}
 	err1 := wfpCall("FwpmSubLayerDeleteByKey0", procFwpmSubLayerDeleteByKey0, e.h, uintptr(unsafe.Pointer(&sk)))
 	err2 := wfpCall("FwpmProviderDeleteByKey0", procFwpmProviderDeleteByKey0, e.h, uintptr(unsafe.Pointer(&pk)))
@@ -445,6 +341,41 @@ func systemDNSResolvers() ([]netip.Addr, error) {
 		return out, nil
 	}
 	return nil, errors.New("GetAdaptersAddresses: buffer keeps growing")
+}
+
+// agentAppID returns the WFP application id of the running agent
+// executable (FwpmGetAppIdFromFileName0: its NT device path, lower case,
+// UTF-16LE with a terminating NUL). The ALE_APP_ID permit matches it.
+func agentAppID() ([]byte, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return nil, err
+	}
+	name, err := syscall.UTF16PtrFromString(exe)
+	if err != nil {
+		return nil, err
+	}
+	var blob *wfp.ByteBlob
+	if err := wfpCall("FwpmGetAppIdFromFileName0", procFwpmGetAppIdFromFileName0,
+		uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&blob))); err != nil {
+		return nil, err
+	}
+	runtime.KeepAlive(name)
+	if blob == nil {
+		return nil, errors.New("FwpmGetAppIdFromFileName0 returned no id")
+	}
+	defer procFwpmFreeMemory0.Call(uintptr(unsafe.Pointer(&blob)))
+	if blob.Data == nil || blob.Size == 0 || blob.Size > wfp.MaxAppIDBytes {
+		return nil, fmt.Errorf("FwpmGetAppIdFromFileName0 returned %d bytes", blob.Size)
+	}
+	id := append([]byte(nil), unsafe.Slice(blob.Data, blob.Size)...)
+	if !wfp.ValidAppID(id) {
+		return nil, errors.New("FwpmGetAppIdFromFileName0 returned a malformed id")
+	}
+	return id, nil
 }
 
 // wfpSupported is true where the engine above is built.

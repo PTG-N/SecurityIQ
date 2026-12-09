@@ -16,3 +16,5 @@ func openWFPEngine() (wfpEngine, error) {
 }
 
 func systemDNSResolvers() ([]netip.Addr, error) { return nil, errors.New("unsupported") }
+
+func agentAppID() ([]byte, error) { return nil, errors.New("unsupported") }

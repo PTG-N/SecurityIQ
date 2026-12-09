@@ -36,6 +36,32 @@ type Config struct {
 	// HashMaxBytes: process images larger than this are not hashed for
 	// BLOCK_HASH enforcement.
 	HashMaxBytes int64 `json:"hash_max_bytes"`
+	// Isolation tunes what ISOLATE_ENDPOINT still lets through besides the
+	// allow hosts and loopback. Applies at the next ISOLATE_ENDPOINT or
+	// agent start (re-apply), not to an isolation already in force.
+	Isolation IsolationOptions `json:"isolation"`
+}
+
+// IsolationOptions is the "isolation" object of the respond section. Every
+// field defaults to true. Platforms honour what their mechanism can: the
+// Windows WFP isolation honours all three; the netsh fallback honours
+// allow_dns and allow_dhcp; Linux and macOS ignore them today.
+type IsolationOptions struct {
+	// AllowDNS permits outbound DNS (UDP/TCP 53) to the host's configured
+	// resolvers only (WFP) or to any server (netsh fallback).
+	AllowDNS bool `json:"allow_dns"`
+	// AllowDHCP permits DHCPv4 (68↔67) and DHCPv6 (546↔547), so the lease
+	// can renew during a long isolation.
+	AllowDHCP bool `json:"allow_dhcp"`
+	// AllowAgent permits outbound TCP from the agent's own executable to
+	// any address (WFP application-id condition), so the agent keeps its
+	// control-plane session even if the control plane's address changes.
+	AllowAgent bool `json:"allow_agent"`
+}
+
+// DefaultIsolationOptions allows DNS, DHCP and the agent.
+func DefaultIsolationOptions() IsolationOptions {
+	return IsolationOptions{AllowDNS: true, AllowDHCP: true, AllowAgent: true}
 }
 
 // DefaultConfig applies when the policy has no respond section.
@@ -44,6 +70,7 @@ func DefaultConfig() Config {
 		EnforceBlocklist:   false,
 		QuarantineMaxBytes: 512 << 20,
 		HashMaxBytes:       256 << 20,
+		Isolation:          DefaultIsolationOptions(),
 	}
 }
 
@@ -64,6 +91,11 @@ func ParseConfig(section json.RawMessage) (Config, error) {
 		EnforceBlocklist   *bool    `json:"enforce_blocklist"`
 		QuarantineMaxBytes *int64   `json:"quarantine_max_bytes"`
 		HashMaxBytes       *int64   `json:"hash_max_bytes"`
+		Isolation          *struct {
+			AllowDNS   *bool `json:"allow_dns"`
+			AllowDHCP  *bool `json:"allow_dhcp"`
+			AllowAgent *bool `json:"allow_agent"`
+		} `json:"isolation"`
 	}
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
 		return Config{}, fmt.Errorf("respond policy: %w", err)
@@ -91,6 +123,16 @@ func ParseConfig(section json.RawMessage) (Config, error) {
 			return Config{}, errors.New("respond policy: hash_max_bytes must be 1..4294967296")
 		}
 		cfg.HashMaxBytes = *raw.HashMaxBytes
+	}
+	if iso := raw.Isolation; iso != nil {
+		set := func(dst *bool, v *bool) {
+			if v != nil {
+				*dst = *v
+			}
+		}
+		set(&cfg.Isolation.AllowDNS, iso.AllowDNS)
+		set(&cfg.Isolation.AllowDHCP, iso.AllowDHCP)
+		set(&cfg.Isolation.AllowAgent, iso.AllowAgent)
 	}
 	return cfg, nil
 }
