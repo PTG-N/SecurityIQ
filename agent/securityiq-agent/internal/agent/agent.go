@@ -213,6 +213,9 @@ func keyBackend(b string) string {
 
 // Run enrols (retrying), starts modules and runs until ctx is cancelled.
 func (a *Agent) Run(ctx context.Context) error {
+	// Release open files on every return path: Windows refuses to delete or
+	// replace a state directory while the replay log is still open.
+	defer a.Close()
 	backoff := newBackoff(time.Second, a.cfg.MaxBackoff)
 	for a.creds == nil {
 		err := a.Enrol(ctx)
@@ -259,8 +262,16 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer stopCancel()
 	a.registry.StopAll(stopCtx)
 	a.enqueueEvents() // keep whatever modules emitted while stopping
-	_ = a.replay.Close()
 	return nil
+}
+
+// Close releases the agent's open files. Safe to call more than once; Run
+// calls it on exit. Call it after New when Run is never called.
+func (a *Agent) Close() error {
+	if a.replay == nil {
+		return nil
+	}
+	return a.replay.Close()
 }
 
 // ── Session ──────────────────────────────────────────────────────────────

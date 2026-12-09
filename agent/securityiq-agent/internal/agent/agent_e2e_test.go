@@ -409,6 +409,7 @@ func TestUntrustedServerIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer a.Close()
 	if err := a.Enrol(context.Background()); err == nil {
 		t.Fatal("enrolled against a server whose certificate is not trusted")
 	}

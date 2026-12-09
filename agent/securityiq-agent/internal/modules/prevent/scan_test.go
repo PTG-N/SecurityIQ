@@ -38,7 +38,7 @@ func budgetOK() *allowBudget { b := &allowBudget{}; b.ok.Store(true); return b }
 
 func TestScanTreeFindsEICAR(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "a", "eicar.com"), eicar())
+	writeFile(t, filepath.Join(dir, "a", "sample.bin"), sample())
 	writeFile(t, filepath.Join(dir, "a", "b", "note.txt"), []byte("Your files have been encrypted. Buy the decryption key with bitcoin."))
 	writeFile(t, filepath.Join(dir, "clean.txt"), []byte("hello world"))
 	e := starterEngine(t)
@@ -59,11 +59,11 @@ func TestScanTreeFindsEICAR(t *testing.T) {
 	for _, r := range found {
 		hashes[r.SHA256] = true
 	}
-	if !hashes[sha(eicar())] {
+	if !hashes[sha(sample())] {
 		t.Errorf("eicar hash not reported")
 	}
 	// A single file as root.
-	s = e.ScanTree(context.Background(), filepath.Join(dir, "a", "eicar.com"), Limits{}, budgetOK(), nil)
+	s = e.ScanTree(context.Background(), filepath.Join(dir, "a", "sample.bin"), Limits{}, budgetOK(), nil)
 	if s.FilesScanned != 1 || s.Malicious != 1 {
 		t.Fatalf("file root summary = %+v", s)
 	}
@@ -132,7 +132,7 @@ func TestScanSymlinkLoops(t *testing.T) {
 		t.Skip("symlinks need privileges on Windows")
 	}
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "a", "eicar.com"), eicar())
+	writeFile(t, filepath.Join(dir, "a", "sample.bin"), sample())
 	// a/loop -> .. (parent), a/self -> a, and a dangling link.
 	if err := os.Symlink(dir, filepath.Join(dir, "a", "loop")); err != nil {
 		t.Fatal(err)
@@ -143,7 +143,7 @@ func TestScanSymlinkLoops(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "dangling")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(dir, "a", "eicar.com"), filepath.Join(dir, "link.com")); err != nil {
+	if err := os.Symlink(filepath.Join(dir, "a", "sample.bin"), filepath.Join(dir, "link.com")); err != nil {
 		t.Fatal(err)
 	}
 	e := starterEngine(t)
@@ -158,7 +158,7 @@ func TestScanSymlinkLoops(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("scan with symlink loops did not finish")
 	}
-	// eicar.com directly and through link.com; loops visited once.
+	// sample.bin directly and through link.com; loops visited once.
 	if s.Malicious != 2 || s.DirsSkipped < 2 || s.Errors != 1 {
 		t.Fatalf("follow: %+v", s)
 	}

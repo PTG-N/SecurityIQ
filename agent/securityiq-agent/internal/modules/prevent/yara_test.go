@@ -275,8 +275,29 @@ func starterSources(t testing.TB) []RuleSource {
 		}
 		srcs = append(srcs, RuleSource{Name: filepath.Base(f), Text: string(b)})
 	}
-	return srcs
+	return append(srcs, RuleSource{Name: "test_marker.yar", Text: testMarkerRule})
 }
+
+// sample is the "malicious" file content the file-based tests write. It is
+// a harmless marker rather than EICAR because real-time antivirus (Windows
+// Defender) deletes an EICAR file the moment it is written, which would make
+// these tests fail on any normal Windows PC. EICAR detection itself is
+// covered in memory by TestStarterRules.
+func sample() []byte {
+	return []byte("SecurityIQ test sample: " + "SIQ-TEST-MALWARE-" + "MARKER-7F3A2C\n")
+}
+
+// testMarkerRule matches sample(). It exists only in tests.
+const testMarkerRule = `rule SIQ_Test_Marker : test
+{
+    meta:
+        description = "SecurityIQ test marker (tests only)"
+        severity = "high"
+    strings:
+        $m = "SIQ-TEST-MALWARE-MARKER-7F3A2C"
+    condition:
+        $m and filesize < 256
+}`
 
 func TestStarterRules(t *testing.T) {
 	rs, err := CompileRules(starterSources(t)...)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -21,7 +22,9 @@ func TestLoadCreatesThenReloadsSameIdentity(t *testing.T) {
 		t.Fatal("identity changed across reloads")
 	}
 	st, _ := os.Stat(filepath.Join(dir, "identity.json"))
-	if st.Mode().Perm() != 0o600 {
+	// On Windows the key is sealed with DPAPI and the state root is ACL'd by
+	// the installer; Unix permission bits do not apply.
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("identity file mode %v", st.Mode().Perm())
 	}
 	if protector != nil && (a.ProtectedKey == "" || a.PrivateKey != "") {

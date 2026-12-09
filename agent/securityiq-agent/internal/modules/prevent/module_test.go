@@ -136,7 +136,7 @@ func TestScanRefusedWithoutVerifiedSets(t *testing.T) {
 		t.Fatalf("health = %+v", h)
 	}
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "eicar.com"), eicar())
+	writeFile(t, filepath.Join(dir, "sample.bin"), sample())
 	res := f.m.Execute(context.Background(), scanCmd(dir))
 	if res.Status != command.Failed || !strings.Contains(res.Detail, "no verified signature set") {
 		t.Fatalf("result = %+v", res)
@@ -150,7 +150,7 @@ func TestScanPathCommand(t *testing.T) {
 	f := newFixture(t)
 	f.apply(nil)
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "eicar.com"), eicar())
+	writeFile(t, filepath.Join(dir, "sample.bin"), sample())
 	writeFile(t, filepath.Join(dir, "sub", "sample.bin"), f.bad)
 	writeFile(t, filepath.Join(dir, "sub", "note.txt"), []byte("decryption key, bitcoin, tor browser"))
 	writeFile(t, filepath.Join(dir, "clean.txt"), []byte("nothing to see"))
@@ -183,7 +183,7 @@ func TestScanPathCommand(t *testing.T) {
 	if d, ok := byHash[sha(f.bad)]; !ok || d.Severity != events.SevCritical {
 		t.Fatalf("hash detection missing: %v", byHash)
 	}
-	if d, ok := byHash[sha(eicar())]; !ok || d.Rule.ID != "SIQ_EICAR_Test_File" {
+	if d, ok := byHash[sha(sample())]; !ok || d.Rule.ID != "SIQ_Test_Marker" {
 		t.Fatalf("eicar detection missing: %v", byHash)
 	}
 	results := eventsOf(f.rt, events.ScanResult)
@@ -257,7 +257,7 @@ func TestPolicyRefusalsKeepPreviousEngine(t *testing.T) {
 	}
 	// The previous verified engine still detects.
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "eicar.com"), eicar())
+	writeFile(t, filepath.Join(dir, "sample.bin"), sample())
 	if res := f.m.Execute(context.Background(), scanCmd(dir)); res.Status != command.Succeeded || res.Output["malicious"] != 1 {
 		t.Fatalf("result after refusals = %+v", res)
 	}
@@ -341,14 +341,14 @@ func TestOnAccessScan(t *testing.T) {
 	f.apply(map[string]interface{}{"on_access": map[string]interface{}{"enabled": true}})
 	dir := t.TempDir()
 	p := filepath.Join(dir, "download.com")
-	writeFile(t, p, eicar())
+	writeFile(t, p, sample())
 	f.m.OnFileEvent(events.Event{Type: events.FileCreate, Module: "telemetry", OccurredAt: time.Now(), File: &events.File{Path: p}})
 	// Events about our own state directory are ignored.
 	f.m.OnFileEvent(events.Event{Type: events.FileCreate, Module: "telemetry", OccurredAt: time.Now(),
 		File: &events.File{Path: filepath.Join(f.rt.Dir, "artefacts", "yara.json")}})
 	waitFor(t, "on-access detection", func() bool { return len(eventsOf(f.rt, events.Detection)) == 1 })
 	d := eventsOf(f.rt, events.Detection)[0]
-	if d.File.Path != p || d.File.SHA256 != sha(eicar()) || d.Raw["trigger"] != "on_access" {
+	if d.File.Path != p || d.File.SHA256 != sha(sample()) || d.Raw["trigger"] != "on_access" {
 		t.Fatalf("detection = %+v", d)
 	}
 	r, err := f.m.ScanFileNow(p)
@@ -360,7 +360,7 @@ func TestOnAccessScan(t *testing.T) {
 func TestScheduledScan(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "eicar.com"), eicar())
+	writeFile(t, filepath.Join(dir, "sample.bin"), sample())
 	f.apply(map[string]interface{}{"schedule": map[string]interface{}{"interval": "24h", "paths": []string{dir}}})
 	waitFor(t, "scheduled scan", func() bool { return f.m.scheduled.Load() >= 1 })
 	dets := eventsOf(f.rt, events.Detection)
@@ -382,7 +382,7 @@ func TestBudgetDeniedOnAccessDrops(t *testing.T) {
 	f.apply(map[string]interface{}{"on_access": map[string]interface{}{"enabled": true}})
 	f.rt.Deny = true
 	p := filepath.Join(t.TempDir(), "x.com")
-	writeFile(t, p, eicar())
+	writeFile(t, p, sample())
 	f.m.OnFileEvent(events.Event{Type: events.FileCreate, Module: "telemetry", OccurredAt: time.Now(), File: &events.File{Path: p}})
 	waitFor(t, "drop", func() bool { return f.m.dropped.Load() == 1 })
 	if h := f.m.Health(); h.State != module.Degraded {

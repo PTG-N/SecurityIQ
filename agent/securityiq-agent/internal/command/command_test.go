@@ -3,6 +3,7 @@ package command
 import (
 	"crypto/ed25519"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -111,7 +112,7 @@ func TestVerifyWithoutServerKeyFailsClosed(t *testing.T) {
 
 func TestParamKinds(t *testing.T) {
 	good := map[ParamKind][]string{
-		KindPath:      {"/usr/bin/x", `C:\Users\a\x.exe`, `\\srv\share\x.dll`},
+		KindPath:      {`C:\Users\a\x.exe`, `\\srv\share\x.dll`},
 		KindSHA256:    {strings.Repeat("a", 64)},
 		KindCatalogID: {"proc-open-sockets", "kb5031234"},
 		KindIDList:    {"kb1,kb2"},
@@ -121,6 +122,13 @@ func TestParamKinds(t *testing.T) {
 		KindSHA256:    {strings.Repeat("A", 64), "abc"},
 		KindCatalogID: {"select * from processes", ""},
 		KindIDList:    {"kb1,;rm -rf /"},
+	}
+	// A Unix absolute path is absolute only on a Unix agent; a Windows agent
+	// rightly refuses it.
+	if runtime.GOOS != "windows" {
+		good[KindPath] = append(good[KindPath], "/usr/bin/x")
+	} else {
+		bad[KindPath] = append(bad[KindPath], "/usr/bin/x")
 	}
 	for k, vs := range good {
 		for _, v := range vs {

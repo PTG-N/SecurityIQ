@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -70,8 +71,14 @@ func TestModuleStateDirsAreSeparate(t *testing.T) {
 	if a == b || filepath.Dir(a) != filepath.Dir(b) {
 		t.Fatalf("state dirs %s %s", a, b)
 	}
-	if st, err := os.Stat(a); err != nil || st.Mode().Perm() != 0o700 {
-		t.Fatalf("state dir missing or wrong mode: %v", err)
+	st, err := os.Stat(a)
+	if err != nil || !st.IsDir() {
+		t.Fatalf("state dir missing: %v", err)
+	}
+	// Unix permission bits mean nothing on Windows, where the installer
+	// restricts the state root with an ACL (SYSTEM + Administrators).
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o700 {
+		t.Fatalf("state dir mode %v", st.Mode().Perm())
 	}
 }
 
