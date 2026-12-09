@@ -97,7 +97,9 @@ func defaultStateDir() string {
 	case "windows":
 		return filepath.Join(os.Getenv("ProgramData"), "SecurityIQ")
 	case "darwin":
-		return "/usr/local/var/securityiq"
+		// Root-owned parents only: Homebrew hands /usr/local/var to a user
+		// (security review SR-06).
+		return "/Library/Application Support/SecurityIQ"
 	default:
 		return "/var/lib/securityiq"
 	}
