@@ -1,12 +1,18 @@
-import { Body, Controller, Get, NotFoundException, Param, Post, Query } from '@nestjs/common';
+import {
+  BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpException, Inject,
+  NotFoundException, Param, PayloadTooLargeException, Post, Query, Req, ServiceUnavailableException,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AuditService } from '../../common/audit/audit.service';
 import { Requires } from '../../common/auth/capabilities.guard';
 import { CurrentUser, Principal } from '../../common/auth/principal';
 import { TenantContext } from '../../common/tenancy/tenant-context';
 import { AgentCertificate, AgentHeartbeat, AgentPolicy, DeviceAgent } from '../../entities';
 import { AgentCommandService, toWireCommand } from './agent-command.service';
 import { AgentEnrolmentService } from './agent-enrolment.service';
+import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentPolicyService } from './agent-policy.service';
+import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
 /**
  * Operator endpoints for the agent control plane. Normal user principals,
@@ -25,6 +31,9 @@ export class AgentControlAdminController {
     private readonly enrolment: AgentEnrolmentService,
     private readonly commands: AgentCommandService,
     private readonly policies: AgentPolicyService,
+    private readonly artifacts: ArtifactStore,
+    private readonly audit: AuditService,
+    @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
   ) {}
 
   /**
@@ -146,5 +155,66 @@ export class AgentControlAdminController {
   async publishPolicy(@CurrentUser() p: Principal, @Body() body: { sections?: unknown }) {
     const policy = await this.policies.publish(this.ctx.manager, p.tenantId, p.userId, body?.sections);
     return { version: String(policy.version), sections: Object.keys(policy.sections) };
+  }
+
+  /**
+   * Upload a software package (decision 4) as the raw request body
+   * (`Content-Type: application/octet-stream`), streamed to the artefact
+   * store: size and SHA-256 are computed while writing, never taken from the
+   * uploader, and the manifest the agent verifies is generated from them.
+   * Metadata comes as query parameters: `platform`, `arch` (amd64|arm64|any),
+   * `format`, `product_name`, `product_version`, `product_publisher`,
+   * `msi_product_code` (MSI). Capped by AGENT_SOFTWARE_PACKAGE_MAX_BYTES
+   * (default 2 GB); a published id/platform/arch is immutable (409).
+   *
+   * The store is shared by every tenant, so only tenants listed in
+   * AGENT_SOFTWARE_PUBLISH_TENANTS may upload (none by default). Installing
+   * still needs an approved INSTALL_SOFTWARE per device.
+   */
+  @Post('software-packages/:softwareId')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Upload a software package (raw body, streamed); the signed manifest is generated from the computed SHA-256 and size' })
+  async uploadSoftwarePackage(
+    @CurrentUser() p: Principal, @Param('softwareId') softwareId: string, @Req() req: any,
+    @Query('platform') platform?: string, @Query('arch') arch?: string, @Query('format') format?: string,
+    @Query('product_name') productName?: string, @Query('product_version') productVersion?: string,
+    @Query('product_publisher') productPublisher?: string, @Query('msi_product_code') msiProductCode?: string,
+  ) {
+    if (!this.config.softwarePublishTenants.includes(p.tenantId)) {
+      throw new ForbiddenException('Software package upload is not enabled for this tenant (AGENT_SOFTWARE_PUBLISH_TENANTS).');
+    }
+    const type = String(req?.headers?.['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/octet-stream') throw new BadRequestException('Send the package as Content-Type: application/octet-stream.');
+    const lengthHeader = req?.headers?.['content-length'];
+    const declaredLength = lengthHeader === undefined ? undefined : Number(lengthHeader);
+    if (declaredLength !== undefined && !Number.isSafeInteger(declaredLength)) throw new BadRequestException('Invalid Content-Length.');
+    let published;
+    try {
+      published = await this.artifacts.publishSoftwarePackage({
+        softwareId: String(softwareId ?? ''), platform: String(platform ?? ''), arch: arch || 'any', format: String(format ?? ''),
+        product: { name: String(productName ?? ''), version: productVersion || undefined, publisher: productPublisher || undefined },
+        msiProductCode: msiProductCode || undefined, body: req, declaredLength,
+      });
+    } catch (err) {
+      if (err instanceof PublishError) throw publishHttpError(err);
+      throw err;
+    }
+    const m = published.manifest;
+    await this.audit.append(this.ctx.manager, {
+      tenantId: p.tenantId, actor: p.userId, action: 'agent.software_package.published',
+      targetType: 'software_package', targetId: `${m.id}/${published.leaf}`,
+      payload: { sha256: m.sha256, size: m.size, format: m.format, platform: m.platform, arch: m.arch ?? 'any', product: m.product },
+    });
+    return { software_id: m.id, platform: m.platform, arch: m.arch ?? 'any', sha256: m.sha256, size: m.size, manifest: m };
+  }
+}
+
+function publishHttpError(err: PublishError): HttpException {
+  switch (err.status) {
+    case 409: return new ConflictException(err.message);
+    case 413: return new PayloadTooLargeException(err.message);
+    case 503: return new ServiceUnavailableException(err.message);
+    case 400: return new BadRequestException(err.message);
+    default: return new HttpException(err.message, err.status);
   }
 }
