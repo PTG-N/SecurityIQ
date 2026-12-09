@@ -3,7 +3,7 @@
 # /etc/systemd/system/securityiq-agent.service.d/, never in this file.
 #
 # Hardening rationale (keep in step with internal/sensors/linux/doc.go and
-# docs/AGENT-DEPLOYMENT.md "Linux service hardening"):
+# packaging/README.md):
 #
 #   CAP_NET_ADMIN       netlink proc connector (process start/exit events;
 #                       without it telemetry falls back to /proc polling and
@@ -27,9 +27,25 @@
 
 [Unit]
 Description=SecurityIQ endpoint agent
-Documentation=https://github.com/PTG-N/securityiq/blob/main/docs/AGENT-DEPLOYMENT.md
-Wants=network-online.target
-After=network-online.target
+Documentation=file:/usr/share/doc/securityiq-agent/README.md
+# Start EARLY, like a firewall: a device isolated by `respond` must be
+# isolated again before any network interface is configured after a reboot
+# (docs/agent/STATUS.md, "Known gaps"). The agent re-applies the recorded
+# nftables isolation at start-up, so it is ordered before network-pre.target
+# and pulls that target in (systemd.special(7), "network-pre.target").
+# Without default dependencies it would also start before local file systems
+# are mounted, so the mounts it needs are listed explicitly.
+# Type=simple orders only the fork; docs/agent/proposals/release-systemd-ready.md
+# asks core for sd_notify READY=1 after the re-apply, then this becomes
+# Type=notify.
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target
+After=local-fs.target systemd-journald.socket
+RequiresMountsFor=/var/lib/securityiq /etc/securityiq /usr/bin
+# What DefaultDependencies=yes would have added for shutdown.
+Conflicts=shutdown.target
+Before=shutdown.target
 # Not enrolled yet: stay down quietly (no failure, no restart loop) until
 # /usr/libexec/securityiq-agent/securityiq-enrol has run.
 ConditionPathExists=/var/lib/securityiq/controlplane.json
@@ -48,7 +64,9 @@ RestartSec=10
 TimeoutStopSec=30
 KillMode=mixed
 
-# State: /var/lib/securityiq, created 0700 by systemd, writable below.
+# State: /var/lib/securityiq, created 0700 (root) by systemd if missing.
+# Removed only by a .deb purge or `install.sh --uninstall --purge`, never on
+# upgrade.
 StateDirectory=securityiq
 StateDirectoryMode=0700
 UMask=0077
@@ -75,14 +93,20 @@ RestrictRealtime=yes
 RestrictNamespaces=yes
 RemoveIPC=yes
 
-# File system: everything read-only except the state directory and the
-# places respond may quarantine from or restore to. QUARANTINE_FILE only ever
-# runs inside a verified command handler (CLAUDE.md rules 2 and 7). PrivateTmp
-# stays off on purpose: FIM and quarantine must see the real /tmp.
-ProtectSystem=strict
-ReadWritePaths=-/home -/root -/tmp -/var/tmp -/dev/shm -/srv -/opt
-# `dnf -q check-update` (posture patch facts) refreshes its metadata cache.
-ReadWritePaths=-/var/cache/dnf
+# File system. ProtectSystem=full (not strict): /usr, /boot, /efi and /etc
+# are read-only; /var, /home, /root, /srv, /opt and /tmp stay writable.
+# QUARANTINE_FILE moves a file the console names out of wherever it is (it
+# copies it into the state directory, then deletes the original), and that
+# location cannot be enumerated in advance, so a strict allow-list would make
+# quarantine fail for files outside it. It only ever runs inside a verified
+# command handler (CLAUDE.md rules 2 and 7).
+ProtectSystem=full
+ReadWritePaths=/var/lib/securityiq
+# PrivateTmp stays OFF on purpose: with a private /tmp the agent would see an
+# empty /tmp and /var/tmp, so file monitoring and prevent scans would miss the
+# most common malware staging directories, and QUARANTINE_FILE on a file in
+# /tmp would fail with "no such file". (The update unit, which needs no view
+# of user files, does use PrivateTmp=yes.)
 PrivateTmp=no
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

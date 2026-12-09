@@ -12,6 +12,13 @@
 #   SECURITYIQ_ENROLMENT_SECRET          one-time token, or
 #   SECURITYIQ_ENROLMENT_SECRET_FILE     a root-only file holding it
 #   SECURITYIQ_CA_FILE                   optional PEM to pin the control-plane CA
+# or, simpler for config management and MDM, a root-only env file placed
+# BEFORE the package is installed:
+#   /etc/securityiq/enrol.env   (root:root, 0600; looser modes are refused)
+#     SECURITYIQ_SERVER=https://securityiq.corp.example
+#     SECURITYIQ_ENROLMENT_SECRET=<fleet token>
+# securityiq-enrol parses it (never sources it) and deletes it after a
+# successful enrolment.
 # e.g.  read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
 #       sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET SECURITYIQ_SERVER=https://securityiq.corp.example \
 #            apt-get install ./securityiq-agent_1.0.0_amd64.deb
@@ -61,11 +68,13 @@ configure() {
     return 0
   fi
 
-  if [ -z "${SECURITYIQ_ENROLMENT_SECRET:-}" ] && [ -z "${SECURITYIQ_ENROLMENT_SECRET_FILE:-}" ]; then
+  if [ -z "${SECURITYIQ_ENROLMENT_SECRET:-}" ] && [ -z "${SECURITYIQ_ENROLMENT_SECRET_FILE:-}" ] &&
+     [ ! -e "$ETC/enrol.env" ]; then
     cat <<'MSG'
 securityiq-agent: installed but NOT enrolled; the service stays stopped until
-enrolment. Enrol with a one-time token from the console (typed, not on the
-command line):
+enrolment. Put the token in /etc/securityiq/enrol.env (root, 0600) and re-run
+/usr/libexec/securityiq-agent/securityiq-enrol, or pass it in the environment
+(typed, not on the command line):
   read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
   sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
        /usr/libexec/securityiq-agent/securityiq-enrol --server https://securityiq.corp.example

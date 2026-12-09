@@ -4,7 +4,7 @@
 set -e
 case "$1" in
   purge)
-    rm -f /etc/securityiq/agent.env /etc/securityiq/ca.pem
+    rm -f /etc/securityiq/agent.env /etc/securityiq/enrol.env /etc/securityiq/ca.pem
     rmdir /etc/securityiq 2>/dev/null || true
     rm -rf /var/lib/securityiq
     ;;
