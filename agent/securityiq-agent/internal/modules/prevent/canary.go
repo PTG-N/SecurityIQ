@@ -17,8 +17,8 @@ import (
 	"time"
 )
 
-// Canary files are decoys placed in directories ransomware is likely to
-// encrypt. Any change to one is a high-confidence signal (MITRE T1486).
+// Canary files are decoys placed in agent-owned hidden folders (one per
+// fixed drive or volume, see canary_folders.go). Any change to one is a high-confidence signal (MITRE T1486).
 // The manifest of placed canaries lives in the module's StateDir so that the
 // agent knows, across restarts, which files are its own.
 
@@ -114,11 +114,26 @@ func (c *Canaries) IsCanary(path string) bool {
 	return false
 }
 
+// Dirs returns every directory that holds a tracked canary.
+func (c *Canaries) Dirs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range c.recs {
+		if !seen[r.Dir] {
+			seen[r.Dir] = true
+			out = append(out, r.Dir)
+		}
+	}
+	return out
+}
+
 // Deploy ensures each directory holds two intact canaries: one sorting
 // first and one sorting last, because encryptors usually walk in directory
 // order. Directories that already hold an untripped canary are left alone.
-// Deploy writes outside StateDir and must only run where the architecture
-// decision allows it (see docs/agent/proposals/prevent-policy.md).
+// The module calls it only with agent-owned canary folders (decision 2,
+// canary_folders.go); it never places canaries in users' own folders.
 func (c *Canaries) Deploy(dirs []string) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -130,6 +145,7 @@ func (c *Canaries) Deploy(dirs []string) ([]string, error) {
 	}
 	var placed []string
 	var errs []string
+	changed := false
 	for _, d := range dirs {
 		d = filepath.Clean(d)
 		if have[d] >= 2 {
@@ -150,19 +166,23 @@ func (c *Canaries) Deploy(dirs []string) ([]string, error) {
 			rec.Dir = d
 			c.recs = append(c.recs, rec)
 			placed = append(placed, p)
+			changed = true
 		}
 	}
 	// Drop tripped records for directories that now hold fresh canaries.
 	kept := c.recs[:0]
 	for _, r := range c.recs {
 		if r.Tripped && have[r.Dir] < 2 && containsDir(dirs, r.Dir) {
+			changed = true
 			continue
 		}
 		kept = append(kept, r)
 	}
 	c.recs = kept
-	if err := c.save(); err != nil {
-		errs = append(errs, "save manifest: "+err.Error())
+	if changed {
+		if err := c.save(); err != nil {
+			errs = append(errs, "save manifest: "+err.Error())
+		}
 	}
 	if len(errs) > 0 {
 		return placed, errors.New(strings.Join(errs, "; "))
@@ -185,16 +205,23 @@ func (c *Canaries) Retire(keepDirs []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	kept := c.recs[:0]
+	changed := false
 	for _, r := range c.recs {
 		if containsDir(keepDirs, r.Dir) {
 			kept = append(kept, r)
 			continue
 		}
+		changed = true
 		if sum, _, err := hashFile(r.Path, canarySize*4); err == nil && sum == r.SHA256 {
 			_ = os.Remove(r.Path)
 		}
 	}
 	c.recs = kept
+	if !changed {
+		if _, err := os.Stat(c.state); err == nil {
+			return nil
+		}
+	}
 	return c.save()
 }
 

@@ -37,6 +37,7 @@ import (
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/prevent"
 )
 
 // Name is the module name.
@@ -63,6 +64,21 @@ var DefaultTables = map[string]TableSpec{
 	"users":              {Key: []string{"username"}},
 	"local_admins":       {Key: []string{"username", "source"}},
 	"listening_ports":    {Key: []string{"address", "protocol"}},
+}
+
+// CanaryTable lists the agent-owned ransomware canary folders created by the
+// prevent module (decision 2). It is always diffed, whatever the policy's
+// tables, and its rows are reported (not baselined silently) so the console
+// knows these folders hold agent decoys, never user data.
+const CanaryTable = "agent_canary_folders"
+
+func canaryRows(dirs []string) map[string]Row {
+	out := make(map[string]Row, len(dirs))
+	for _, d := range dirs {
+		out[d] = Row{"path": d, "owner": "securityiq-agent", "module": prevent.Name,
+			"purpose": "ransomware_canary", "user_data": "false"}
+	}
+	return out
 }
 
 // Duration is a JSON duration string.
@@ -367,6 +383,8 @@ type Module struct {
 
 	// firstDelay is the minimum wait before the first sweep after start.
 	firstDelay time.Duration
+	// canaryFolders lists the agent's canary folders (tests replace it).
+	canaryFolders func() []string
 	// budgetRetry is how long to wait when the governor refuses a sweep.
 	budgetRetry time.Duration
 }
@@ -378,7 +396,7 @@ func New() *Module { return NewWithSweep(collect.Sweep) }
 func NewWithSweep(f SweepFunc) *Module {
 	p, _ := ParsePolicy(nil)
 	return &Module{pol: p, sweep: f, now: time.Now, reload: make(chan struct{}, 1),
-		firstDelay: 30 * time.Second, budgetRetry: time.Minute,
+		firstDelay: 30 * time.Second, budgetRetry: time.Minute, canaryFolders: prevent.AgentCanaryFolders,
 		health: module.Health{State: module.Degraded, Detail: "no sweep yet", Since: time.Now().UTC()}}
 }
 
@@ -565,7 +583,26 @@ func (m *Module) SweepOnce(ctx context.Context) error {
 		return errors.New("sweep returned no snapshot")
 	}
 	cur := BuildBaseline(snap, p.Tables)
-	changes, merged := Diff(prev, cur, p.Tables)
+	tables := make(map[string]TableSpec, len(p.Tables)+1)
+	for k, v := range p.Tables {
+		tables[k] = v
+	}
+	tables[CanaryTable] = TableSpec{Key: []string{"path"}}
+	var folders []string
+	if m.canaryFolders != nil {
+		folders = m.canaryFolders()
+	}
+	cur.Tables[CanaryTable] = canaryRows(folders)
+	if prev == nil {
+		prev = &Baseline{Tables: map[string]map[string]Row{}}
+	}
+	if prev.Tables == nil {
+		prev.Tables = map[string]map[string]Row{}
+	}
+	if prev.Tables[CanaryTable] == nil {
+		prev.Tables[CanaryTable] = map[string]Row{} // report, do not baseline silently
+	}
+	changes, merged := Diff(prev, cur, tables)
 	sweepID := events.NewID(m.now())
 	for i, c := range changes {
 		if i >= p.MaxChanges {

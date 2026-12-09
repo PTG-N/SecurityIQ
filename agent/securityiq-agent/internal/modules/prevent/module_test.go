@@ -239,7 +239,8 @@ func TestPolicyRefusalsKeepPreviousEngine(t *testing.T) {
 		{"ceiling", `{"limits":{"max_scan_mb":1024}}`, "ceiling"},
 		{"schedule too often", `{"schedule":{"interval":"5m","paths":["/tmp"]}}`, "at least"},
 		{"relative schedule path", `{"schedule":{"interval":"24h","paths":["tmp"]}}`, "absolute"},
-		{"canary relative", `{"canaries":{"dirs":["docs"]}}`, "absolute"},
+		{"canary relative", `{"canaries":{"extra_roots":["docs"]}}`, "absolute"},
+		{"canary user dirs", `{"canaries":{"dirs":["/home/alice/Documents"]}}`, "no longer supported"},
 		{"threshold", `{"mass_modification":{"threshold":2}}`, "at least"},
 		{"bad duration", `{"canaries":{"check_interval":5}}`, "duration"},
 	}
@@ -297,9 +298,9 @@ func TestPolicyBeforeStart(t *testing.T) {
 }
 
 func TestCanaryDetectionThroughModule(t *testing.T) {
+	useCanaryRoot(t)
 	f := newFixture(t)
-	docs := t.TempDir()
-	f.apply(map[string]interface{}{"canaries": map[string]interface{}{"dirs": []string{docs}, "deploy": true, "check_interval": "1h"}})
+	f.apply(map[string]interface{}{"canaries": map[string]interface{}{"check_interval": "1h"}})
 	paths := f.m.canaries.Paths()
 	if len(paths) != 2 {
 		t.Fatalf("canaries = %v", paths)

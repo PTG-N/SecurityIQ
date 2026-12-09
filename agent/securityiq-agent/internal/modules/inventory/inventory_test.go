@@ -46,6 +46,7 @@ func start(t *testing.T, fs *fakeSweeps) (*Module, *moduletest.Runtime) {
 	t.Helper()
 	m := NewWithSweep(fs.sweep)
 	m.firstDelay = time.Hour // tests drive sweeps directly
+	m.canaryFolders = func() []string { return nil }
 	rt := &moduletest.Runtime{Module: "inventory", Dir: t.TempDir()}
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := m.Start(ctx, rt); err != nil {
@@ -347,5 +348,56 @@ func TestRealSweepContract(t *testing.T) {
 	r := module.NewRegistry(nil)
 	if err := r.Register(m); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCanaryFoldersReported(t *testing.T) {
+	fs := &fakeSweeps{snaps: []*collect.Snapshot{snap(map[string]*collect.Table{
+		"services": ok(collect.Row{"name": "svc"}),
+	})}}
+	m, rt := start(t, fs)
+	var mu sync.Mutex
+	folders := []string{"/var/lib/securityiq/canary"}
+	m.canaryFolders = func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), folders...)
+	}
+	if err := m.SweepOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var got []events.Event
+	for _, e := range rt.Events() {
+		if e.Raw["table"] == CanaryTable {
+			got = append(got, e)
+		}
+	}
+	// First sweep: the canary folder is reported, everything else baselined.
+	if len(got) != 1 || got[0].Raw["change"] != "added" || got[0].Raw["key"] != "/var/lib/securityiq/canary" {
+		t.Fatalf("events %+v", rt.Events())
+	}
+	after := got[0].Raw["after"].(map[string]interface{})
+	if after["user_data"] != "false" || after["purpose"] != "ransomware_canary" {
+		t.Fatalf("row %+v", after)
+	}
+	if len(rt.Events()) != 1 {
+		t.Fatalf("other tables not baselined silently: %+v", rt.Events())
+	}
+	// Folder removed (canaries switched off): reported as removed.
+	mu.Lock()
+	folders = nil
+	mu.Unlock()
+	if err := m.SweepOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	evs := rt.Events()
+	if last := evs[len(evs)-1]; last.Raw["table"] != CanaryTable || last.Raw["change"] != "removed" {
+		t.Fatalf("last %+v", last)
+	}
+}
+
+func TestDefaultCanaryFoldersComeFromPrevent(t *testing.T) {
+	if New().canaryFolders == nil {
+		t.Fatal("inventory does not ask prevent for canary folders")
 	}
 }
