@@ -1,0 +1,31 @@
+{
+  "format": "securityiq.query-catalogue/v1",
+  "version": "2026.12.09.1",
+  "queries": {
+    "processes":           {"enabled": true, "max_rows": 5000},
+    "listening_ports":     {"enabled": true, "max_rows": 2000},
+    "network_connections": {"enabled": true, "max_rows": 5000},
+    "logged_in_users":     {"enabled": true, "max_rows": 500},
+    "users":               {"enabled": true, "max_rows": 2000},
+    "local_admins":        {"enabled": true, "max_rows": 500},
+    "installed_software":  {"enabled": true, "max_rows": 10000},
+    "services":            {"enabled": true, "max_rows": 5000},
+    "scheduled_tasks":     {"enabled": true, "max_rows": 5000, "interval": "6h"},
+    "startup_items":       {"enabled": true, "max_rows": 5000, "interval": "6h"},
+    "kernel_modules":      {"enabled": true, "max_rows": 5000, "interval": "24h"},
+    "usb_devices":         {"enabled": true, "max_rows": 500},
+    "dns_cache":           {"enabled": true, "max_rows": 2000},
+    "browser_extensions":  {"enabled": true, "max_rows": 5000, "interval": "24h"}
+  },
+  "artefacts": {
+    "process_hashes":      {"enabled": true, "max_rows": 5000},
+    "autoruns":            {"enabled": true, "max_rows": 5000},
+    "windows_event_logs":  {"enabled": true, "max_rows": 1000},
+    "linux_auth_log":      {"enabled": true, "max_rows": 2000},
+    "prefetch_listing":    {"enabled": true, "max_rows": 2000},
+    "scheduled_tasks":     {"enabled": true, "max_rows": 5000},
+    "network_connections": {"enabled": true, "max_rows": 5000},
+    "dns_cache":           {"enabled": true, "max_rows": 2000},
+    "triage":              {"enabled": true, "max_rows": 5000}
+  }
+}
