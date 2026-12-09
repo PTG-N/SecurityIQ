@@ -77,9 +77,11 @@ SessionResponse { messages: ServerMessage[], poll_after_seconds: number }
 DER SubjectPublicKeyInfo holding an ECDSA P-256 key. Every signature below
 (commands, policy, artefacts) is then either a 64-byte Ed25519 signature, or
 an ES256 signature: ECDSA P-256 over SHA-256 of the signed bytes, as the
-64-byte `r||s` form that Azure Key Vault returns (ASN.1 DER is also
-accepted). P-256 lets the key stay inside a Key Vault Managed HSM. Agent:
-`internal/sigkey`.
+64-byte `r||s` form that Azure Key Vault returns. **Only** that form is
+accepted; ASN.1 DER is refused (security review SR-21). Servers should
+normalise to low S (`s <= n/2`, replace `s` with `n - s` otherwise); devcp
+does, and a later agent may require it. P-256 lets the key stay inside a Key
+Vault Managed HSM. Agent: `internal/sigkey`.
 
 ## Long-running commands (decision 3)
 
