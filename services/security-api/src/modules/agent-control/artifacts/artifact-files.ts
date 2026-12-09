@@ -54,6 +54,8 @@ export interface PublishSoftwareInput {
   body: Readable | AsyncIterable<Buffer>;
   /** Content-Length when the client sent one: refused at once if over the cap. */
   declaredLength?: number;
+  /** The uploader tenant's max_software_package_bytes: lowers the server cap, never raises it. */
+  maxBytes?: number | null;
 }
 
 export interface PublishedSoftware {
@@ -207,34 +209,8 @@ export class ArtifactFiles {
    */
   async publishSoftwarePackage(input: PublishSoftwareInput): Promise<PublishedSoftware> {
     if (!this.root) throw new PublishError(503, 'No artefact store is configured (AGENT_ARTIFACT_DIR).');
-    const max = this.softwarePackageMaxBytes;
-    const arch = input.arch || 'any';
-    const ref = parseArtifactRef(SOFTWARE_PACKAGE_KIND, input.softwareId, input.platform, arch);
-    if (!ref || ref.platform === 'any') throw new PublishError(400, 'softwareId, platform (windows|darwin|linux) or arch (amd64|arm64|any) is invalid.');
-    if (!(SOFTWARE_FORMATS as readonly string[]).includes(input.format)) throw new PublishError(400, `format must be one of ${SOFTWARE_FORMATS.join(', ')}.`);
-    if (input.declaredLength !== undefined && input.declaredLength > max) {
-      throw new PublishError(413, `Package is larger than the ${max}-byte limit (AGENT_SOFTWARE_PACKAGE_MAX_BYTES).`);
-    }
-    const build = (sha256: string, size: number): Buffer => Buffer.from(JSON.stringify({
-      id: input.softwareId,
-      platform: ref.platform,
-      ...(arch !== 'any' ? { arch } : {}),
-      format: input.format,
-      sha256,
-      size,
-      product: {
-        name: input.product?.name,
-        ...(input.product?.version ? { version: input.product.version } : {}),
-        ...(input.product?.publisher ? { publisher: input.product.publisher } : {}),
-      },
-      uninstall: input.msiProductCode ? { msi_product_code: input.msiProductCode } : {},
-    }));
-    const expect = { id: input.softwareId, platform: ref.platform, arch, maxPackageBytes: max };
-    // Metadata first, with placeholder hash and size: refuse before reading.
-    const draft = parseSoftwareManifest(build('0'.repeat(64), 1), expect);
-    if (!draft.manifest) throw new PublishError(400, `Invalid package metadata: ${draft.errors.join('; ')}`);
-
-    const leaf = `${ref.platform}-${arch}`;
+    const plan = planSoftwarePublish(input, this.softwarePackageMaxBytes);
+    const { leaf, max } = plan;
     const base = path.resolve(this.root);
     const pkgDir = path.resolve(base, SOFTWARE_PACKAGE_KIND, input.softwareId);
     const manDir = path.resolve(base, SOFTWARE_MANIFEST_KIND, input.softwareId);
@@ -255,7 +231,7 @@ export class ArtifactFiles {
       const meter = new Transform({
         transform(chunk: Buffer, _enc, cb) {
           size += chunk.length;
-          if (size > max) return cb(new PublishError(413, `Package is larger than the ${max}-byte limit (AGENT_SOFTWARE_PACKAGE_MAX_BYTES).`));
+          if (size > max) return cb(tooLarge(max));
           h.update(chunk);
           cb(null, chunk);
         },
@@ -268,9 +244,7 @@ export class ArtifactFiles {
       try { await fh.sync(); } finally { await fh.close(); }
 
       const sha256 = h.digest('hex');
-      const manifestBody = build(sha256, size);
-      const parsed = parseSoftwareManifest(manifestBody, expect);
-      if (!parsed.manifest) throw new PublishError(400, `Invalid manifest: ${parsed.errors.join('; ')}`);
+      const { manifest, manifestBody } = finalManifest(plan, sha256, size);
 
       await linkNoClobber(tmp, pkgFile, conflict);
       linkedPackage = true;
@@ -279,16 +253,91 @@ export class ArtifactFiles {
       linkedPackage = false; // published: never undo from here on
       const st = await fs.stat(pkgFile).catch(() => null);
       if (st?.size === size) this.remember(pkgFile, ArtifactFiles.versionKey(st), Promise.resolve(sha256));
-      return { manifest: parsed.manifest, manifestBody, leaf };
+      return { manifest, manifestBody, leaf };
     } catch (err) {
       if (linkedPackage) await fs.unlink(pkgFile).catch(() => undefined);
       if (err instanceof PublishError) throw err;
-      throw new PublishError(400, `Package upload failed: ${(err as Error)?.message ?? err}`);
+      // The cause stays server-side: a filesystem error names server paths.
+      throw publishFailed(err);
     } finally {
       await fs.unlink(tmp).catch(() => undefined);
       await fs.unlink(manTmp).catch(() => undefined);
     }
   }
+}
+
+/** The per-publish limit: the server cap, lowered by the tenant's setting. */
+export function publishLimit(serverMax: number, tenantMax?: number | null): number {
+  return tenantMax && tenantMax > 0 ? Math.min(serverMax, tenantMax) : serverMax;
+}
+
+/**
+ * A failure that is not a refusal (storage error, client aborted): 400 with
+ * a fixed message; the cause is kept on the error for the server log only.
+ */
+export function publishFailed(cause: unknown): PublishError {
+  const e = new PublishError(400, 'Package upload failed (the request body ended early or storage refused it); nothing was published.');
+  (e as { cause?: unknown }).cause = cause;
+  return e;
+}
+
+export const tooLarge = (max: number) =>
+  new PublishError(413, `Package is larger than the ${max}-byte limit (AGENT_SOFTWARE_PACKAGE_MAX_BYTES or the tenant's max_software_package_bytes).`);
+
+export interface SoftwarePublishPlan {
+  ref: ArtifactRef;
+  arch: string;
+  /** `<platform>-<arch>`, the storage leaf of package and manifest. */
+  leaf: string;
+  /** The effective byte cap for this upload. */
+  max: number;
+  expect: { id: string; platform: string; arch: string; maxPackageBytes: number };
+  /** The manifest JSON for a package of this SHA-256 and size. */
+  build(sha256: string, size: number): Buffer;
+}
+
+/**
+ * Everything about a software package upload that can be checked before a
+ * byte is read: ids, platform, arch, format, metadata (validated with a
+ * placeholder hash and size) and Content-Length against the cap. Shared by
+ * every storage backend, so the manifest the agent verifies is built the
+ * same way whichever backend holds the bytes.
+ */
+export function planSoftwarePublish(input: PublishSoftwareInput, serverMax: number): SoftwarePublishPlan {
+  const max = publishLimit(serverMax, input.maxBytes);
+  const arch = input.arch || 'any';
+  const ref = parseArtifactRef(SOFTWARE_PACKAGE_KIND, input.softwareId, input.platform, arch);
+  if (!ref || ref.platform === 'any') throw new PublishError(400, 'softwareId, platform (windows|darwin|linux) or arch (amd64|arm64|any) is invalid.');
+  if (!(SOFTWARE_FORMATS as readonly string[]).includes(input.format)) throw new PublishError(400, `format must be one of ${SOFTWARE_FORMATS.join(', ')}.`);
+  if (input.declaredLength !== undefined && input.declaredLength > max) throw tooLarge(max);
+  const build = (sha256: string, size: number): Buffer => Buffer.from(JSON.stringify({
+    id: input.softwareId,
+    platform: ref.platform,
+    ...(arch !== 'any' ? { arch } : {}),
+    format: input.format,
+    sha256,
+    size,
+    product: {
+      name: input.product?.name,
+      ...(input.product?.version ? { version: input.product.version } : {}),
+      ...(input.product?.publisher ? { publisher: input.product.publisher } : {}),
+    },
+    uninstall: input.msiProductCode ? { msi_product_code: input.msiProductCode } : {},
+  }));
+  // The manifest is validated against the SERVER cap (what agents accept);
+  // the tenant's lower cap is enforced on the bytes received.
+  const expect = { id: input.softwareId, platform: ref.platform, arch, maxPackageBytes: serverMax };
+  const draft = parseSoftwareManifest(build('0'.repeat(64), 1), expect);
+  if (!draft.manifest) throw new PublishError(400, `Invalid package metadata: ${draft.errors.join('; ')}`);
+  return { ref, arch, leaf: `${ref.platform}-${arch}`, max, expect, build };
+}
+
+/** Validate the final manifest exactly as it will be at serve time. */
+export function finalManifest(plan: SoftwarePublishPlan, sha256: string, size: number): { manifest: SoftwareManifest; manifestBody: Buffer } {
+  const manifestBody = plan.build(sha256, size);
+  const parsed = parseSoftwareManifest(manifestBody, plan.expect);
+  if (!parsed.manifest) throw new PublishError(400, `Invalid manifest: ${parsed.errors.join('; ')}`);
+  return { manifest: parsed.manifest, manifestBody };
 }
 
 async function present(file: string): Promise<boolean> {
