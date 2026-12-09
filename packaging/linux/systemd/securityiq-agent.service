@@ -1,0 +1,103 @@
+# SecurityIQ endpoint agent (v2, `serve`). Installed by the .deb/.rpm to
+# /usr/lib/systemd/system/. Local changes go in a drop-in under
+# /etc/systemd/system/securityiq-agent.service.d/, never in this file.
+#
+# Hardening rationale (keep in step with internal/sensors/linux/doc.go and
+# docs/AGENT-DEPLOYMENT.md "Linux service hardening"):
+#
+#   CAP_NET_ADMIN       netlink proc connector (process start/exit events;
+#                       without it telemetry falls back to /proc polling and
+#                       misses short-lived processes), nftables isolation
+#                       (respond ISOLATE_ENDPOINT / RELEASE_ISOLATION via
+#                       /usr/sbin/nft), `nft list ruleset` in posture
+#   CAP_KILL            respond TERMINATE_PROCESS / BLOCK_PROCESS: SIGKILL via
+#                       pidfd for processes owned by other users
+#   CAP_SYS_PTRACE      read /proc/<pid>/exe and /proc/<pid>/fd of other
+#                       users' processes (exe hashing, socket inode -> pid for
+#                       network events, `ss -p`). Not used to ptrace: the
+#                       ptrace syscall itself is filtered below (@debug).
+#   CAP_DAC_READ_SEARCH read any file for FIM hashing, prevent scans, wtmp
+#                       logon events and posture facts
+#   CAP_DAC_OVERRIDE    respond QUARANTINE_FILE / RESTORE_FILE: move a file
+#   CAP_FOWNER          out of (and back into) a directory owned by another
+#                       user and restore its mode
+#
+# Everything else (CAP_SYS_ADMIN, CAP_SYS_MODULE, CAP_SETUID, ...) is outside
+# the bounding set, for the agent and for every program it starts.
+
+[Unit]
+Description=SecurityIQ endpoint agent
+Documentation=https://github.com/PTG-N/securityiq/blob/main/docs/AGENT-DEPLOYMENT.md
+Wants=network-online.target
+After=network-online.target
+# Not enrolled yet: stay down quietly (no failure, no restart loop) until
+# /usr/libexec/securityiq-agent/securityiq-enrol has run.
+ConditionPathExists=/var/lib/securityiq/controlplane.json
+# Restart=always must never give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/securityiq/agent.env
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# $SECURITYIQ_CA_ARGS is empty or "--ca /etc/securityiq/ca.pem" (written by
+# the enrol helper); unbraced, so systemd splits it into separate arguments.
+ExecStart=/usr/bin/securityiq-agent serve $SECURITYIQ_CA_ARGS
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+KillMode=mixed
+
+# State: /var/lib/securityiq, created 0700 by systemd, writable below.
+StateDirectory=securityiq
+StateDirectoryMode=0700
+UMask=0077
+
+# Resource budget is 2% CPU / 150 MB (CLAUDE.md rule 6). These are hard
+# ceilings for a runaway agent, not the budget: past them the kernel
+# throttles or OOM-kills it and Restart=always brings it back.
+Nice=10
+CPUWeight=20
+CPUQuota=25%
+MemoryHigh=200M
+MemoryMax=300M
+TasksMax=256
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# Privileges
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_KILL CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_FOWNER
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+
+# File system: everything read-only except the state directory and the
+# places respond may quarantine from or restore to. QUARANTINE_FILE only ever
+# runs inside a verified command handler (CLAUDE.md rules 2 and 7). PrivateTmp
+# stays off on purpose: FIM and quarantine must see the real /tmp.
+ProtectSystem=strict
+ReadWritePaths=-/home -/root -/tmp -/var/tmp -/dev/shm -/srv -/opt
+# `dnf -q check-update` (posture patch facts) refreshes its metadata cache.
+ReadWritePaths=-/var/cache/dnf
+PrivateTmp=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+# Kernel interfaces: inet for the control plane, netlink for the proc
+# connector and nft, unix for D-Bus (systemctl, firewall-cmd in posture).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@debug @mount @module @reboot @swap @raw-io @obsolete @cpu-emulation
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

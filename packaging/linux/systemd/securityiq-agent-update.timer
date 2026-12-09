@@ -1,0 +1,15 @@
+# Catch-up for a binary staged while the path unit was not watching (e.g.
+# staged just before shutdown). apply-update is idempotent: nothing staged,
+# already installed or previously rolled back all exit 0 without touching
+# the service.
+[Unit]
+Description=Periodic check for a staged SecurityIQ agent update
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=30min
+Unit=securityiq-agent-update.service
+
+[Install]
+WantedBy=timers.target

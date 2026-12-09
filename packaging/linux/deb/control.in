@@ -1,0 +1,15 @@
+Package: securityiq-agent
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: SecurityIQ Platform Team <securityiq@corp.example>
+Section: admin
+Priority: optional
+Installed-Size: @SIZE@
+Depends: systemd
+Recommends: nftables
+Homepage: https://github.com/PTG-N/securityiq
+Description: SecurityIQ endpoint agent
+ In-house endpoint agent: posture, telemetry, response, prevention and
+ patching under signed commands from the SecurityIQ control plane.
+ Runs as the hardened systemd service securityiq-agent.service. Enrol with
+ /usr/libexec/securityiq-agent/securityiq-enrol and a one-time token.

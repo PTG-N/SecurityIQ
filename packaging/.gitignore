@@ -1,0 +1,10 @@
+# Package outputs are built in CI or into /tmp; never committed (CLAUDE.md rule 9).
+*.deb
+*.rpm
+*.msi
+*.pkg
+*.wixpdb
+*.wixobj
+*.intunewin
+*.tar.gz
+*.zip
