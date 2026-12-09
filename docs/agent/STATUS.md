@@ -1,6 +1,6 @@
 # Endpoint agent — status
 
-As of 8 Dec 2026, branch `feature/endpoint-agent`. Update this file at every
+As of 9 Dec 2026, branch `feature/endpoint-agent`. Update this file at every
 integration.
 
 ## Merged and building
@@ -17,7 +17,7 @@ macOS machine yet.
 | Device key sealed with DPAPI on Windows | core | Done | Compiles; Windows test runs in CI only |
 | `posture` module (existing sweep + rules, drift events) | core | Done | Unit tests |
 | `telemetry` + `respond`, Linux | linux | Done | **Run for real** on Linux 6.18: netlink process events, /proc network, inotify FIM, kill, nftables isolation in a private namespace. 60 s soak: 0.83% of machine CPU, 22 MiB RSS |
-| `telemetry` + `respond`, Windows | windows | Written | Compiles and vets only. ETW via advapi32/tdh, Toolhelp fallback, netsh isolation |
+| `telemetry` + `respond`, Windows | windows | Round 2 in progress | First run on a real Windows 11 PC (9 Dec): 12 of 19 packages passed; core and prevent failures fixed; respond block-list enforcement and the live sensor test being fixed |
 | `telemetry` + `respond`, macOS | macos | Not started | Waits on Apple Endpoint Security entitlement |
 | `prevent` (hash sets, YARA subset, ransomware) + `inventory` | prevent | Done | Unit tests; 151–545 MB/s scan throughput |
 | `patch` + `software` | patch | Done | Fixture tests; apt read-only check on Linux. Windows Update and macOS need VMs |
@@ -41,10 +41,16 @@ Applied: `control-plane-raw-body.md`, `control-plane-posture-transition.md`,
 `prevent-on-access-hook.md` (`module.EventObserver`). In progress:
 `control-plane-approval-ref.md` (control-plane round 2).
 
+8. **Command-signing key in Azure.** Azure Key Vault cannot hold Ed25519
+   keys. Today the Ed25519 command key is stored wrapped by a Key Vault HSM
+   key and decrypted into API memory for up to an hour, which is weaker than
+   "never leaves the KMS". Proposed: the agent also accepts P-256 (ECDSA)
+   signatures, so the key can stay inside the HSM. Standard library only.
+   `docs/agent/proposals/control-plane-kms.md`
+
 ## Known gaps
 
-- Server: KMS for the command key and per-tenant device CA are stubbed and
-  fail closed; certificate renewal returns 501.
+- Server: Azure Key Vault providers are tested against a fake vault only.
 - No CI workflow yet for `services/security-api` (release lane).
 - Windows isolation leaves existing outbound allow rules in effect; full
   isolation needs WFP filters.
