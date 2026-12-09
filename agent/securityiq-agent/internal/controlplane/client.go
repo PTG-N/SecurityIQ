@@ -183,11 +183,13 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("control plane returned %d: %s", e.Status, e.Body)
 }
 
-// PostureReportPath is the v1 posture ingest endpoint. Full posture reports
-// go there, but over this client: pinned CA, mTLS client certificate and
-// request signature, exactly like the agent-control calls (WIRE.md
-// "Posture reports").
-const PostureReportPath = "/api/v1/agent/report"
+// PostureReportPath is where full posture reports go: the authenticated
+// agent-control route (security review SR-01), over this client with the
+// pinned CA, mTLS client certificate and request signature like every other
+// call. The server takes the tenant and device from the authenticated
+// device, never from the body (WIRE.md "Posture reports"). The old
+// unauthenticated v1 path /api/v1/agent/report is no longer used by serve.
+const PostureReportPath = apiPrefix + "posture"
 
 // PostureAck is the v1 ingest answer.
 type PostureAck struct {
