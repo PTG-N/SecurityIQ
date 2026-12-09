@@ -166,10 +166,11 @@ start_service() {
       echo "systemd is not running; start the agent with: $BIN serve" >&2
     fi
   else
-    # KeepAlive/PathState starts the daemon once controlplane.json exists;
-    # kickstart makes it immediate.
-    launchctl kickstart -k system/com.securityiq.agent 2>/dev/null \
-      || launchctl bootstrap system "$PLIST" 2>/dev/null || true
+    # Reload so a changed plist (CA pin) is read; KeepAlive/PathState then
+    # starts the daemon because controlplane.json exists.
+    launchctl bootout system/com.securityiq.agent 2>/dev/null || true
+    launchctl bootstrap system "$PLIST"
+    launchctl kickstart system/com.securityiq.agent 2>/dev/null || true
     echo "com.securityiq.agent started"
   fi
 }

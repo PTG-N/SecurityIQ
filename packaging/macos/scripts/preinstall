@@ -1,0 +1,8 @@
+#!/bin/sh
+# .pkg preinstall: stop the running agent before its binary is replaced.
+# A pkg script gets only $1 (package path), $2 (install location),
+# $3 (target volume) — never deployment parameters or a token.
+set -u
+launchctl bootout system/com.securityiq.agent.updater 2>/dev/null || true
+launchctl bootout system/com.securityiq.agent 2>/dev/null || true
+exit 0

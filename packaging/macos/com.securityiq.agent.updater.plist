@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Applies an agent binary the agent has staged (apply-update). Runs when the
+  staging directory changes and every 6 hours as a catch-up; apply-update is
+  idempotent (nothing staged / already installed / rolled back: exit 0).
+  A separate job because it stops and restarts com.securityiq.agent.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.securityiq.agent.updater</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/SecurityIQ/libexec/apply-update</string>
+  </array>
+  <key>WatchPaths</key>
+  <array>
+    <string>/usr/local/var/securityiq/artifacts/ARTIFACT_KIND_AGENT_BINARY</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>21600</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>/Library/Logs/SecurityIQ/apply-update.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Library/Logs/SecurityIQ/apply-update.log</string>
+</dict>
+</plist>
