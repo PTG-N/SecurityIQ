@@ -67,15 +67,11 @@ Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to
   round 4; `TestLinuxIsolationSurvivesReboot`). It is not in force between
   boot and the agent service starting; the release lane's systemd unit
   should start early, not after `network-online.target`.
-- `collect` (merged 9 Dec 2026) keeps artefact bundles on the device and
-  returns a summary. The upload route now exists on the agent side (core
-  round 5: `module.ArtefactUploads`, WIRE.md "Artefact upload", devcp
-  routes and `devcp uploads` / `upload get`, E2E-tested with a 10 MB
-  resumed upload); the collect module calls it once the collect lane's
-  change is merged, and the control-plane endpoint is the control-plane
-  lane's. Open points: `proposals/core-upload-retry-and-status.md`.
-  `collect` also cannot check the query catalogue's signature itself (`proposals/collect-policy-and-catalogue.md`).
-  Its Windows and macOS collectors have not run yet.
+- `collect` uploads bundles to the server (WIRE.md "Artefact upload"). The
+  server stores them on local disk only, and the 200 MiB cap is server-wide
+  because there are no per-tenant settings. The agent cannot check the query
+  catalogue signature itself (`proposals/collect-policy-and-catalogue.md`).
+  Windows and macOS collectors have not run yet.
 - Software packages are streamed to disk and verified against the signed
   manifest's SHA-256 and size; cap configurable, default 2 GB (fixed, core
   round 4). Still open: the server reads packages into memory and caps them
