@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -484,7 +485,9 @@ func TestQuarantineRestoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm()&0o077 != 0 || st.Mode().Perm()&0o111 != 0 {
+	// Mode bits only mean something on Unix; Windows uses a DACL instead
+	// (TestQuarantineStoreDACL in responder_windows_test.go).
+	if runtime.GOOS != "windows" && (st.Mode().Perm()&0o077 != 0 || st.Mode().Perm()&0o111 != 0) {
 		t.Fatalf("stored file mode %v", st.Mode())
 	}
 	items, _ := m.store.List()
@@ -511,7 +514,7 @@ func TestQuarantineRestoreRoundTrip(t *testing.T) {
 	if err != nil || string(b) != string(content) {
 		t.Fatal("content not restored")
 	}
-	if st, _ := os.Stat(p); st.Mode().Perm() != 0o640 {
+	if st, _ := os.Stat(p); runtime.GOOS != "windows" && st.Mode().Perm() != 0o640 {
 		t.Fatalf("mode %v", st.Mode())
 	}
 	if e := lastEvent(t, rt); e.ResponseStatus != events.RespAllowed || e.File.Path != p {
@@ -667,5 +670,25 @@ func TestResolveAllowHosts(t *testing.T) {
 		if got[i].String() != want[i] {
 			t.Fatalf("got %v want %v", got, want)
 		}
+	}
+}
+
+func TestQuarantineRefusedWhenStoreCannotBeProtected(t *testing.T) {
+	old := platformProtectStore
+	platformProtectStore = func(string) error { return errors.New("access denied") }
+	defer func() { platformProtectStore = old }()
+	f := &fakeResponder{}
+	m, _ := setup(t, f)
+	p := filepath.Join(t.TempDir(), "evil.bin")
+	_ = os.WriteFile(p, []byte("x"), 0o644)
+	r := m.Execute(context.Background(), cmd(command.QuarantineFile, map[string]string{"path": p}))
+	if r.Status != command.Failed || !strings.Contains(r.Detail, "quarantine store") {
+		t.Fatalf("%+v", r)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("file moved although the store is unprotected")
+	}
+	if h := m.Health(); h.State != module.Degraded {
+		t.Fatalf("%+v", h)
 	}
 }

@@ -583,6 +583,8 @@ func (m *Module) Health() module.Health {
 		state, detail = module.Degraded, "block list: "+m.blockErr.Error()
 	case m.watchErr != nil:
 		state, detail = module.Degraded, "block-list enforcement: "+m.watchErr.Error()
+	case m.store != nil && m.store.protectErr != nil:
+		state, detail = module.Degraded, m.store.protectErr.Error()
 	case m.isoErr != nil:
 		state, detail = module.Degraded, "isolation: "+m.isoErr.Error()
 	case !m.cfg.EnforceBlocklist:

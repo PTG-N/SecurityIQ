@@ -4,6 +4,8 @@ package telemetry
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -93,12 +95,72 @@ func TestProvidersFollowPolicy(t *testing.T) {
 	}
 }
 
+// TestHelperSleep is not a real test: it is the body of the child process
+// TestSensorLive starts (a copy of this test binary under a unique name).
+func TestHelperSleep(t *testing.T) {
+	if os.Getenv("SECURITYIQ_TEST_HELPER") != "sleep" {
+		t.Skip("helper process body; runs only as a child of another test")
+	}
+	time.Sleep(60 * time.Second)
+	os.Exit(0)
+}
+
+// startHelper copies this test binary to a unique name and starts it; it
+// is killed when the test ends. Using our own uniquely named child (not
+// ping.exe) means no other test or tool on the machine can interfere.
+func startHelper(t *testing.T) (*exec.Cmd, string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("siqtel-%d-%d.exe", os.Getpid(), time.Now().UnixNano()%1_000_000_000)
+	dst := filepath.Join(t.TempDir(), name)
+	in, err := os.Open(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cpErr := io.Copy(out, in)
+	if err := out.Close(); err != nil || cpErr != nil {
+		t.Fatal(err, cpErr)
+	}
+	cmd := exec.Command(dst, "-test.run=^TestHelperSleep$")
+	cmd.Env = append(os.Environ(), "SECURITYIQ_TEST_HELPER=sleep")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	})
+	return cmd, name
+}
+
+// useTestSession gives the test its own ETW session name, so an agent
+// running on the same machine keeps its session.
+func useTestSession(t *testing.T) {
+	old := etwSessionName
+	etwSessionName = "SecurityIQ-Telemetry-Test"
+	t.Cleanup(func() { etwSessionName = old })
+}
+
 // TestSensorLive runs the real sensor (ETW when elevated, polling
 // otherwise) and checks that a child process start is observed.
 func TestSensorLive(t *testing.T) {
 	if testing.Short() {
 		t.Skip("live sensor test")
 	}
+	useTestSession(t)
 	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	m := New()
 	if err := m.ApplyPolicy([]byte(`{"poll_interval_seconds":1}`)); err != nil {
@@ -109,14 +171,14 @@ func TestSensorLive(t *testing.T) {
 	}
 	defer m.Stop(context.Background())
 	time.Sleep(3 * time.Second)
-	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "PING.EXE"), "-n", "3", "127.0.0.1")
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
-	}
+	cmd, name := startHelper(t)
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, e := range rt.Events() {
-			if e.Type == events.ProcessStart && e.Process != nil && strings.EqualFold(e.Process.Name, "ping.exe") {
+			if e.Type == events.ProcessStart && e.Process != nil && strings.EqualFold(e.Process.Name, name) {
+				if e.Process.PID != int64(cmd.Process.Pid) {
+					t.Fatalf("pid %d, want %d", e.Process.PID, cmd.Process.Pid)
+				}
 				if len(rt.Invalid()) != 0 {
 					t.Fatalf("invalid events: %v", rt.Invalid())
 				}
@@ -126,7 +188,7 @@ func TestSensorLive(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Fatalf("ping.exe start not observed; health %+v", m.Health())
+	t.Fatalf("%s start not observed; health %+v", name, m.Health())
 }
 
 var _ module.Module = (*Module)(nil)

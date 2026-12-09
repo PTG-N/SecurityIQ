@@ -32,15 +32,25 @@ type QuarantineItem struct {
 // non-executable extension) plus <id>.json (metadata). The file is moved,
 // not copied, so the original path no longer holds it.
 //
-// TODO(windows): the store directory inherits the state directory's ACL
-// (the installer restricts it to SYSTEM and Administrators); os.Chmod on
-// Windows only toggles the read-only attribute. A restored file gets the
-// default ACL of its parent directory, not its original ACL.
+// On Windows mode bits mean nothing: acl_windows.go sets a protected DACL
+// (SYSTEM + Administrators, plus the agent's own account if not SYSTEM) on
+// the directory and on every stored file, through platformProtectStore. If
+// that fails the store refuses to quarantine (fail closed: malware must not
+// sit in a folder ordinary users can read). A restored file's DACL is reset
+// to inherit from its destination folder; its original ACL is not kept.
 type quarantineStore struct {
-	dir      string
-	maxBytes int64
-	mu       sync.Mutex
+	dir        string
+	maxBytes   int64
+	protectErr error
+	mu         sync.Mutex
 }
+
+// platformProtectStore, if set by an OS file, restricts access to a store
+// path (directory or file) beyond what Unix mode bits express.
+var platformProtectStore func(path string) error
+
+// platformResetACL, if set, makes a restored file inherit its folder's ACL.
+var platformResetACL func(path string) error
 
 var quarantineIDRe = regexp.MustCompile(`^q[0-9a-f]{24}$`)
 
@@ -53,7 +63,13 @@ func newQuarantineStore(stateDir string, maxBytes int64) (*quarantineStore, erro
 		return nil, err
 	}
 	_ = os.Chmod(dir, 0o700)
-	return &quarantineStore{dir: dir, maxBytes: maxBytes}, nil
+	q := &quarantineStore{dir: dir, maxBytes: maxBytes}
+	if platformProtectStore != nil {
+		if err := platformProtectStore(dir); err != nil {
+			q.protectErr = fmt.Errorf("cannot restrict access to the quarantine store: %w", err)
+		}
+	}
+	return q, nil
 }
 
 func newQuarantineID() (string, error) {
@@ -73,6 +89,9 @@ func (q *quarantineStore) metaPath(id string) string { return filepath.Join(q.di
 func (q *quarantineStore) Quarantine(path, wantSHA, commandID string, protected func(string) error) (QuarantineItem, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.protectErr != nil {
+		return QuarantineItem{}, fmt.Errorf("refused: %w", q.protectErr)
+	}
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) {
 		return QuarantineItem{}, fmt.Errorf("refused: %q is not an absolute path on this system", path)
@@ -104,7 +123,16 @@ func (q *quarantineStore) Quarantine(path, wantSHA, commandID string, protected 
 		return QuarantineItem{}, fmt.Errorf("move into quarantine: %w", err)
 	}
 	_ = os.Chmod(bin, 0o600)
-	sum, err := sha256File(bin, 0)
+	var sum string
+	if platformProtectStore != nil {
+		// A same-volume move keeps the file's own ACL: replace it.
+		if perr := platformProtectStore(bin); perr != nil {
+			err = fmt.Errorf("restrict access to the quarantined file: %w", perr)
+		}
+	}
+	if err == nil {
+		sum, err = sha256File(bin, 0)
+	}
 	if err == nil && wantSHA != "" && sum != wantSHA {
 		err = fmt.Errorf("refused: file hash %s does not match expected %s", sum, wantSHA)
 	}
@@ -113,6 +141,9 @@ func (q *quarantineStore) Quarantine(path, wantSHA, commandID string, protected 
 			return QuarantineItem{}, fmt.Errorf("%v; and putting the file back failed: %v (it is held as %s)", err, rbErr, bin)
 		}
 		_ = os.Chmod(path, st.Mode().Perm())
+		if platformResetACL != nil {
+			_ = platformResetACL(path)
+		}
 		return QuarantineItem{}, err
 	}
 	item := QuarantineItem{
@@ -162,6 +193,9 @@ func (q *quarantineStore) Restore(id string) (QuarantineItem, error) {
 		return QuarantineItem{}, fmt.Errorf("restore: %w", err)
 	}
 	_ = os.Chmod(item.OriginalPath, os.FileMode(item.Mode)&os.ModePerm)
+	if platformResetACL != nil {
+		_ = platformResetACL(item.OriginalPath)
+	}
 	_ = os.Remove(q.metaPath(id))
 	return item, nil
 }

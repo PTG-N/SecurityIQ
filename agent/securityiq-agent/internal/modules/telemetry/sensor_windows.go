@@ -32,11 +32,15 @@ import (
 
 func init() { platformSensor = newWindowsSensor }
 
+// etwSessionName names the agent's real-time session. Tests use another
+// name: starting a session takes over (stops) a stale one of the same name,
+// which must never be a running agent's on a developer's PC.
+var etwSessionName = "SecurityIQ-Telemetry"
+
 const (
-	etwSessionName = "SecurityIQ-Telemetry"
-	recordQueue    = 4096
-	maxCmdLine     = 8192
-	maxProcTable   = 32768
+	recordQueue  = 4096
+	maxCmdLine   = 8192
+	maxProcTable = 32768
 )
 
 type procInfo struct {

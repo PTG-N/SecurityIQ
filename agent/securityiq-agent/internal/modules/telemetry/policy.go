@@ -257,10 +257,12 @@ func ParseConfig(section json.RawMessage) (Config, error) {
 	return cfg, nil
 }
 
-// isAbsAnyOS accepts native absolute paths and Windows drive/UNC paths, so a
-// policy validates the same way on every build OS (as command.KindPath does).
+// isAbsAnyOS accepts POSIX absolute paths and Windows drive/UNC paths on
+// every build OS, so one fleet-wide policy (e.g. fim.paths with both
+// "C:\Windows\..." and "/etc/ssh") validates the same everywhere. Each OS
+// then uses only the entries that are absolute for it (see fim.scan).
 func isAbsAnyOS(p string) bool {
-	if filepath.IsAbs(p) {
+	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") {
 		return true
 	}
 	if len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {

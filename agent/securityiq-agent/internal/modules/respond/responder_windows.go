@@ -94,7 +94,24 @@ func (w *winResponder) Processes() ([]ProcInfo, error) {
 func (w *winResponder) Watch(ctx context.Context, fn func(ProcInfo)) error {
 	ch, cancel := etw.Processes.Subscribe(1024)
 	defer cancel()
+	// The polling baseline is taken NOW, not at the first tick: a baseline
+	// taken later silently absorbs every process started in between, which
+	// then never counts as "new" (the bug behind a blocked process
+	// surviving on an unelevated PC, where no ETW sensor publishes).
 	var poller *etw.Poller
+	newPoller := func() error {
+		p := &etw.Poller{}
+		if _, err := p.Poll(); err != nil {
+			return fmt.Errorf("process snapshot: %w", err)
+		}
+		poller = p
+		return nil
+	}
+	if !etw.Processes.HasPublisher() {
+		if err := newPoller(); err != nil {
+			return err
+		}
+	}
 	t := time.NewTicker(w.pollGap)
 	defer t.Stop()
 	for {
@@ -112,7 +129,11 @@ func (w *winResponder) Watch(ctx context.Context, fn func(ProcInfo)) error {
 				continue
 			}
 			if poller == nil {
-				poller = &etw.Poller{}
+				// The sensor stopped publishing: start polling from here.
+				if err := newPoller(); err != nil {
+					return err
+				}
+				continue
 			}
 			diff, err := poller.Poll()
 			if err != nil {
