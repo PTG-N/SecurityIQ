@@ -58,7 +58,7 @@ func TestMapFileRegistryDNS(t *testing.T) {
 		t.Fatal("empty path mapped")
 	}
 	e, ok = mapRegistry(&etw.Record{EventID: etw.EvRegSetValueKey, Props: map[string]interface{}{
-		"KeyName": `\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, "ValueName": "evil"}})
+		"KeyName": `\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, "ValueName": "evil"}}, nil)
 	if !ok || e.Type != events.RegistrySet || e.Registry.Key != `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` || e.Registry.Value != "evil" {
 		t.Fatalf("%+v", e.Registry)
 	}
@@ -68,6 +68,74 @@ func TestMapFileRegistryDNS(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 	validate(t, e)
+}
+
+// TestSensorFileAndRegistryTracking feeds synthetic ETW records through
+// the sensor: rename gets its old path, writes become one file_modify, and
+// registry values resolve to the full key path through KeyObject tracking.
+func TestSensorFileAndRegistryTracking(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.EventTypes = append(cfg.EventTypes, events.FileModify, events.RegistrySet)
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
+	sn, _ := newWindowsSensor(rt, cfg)
+	s := sn.(*winSensor)
+	var got []events.Event
+	emit := func(e events.Event) { got = append(got, e) }
+	now := time.Now()
+	rec := func(p etw.GUID, id uint16, props map[string]interface{}) *etw.Record {
+		return &etw.Record{Provider: p, EventID: id, PID: 4242, Time: now, Props: props}
+	}
+	s.handle(rec(etw.KernelFileGUID, etw.EvFileNameCreate, map[string]interface{}{"FileKey": uint64(0xF1), "FileName": `C:\data\a.txt`}), emit)
+	s.handle(rec(etw.KernelFileGUID, etw.EvFileRenamePath, map[string]interface{}{"FileKey": uint64(0xF1), "FilePath": `C:\data\a.txt.enc`}), emit)
+	s.handle(rec(etw.KernelFileGUID, etw.EvFileWrite, map[string]interface{}{"FileKey": uint64(0xF1)}), emit)
+	s.handle(rec(etw.KernelFileGUID, etw.EvFileWrite, map[string]interface{}{"FileKey": uint64(0xF1)}), emit)
+	s.handle(rec(etw.KernelFileGUID, etw.EvFileWrite, map[string]interface{}{"FileKey": uint64(0xF2)}), emit)
+	s.handle(rec(etw.KernelRegistryGUID, etw.EvRegOpenKey, map[string]interface{}{"KeyObject": uint64(0xA), "Status": uint64(0),
+		"RelativeName": `\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`}), emit)
+	s.handle(rec(etw.KernelRegistryGUID, etw.EvRegSetValueKey, map[string]interface{}{"KeyObject": uint64(0xA), "KeyName": "Run", "ValueName": "evil"}), emit)
+	if len(got) != 3 {
+		t.Fatalf("%d events: %+v", len(got), got)
+	}
+	if got[0].Type != events.FileRename || got[0].File.Path != `C:\data\a.txt.enc` || got[0].File.OldPath != `C:\data\a.txt` {
+		t.Fatalf("rename %+v", got[0].File)
+	}
+	if got[1].Type != events.FileModify || got[1].File.Path != `C:\data\a.txt.enc` {
+		t.Fatalf("modify %+v", got[1].File)
+	}
+	if got[2].Type != events.RegistrySet || got[2].Registry.Key != `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` || got[2].Raw["key_resolved"] != true {
+		t.Fatalf("registry %+v %v", got[2].Registry, got[2].Raw)
+	}
+	for _, e := range got {
+		validate(t, e)
+	}
+	l := sessionEvent(events.Logon, etw.WTSSession{ID: 2, Station: "RDP-Tcp#1", User: "bob", Domain: "CORP", Client: "10.0.0.9"}, now)
+	if l.User != `CORP\bob` || l.Raw["logon_type"] != "remote" || l.Network.SrcIP != "10.0.0.9" {
+		t.Fatalf("%+v", l)
+	}
+	validate(t, l)
+}
+
+// TestAuxSourcesLive reads the real listener table and session list: both
+// are read-only and work unelevated.
+func TestAuxSourcesLive(t *testing.T) {
+	ls, err := etw.Listeners()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss, err := etw.Sessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := 0
+	for _, s := range ss {
+		if s.User != "" {
+			users++
+		}
+	}
+	t.Logf("%d listening/bound sockets, %d sessions (%d with a user)", len(ls), len(ss), users)
+	if users == 0 && os.Getenv("CI") == "" {
+		t.Error("no session with a user found on an interactive PC")
+	}
 }
 
 func mapDevicePathForTest(p string) string {
@@ -98,11 +166,29 @@ func TestProvidersFollowPolicy(t *testing.T) {
 // TestHelperSleep is not a real test: it is the body of the child process
 // TestSensorLive starts (a copy of this test binary under a unique name).
 func TestHelperSleep(t *testing.T) {
-	if os.Getenv("SECURITYIQ_TEST_HELPER") != "sleep" {
-		t.Skip("helper process body; runs only as a child of another test")
+	switch os.Getenv("SECURITYIQ_TEST_HELPER") {
+	case "sleep":
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
+	case "fileops":
+		// Create, write (twice), rename and delete files in the given
+		// directory, from a process other than the sensor's own.
+		dir := os.Getenv("SECURITYIQ_TEST_DIR")
+		a, b := filepath.Join(dir, "probe.txt"), filepath.Join(dir, "probe-renamed.txt")
+		_ = os.WriteFile(a, []byte("one"), 0o644)
+		time.Sleep(300 * time.Millisecond)
+		if f, err := os.OpenFile(a, os.O_WRONLY|os.O_APPEND, 0); err == nil {
+			_, _ = f.WriteString("two")
+			_ = f.Sync()
+			_ = f.Close()
+		}
+		time.Sleep(300 * time.Millisecond)
+		_ = os.Rename(a, b)
+		time.Sleep(300 * time.Millisecond)
+		_ = os.Remove(b)
+		os.Exit(0)
 	}
-	time.Sleep(60 * time.Second)
-	os.Exit(0)
+	t.Skip("helper process body; runs only as a child of another test")
 }
 
 // startHelper copies this test binary to a unique name and starts it; it
@@ -189,6 +275,75 @@ func TestSensorLive(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	t.Fatalf("%s start not observed; health %+v", name, m.Health())
+}
+
+// TestETWFileRegistryLive confirms, on a real machine, the Kernel-File and
+// Kernel-Registry field names the sensor relies on. Opt-in: needs an
+// ELEVATED PowerShell and SECURITYIQ_ETW_LIVE=1. It only touches a temp
+// directory and the key HKCU\Software\SecurityIQ-Test (created and
+// deleted with reg.exe), and uses its own ETW session name.
+func TestETWFileRegistryLive(t *testing.T) {
+	if os.Getenv("SECURITYIQ_ETW_LIVE") != "1" {
+		t.Skip("set SECURITYIQ_ETW_LIVE=1 in an elevated PowerShell")
+	}
+	useTestSession(t)
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
+	m := New()
+	if err := m.ApplyPolicy([]byte(`{"event_types":["process_start","file_create","file_modify","file_rename","file_delete","registry_set","registry_delete","network_listen","logon","logoff"],"rate_limit":{"events_per_second":5000,"burst":50000,"per_type_per_second":{"file_create":5000}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(context.Background(), rt); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop(context.Background())
+	time.Sleep(3 * time.Second)
+	if h := m.Health(); strings.Contains(h.Detail, "ETW unavailable") {
+		t.Skipf("ETW session not available (not elevated?): %s", h.Detail)
+	}
+	dir := t.TempDir()
+	self, _ := os.Executable()
+	helper := exec.Command(self, "-test.run=^TestHelperSleep$")
+	helper.Env = append(os.Environ(), "SECURITYIQ_TEST_HELPER=fileops", "SECURITYIQ_TEST_DIR="+dir)
+	if out, err := helper.CombinedOutput(); err != nil {
+		t.Fatalf("file helper: %v %s", err, out)
+	}
+	reg := filepath.Join(os.Getenv("SystemRoot"), "System32", "reg.exe")
+	const key = `HKCU\Software\SecurityIQ-Test`
+	if out, err := exec.Command(reg, "add", key, "/v", "probe", "/d", "1", "/f").CombinedOutput(); err != nil {
+		t.Fatalf("reg add: %v %s", err, out)
+	}
+	defer exec.Command(reg, "delete", key, "/f").Run()
+	time.Sleep(5 * time.Second)
+
+	var create, modify, rename, regset bool
+	for _, e := range rt.Events() {
+		switch {
+		case e.File != nil && strings.Contains(strings.ToLower(e.File.Path), "probe"):
+			t.Logf("%s path=%s old=%s by %s", e.Type, e.File.Path, e.File.OldPath, e.Process.Name)
+			switch e.Type {
+			case events.FileCreate:
+				create = true
+			case events.FileModify:
+				modify = true
+			case events.FileRename:
+				rename = rename || strings.HasSuffix(strings.ToLower(e.File.OldPath), `\probe.txt`) &&
+					strings.HasSuffix(strings.ToLower(e.File.Path), `\probe-renamed.txt`)
+			}
+		case e.Registry != nil && strings.Contains(e.Registry.Key, "SecurityIQ-Test"):
+			t.Logf("%s key=%s value=%s resolved=%v", e.Type, e.Registry.Key, e.Registry.Value, e.Raw["key_resolved"])
+			if e.Type == events.RegistrySet && strings.HasPrefix(e.Registry.Key, `HKU\`) && e.Registry.Value == "probe" {
+				regset = true
+			}
+		}
+	}
+	t.Logf("health: %+v", m.Health())
+	if len(rt.Invalid()) != 0 {
+		t.Fatalf("invalid events: %v", rt.Invalid())
+	}
+	if !create || !modify || !rename || !regset {
+		t.Fatalf("observed create=%v modify=%v rename-with-old-path=%v registry-full-path=%v; paste this output into the PR",
+			create, modify, rename, regset)
+	}
 }
 
 var _ module.Module = (*Module)(nil)

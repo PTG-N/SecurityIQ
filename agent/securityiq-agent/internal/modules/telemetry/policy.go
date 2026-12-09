@@ -84,9 +84,11 @@ func DefaultConfig() Config {
 		Enabled: true,
 		EventTypes: []events.Type{
 			events.ProcessStart, events.ProcessExit,
-			events.NetConnect, events.DNSQuery,
+			events.NetConnect, events.NetListen, events.DNSQuery,
 			events.FileCreate, events.FileDelete, events.FileRename,
 			events.FIMChange,
+			// Low volume, high value: on by default.
+			events.Logon, events.Logoff,
 		},
 		HashProcesses:       true,
 		PollIntervalSeconds: 2,

@@ -33,6 +33,12 @@ type Provider struct {
 	// Required providers fail NewSession when they cannot be enabled;
 	// optional ones are reported by Session.ProviderErrors.
 	Required bool
+	// Gate, when set, is called on the consumer thread for every event of
+	// this provider BEFORE it is decoded; returning false drops the event
+	// cheaply (counted in Session.Gated). Used to cap the decode cost of
+	// high-volume events (file writes, registry opens). Must be fast and
+	// safe to call from the ETW thread.
+	Gate func(eventID uint16) bool
 }
 
 // Record is one decoded event. Props holds the top-level properties by
@@ -60,6 +66,8 @@ type Session struct {
 	id       uintptr
 	handler  func(*Record)
 	wanted   map[GUID]map[uint16]bool
+	gates    map[GUID]func(uint16) bool
+	gated    atomic.Uint64
 	buf      []byte // TDH scratch; only used on the ProcessTrace thread
 	val      []byte
 	lost     atomic.Uint64
@@ -97,12 +105,15 @@ func NewSession(name string, providers []Provider, handler func(*Record)) (*Sess
 		return nil, err
 	}
 	s := &Session{name: name, name16: n16, handler: handler,
-		wanted: map[GUID]map[uint16]bool{}, buf: make([]byte, 8192), val: make([]byte, 512),
+		wanted: map[GUID]map[uint16]bool{}, gates: map[GUID]func(uint16) bool{}, buf: make([]byte, 8192), val: make([]byte, 512),
 		provErrs: map[string]error{}}
 	if err := s.start(); err != nil {
 		return nil, err
 	}
 	for _, p := range providers {
+		if p.Gate != nil {
+			s.gates[p.GUID] = p.Gate
+		}
 		if len(p.EventIDs) > 0 {
 			ids := map[uint16]bool{}
 			for _, id := range p.EventIDs {
@@ -219,6 +230,9 @@ func (s *Session) Lost() uint64 { return s.lost.Load() + s.decodeEr.Load() }
 // KernelLost reports buffers ETW itself dropped (consumer too slow).
 func (s *Session) KernelLost() uint32 { return s.propsPtr().EventsLost }
 
+// Gated counts events dropped by a provider Gate before decoding.
+func (s *Session) Gated() uint64 { return s.gated.Load() }
+
 // MarkLost counts an event the handler had to drop.
 func (s *Session) MarkLost() { s.lost.Add(1) }
 
@@ -284,6 +298,10 @@ func eventRecordCallback(rec *eventRecord) uintptr {
 	if ids, ok := s.wanted[h.ProviderID]; !ok {
 		return 0
 	} else if ids != nil && !ids[h.EventDescriptor.ID] {
+		return 0
+	}
+	if g := s.gates[h.ProviderID]; g != nil && !g(h.EventDescriptor.ID) {
+		s.gated.Add(1)
 		return 0
 	}
 	props, err := s.decode(rec)

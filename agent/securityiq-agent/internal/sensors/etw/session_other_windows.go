@@ -15,6 +15,12 @@ type Provider struct {
 	Keywords uint64
 	EventIDs []uint16
 	Required bool
+	// Gate, when set, is called on the consumer thread for every event of
+	// this provider BEFORE it is decoded; returning false drops the event
+	// cheaply (counted in Session.Gated). Used to cap the decode cost of
+	// high-volume events (file writes, registry opens). Must be fast and
+	// safe to call from the ETW thread.
+	Gate func(eventID uint16) bool
 }
 
 // Record is one decoded event.
@@ -39,6 +45,7 @@ func NewSession(name string, providers []Provider, handler func(*Record)) (*Sess
 
 func (s *Session) ProviderErrors() map[string]error { return nil }
 func (s *Session) Lost() uint64                     { return 0 }
+func (s *Session) Gated() uint64                    { return 0 }
 func (s *Session) KernelLost() uint32               { return 0 }
 func (s *Session) MarkLost()                        {}
 func (s *Session) Process() error                   { return errors.New("unsupported") }

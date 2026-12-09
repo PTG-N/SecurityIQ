@@ -35,36 +35,66 @@ const (
 	EvTCPAcceptV6  = 31
 )
 
-// Microsoft-Windows-Kernel-File.
+// Microsoft-Windows-Kernel-File. Keywords (manifest names):
+// KERNEL_FILE_KEYWORD_FILENAME 0x10, _WRITE 0x200, _DELETE_PATH 0x400,
+// _RENAME_SETLINK_PATH 0x800, _CREATE_NEW_FILE 0x1000.
 //
-// TODO(windows-vm): confirm field names per build. CreateNewFile carries
-// FileName; DeletePath and RenamePath carry FilePath (RenamePath's FilePath
-// is the new name on the builds checked so far; the old name needs FileKey
-// correlation with an earlier Create event, which is not implemented).
+// Fields relied on (from the provider manifest; verify on a new build with
+// `logman query providers Microsoft-Windows-Kernel-File` and the opt-in
+// live test TestETWFileRegistryLive):
+//
+//	10 NameCreate     FileKey, FileName
+//	11 NameDelete     FileKey, FileName
+//	16 Write          ByteOffset, Irp, FileObject, FileKey, IssuingThreadId, IOSize, IOFlags, ExtraFlags
+//	26 DeletePath     Irp, FileObject, FileKey, ExtraInformation, InfoClass, FilePath
+//	27 RenamePath     Irp, FileObject, FileKey, ExtraInformation, InfoClass, FilePath (the NEW name)
+//	30 CreateNewFile  Irp, FileObject, IssuingThreadId, CreateOptions, CreateAttributes, ShareAccess, FileName
+//
+// The old name of a rename and the path of a write come from FileKey →
+// name tracking of NameCreate/NameDelete (telemetry/trackers.go). If a
+// field is absent on some build the event degrades gracefully: a rename
+// without a resolvable FileKey has no old path; a write without one is
+// not reported.
 const (
+	KeywordFileName       = 0x10
+	KeywordFileWrite      = 0x200
 	KeywordFileDeletePath = 0x400
 	KeywordFileRenamePath = 0x800
 	KeywordFileCreateNew  = 0x1000
 
+	EvFileNameCreate    = 10
+	EvFileNameDelete    = 11
+	EvFileWrite         = 16
 	EvFileDeletePath    = 26
 	EvFileRenamePath    = 27
 	EvFileCreateNewFile = 30
 )
 
-// Microsoft-Windows-Kernel-Registry. Keyword mask as used by common open
-// source consumers (create, delete, set-value, delete-value keys).
+// Microsoft-Windows-Kernel-Registry. The provider is enabled with
+// MatchAnyKeyword = 0 (every keyword) and narrowed to exactly the event IDs
+// below by the session's event-ID filter, so no keyword bit has to be
+// guessed. Fields relied on:
 //
-// TODO(windows-vm): KeyName is often empty or relative to a KeyObject
-// handle opened earlier; full key paths need KeyObject→name tracking from
-// CreateKey/OpenKey events, which is not implemented (high volume). Events
-// fall back to RelativeName.
+//	1 CreateKey, 2 OpenKey  BaseObject, KeyObject, Status, Disposition, BaseName, RelativeName
+//	3 DeleteKey             KeyObject, Status, KeyName
+//	5 SetValueKey           KeyObject, Status, Type, DataSize, KeyName, ValueName, ...
+//	6 DeleteValueKey        KeyObject, Status, KeyName, ValueName
+//	13 CloseKey             KeyObject, Status, KeyName
+//
+// KeyName on 3/5/6 is often empty or relative; the full path comes from
+// KeyObject → name tracking of 1/2/13 (telemetry/trackers.go). A key opened
+// before the session started keeps its relative name (raw_event.
+// key_resolved = false). The classic kernel logger's KCB rundown events
+// are not available to a private manifest-provider session.
 const (
-	KeywordRegistry = 0x7720
+	KeywordRegistry = 0 // all; see above
 
 	EvRegCreateKey      = 1
+	EvRegOpenKey        = 2
 	EvRegDeleteKey      = 3
 	EvRegSetValueKey    = 5
 	EvRegDeleteValueKey = 6
+	EvRegCloseKey       = 13
 )
 
 // Microsoft-Windows-DNS-Client: query completed (QueryName, QueryType,
