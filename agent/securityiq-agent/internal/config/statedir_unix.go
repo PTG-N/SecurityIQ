@@ -61,6 +61,13 @@ func secureStateDir(dir string) error {
 			return err
 		}
 		est, ok := info.Sys().(*syscall.Stat_t)
+		if ok && !trusted(est.Uid) && isQuarantineSample(dir, p, info) {
+			// The respond module keeps the original owner when it moves a
+			// file into quarantine; samples are data, never read as state
+			// (release-state-dir-trust.md ask 3 removes this exemption).
+			ok = true
+			est = &syscall.Stat_t{Uid: euid}
+		}
 		if !ok || !trusted(est.Uid) {
 			return fmt.Errorf("%w: %s is owned by another user", ErrUnsafeStateDir, p)
 		}
@@ -71,4 +78,10 @@ func secureStateDir(dir string) error {
 		}
 		return nil
 	})
+}
+
+// isQuarantineSample reports whether p is a regular file directly inside
+// <state>/modules/respond/quarantine.
+func isQuarantineSample(dir, p string, info fs.FileInfo) bool {
+	return info.Mode().IsRegular() && filepath.Dir(p) == filepath.Join(dir, QuarantineDir)
 }

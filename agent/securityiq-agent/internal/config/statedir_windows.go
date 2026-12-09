@@ -33,6 +33,7 @@ const (
 	sidSystem                        = "S-1-5-18"
 	sidAdministrators                = "S-1-5-32-544"
 	sidCreatorOwner                  = "S-1-3-0"
+	sidTrustedInstaller              = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 	writeMask                 uint32 = 0x10000000 | 0x40000000 | 0x40000 | 0x80000 | 0x10000 | // GENERIC_ALL, GENERIC_WRITE, WRITE_DAC, WRITE_OWNER, DELETE
 		0x2 | 0x4 | 0x10 | 0x40 | 0x100 // write/add file, append/add subdir, write EA, delete child, write attributes
 )
@@ -94,7 +95,9 @@ func secureStateDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("%w: cannot read the agent's account: %v", ErrUnsafeStateDir, err)
 	}
-	trusted := func(sid string) bool { return sid == sidSystem || sid == sidAdministrators || sid == self }
+	trusted := func(sid string) bool {
+		return sid == sidSystem || sid == sidAdministrators || sid == sidTrustedInstaller || sid == self
+	}
 	ownerOf := func(path string) (string, error) {
 		owner, _, sd, err := securityInfo(path, ownerSecurityInformation)
 		if err != nil {
