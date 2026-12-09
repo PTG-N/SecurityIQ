@@ -312,7 +312,7 @@ export class AgentEnrolmentService {
                        WHERE n.tenant_id = old.tenant_id AND n.device_id = old.device_id
                          AND n.status = 'issued' AND n.revoked_at IS NULL
                          AND n.created_at > old.created_at
-                         AND n.created_at <= now() - make_interval(secs => $2))
+                         AND n.created_at <= now() - make_interval(secs => $2::double precision))
         RETURNING old.id, old.device_id, old.serial`,
       [tenantId, graceSeconds],
     ));

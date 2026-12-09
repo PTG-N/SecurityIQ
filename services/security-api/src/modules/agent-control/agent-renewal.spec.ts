@@ -130,7 +130,7 @@ describe('certificate renewal', () => {
     expect(await t.service.revokeSuperseded(m, TENANT)).toBe(1);
     expect(calls[0].params).toEqual([TENANT, 86400]);
     expect(calls[0].sql).toMatch(/n\.created_at > old\.created_at/);
-    expect(calls[0].sql).toMatch(/now\(\) - make_interval\(secs => \$2\)/);
+    expect(calls[0].sql).toMatch(/now\(\) - make_interval\(secs => \$2::double precision\)/);
     expect(t.audit.append).toHaveBeenCalledWith(m, expect.objectContaining({
       action: 'agent.certificate_revoked', payload: expect.objectContaining({ reason: 'superseded' }) }));
   });
