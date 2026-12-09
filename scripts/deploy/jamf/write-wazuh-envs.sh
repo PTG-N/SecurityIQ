@@ -16,5 +16,11 @@ WAZUH_MANAGER="${6:?ERROR: Parameter 6 (Wazuh manager address) was not set on th
 WAZUH_GROUP="${7:-pilot}"
 WAZUH_PASSWORD="${8:?ERROR: Parameter 8 (Wazuh registration password) was not set on this Policy.}"
 
-echo "WAZUH_MANAGER='${WAZUH_MANAGER}' WAZUH_AGENT_GROUP='${WAZUH_GROUP}' WAZUH_REGISTRATION_PASSWORD='${WAZUH_PASSWORD}'" > /tmp/wazuh_envs
-chmod 600 /tmp/wazuh_envs
+# The path is fixed by Wazuh, so it is predictable: never write through
+# whatever a user may have put there (macOS /tmp does not protect root from
+# following a user's symlink). Remove it, then create it exclusively
+# (noclobber = O_EXCL) and 0600 from the start.
+rm -f /tmp/wazuh_envs
+( umask 077; set -C
+  echo "WAZUH_MANAGER='${WAZUH_MANAGER}' WAZUH_AGENT_GROUP='${WAZUH_GROUP}' WAZUH_REGISTRATION_PASSWORD='${WAZUH_PASSWORD}'" > /tmp/wazuh_envs ) ||
+  { echo "ERROR: /tmp/wazuh_envs was re-created by someone else; refusing to write the password" >&2; exit 1; }
