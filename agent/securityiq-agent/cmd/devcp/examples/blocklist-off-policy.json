@@ -1,0 +1,19 @@
+{
+  "_comment": "Same as test-policy.json but with enforce_blocklist off: BLOCK_* commands only record the entry, nothing is killed.",
+  "posture": { "interval_minutes": 60 },
+  "telemetry": { "enabled": true },
+  "respond": {
+    "enforce_blocklist": false,
+    "allow_hosts": ["127.0.0.1"]
+  },
+  "prevent": {
+    "canaries": { "enabled": true, "check_interval": "10s" }
+  },
+  "inventory": {},
+  "patch": {
+    "maintenance_windows": [ { "days": ["*"], "start": "00:00", "end": "24:00" } ],
+    "reboot": "never",
+    "dry_run": true
+  },
+  "software": {}
+}

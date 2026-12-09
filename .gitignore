@@ -19,6 +19,9 @@
 # lets anything impersonate an enrolled endpoint.
 agent-state/
 **/agent-state/
+# devcp (test control plane) state: its CA, command key and logs.
+devcp-state/
+**/devcp-state/
 *.pem
 *.key
 *.p12

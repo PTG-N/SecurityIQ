@@ -1,0 +1,19 @@
+{
+  "_comment": "devcp VM test policy. Keys starting with _ are comments and are not sent. respond.allow_hosts keeps devcp (127.0.0.1) reachable while isolated; enforce_blocklist turns BLOCK_PROCESS/BLOCK_HASH into kills; patch allows installs all day but only as a dry run.",
+  "posture": { "interval_minutes": 60 },
+  "telemetry": { "enabled": true },
+  "respond": {
+    "enforce_blocklist": true,
+    "allow_hosts": ["127.0.0.1"]
+  },
+  "prevent": {
+    "canaries": { "enabled": true, "check_interval": "10s" }
+  },
+  "inventory": {},
+  "patch": {
+    "maintenance_windows": [ { "days": ["*"], "start": "00:00", "end": "24:00" } ],
+    "reboot": "never",
+    "dry_run": true
+  },
+  "software": {}
+}
