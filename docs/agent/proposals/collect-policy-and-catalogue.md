@@ -97,6 +97,11 @@ sha256, size_bytes, sections[{name,row_count,truncated,error?}], stored:
 50 rows / 16 KiB of excerpt). Collection is bounded by the command's
 `expires_at` minus 15 s (at most 10 minutes), one collection at a time.
 
+After completing, the bundle is uploaded when the Runtime has the
+`module.ArtefactUploads` capability (`upload: "pending"`; otherwise
+`"unavailable"`) and deleted once the server returns an `artefact_ref`; see
+`collect-artefact-upload.md`, "Status".
+
 **Server change needed (control-plane lane):** add `COLLECT_ARTEFACT` to
 `LONG_RUNNING_DEADLINE_SECONDS` (suggest 1 hour). Today an accepted
 `COLLECT_ARTEFACT` is failed at its `expires_at`; the agent works within
