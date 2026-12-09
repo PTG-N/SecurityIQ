@@ -1,5 +1,5 @@
 import {
-  BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, Optional,
+  BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
@@ -52,6 +52,10 @@ const REFUSED = {
   title: 'Enrolment refused', status: 403,
   detail: 'The enrolment token was not accepted.',
 };
+
+/** SR-09: a certificate of this device revoked by an operator (not superseded by renewal). */
+export const OPERATOR_REVOKED_CERT_SQL = `SELECT 1 FROM agent_certificate
+  WHERE tenant_id = $1 AND device_id = $2 AND status = 'revoked' AND coalesce(revocation_reason, '') <> 'superseded' LIMIT 1`;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -177,6 +181,15 @@ export class AgentEnrolmentService {
   ): Promise<EnrolResponse> {
     return this.dataSource.transaction(async (manager) => {
       await bindTenant(manager, tenantId);
+
+      // SR-09: a revoked device, or one with a certificate an operator
+      // revoked (anything but renewal's 'superseded'), never comes back with
+      // the same key — not with a reusable fleet token, not with a new one.
+      // Checked before the token is touched, so it spends nothing.
+      const prior = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
+      if (prior?.status === 'revoked') throw new ForbiddenException(REFUSED);
+      const revokedCert = await manager.query(OPERATOR_REVOKED_CERT_SQL, [tenantId, deviceId]);
+      if (revokedCert?.length) throw new ForbiddenException(REFUSED);
 
       const token = await this.consumeToken(manager, tenantId, hashEnrolmentToken(req.enrolment_token), deviceId);
       if (!token) throw new ForbiddenException(REFUSED);
@@ -518,6 +531,30 @@ export class AgentEnrolmentService {
       tenantId, actor, action: 'agent.enrolment_token_revoked', targetType: 'agent_enrolment_token', targetId: id,
       payload: { kind: rows[0].kind, devicesEnrolled: Number(rows[0].use_count) },
     });
+  }
+
+  /**
+   * SR-09: revoke a device. Its agent row becomes `revoked` (the request
+   * guard then refuses every call), every live certificate is revoked, and
+   * enrolment refuses the device's key from now on with any token. The
+   * device's tenant route stays on purpose (the app cannot delete it, and it
+   * keeps the key from being enrolled into another tenant). Audited.
+   */
+  async revokeDevice(manager: EntityManager, tenantId: string, actor: string, deviceId: string, reason: string): Promise<{ certificates: number }> {
+    const why = (reason || 'unspecified').slice(0, 500);
+    const res = await manager.update(DeviceAgent, { tenantId, deviceId }, { status: 'revoked' });
+    if (!res.affected) throw new NotFoundException(`Device ${String(deviceId).slice(0, 32)} has no enrolled agent.`);
+    const certs = await manager.update(AgentCertificate, { tenantId, deviceId, status: 'issued' },
+      { status: 'revoked', revokedAt: new Date(), revocationReason: `device revoked: ${why}`.slice(0, 500) });
+    const pending = await manager.update(AgentCertificate, { tenantId, deviceId, status: 'pending' },
+      { status: 'revoked', revokedAt: new Date(), revocationReason: `device revoked: ${why}`.slice(0, 500) });
+    const certificates = (certs.affected ?? 0) + (pending.affected ?? 0);
+    await this.audit.append(manager, {
+      tenantId, actor, action: 'agent.device_revoked', targetType: 'device_agent', targetId: deviceId,
+      payload: { reason: why, certificatesRevoked: certificates },
+    });
+    this.logger.warn(`device ${deviceId} (tenant ${tenantId}) revoked by ${actor}: ${certificates} certificate(s) revoked`);
+    return { certificates };
   }
 
   async revokeCertificate(manager: EntityManager, tenantId: string, actor: string, deviceId: string, id: string, reason: string): Promise<void> {

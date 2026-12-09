@@ -179,6 +179,18 @@ export class AgentControlAdminController {
     return { ...toWireCommand(command), status: command.status, response_action_id: command.responseActionId };
   }
 
+  /**
+   * SR-09: cut a device off (lost or compromised): agent revoked, every
+   * certificate revoked, re-enrolment of its key refused with any token.
+   */
+  @Post('devices/:deviceId/revoke')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Revoke a device: refuse all its calls, revoke its certificates, refuse re-enrolment (audited)' })
+  async revokeDevice(@CurrentUser() p: Principal, @Param('deviceId') deviceId: string, @Body() body: { reason?: string }) {
+    const r = await this.enrolment.revokeDevice(this.ctx.manager, p.tenantId, p.userId, deviceId, String(body?.reason ?? ''));
+    return { revoked: true, certificates_revoked: r.certificates };
+  }
+
   @Post('devices/:deviceId/certificates/:id/revoke')
   @Requires('endpoint:agent_manage')
   async revokeCertificate(
