@@ -180,7 +180,34 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("control plane returned %d: %s", e.Status, e.Body)
 }
 
+// PostureReportPath is the v1 posture ingest endpoint. Full posture reports
+// go there, but over this client: pinned CA, mTLS client certificate and
+// request signature, exactly like the agent-control calls (WIRE.md
+// "Posture reports").
+const PostureReportPath = "/api/v1/agent/report"
+
+// PostureAck is the v1 ingest answer.
+type PostureAck struct {
+	Accepted int    `json:"accepted"`
+	Message  string `json:"message"`
+}
+
+// ReportPosture ships one batch of full posture reports
+// ({device_id, reports[]}, the v1 body) over the mTLS session.
+func (c *Client) ReportPosture(ctx context.Context, batch interface{}) (*PostureAck, error) {
+	var ack PostureAck
+	if err := c.doPath(ctx, http.MethodPost, PostureReportPath, batch, &ack, 60*time.Second); err != nil {
+		return nil, err
+	}
+	return &ack, nil
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body, out interface{}, timeout time.Duration) error {
+	return c.doPath(ctx, method, apiPrefix+path, body, out, timeout)
+}
+
+// doPath sends a signed JSON request to an absolute API path.
+func (c *Client) doPath(ctx context.Context, method, path string, body, out interface{}, timeout time.Duration) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -188,7 +215,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out interfac
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c.mu.Lock()
-	url := strings.TrimRight(c.opts.BaseURL, "/") + apiPrefix + path
+	url := strings.TrimRight(c.opts.BaseURL, "/") + path
 	hc := c.http
 	c.mu.Unlock()
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(raw))

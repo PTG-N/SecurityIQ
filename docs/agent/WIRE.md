@@ -149,12 +149,32 @@ key file referenced by `AGENT_COMMAND_KEY_FILE`, refused when
 
 ## Posture reports (transition)
 
-The `posture` module still delivers full posture reports to the existing v1
-endpoint `POST /api/v1/agent/report`, so server-side compliance and identity
-scoring keep working unchanged. **Control-plane lane:** that endpoint must
-accept devices enrolled through `agent-control` (same device id and public
-key, recorded in `device_agent`); until it does, posture reports stay queued
-in the agent's spool and the `posture` module reports `degraded`.
+The `posture` module still delivers full posture reports (snapshot, every
+rule result, summary) to the existing v1 endpoint `POST /api/v1/agent/report`,
+so server-side compliance and identity scoring keep working unchanged. Its
+real-time signal is the `policy_drift` event, sent like every other event.
+
+**Decision (core round 4, 9 Dec 2026):** the report travels over the
+**agent's control-plane client**, not the old v1 transport. Same base URL,
+pinned CA (`--ca`), mTLS client certificate from enrolment and request
+signature over the raw body as every `agent-control` call; only the path is
+the v1 one. Body: `{device_id, reports: Report[]}`, answer
+`{accepted, message}`. Agent: `controlplane.Client.ReportPosture`, wired in
+`cmd/agent/serve.go` through `supervisor.UseReporter`.
+
+- Before enrolment there is no client certificate: reports stay queued in the
+  supervisor spool (`<state>/spool`) and are delivered with the next sweep.
+- A failed delivery leaves the report queued and sets `posture` to
+  `degraded` ("delivery queued: ..."); the next successful sweep delivers
+  the backlog and sets it `healthy` again.
+- No server change was needed: the v1 controller already accepts the body
+  and routes agent-control devices to their tenant (`agent_device_route`,
+  proposal `control-plane-posture-transition.md`, applied). A deployment that
+  terminates mTLS at a proxy must route `/api/v1/agent/report` like
+  `/api/v1/agent-control/*`.
+- `devcp` implements the path, so posture is visible in VM tests
+  (`devcp posture`).
+- The legacy `run` command (no control plane) still uses the v1 transport.
 
 ## Agent implementation
 

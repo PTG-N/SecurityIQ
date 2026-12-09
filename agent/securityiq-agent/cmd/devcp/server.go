@@ -63,6 +63,7 @@ type device struct {
 	RSSBytes          uint64                      `json:"rss_bytes"`
 	SpoolDepth        uint32                      `json:"spool_depth"`
 	Isolated          bool                        `json:"isolated"`
+	Posture           *postureView                `json:"posture,omitempty"`
 }
 
 // record is one line of results.jsonl: a command result, a policy ack or an
@@ -90,7 +91,9 @@ type server struct {
 	polVer    uint64
 	eventsLog *os.File
 	resLog    *os.File
-	out       sync.Mutex
+	// postureLog is posture.jsonl: every full posture report received.
+	postureLog *os.File
+	out        sync.Mutex
 
 	agentLn, adminLn   net.Listener
 	agentSrv, adminSrv *http.Server
@@ -143,6 +146,9 @@ func newServer(o serveOptions) (*server, error) {
 	if s.resLog, err = openAppend(filepath.Join(o.Dir, "results.jsonl")); err != nil {
 		return nil, err
 	}
+	if s.postureLog, err = openAppend(filepath.Join(o.Dir, "posture.jsonl")); err != nil {
+		return nil, err
+	}
 
 	pool := x509.NewCertPool()
 	pool.AddCert(keys.caCert)
@@ -161,6 +167,8 @@ func newServer(o serveOptions) (*server, error) {
 	mux.HandleFunc(apiPrefix+"session", s.authed(s.handleSession))
 	mux.HandleFunc(apiPrefix+"events", s.authed(s.handleEvents))
 	mux.HandleFunc(apiPrefix+"artifacts/", s.handleArtifact)
+	// v1 posture path, reached over the same mTLS client (WIRE.md).
+	mux.HandleFunc(controlplane.PostureReportPath, s.authed(s.handlePostureReport))
 
 	if s.agentLn, err = net.Listen("tcp", o.Addr); err != nil {
 		return nil, err
@@ -215,6 +223,7 @@ func (s *server) Serve(ctx context.Context) error {
 	_ = s.adminSrv.Shutdown(sctx)
 	s.eventsLog.Close()
 	s.resLog.Close()
+	s.postureLog.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}

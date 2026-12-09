@@ -126,13 +126,18 @@ func cmdDevices(args []string, out io.Writer) error {
 	for _, d := range list {
 		var mods []string
 		for _, m := range d.Modules {
-			s := m.Module + "=" + strings.TrimPrefix(strings.ToLower(m.State), "module_state_")
-			if m.Detail != "" && m.State != "healthy" {
+			state := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(m.State), "health_state_"), "module_state_")
+			s := m.Module + "=" + state
+			if m.Detail != "" && state != "healthy" {
 				s += " (" + m.Detail + ")"
 			}
 			mods = append(mods, s)
 		}
 		fmt.Fprintf(out, "  %s modules: %s\n", d.DeviceID, strings.Join(mods, ", "))
+		if p := d.Posture; p != nil {
+			fmt.Fprintf(out, "  %s posture: %s (received %s ago)\n", d.DeviceID, summaryLine(p.Summary),
+				time.Since(p.ReceivedAt).Round(time.Second))
+		}
 	}
 	return nil
 }

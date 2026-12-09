@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/securityiq/agent/internal/agent"
+	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/command"
+	"github.com/securityiq/agent/internal/config"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/inventory"
@@ -27,6 +29,8 @@ import (
 	"github.com/securityiq/agent/internal/modules/respond"
 	"github.com/securityiq/agent/internal/modules/software"
 	"github.com/securityiq/agent/internal/modules/telemetry"
+	"github.com/securityiq/agent/internal/rules"
+	"github.com/securityiq/agent/internal/supervisor"
 )
 
 // syncBuffer is a goroutine-safe console sink.
@@ -112,6 +116,27 @@ func (p *probe) Execute(_ context.Context, c command.Command) command.Result {
 	return command.Result{Status: command.Accepted, Detail: "fetching package"}
 }
 
+// testBundle has one rule that passes and one that fails on testSweep.
+func testBundle() (*rules.Bundle, error) {
+	var b rules.Bundle
+	err := json.Unmarshal([]byte(`{"bundle_id": "devcp-test", "version": "1", "rules": [
+	  {"rule_id": "FW-1", "version": "1", "name": "Firewall on", "severity": "high", "domain": "network",
+	   "status": "active", "assert": [{"table": "firewall", "require": "all",
+	     "conditions": [{"field": "enabled", "op": "eq", "value": "on"}]}]},
+	  {"rule_id": "AV-1", "version": "1", "name": "AV on", "severity": "high", "domain": "endpoint",
+	   "status": "active", "assert": [{"table": "av", "require": "all",
+	     "conditions": [{"field": "enabled", "op": "eq", "value": "on"}]}]}]}`), &b)
+	return &b, err
+}
+
+func testSweep(id string) *collect.Snapshot {
+	return &collect.Snapshot{DeviceID: id, Hostname: "vm", Platform: runtime.GOOS, CollectedAt: time.Now().UTC(),
+		Tables: map[string]*collect.Table{
+			"firewall": {Name: "firewall", Supported: true, Rows: []collect.Row{{"enabled": "off"}}},
+			"av":       {Name: "av", Supported: true, Rows: []collect.Row{{"enabled": "on"}}},
+		}}
+}
+
 func cli(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
@@ -157,12 +182,24 @@ func testAgentAgainstDevcp(t *testing.T, alg string) {
 		t.Fatal("ca.pem")
 	}
 	tok := strings.TrimSpace(readFile(t, filepath.Join(dir, "enrolment.token")))
-	a, err := agent.New(agent.Config{ServerURL: s.URL(), StateDir: t.TempDir(), EnrolmentToken: tok, RootCAs: roots,
-		Modules: []module.Module{&probe{}}, Logger: log.New(io.Discard, "", 0),
+	// The posture module is wired exactly as `serve` wires it: supervisor
+	// spool, delivery through the agent's mTLS client.
+	state := t.TempDir()
+	cfg := config.Default()
+	cfg.ServerURL, cfg.StateDir = s.URL(), state
+	sup, err := supervisor.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := &posture.Module{Bundle: testBundle, Sweep: testSweep,
+		Deliver: func(snap *collect.Snapshot, r []rules.Result) error { _, err := sup.Deliver(snap, r); return err }}
+	a, err := agent.New(agent.Config{ServerURL: s.URL(), StateDir: state, EnrolmentToken: tok, RootCAs: roots,
+		Modules: []module.Module{&probe{}, pm}, Logger: log.New(io.Discard, "", 0),
 		UploadInterval: 50 * time.Millisecond, MaxBackoff: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
+	sup.UseReporter(func(b interface{}) (int, error) { return a.ReportPosture(context.Background(), b) })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -179,6 +216,19 @@ func testAgentAgainstDevcp(t *testing.T, alg string) {
 	})
 	if code, out := cli(t, "devices", "-dir", dir); code != 0 || !strings.Contains(out, a.DeviceID()) {
 		t.Fatalf("devices: %d %s", code, out)
+	}
+	// Posture arrives over mTLS and devcp shows it; the module is healthy.
+	waitFor(t, "posture report", func() bool { return strings.Contains(console.String(), "POSTURE "+a.DeviceID()) })
+	if code, out := cli(t, "posture", "-dir", dir, "first"); code != 0 ||
+		!strings.Contains(out, "1 pass, 1 fail (1 actionable)") || !strings.Contains(out, "FW-1") {
+		t.Fatalf("posture: %d %s", code, out)
+	}
+	waitFor(t, "posture healthy in heartbeat", func() bool {
+		_, out := cli(t, "devices", "-dir", dir)
+		return strings.Contains(out, "posture=healthy") && strings.Contains(out, "posture: 1 pass")
+	})
+	if !strings.Contains(readFile(t, filepath.Join(dir, "posture.jsonl")), `"rule_results"`) {
+		t.Fatal("posture.jsonl lacks the full report")
 	}
 	// The token was single use.
 	if strings.TrimSpace(readFile(t, filepath.Join(dir, "enrolment.token"))) == tok {

@@ -49,8 +49,9 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 		return err
 	}
 
-	// The posture sweep keeps feeding the v1 report endpoint through the
-	// existing supervisor spool, so server-side compliance scoring is unchanged.
+	// Full posture reports keep going to the v1 report endpoint through the
+	// supervisor spool, so server-side compliance scoring is unchanged, but
+	// over the agent's mTLS client (set below), never the v1 transport.
 	sup, err := supervisor.New(cfg)
 	if err != nil {
 		return fmt.Errorf("posture supervisor: %w", err)
@@ -85,6 +86,9 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 	if err != nil {
 		return err
 	}
+	sup.UseReporter(func(batch interface{}) (int, error) {
+		return a.ReportPosture(ctx, batch)
+	})
 	fmt.Printf("securityiq-agent %s serving as %s\n", collect.AgentVersion, a.DeviceID())
 	return a.Run(ctx)
 }
