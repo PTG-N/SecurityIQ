@@ -18,14 +18,19 @@ import (
 // Each runs a fixed, absolute binary with arguments built in code; none
 // takes a program, argument list or script from a command, policy field or
 // artefact. Adding a file here needs a review against CLAUDE.md rule 1.
-var processSpawners = map[string]string{
-	"cmd/agent/applyupdate.go":                      "apply-update: `<verified staged binary> version`, and systemctl/launchctl/sc with fixed service names (runFixed)",
-	"internal/collect/exec.go":                      "posture probes: allow-listed absolute paths only (probeBinaries, SR-12), fixed PATH",
-	"internal/modules/collect/runner.go":            "sealed registry of byte-identical fixed invocations (TestRunnerRefusesUnapprovedInvocations)",
-	"internal/modules/patch/runner/runner.go":       "allow-listed absolute binaries, no shell (used by patch and software)",
-	"internal/modules/respond/responder_windows.go": "netsh.exe from System32 with fixed argument lists (isolation fallback)",
-	"internal/sensors/esf/pf.go":                    "pfctl with fixed arguments (macOS isolation)",
-	"internal/sensors/linux/isolate_linux.go":       "nft with a generated ruleset of validated prefixes (Linux isolation)",
+// Each entry is the exact number of process-starting call sites in the
+// file, so a new call site in a reviewed file also fails (SR-23).
+var processSpawners = map[string]struct {
+	calls int
+	why   string
+}{
+	"cmd/agent/applyupdate.go":                      {2, "apply-update: `<verified staged binary> version`, and systemctl/launchctl/sc with fixed service names (runFixed)"},
+	"internal/collect/exec.go":                      {1, "posture probes: allow-listed absolute paths only (probeBinaries, SR-12), fixed PATH"},
+	"internal/modules/collect/runner.go":            {1, "sealed registry of byte-identical fixed invocations (TestRunnerRefusesUnapprovedInvocations)"},
+	"internal/modules/patch/runner/runner.go":       {1, "allow-listed absolute binaries, no shell (used by patch and software)"},
+	"internal/modules/respond/responder_windows.go": {1, "netsh.exe from System32 with fixed argument lists (isolation fallback)"},
+	"internal/sensors/esf/pf.go":                    {1, "pfctl with fixed arguments (macOS isolation)"},
+	"internal/sensors/linux/isolate_linux.go":       {2, "nft with a generated ruleset of validated prefixes (Linux isolation)"},
 }
 
 // spawnCalls are selector calls that start a process without os/exec.
@@ -107,7 +112,7 @@ func requireScanned(t *testing.T, dirs map[string]bool) {
 func testProcessSpawningConfined(t *testing.T) {
 	found := map[string]bool{}
 	dirs := walkGo(t, func(rel string, f *ast.File) {
-		spawns := false
+		spawns, calls := false, 0
 		for _, imp := range f.Imports {
 			if p, _ := strconv.Unquote(imp.Path.Value); p == "os/exec" {
 				spawns = true
@@ -115,8 +120,12 @@ func testProcessSpawningConfined(t *testing.T) {
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
-				if x, ok := sel.X.(*ast.Ident); ok && spawnCalls[x.Name+"."+sel.Sel.Name] {
-					spawns = true
+				if x, ok := sel.X.(*ast.Ident); ok {
+					name := x.Name + "." + sel.Sel.Name
+					if spawnCalls[name] || name == "exec.Command" || name == "exec.CommandContext" {
+						spawns = true
+						calls++
+					}
 				}
 			}
 			return true
@@ -125,8 +134,11 @@ func testProcessSpawningConfined(t *testing.T) {
 			return
 		}
 		found[rel] = true
-		if _, ok := processSpawners[rel]; !ok {
+		want, ok := processSpawners[rel]
+		if !ok {
 			t.Errorf("%s starts processes but is not a reviewed spawner (CLAUDE.md rule 1); route it through a fixed-invocation runner", rel)
+		} else if calls != want.calls {
+			t.Errorf("%s has %d process-starting call sites, %d reviewed; review the change and update processSpawners", rel, calls, want.calls)
 		}
 	})
 	requireScanned(t, dirs)
