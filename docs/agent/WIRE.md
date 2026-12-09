@@ -74,7 +74,8 @@ A module may answer a command with `COMMAND_STATUS_ACCEPTED`: the work has
 started and will outlast the command deadline. The final status arrives in a
 later `CommandResult` with the same `command_id`. The server keeps such a
 command open until the final result or a per-type deadline (24 hours for
-`INSTALL_PATCHES`) and then marks it failed.
+`INSTALL_PATCHES`, `INSTALL_SOFTWARE` and `UNINSTALL_SOFTWARE`; 2 hours for
+`COLLECT_ARTEFACT`) and then marks it failed.
 
 ## Command signature
 

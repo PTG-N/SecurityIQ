@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/collect"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/prevent"
@@ -24,5 +25,6 @@ func laneModules() []module.Module {
 		inventory.New(), // prevent lane
 		patch.New(),     // patch lane
 		software.New(),  // patch lane
+		collect.New(),   // collect lane
 	}
 }

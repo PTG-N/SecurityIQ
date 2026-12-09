@@ -67,7 +67,11 @@ Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to
   round 4; `TestLinuxIsolationSurvivesReboot`). It is not in force between
   boot and the agent service starting; the release lane's systemd unit
   should start early, not after `network-online.target`.
-- `RUN_APPROVED_QUERY` and `COLLECT_ARTEFACT` have no owning module.
+- `collect` (merged 9 Dec 2026) keeps artefact bundles on the device and
+  returns a summary: there is no upload route yet
+  (`proposals/collect-artefact-upload.md`). It also cannot check the query
+  catalogue's signature itself (`proposals/collect-policy-and-catalogue.md`).
+  Its Windows and macOS collectors have not run yet.
 - Software packages are streamed to disk and verified against the signed
   manifest's SHA-256 and size; cap configurable, default 2 GB (fixed, core
   round 4). Still open: the server reads packages into memory and caps them
