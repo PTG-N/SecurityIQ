@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SecurityIQ endpoint agent MSI (WiX v4). Built by packaging/windows/build-msi.ps1:
+
+    wix build -arch x64 -d Version=1.2.3 -d AgentExe=...\securityiq-agent-windows-amd64.exe
+              -d ApplyUpdatePs1=...  -d InstallPs1=...  -d Rules=...  -o securityiq-agent-1.2.3-x64.msi
+              packaging\windows\securityiq-agent.wxs
+
+  Install (as SYSTEM from Intune/GPO/SCCM, or elevated):
+
+    msiexec /i securityiq-agent-1.2.3-x64.msi /qn
+            SERVER_URL=https://securityiq.corp.example
+            ENROLMENT_TOKEN_FILE=C:\Windows\Temp\siq.token  [CA_FILE=C:\path\ca.pem]
+
+  The MSI takes the PATH of a token file, never the token: msiexec's command
+  line is visible to every process listing (and the agent records command
+  lines), and MSI properties end up in verbose logs. The file belongs to the
+  deployment tool, which deletes it afterwards.
+
+  The MSI installs the files and the SecurityIQAgent service (LocalSystem,
+  automatic, restart on failure including error exits). It does not start the
+  service itself: the ConfigureAgent action runs install-agent.ps1 -SkipInstall,
+  which writes config.json, restricts C:\ProgramData\SecurityIQ to SYSTEM and
+  Administrators, registers the update task, enrols once and starts the
+  service. Without ENROLMENT_TOKEN_FILE the agent is installed but stays
+  stopped until install-agent.ps1 is run with -TokenFile.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="SecurityIQ Endpoint Agent"
+           Manufacturer="SecurityIQ"
+           Version="$(var.Version)"
+           UpgradeCode="DA8528EF-8E53-4B4C-B74A-320A3832E03C"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of the SecurityIQ agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="SERVER_URL" Secure="yes" />
+    <Property Id="ENROLMENT_TOKEN_FILE" Secure="yes" />
+    <Property Id="CA_FILE" Secure="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="SecurityIQ">
+        <Directory Id="RULESFOLDER" Name="rules" />
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="AgentFiles" Directory="INSTALLFOLDER">
+      <Component Id="AgentExe" Bitness="always64">
+        <File Id="AgentExe" Source="$(var.AgentExe)" Name="securityiq-agent.exe" KeyPath="yes" />
+        <ServiceInstall Id="AgentService"
+                        Name="SecurityIQAgent"
+                        DisplayName="SecurityIQ Endpoint Agent"
+                        Description="SecurityIQ endpoint agent: posture, telemetry, response and patching under signed commands."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Vital="yes"
+                        Arguments="serve --config &quot;[CommonAppDataFolder]SecurityIQ\config.json&quot;">
+          <!-- Restart after 10 s, 30 s, then every 60 s; also when the agent
+               exits with an error, not only on crashes (sc.exe failureflag 1). -->
+          <ServiceConfig OnInstall="yes" OnReinstall="yes" FailureActionsWhen="failedToStopOrReturnedError" />
+          <ServiceConfigFailureActions OnInstall="yes" OnReinstall="yes" ResetPeriod="86400">
+            <Failure Action="restartService" Delay="10000" />
+            <Failure Action="restartService" Delay="30000" />
+            <Failure Action="restartService" Delay="60000" />
+          </ServiceConfigFailureActions>
+        </ServiceInstall>
+        <!-- No Start: the service starts only after enrolment (ConfigureAgent). -->
+        <ServiceControl Id="AgentServiceControl" Name="SecurityIQAgent" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Component Id="ApplyUpdateScript" Bitness="always64">
+        <File Id="ApplyUpdatePs1" Source="$(var.ApplyUpdatePs1)" Name="apply-update.ps1" KeyPath="yes" />
+      </Component>
+      <Component Id="InstallScript" Bitness="always64">
+        <File Id="InstallPs1" Source="$(var.InstallPs1)" Name="install-agent.ps1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="RuleFiles" Directory="RULESFOLDER">
+      <Component Id="BaselineRules" Bitness="always64">
+        <File Id="BaselineJson" Source="$(var.Rules)" Name="baseline.json" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Agent" Title="SecurityIQ Endpoint Agent" Level="1">
+      <ComponentGroupRef Id="AgentFiles" />
+      <ComponentGroupRef Id="RuleFiles" />
+    </Feature>
+
+    <!-- Deferred, as SYSTEM, with a fixed command line: only our install
+         paths and the three public properties are substituted. -->
+    <CustomAction Id="ConfigureAgent"
+                  Directory="INSTALLFOLDER"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -SkipInstall -Server &quot;[SERVER_URL]&quot; -TokenFile &quot;[ENROLMENT_TOKEN_FILE]&quot; -CaFile &quot;[CA_FILE]&quot;" />
+    <CustomAction Id="UnconfigureAgent"
+                  Directory="INSTALLFOLDER"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -Uninstall -SkipInstall" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ConfigureAgent" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="UnconfigureAgent" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

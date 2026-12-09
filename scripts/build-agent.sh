@@ -8,6 +8,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/agent/securityiq-agent"
 OUT="$ROOT/dist/agent"
+# Release convention: VERSION is also the artefact version the control plane
+# announces for self-update (apply-update checks `securityiq-agent version`).
 VERSION="${VERSION:-0.1.0}"
 
 mkdir -p "$OUT"
@@ -16,7 +18,7 @@ mkdir -p "$OUT"
 BUILD_SCRIPT='
 set -e
 LDFLAGS="-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=__VERSION__"
-for t in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do
+for t in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
   goos="${t%/*}"; goarch="${t#*/}"
   name="securityiq-agent-${goos}-${goarch}"
   [ "$goos" = "windows" ] && name="${name}.exe"
@@ -32,8 +34,8 @@ if [ "${USE_LOCAL_GO:-0}" = "1" ]; then
   cd "$SRC"
   eval "${BUILD_SCRIPT//__OUT__/$OUT}"
 else
-  echo "building with Docker (golang:1.22-alpine)"
-  docker run --rm -v "$SRC":/src -v "$OUT":/out -w /src golang:1.22-alpine \
+  echo "building with Docker (golang:1.24-alpine; go.mod needs Go 1.24)"
+  docker run --rm -v "$SRC":/src -v "$OUT":/out -w /src golang:1.24-alpine \
     sh -c "${BUILD_SCRIPT//__OUT__//out}"
 fi
 

@@ -1,0 +1,100 @@
+#!/bin/sh
+# package-hooks — the one implementation of the .deb maintainer scripts and
+# the .rpm scriptlets. Installed at /usr/libexec/securityiq-agent/package-hooks.
+#
+#   package-hooks configure     after install or upgrade
+#   package-hooks remove        before the package is removed (not on upgrade)
+#
+# Purge (deb only) is inline in deb/postrm: this file is gone by then.
+#
+# Enrolment at install time: the installing command's environment may carry
+#   SECURITYIQ_SERVER                    control-plane URL (https://...)
+#   SECURITYIQ_ENROLMENT_SECRET          one-time token, or
+#   SECURITYIQ_ENROLMENT_SECRET_FILE     a root-only file holding it
+#   SECURITYIQ_CA_FILE                   optional PEM to pin the control-plane CA
+# e.g.  read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
+#       sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET SECURITYIQ_SERVER=https://securityiq.corp.example \
+#            apt-get install ./securityiq-agent_1.0.0_amd64.deb
+# Never put the token itself on a command line: process command lines are
+# collected by the agent (see securityiq-enrol).
+# The token is passed on to securityiq-enrol in its environment only; nothing
+# here writes it to disk. A failed enrolment does not fail the package
+# transaction: the service stays down (ConditionPathExists) until
+# securityiq-enrol succeeds, and the MDM's detection rule sees that.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+LIBEXEC=/usr/libexec/securityiq-agent
+ETC=/etc/securityiq
+STATE=/var/lib/securityiq
+UNITS="securityiq-agent.service securityiq-agent-update.path securityiq-agent-update.timer"
+
+have_systemd() { [ -d /run/systemd/system ]; }
+
+configure() {
+  install -d -m 0755 "$ETC"
+  install -d -m 0700 "$STATE"
+  if [ ! -f "$ETC/agent.env" ]; then
+    install -m 0644 /usr/share/securityiq-agent/agent.env.example "$ETC/agent.env"
+  fi
+
+  # A v1 install (scripts/install-agent.sh before packages existed) put its
+  # own unit in /etc/systemd/system, which would shadow the packaged one.
+  legacy=/etc/systemd/system/securityiq-agent.service
+  if [ -f "$legacy" ] && grep -q ' run --config' "$legacy"; then
+    if have_systemd; then systemctl stop securityiq-agent.service 2>/dev/null || true; fi
+    mv -f "$legacy" "$legacy.v1-disabled"
+    echo "securityiq-agent: moved the v1 unit aside to $legacy.v1-disabled"
+  fi
+
+  if have_systemd; then
+    systemctl daemon-reload
+    # shellcheck disable=SC2086
+    systemctl enable $UNITS >/dev/null 2>&1 || true
+    systemctl start securityiq-agent-update.path securityiq-agent-update.timer || true
+  fi
+
+  if [ -s "$STATE/controlplane.json" ]; then
+    # Upgrade, or reinstall on an enrolled device: run the new binary.
+    if have_systemd; then systemctl restart securityiq-agent.service || true; fi
+    return 0
+  fi
+
+  if [ -z "${SECURITYIQ_ENROLMENT_SECRET:-}" ] && [ -z "${SECURITYIQ_ENROLMENT_SECRET_FILE:-}" ]; then
+    cat <<'MSG'
+securityiq-agent: installed but NOT enrolled; the service stays stopped until
+enrolment. Enrol with a one-time token from the console (typed, not on the
+command line):
+  read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
+  sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
+       /usr/libexec/securityiq-agent/securityiq-enrol --server https://securityiq.corp.example
+MSG
+    return 0
+  fi
+
+  set --
+  if [ -n "${SECURITYIQ_SERVER:-}" ]; then set -- "$@" --server "$SECURITYIQ_SERVER"; fi
+  if [ -n "${SECURITYIQ_CA_FILE:-}" ]; then set -- "$@" --ca "$SECURITYIQ_CA_FILE"; fi
+  if [ "${SECURITYIQ_ALLOW_INSECURE_HTTP:-0}" = 1 ]; then set -- "$@" --allow-insecure-http; fi
+  if ! have_systemd; then set -- "$@" --no-start; fi
+  # SECURITYIQ_ENROLMENT_SECRET(_FILE) reaches the helper through the
+  # inherited environment only.
+  if ! "$LIBEXEC/securityiq-enrol" "$@"; then
+    echo "securityiq-agent: WARNING: enrolment failed; the package is installed but the agent is not running." >&2
+    echo "securityiq-agent: re-run $LIBEXEC/securityiq-enrol with a fresh token." >&2
+  fi
+}
+
+remove() {
+  if have_systemd; then
+    # shellcheck disable=SC2086
+    systemctl disable --now $UNITS >/dev/null 2>&1 || true
+  fi
+}
+
+case "${1:-}" in
+  configure) configure ;;
+  remove)    remove ;;
+  *) echo "usage: package-hooks configure|remove" >&2; exit 2 ;;
+esac

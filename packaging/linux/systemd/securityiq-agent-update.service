@@ -1,0 +1,33 @@
+# Applies an agent binary that the running agent downloaded, verified and
+# staged at /var/lib/securityiq/artifacts/ARTIFACT_KIND_AGENT_BINARY/current.
+# Started by securityiq-agent-update.path (on staging) and .timer (catch-up
+# after boot). It runs outside the agent's own unit because it stops and
+# starts that unit, and it is the only thing allowed to write /usr/bin.
+[Unit]
+Description=Apply a staged SecurityIQ agent update
+ConditionPathExists=/var/lib/securityiq/artifacts/ARTIFACT_KIND_AGENT_BINARY/current
+ConditionPathExists=/var/lib/securityiq/controlplane.json
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/securityiq/agent.env
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/libexec/securityiq-agent/apply-update
+# Stop + start + up to 5 min health wait + rollback.
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/bin /var/lib/securityiq
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+# Root owns /usr/bin and the state directory: no capability is needed to
+# rename files there or to ask systemd (over D-Bus) to stop and start a unit.
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

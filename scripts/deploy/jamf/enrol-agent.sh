@@ -1,49 +1,49 @@
 #!/bin/bash
-# Jamf Pro Script — upload under Settings > Computer Management > Scripts.
-# Leave this one's priority at the default ("After" the Packages payload) —
-# it needs the files SecurityIQAgentFiles.pkg staged, and it needs Wazuh's
-# own package (also in the Packages payload) to have already run its
-# postinstall against the env file write-wazuh-envs.sh wrote BEFORE packages
-# (see that script — the before/after split is not optional, it's ordering
-# Wazuh's installer depends on).
-#
-# Jamf maps its own "Parameter 4/5/6..." labels (set on the Policy's Scripts
-# payload) onto $4/$5/$6 here — that's Jamf's real mechanism for passing
-# per-policy values into a script, unlike a pkg postinstall.
+# Jamf Pro Script — upload under Settings > Computer Management > Scripts and
+# add it to the Policy with priority "After" (it needs securityiq-agent.pkg
+# from the Packages payload installed first).
 #
 #   Parameter 4 label: "SecurityIQ server URL"
-#   Parameter 5 label: "Enrolment token"   <- still ONE shared value for the
-#                                              whole policy scope, same
-#                                              caveat as GPO and Intune.
+#   Parameter 5 label: "Enrolment token"
+#
+# Enrolment tokens are SINGLE USE (agent-control burns them on success), so a
+# token set on a Policy enrols one Mac. Until multi-use fleet tokens exist
+# (docs/agent/proposals/release-fleet-enrolment-tokens.md), scope a Policy to
+# one computer, or let a Jamf extension attribute/API workflow supply a
+# per-device token.
+#
+# Jamf passes parameters as arguments, so the token is in this script's
+# argument list while it runs. It is passed on to securityiq-enrol only in the
+# environment. The agent is not running yet on an unenrolled Mac, and once
+# enrolment succeeds the token is burned.
+#
+# Optional, migration period only: if the Wazuh package is also in this Policy
+# (with write-wazuh-envs.sh at priority Before), the Wazuh service is started
+# and its env file removed here.
 
 SERVER="${4:-https://securityiq.corp.example}"
-TOKEN="$5"
+TOKEN="${5:-}"
+ENROL=/Library/SecurityIQ/libexec/securityiq-enrol
 
-if [ -z "$TOKEN" ]; then
-  echo "ERROR: Parameter 5 (enrolment token) was not set on this Policy." >&2
+if [ ! -x "$ENROL" ]; then
+  echo "ERROR: $ENROL not found; is securityiq-agent.pkg in this Policy's Packages payload?" >&2
   exit 1
 fi
 
-MARKER="/usr/local/var/securityiq/.jamf-installed"
-if [ -f "$MARKER" ]; then
-  echo "SecurityIQ agent + Wazuh agent already installed."
-  exit 0
+if [ -s /usr/local/var/securityiq/controlplane.json ]; then
+  echo "SecurityIQ agent already enrolled; making sure it runs."
+  "$ENROL" --server "$SERVER" || exit 1
+else
+  if [ -z "$TOKEN" ]; then
+    echo "ERROR: Parameter 5 (enrolment token) was not set on this Policy." >&2
+    exit 1
+  fi
+  SECURITYIQ_ENROLMENT_SECRET="$TOKEN" "$ENROL" --server "$SERVER" || exit 1
+  TOKEN=""
 fi
 
-/usr/local/securityiq/install-agent.sh \
-  --server "$SERVER" \
-  --token "$TOKEN" \
-  --binary /usr/local/securityiq/securityiq-agent
-
-# Wazuh's package already ran its own postinstall during the Packages payload,
-# using the env file write-wazuh-envs.sh wrote before it. The vendor package
-# does not start the service itself — AGENT-DEPLOYMENT.md lists this as a
-# required separate step for the same reason on every platform.
-/Library/Ossec/bin/wazuh-control start
-
-# The password lived in this file only for the duration of the Wazuh
-# package's own install step — remove it now rather than leaving it on disk.
-rm -f /tmp/wazuh_envs
-
-mkdir -p "$(dirname "$MARKER")"
-touch "$MARKER"
+if [ -x /Library/Ossec/bin/wazuh-control ]; then
+  /Library/Ossec/bin/wazuh-control start
+  # The password lived in this file only for the Wazuh package's install step.
+  rm -f /tmp/wazuh_envs
+fi

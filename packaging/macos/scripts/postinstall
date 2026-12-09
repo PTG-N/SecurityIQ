@@ -1,0 +1,36 @@
+#!/bin/sh
+# .pkg postinstall: permissions, legacy v1 clean-up, load the LaunchDaemons.
+#
+# The package does NOT enrol: a pkg script receives no deployment parameters
+# and `installer` does not pass the caller's environment. The MDM runs
+#   /Library/SecurityIQ/libexec/securityiq-enrol --server https://...
+# afterwards with SECURITYIQ_ENROLMENT_SECRET(_FILE) in its environment
+# (scripts/deploy/jamf/enrol-agent.sh, intune/macos-platform-script.sh).
+# Until then the agent daemon is loaded but not running (KeepAlive PathState).
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+chown -R root:wheel /Library/SecurityIQ
+chmod 0755 /Library/SecurityIQ /Library/SecurityIQ/bin /Library/SecurityIQ/libexec
+chmod 0755 /Library/SecurityIQ/bin/securityiq-agent /Library/SecurityIQ/libexec/*
+install -d -m 0755 -o root -g wheel /Library/SecurityIQ/etc
+install -d -m 0700 -o root -g wheel /usr/local/var/securityiq
+install -d -m 0750 -o root -g admin /Library/Logs/SecurityIQ
+
+for p in com.securityiq.agent com.securityiq.agent.updater; do
+  chown root:wheel "/Library/LaunchDaemons/$p.plist"
+  chmod 0644 "/Library/LaunchDaemons/$p.plist"
+done
+
+# v1 installs (scripts/install-agent.sh before packages existed) ran a
+# different daemon from /usr/local/bin; stop it and move its plist aside.
+legacy=/Library/LaunchDaemons/dev.securityiq.agent.plist
+if [ -f "$legacy" ]; then
+  launchctl bootout system/dev.securityiq.agent 2>/dev/null || true
+  mv -f "$legacy" "/Library/SecurityIQ/etc/dev.securityiq.agent.plist.v1-disabled"
+fi
+
+launchctl bootstrap system /Library/LaunchDaemons/com.securityiq.agent.plist 2>/dev/null || true
+launchctl bootstrap system /Library/LaunchDaemons/com.securityiq.agent.updater.plist 2>/dev/null || true
+exit 0

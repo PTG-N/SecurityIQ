@@ -1,124 +1,315 @@
-# Running the Agent on a New Laptop or Desktop
+# Deploying the SecurityIQ Endpoint Agent
 
-First-time install, and how to check the resulting scores.
+How the agent is packaged, installed, enrolled, run as a service and updated
+on Windows, macOS and Linux, and how to check the resulting scores.
 
-Everything the agent does on a device is **read-only**. It discovers security
-posture, validates rules against it, and reports. It never changes security
-configuration — remediation is delegated to AWX.
+The agent (`securityiq-agent serve`) replaces the Wazuh, osquery/Fleet,
+Velociraptor, ClamAV and NetBird/OpenZiti agents and AWX patch playbooks on
+Quest Global internal assets. It acts on a device only through signed,
+verified commands from the control plane (`docs/agent/WIRE.md`).
+
+> **Status (9 Dec 2026).** Packages build locally (.deb) and in CI (.rpm,
+> MSI, .pkg). Nothing has been installed on a real Windows host or Mac yet.
+> Two pieces wait for the core lane: the Windows service entry point
+> (`docs/agent/proposals/release-windows-service.md`; until then the
+> Windows service cannot start) and the `join` / `apply-update` commands
+> (`release-apply-update.md`; until then installers enrol through a
+> short-lived `serve`, and staged updates are not applied).
 
 ---
 
-## 0. Before you touch a laptop
+## 0. Before you touch a device
 
-The server must be reachable **from the device**, on a real hostname or IP.
-`localhost:8000` only works on the machine running the API.
+The control plane must be reachable **from the device** over HTTPS:
 
 ```bash
-# from the target laptop — this must succeed first
 curl https://securityiq.corp.example/health
 ```
 
-You also need an **enrolment token**. In development it is the shared
-`AGENT_ENROLMENT_SECRET` in `.env`. For production, issue a per-device,
-single-use token from your MDM at install time — a shared secret that reaches
-1,000 desktops is a shared secret that leaks.
+You need a **one-time enrolment token** per device, created in the console or
+with `POST /api/v1/agent-control/admin/enrolment-tokens`. A token is burned
+by the first successful enrolment. Multi-use tokens for MDM scopes are
+proposed in `docs/agent/proposals/release-fleet-enrolment-tokens.md`.
+
+**Never put the token on a command line.** The agent records process command
+lines (posture, telemetry), so a token in the arguments of any running
+process (including `sudo env TOKEN=… cmd`, where `sudo` stays the parent)
+reaches the agent's spool. Every installer here takes the token from a file
+or from the environment, and passes it on only in the environment of the one
+agent process that enrols.
 
 ---
 
-## 1. Build the binaries (once, on a build machine)
+## 1. Build
+
+Release builds come from `.github/workflows/agent-release.yml`: push a tag
+`agent-vX.Y.Z` and download the `securityiq-agent-X.Y.Z` workflow artefact:
+
+| Artefact | Built with | Signed when the secret exists |
+|---|---|---|
+| `securityiq-agent-{windows,darwin,linux}-{amd64,arm64}` | `go build -trimpath -ldflags "-X …AgentVersion=X.Y.Z"` | Authenticode (Windows), Developer ID + hardened runtime (macOS) |
+| `securityiq-agent_X.Y.Z_{amd64,arm64}.deb` | `packaging/linux/build-packages.sh` (dpkg-deb) | — |
+| `securityiq-agent-X.Y.Z-1.{x86_64,aarch64}.rpm` | same script, `rpmbuild` in a Fedora container | — |
+| `securityiq-agent-X.Y.Z-{x64,arm64}.msi` | `packaging/windows/build-msi.ps1` (WiX v4) | Authenticode |
+| `securityiq-agent-X.Y.Z.pkg` (universal) | `packaging/macos/build-pkg.sh` | Developer ID Installer + notarisation |
+| `SHA256SUMS` | — | — |
+
+**Version convention:** the artefact version the control plane announces for
+self-update must equal the `AgentVersion` stamped into the binary;
+`apply-update` refuses a binary whose `securityiq-agent version` disagrees.
+
+Locally: `./scripts/build-agent.sh` (binaries in `dist/agent/`, Docker or
+`USE_LOCAL_GO=1`), then for example
 
 ```bash
-./scripts/build-agent.sh
+packaging/linux/build-packages.sh --version 1.2.3 --arch amd64 \
+  --binary dist/agent/securityiq-agent-linux-amd64 --out /tmp/pkgs
 ```
 
-Produces `dist/agent/` with binaries for macOS (Intel + Apple Silicon), Linux
-(x86-64 + ARM), Windows x64, plus `SHA256SUMS`. No Go toolchain needed — it
-builds in Docker.
-
-> **macOS signing is not optional.** Apple Silicon **refuses to execute an
-> unsigned arm64 binary** — the process is SIGKILLed at exec with no useful
-> error message. The build script ad-hoc signs automatically, which is enough
-> for internal testing. **For fleet distribution you need a Developer ID
-> certificate and notarization**, or every Mac will quarantine the download:
->
-> ```bash
-> APPLE_SIGNING_IDENTITY="Developer ID Application: PeopleTech Group (TEAMID)" ./scripts/build-agent.sh
-> ```
+Packages never go into the repository (`packaging/.gitignore`).
 
 ---
 
-## 2. Install on a device
+## 2. Install and enrol
 
-### macOS / Linux
+### Linux (.deb / .rpm)
 
 ```bash
-sudo ./scripts/install-agent.sh --server https://securityiq.corp.example --token <ENROLMENT_TOKEN>
+read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
+sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET SECURITYIQ_SERVER=https://securityiq.corp.example \
+     apt-get install ./securityiq-agent_1.2.3_amd64.deb        # or: dnf install ./securityiq-agent-1.2.3-1.x86_64.rpm
 ```
 
-This installs to `/usr/local/bin`, writes config to `/etc/securityiq/`, enrols
-the device, and registers a service (**launchd** on macOS, **systemd** on
-Linux) that survives reboot. The systemd unit runs with `ProtectSystem=strict`
-and a read-only home — the agent's read-only nature is enforced by the OS, not
-just promised.
+With configuration management, put the token in a root-only file and set
+`SECURITYIQ_ENROLMENT_SECRET_FILE=/path` instead. Optional:
+`SECURITYIQ_CA_FILE=/path/ca.pem` pins the control-plane CA.
 
-Add `--no-service` to install without the background service.
+The postinst (`/usr/libexec/securityiq-agent/package-hooks`) creates
+`/etc/securityiq/agent.env` (no secrets) and `/var/lib/securityiq` (0700),
+enables the units and runs `securityiq-enrol`, which enrols once and starts
+`securityiq-agent.service`. Without a token the package installs, prints how
+to enrol, and the service **stays stopped** (`ConditionPathExists` on the
+credentials) until
 
-### Windows
+```bash
+read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
+sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
+     /usr/libexec/securityiq-agent/securityiq-enrol --server https://securityiq.corp.example
+```
 
-From an **elevated** PowerShell prompt:
+A failed enrolment never fails the package transaction; check
+`/var/lib/securityiq/enrol.log`. `apt-get purge` deletes the device identity
+and state; `remove` keeps them.
+
+| Path | What |
+|---|---|
+| `/usr/bin/securityiq-agent` | the agent |
+| `/usr/libexec/securityiq-agent/{securityiq-enrol,apply-update,package-hooks}` | helpers |
+| `/usr/lib/systemd/system/securityiq-agent{,-update}.service`, `-update.{path,timer}` | units |
+| `/etc/securityiq/agent.env` | `SECURITYIQ_SERVER`, `SECURITYIQ_STATE_DIR`, `SECURITYIQ_RULES`, `SECURITYIQ_CA_ARGS` |
+| `/var/lib/securityiq/` | identity, credentials, spool, quarantine, staged artefacts |
+| `/usr/share/securityiq-agent/` | baseline rules, env template, `systemd/patch-override.conf` |
+
+### Linux service hardening
+
+`securityiq-agent.service` runs as root with a **bounding set of six
+capabilities**, each tied to a sensor or responder:
+
+| Capability | Needed by |
+|---|---|
+| `CAP_NET_ADMIN` | netlink proc connector (process events; without it telemetry polls `/proc` and misses short-lived processes); nftables isolation; `nft list ruleset` in posture |
+| `CAP_KILL` | `TERMINATE_PROCESS` / `BLOCK_PROCESS` on other users' processes |
+| `CAP_SYS_PTRACE` | reading `/proc/<pid>/exe` and `/proc/<pid>/fd` of other users (exe hashes, socket → pid, `ss -p`); the `ptrace` syscall itself is filtered |
+| `CAP_DAC_READ_SEARCH` | FIM hashing, scans, wtmp and posture reads of root-only files |
+| `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | `QUARANTINE_FILE` / `RESTORE_FILE` moving a file out of (and back into) another user's directory |
+
+Plus `NoNewPrivileges`, `ProtectSystem=strict` (writable: the state
+directory, and `/home /root /tmp /var/tmp /dev/shm /srv /opt` for quarantine
+only), kernel tunables/modules/logs/cgroups/clock protection, `AF_UNIX
+AF_INET AF_INET6 AF_NETLINK` only, `@system-service` minus debug, mount,
+module, reboot, swap and raw-I/O syscalls, `MemoryDenyWriteExecute`, and
+hard ceilings above the 2% / 150 MB budget (`CPUQuota=25%`, `MemoryMax=300M`;
+past them the kernel throttles or kills and `Restart=always` restarts).
+`PrivateTmp` is off on purpose: FIM and quarantine must see the real `/tmp`.
+`systemd-analyze security` rates the unit 3.4 (OK).
+
+**Patching through the agent** (`INSTALL_PATCHES`) needs a package manager
+that writes `/usr` and runs maintainer scripts with any capability. That
+is opt-in per host:
+
+```bash
+sudo install -D -m 0644 /usr/share/securityiq-agent/systemd/patch-override.conf \
+     /etc/systemd/system/securityiq-agent.service.d/patch.conf
+sudo systemctl daemon-reload && sudo systemctl restart securityiq-agent
+```
+
+Without it a patch command fails cleanly (read-only file system) and is
+reported as failed.
+
+### Windows (MSI)
+
+As SYSTEM (Intune, GPO, SCCM) or from an elevated prompt:
 
 ```powershell
-.\scripts\install-agent.ps1 -Server https://securityiq.corp.example -Token <ENROLMENT_TOKEN>
+msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://securityiq.corp.example ENROLMENT_TOKEN_FILE=C:\Windows\Temp\siq.token
 ```
 
-Installs to `Program Files\SecurityIQ`, locks the directory ACL so a standard
-user cannot replace the binary the service runs, enrols, and registers the
-`SecurityIQAgent` service with restart-on-failure.
+The MSI takes the **path** of a token file, never the token (msiexec command
+lines are visible, and properties land in verbose logs). It installs
+`C:\Program Files\SecurityIQ\` and the `SecurityIQAgent` service
+(LocalSystem, automatic, restart after 10 s / 30 s / 60 s, also on error
+exits), then runs `install-agent.ps1 -SkipInstall`, which
 
-> This script has **not been executed on Windows** during development — no
-> Windows host was available. Test it on one machine before any fleet rollout.
+- writes `C:\ProgramData\SecurityIQ\config.json` and restricts
+  `C:\ProgramData\SecurityIQ` to **SYSTEM and Administrators** (inheritance
+  removed, owner Administrators);
+- registers the `\SecurityIQ\Agent Update` scheduled task (SYSTEM, at start-up
+  and every 30 minutes);
+- enrols once and starts the service. Without `ENROLMENT_TOKEN_FILE` the
+  service stays stopped until `install-agent.ps1 -TokenFile …` runs.
+
+Without the MSI (pilots, development), from an elevated prompt:
+
+```powershell
+.\scripts\install-agent.ps1 -Server https://securityiq.corp.example -TokenFile C:\Windows\Temp\siq.token -RequireSignature
+```
+
+It checks the binary's Authenticode signature (`-ExpectedSigner` pins a
+subject or thumbprint; unsigned binaries are refused with
+`-RequireSignature`, warned about otherwise), installs, registers the service
+with `sc.exe` using fixed arguments (`create`/`config`, `failure`,
+`failureflag 1`) and continues as above. `-Uninstall [-PurgeState]` removes
+it. PowerShell 5.1 compatible.
+
+### macOS (.pkg)
+
+```bash
+sudo installer -pkg securityiq-agent-1.2.3.pkg -target /
+read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
+sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
+     /Library/SecurityIQ/libexec/securityiq-enrol --server https://securityiq.corp.example
+```
+
+A `.pkg` script receives no deployment parameters, so the package only
+installs: `/Library/SecurityIQ/{bin,libexec,share,etc}`, state in
+`/usr/local/var/securityiq` (0700), logs in `/Library/Logs/SecurityIQ`, and
+two LaunchDaemons. `com.securityiq.agent` runs `serve` and is kept alive
+only once `controlplane.json` exists (`KeepAlive`/`PathState`), the launchd
+equivalent of the systemd condition. `com.securityiq.agent.updater` applies
+staged updates. The postinstall retires a v1 `dev.securityiq.agent` daemon.
+
+**Notarisation.** Fleet Macs need the binary signed with a Developer ID
+Application certificate and hardened runtime, the `.pkg` signed with a
+Developer ID Installer certificate, and the `.pkg` notarised and stapled;
+otherwise Gatekeeper blocks it outside MDM and Apple Silicon kills unsigned
+arm64 code. `build-pkg.sh` does all three when `APPLE_SIGNING_IDENTITY`,
+`APPLE_INSTALLER_IDENTITY` and `APPLE_NOTARY_KEY_PATH`/`_ID`/`_ISSUER` are set
+(CI secrets `APPLE_*`); without them it ad-hoc signs, for lab Macs only.
+Self-update artefacts for macOS must be the **signed** binaries from the
+release workflow.
+
+**Endpoint Security, later.** Process/file telemetry on macOS needs Apple's
+`com.apple.developer.endpoint-security.client` entitlement (requested by the
+macOS lane). Once granted, the agent has to ship as a **system extension**
+inside an app bundle (`/Applications/SecurityIQ.app/Contents/Library/SystemExtensions/`)
+with a provisioning profile carrying the entitlement, activated through
+`OSSystemExtensionRequest`; MDMs must deploy a System Extension policy
+(team ID + bundle ID) and a PPPC/TCC profile granting Full Disk Access, or
+users get prompts. The `.pkg` will then install the app bundle instead of a
+bare binary in `/Library/SecurityIQ/bin`, and the LaunchDaemon becomes the
+extension's host. The packaging layout keeps the state directory and enrol
+helper unchanged so that move does not touch enrolled devices.
 
 ### Fleet deployment
 
-Do not run these by hand on 1,000 desktops. Push through what you already have:
-
-| Platform | Mechanism |
+| Platform | Wrapper (`scripts/deploy/`) |
 |---|---|
-| Windows | GPO **Startup Script** (not Software Installation — that path does not cleanly pass enrolment parameters), or Intune |
-| macOS | Jamf policy or Intune, with the notarized binary |
-| Linux | An Ansible playbook — AWX is already reaching these hosts |
+| Windows | `gpo/` (per-computer token files) or `intune/` (Win32 app around the MSI) |
+| macOS | `jamf/` (pkg + `enrol-agent.sh`) or `intune/macos-platform-script.sh` |
+| Linux | config management installing the .deb/.rpm with the token file in the environment |
 
-Enrol in **waves** (pilot 25–50 → ~200 → the rest). Enrolling 1,000 devices at
-once floods the registration path, and the agent jitters its own wake-ups by
-±20% for the same reason.
-
----
-
-## 3. What happens on first run
-
-```
-1. Generate an Ed25519 keypair; derive a stable device id from the public key
-     → a renamed laptop keeps ONE identity
-2. Enrol: send device id + public key + one-time token
-     → server binds the key to the device; the token is burned
-3. Collect posture: 10 fact tables (encryption, firewall, EDR, integrity,
-   patch, screen lock, MDM, local admins, listening ports, system info)
-4. Validate the signed rule bundle against those facts
-5. Spool the report to disk, then deliver
-     → survives a week offline; delivers on reconnect
-```
-
-Two loops thereafter: a **fast loop** (~5 min) draining the spool, and a
-**slow loop** (~1 h) doing a full sweep. Both jittered.
+Roll out in **waves** (pilot 25–50 → ~200 → the rest). See
+`scripts/deploy/README.md` for token handling per MDM.
 
 ---
 
-## 4. Checking the scores
+## 3. What happens at enrolment and on start
+
+```
+1. securityiq-enrol / install-agent.ps1 runs the agent once with the token
+   in its environment (`join` when the agent has it; otherwise `serve`,
+   stopped as soon as credentials appear)
+2. the agent generates its Ed25519 device key (sealed with DPAPI on Windows),
+   derives the device id, sends a CSR + token to POST agent-control/enrol
+     → the token is burned; the agent stores its client certificate and
+       the tenant's command public key in <state>/controlplane.json
+3. the service starts `serve`: modules start, the session long-poll begins,
+   telemetry and posture flow over mTLS
+```
+
+The device id is derived from the key, so a renamed device keeps one
+identity; wiping the state directory makes it a new device.
+
+---
+
+## 4. Self-update (staged binary apply)
+
+The control plane announces a new agent binary with an `UpdateNotice`. The
+running agent downloads it, checks its SHA-256 and the command-key signature,
+and stages it:
+
+```
+<state>/artifacts/ARTIFACT_KIND_AGENT_BINARY/<version>       the binary
+<state>/artifacts/ARTIFACT_KIND_AGENT_BINARY/<version>.sig   Ed25519 signature
+<state>/artifacts/ARTIFACT_KIND_AGENT_BINARY/current         copy of the newest
+```
+
+and reports `downloaded`. The agent cannot replace itself while its service
+runs, so a separate job applies it:
+
+| Platform | Trigger | Runs |
+|---|---|---|
+| Linux | `securityiq-agent-update.path` (on staging) + `.timer` (boot + 6 h) | `securityiq-agent-update.service` → `/usr/libexec/securityiq-agent/apply-update` (the only unit allowed to write `/usr/bin`) |
+| macOS | `com.securityiq.agent.updater` (`WatchPaths` + every 6 h) | `/Library/SecurityIQ/libexec/apply-update` |
+| Windows | `\SecurityIQ\Agent Update` task (start-up + 30 min) | `apply-update.ps1` (also requires the staged binary to carry the installed binary's Authenticode signer) |
+
+All three call `securityiq-agent apply-update`
+(`docs/agent/proposals/release-apply-update.md`), which:
+
+1. takes a lock and **verifies again**: the bytes of `current` must equal a
+   `<version>` file whose `.sig` verifies with the command key stored at
+   enrolment;
+2. does nothing if that SHA-256 is already installed or was rolled back
+   before;
+3. writes the verified bytes next to the installed binary and requires
+   `<new> version` to report `<version>`;
+4. stops the service, renames installed → `.previous` and new → installed
+   (atomic renames in one directory);
+5. starts the service and waits (default 5 min) for `<state>/health.json`
+   written by the **new** version after a successful control-plane session;
+6. otherwise stops it, keeps the bad build as `.failed`, restores
+   `.previous`, starts it, and records the SHA-256 in
+   `<state>/update/rejected` so the same build is never retried
+   automatically.
+
+Until the core lane lands `apply-update`, the wrappers log "no apply-update
+command" and leave the staged binary alone; agents are upgraded with the
+packages. A package upgrade always wins: it replaces the binary and restarts
+the service.
+
+---
+
+## 5. Checking the scores
 
 ### From the laptop itself
 
 ```bash
-securityiq-agent status --config /etc/securityiq/config.json
+# Linux (packaged): the agent reads its configuration from agent.env
+sudo sh -c 'set -a; . /etc/securityiq/agent.env; exec securityiq-agent status'
+# macOS
+sudo /Library/SecurityIQ/bin/securityiq-agent status --config /Library/SecurityIQ/etc/config.json
+# Windows (elevated)
+& "C:\Program Files\SecurityIQ\securityiq-agent.exe" status --config C:\ProgramData\SecurityIQ\config.json
 ```
 
 Real output from a first run:
@@ -170,7 +361,7 @@ Add `--json` for machine-readable output.
 
 ```bash
 securityiq-agent collect                    # raw facts, no rules, no network
-securityiq-agent validate --rules /etc/securityiq/rules.json   # local pass/fail
+securityiq-agent validate --rules /usr/share/securityiq-agent/rules/baseline.json   # local pass/fail
 securityiq-agent tables                     # what this platform can collect
 ```
 
@@ -187,7 +378,7 @@ curl -s "$API/api/v1/endpoints/$DEVICE_ID" -H "Authorization: Bearer $TOKEN"
 
 ---
 
-## 5. Reading the score
+## 6. Reading the score
 
 Identity confidence answers **"how sure are we this device is what it claims to
 be?"** — it is *not* a security grade. A device can be perfectly secure and
@@ -220,30 +411,30 @@ non-compliance. Compliance rate excludes `error` and `not_applicable` entirely.
 
 ---
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `killed` / exit 137 on macOS | Unsigned arm64 binary | Re-run `scripts/build-agent.sh` on a Mac, or sign: `codesign --force --sign - <binary>` |
-| `enrolment refused` | Wrong or already-used token | Check `AGENT_ENROLMENT_SECRET`; issue a fresh token |
-| `Device key mismatch` | Device id already enrolled with a different key | State dir was wiped. Remove the stale `device_agent` row, or restore the state dir |
-| `could not reach the server` | Network, DNS or TLS | `curl $SERVER/health` from the device |
-| `no rule bundle loaded` on `run` | Bundle missing | Pass `--rules`, or fetch from `$SERVER/api/v1/rules/bundle` |
-| Reports queue but never deliver | Server unreachable | Expected offline behaviour. Check `queued` in `status`; they flush on reconnect |
-| Device shows silent in console | Agent stopped | `launchctl list \| grep securityiq` · `systemctl status securityiq-agent` · `Get-Service SecurityIQAgent` |
+| Linux: service `inactive (dead)`, "start condition failed" | Not enrolled | Run `securityiq-enrol` with a token (section 2) |
+| `enrolment refused` / "The enrolment token was not accepted." | Token used, expired, revoked or for another tenant | Issue a fresh token |
+| Windows: error 1053 starting `SecurityIQAgent` | Agent build without the service entry point | Needs `release-windows-service.md` in the agent |
+| Windows: service starts and stops at once | Not enrolled, or config/CA problem | `C:\ProgramData\SecurityIQ\logs\agent.log`, `enrol.log` |
+| `killed` / exit 137 on macOS | Unsigned arm64 binary | Use the signed release `.pkg` |
+| `Device key mismatch` | Device id already enrolled with another key (state wiped) | Retire the old `device_agent` row, or restore the state directory |
+| Patch commands fail with "read-only file system" (Linux) | Hardened unit | Enable `patch-override.conf` on hosts that patch through the agent |
+| Update staged but not applied | No `apply-update` yet, or rolled back | `journalctl -u securityiq-agent-update`, `/Library/Logs/SecurityIQ/apply-update.log`, `C:\ProgramData\SecurityIQ\logs\apply-update.log`; `<state>/update/rejected` |
+| Device silent in console | Agent stopped | `systemctl status securityiq-agent` · `launchctl print system/com.securityiq.agent` · `Get-Service SecurityIQAgent` |
 
 ---
 
-## 7. Known limitations
+## 8. Known limitations
 
-- **No installer packages yet.** MSI, PKG and DEB/RPM are not built — the
-  scripts install from a raw binary. Build proper packages before fleet rollout.
-- **The Windows script is untested** on an actual Windows host.
-- **Software-held keys.** The agent generates an Ed25519 key on disk. Sealing it
-  in a TPM/Secure Enclave is what moves verification strength from 55 to 95.
-- **Shared enrolment token in development.** Production needs per-device,
-  single-use tokens issued by the MDM.
+- **Not yet run on real Windows or macOS hosts.** CI builds and installs the
+  MSI on `windows-latest` and builds the `.pkg` on `macos-latest`.
+- **Single-use tokens vs MDM scopes** (section 0).
 - **Assume a local admin can stop the agent.** There is no OS-enforced
-  anti-tamper (that needs Windows PPL/ELAM or an Apple entitlement). The
-  defence is detection: a missed heartbeat marks the device silent, and that is
-  a finding rather than an outage.
+  anti-tamper (that needs Windows PPL/ELAM or an Apple system extension).
+  The defence is detection: a missed heartbeat marks the device silent.
+- **Linux package files changed by self-update.** `apply-update` replaces
+  `/usr/bin/securityiq-agent` outside the package manager, so `debsums` /
+  `rpm -V` report it as modified until the next package upgrade.

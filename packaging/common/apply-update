@@ -1,0 +1,25 @@
+#!/bin/sh
+# apply-update — run by securityiq-agent-update.service (Linux) and the
+# com.securityiq.agent.updater LaunchDaemon (macOS) when the agent has staged
+# a verified binary at <state>/artifacts/ARTIFACT_KIND_AGENT_BINARY/current.
+#
+# The work (verify again, stop, swap keeping .previous, start, wait for
+# health, roll back) is done by `securityiq-agent apply-update`, proposed in
+# docs/agent/proposals/release-apply-update.md. An installed agent without
+# that subcommand leaves the staged binary in place and this exits 0: the
+# next package upgrade installs the new version instead.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+case "$(uname -s)" in
+  Linux)  BIN=/usr/bin/securityiq-agent; set -- ;;   # state dir from agent.env
+  Darwin) BIN=/Library/SecurityIQ/bin/securityiq-agent; set -- --config /Library/SecurityIQ/etc/config.json ;;
+  *) echo "apply-update: unsupported OS" >&2; exit 1 ;;
+esac
+
+if "$BIN" 2>/dev/null | grep -q '^  apply-update'; then
+  exec "$BIN" apply-update "$@"
+fi
+echo "apply-update: the installed agent has no apply-update command; staged binary left in place"
+exit 0

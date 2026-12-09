@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SecurityIQ endpoint agent LaunchDaemon (root). Installed by the .pkg to
+  /Library/LaunchDaemons/com.securityiq.agent.plist, owner root:wheel, 0644.
+
+  KeepAlive/PathState: launchd starts the agent only once enrolment has
+  written controlplane.json (securityiq-enrol), and keeps it running from then
+  on: the same "stay down until enrolled, then always restart" contract as the
+  systemd unit's ConditionPathExists + Restart=always.
+
+  securityiq-enrol adds the CA option and its PEM path to ProgramArguments when a CA pin is
+  given at enrolment.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.securityiq.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/SecurityIQ/bin/securityiq-agent</string>
+    <string>serve</string>
+    <string>--config</string>
+    <string>/Library/SecurityIQ/etc/config.json</string>
+  </array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>PathState</key>
+    <dict>
+      <key>/usr/local/var/securityiq/controlplane.json</key>
+      <true/>
+    </dict>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ExitTimeOut</key>
+  <integer>30</integer>
+  <key>ProcessType</key>
+  <string>Standard</string>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/sbin:/usr/bin:/sbin:/bin</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Library/Logs/SecurityIQ/agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Library/Logs/SecurityIQ/agent.log</string>
+</dict>
+</plist>

@@ -1,0 +1,13 @@
+#!/bin/sh
+# package-hooks belongs to this package and is already gone when postrm
+# runs, so purge (config and state) is done inline here.
+set -e
+case "$1" in
+  purge)
+    rm -f /etc/securityiq/agent.env /etc/securityiq/ca.pem
+    rmdir /etc/securityiq 2>/dev/null || true
+    rm -rf /var/lib/securityiq
+    ;;
+esac
+if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+exit 0

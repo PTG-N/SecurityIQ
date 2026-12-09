@@ -1,0 +1,229 @@
+#!/bin/sh
+# securityiq-enrol — enrol this device with the SecurityIQ control plane once,
+# then start the agent service. Linux (.deb/.rpm) and macOS (.pkg).
+#
+#   # token typed (not echoed) into the environment, never onto a command line:
+#   read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
+#   sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
+#        /usr/libexec/securityiq-agent/securityiq-enrol --server https://securityiq.corp.example
+#
+#   # or, when the MDM drops the token in a root-only file:
+#   sudo SECURITYIQ_ENROLMENT_SECRET_FILE=/path/token /usr/libexec/securityiq-agent/securityiq-enrol
+#
+# NEVER put the token itself on a command line (`sudo env TOKEN=... cmd`):
+# the posture and telemetry modules record process command lines, so a
+# token in argv of any process still running (sudo stays the parent) ends up
+# in the agent's spool and on the server.
+#
+# Options:
+#   --server URL          control-plane URL (https://...); kept in the agent config
+#   --ca FILE             PEM file pinning the control-plane CA; copied next to the config
+#   --timeout SECONDS     how long to wait for enrolment (default 120)
+#   --no-start            enrol only; do not start the service
+#   --allow-insecure-http development only: accept an http:// server URL
+#
+# The token is read from the environment (or the file named there), handed to
+# the agent in that one child process's environment, and never written to
+# disk, printed or put on a command line. The control plane burns it on
+# success. Exit codes: 0 enrolled (or already enrolled), 1 failed, 2 usage.
+set -eu
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+SERVER=""
+CA_SRC=""
+TIMEOUT=120
+START=1
+ALLOW_HTTP=0
+
+die() { echo "securityiq-enrol: $*" >&2; exit "${EXIT:-1}"; }
+usage() { EXIT=2 die "$*"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server)  [ $# -ge 2 ] || usage "--server needs a value"; SERVER="$2"; shift 2 ;;
+    --ca)      [ $# -ge 2 ] || usage "--ca needs a value"; CA_SRC="$2"; shift 2 ;;
+    --timeout) [ $# -ge 2 ] || usage "--timeout needs a value"; TIMEOUT="$2"; shift 2 ;;
+    --no-start) START=0; shift ;;
+    --allow-insecure-http) ALLOW_HTTP=1; shift ;;
+    *) usage "unknown option: $1" ;;
+  esac
+done
+
+[ "$(id -u)" -eq 0 ] || usage "run as root"
+case "$TIMEOUT" in ''|*[!0-9]*) usage "--timeout must be a number of seconds" ;; esac
+
+case "$(uname -s)" in
+  Linux)
+    PLATFORM=linux
+    BIN=/usr/bin/securityiq-agent
+    ETC=/etc/securityiq
+    ENV_FILE=$ETC/agent.env
+    ENV_TEMPLATE=/usr/share/securityiq-agent/agent.env.example
+    STATE=/var/lib/securityiq
+    ;;
+  Darwin)
+    PLATFORM=darwin
+    BIN=/Library/SecurityIQ/bin/securityiq-agent
+    ETC=/Library/SecurityIQ/etc
+    CONFIG=$ETC/config.json
+    RULES=/Library/SecurityIQ/share/rules/baseline.json
+    STATE=/usr/local/var/securityiq
+    PLIST=/Library/LaunchDaemons/com.securityiq.agent.plist
+    ;;
+  *) die "unsupported OS $(uname -s)" ;;
+esac
+[ -x "$BIN" ] || die "agent binary not found at $BIN"
+
+# ── Validate inputs before anything is written. ─────────────────────────────
+if [ -n "$SERVER" ]; then
+  case "$SERVER" in
+    https://*) ;;
+    http://*) [ "$ALLOW_HTTP" -eq 1 ] || die "refusing http:// server URL (use https://, or --allow-insecure-http in development)" ;;
+    *) die "server URL must start with https://" ;;
+  esac
+  # Only characters a URL needs: the value lands in a config file.
+  case "$SERVER" in *[!A-Za-z0-9.:/_~%-]*) die "server URL contains unexpected characters" ;; esac
+fi
+if [ -n "$CA_SRC" ]; then
+  [ -f "$CA_SRC" ] || die "CA file not found: $CA_SRC"
+  grep -q -- "-----BEGIN CERTIFICATE-----" "$CA_SRC" || die "CA file has no PEM certificate: $CA_SRC"
+fi
+
+mkdir -p "$ETC" "$STATE"
+chmod 0755 "$ETC"
+chmod 0700 "$STATE"
+if [ -n "$CA_SRC" ]; then
+  install -m 0644 "$CA_SRC" "$ETC/ca.pem"
+fi
+
+# ── Write (non-secret) configuration. ───────────────────────────────────────
+if [ "$PLATFORM" = linux ]; then
+  if [ ! -f "$ENV_FILE" ]; then
+    [ -f "$ENV_TEMPLATE" ] || die "missing $ENV_TEMPLATE"
+    install -m 0644 "$ENV_TEMPLATE" "$ENV_FILE"
+  fi
+  if [ -n "$SERVER" ]; then
+    tmp="$ENV_FILE.tmp.$$"
+    grep -v '^SECURITYIQ_SERVER=' "$ENV_FILE" > "$tmp" || true
+    echo "SECURITYIQ_SERVER=$SERVER" >> "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$ENV_FILE"
+  fi
+  if [ -f "$ETC/ca.pem" ]; then
+    tmp="$ENV_FILE.tmp.$$"
+    grep -v '^SECURITYIQ_CA_ARGS=' "$ENV_FILE" > "$tmp" || true
+    echo "SECURITYIQ_CA_ARGS=--ca $ETC/ca.pem" >> "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$ENV_FILE"
+  fi
+  # The agent reads its configuration from the environment on Linux.
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+  case "${SECURITYIQ_SERVER:-}" in
+    https://*) ;;
+    http://*) [ "$ALLOW_HTTP" -eq 1 ] || die "SECURITYIQ_SERVER in $ENV_FILE is http:// (pass --server https://...)" ;;
+    *) die "set the control-plane URL with --server" ;;
+  esac
+  [ "${SECURITYIQ_STATE_DIR:-}" = "$STATE" ] || die "SECURITYIQ_STATE_DIR in $ENV_FILE must be $STATE"
+  AGENT_ARGS="${SECURITYIQ_CA_ARGS:-}"
+else
+  if [ -n "$SERVER" ] || [ ! -f "$CONFIG" ]; then
+    [ -n "$SERVER" ] || die "set the control-plane URL with --server"
+    tmp="$CONFIG.tmp.$$"
+    cat > "$tmp" <<JSON
+{
+  "server_url": "$SERVER",
+  "state_dir": "$STATE",
+  "rule_bundle_path": "$RULES",
+  "insecure_skip_verify": false
+}
+JSON
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$CONFIG"
+  fi
+  AGENT_ARGS="--config $CONFIG"
+  if [ -f "$ETC/ca.pem" ]; then
+    AGENT_ARGS="$AGENT_ARGS --ca $ETC/ca.pem"
+    # launchd has no environment file: pin the CA in the daemon's arguments.
+    if [ -f "$PLIST" ] && ! /usr/libexec/PlistBuddy -c "Print :ProgramArguments" "$PLIST" | grep -q -- "--ca"; then
+      /usr/libexec/PlistBuddy -c "Add :ProgramArguments: string --ca" \
+                              -c "Add :ProgramArguments: string $ETC/ca.pem" "$PLIST"
+    fi
+  fi
+fi
+
+start_service() {
+  [ "$START" -eq 1 ] || return 0
+  if [ "$PLATFORM" = linux ]; then
+    if [ -d /run/systemd/system ]; then
+      systemctl start securityiq-agent.service
+      echo "securityiq-agent.service started"
+    else
+      echo "systemd is not running; start the agent with: $BIN serve" >&2
+    fi
+  else
+    # Reload so a changed plist (CA pin) is read; KeepAlive/PathState then
+    # starts the daemon because controlplane.json exists.
+    launchctl bootout system/com.securityiq.agent 2>/dev/null || true
+    launchctl bootstrap system "$PLIST"
+    launchctl kickstart system/com.securityiq.agent 2>/dev/null || true
+    echo "com.securityiq.agent started"
+  fi
+}
+
+if [ -s "$STATE/controlplane.json" ]; then
+  echo "device is already enrolled"
+  start_service
+  exit 0
+fi
+
+# ── Token: environment or a file the MDM placed; never echoed. ──────────────
+TOKEN="${SECURITYIQ_ENROLMENT_SECRET:-}"
+if [ -z "$TOKEN" ] && [ -n "${SECURITYIQ_ENROLMENT_SECRET_FILE:-}" ]; then
+  [ -f "$SECURITYIQ_ENROLMENT_SECRET_FILE" ] || die "token file not found"
+  [ "$(wc -c < "$SECURITYIQ_ENROLMENT_SECRET_FILE")" -le 4096 ] || die "token file is too large"
+  TOKEN="$(tr -d ' \t\r\n' < "$SECURITYIQ_ENROLMENT_SECRET_FILE")"
+fi
+unset SECURITYIQ_ENROLMENT_SECRET SECURITYIQ_ENROLMENT_SECRET_FILE
+[ -n "$TOKEN" ] || usage "no enrolment token: set SECURITYIQ_ENROLMENT_SECRET (or SECURITYIQ_ENROLMENT_SECRET_FILE) for this command"
+
+LOG="$STATE/enrol.log"
+: > "$LOG"
+chmod 0600 "$LOG"
+
+# shellcheck disable=SC2086 # AGENT_ARGS holds separate, validated arguments
+if "$BIN" 2>/dev/null | grep -q '^  join '; then
+  # Agent with `join` (docs/agent/proposals/release-apply-update.md).
+  if ! SECURITYIQ_ENROLMENT_SECRET="$TOKEN" "$BIN" join $AGENT_ARGS >>"$LOG" 2>&1; then
+    TOKEN=""
+    cat "$LOG" >&2
+    die "enrolment failed (log: $LOG)"
+  fi
+else
+  # Interim, for agents without `join`: `serve` enrols first; wait for the
+  # credentials it writes, then stop it. The service starts afterwards
+  # without the token.
+  SECURITYIQ_ENROLMENT_SECRET="$TOKEN" "$BIN" serve $AGENT_ARGS >>"$LOG" 2>&1 &
+  pid=$!
+  waited=0
+  while [ "$waited" -lt "$TIMEOUT" ]; do
+    [ -s "$STATE/controlplane.json" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  if [ ! -s "$STATE/controlplane.json" ]; then
+    TOKEN=""
+    tail -n 20 "$LOG" >&2
+    die "enrolment did not complete within ${TIMEOUT}s (log: $LOG)"
+  fi
+fi
+TOKEN=""
+echo "device enrolled"
+start_service

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Debian maintainer script: all logic is in package-hooks (shared with rpm).
+set -e
+case "$1" in
+  configure) /usr/libexec/securityiq-agent/package-hooks configure ;;
+esac
+exit 0
