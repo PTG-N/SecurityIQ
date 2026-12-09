@@ -34,6 +34,18 @@ export const AGENT_RAW_BODY_KEY = 'securityiq:agent-raw-body';
  */
 export const AgentRawBody = (maxBytes: number) => SetMetadata(AGENT_RAW_BODY_KEY, maxBytes);
 
+export const AGENT_JSON_BODY_KEY = 'securityiq:agent-json-body';
+/**
+ * SR-15: the route takes a JSON body of at most `maxBytes`, parsed only
+ * AFTER authentication. When the global JSON parser has not run for agent
+ * routes (docs/agent/proposals/control-plane-agent-body-limits.md), the
+ * guard reads the raw body (bounded, Content-Length checked first) once the
+ * device, key and certificate check out, verifies the signature over it and
+ * only then parses it into req.body. Until that proposal is applied the body
+ * arrives parsed; the guard then still enforces `maxBytes` on its raw bytes.
+ */
+export const AgentJsonBody = (maxBytes: number) => SetMetadata(AGENT_JSON_BODY_KEY, maxBytes);
+
 /** The authenticated device, set by AgentRequestGuard. */
 export const AgentDevice = createParamDecorator(
   (_data: unknown, ctx: ExecutionContext): AgentDeviceContext => ctx.switchToHttp().getRequest().agentDevice,
@@ -134,6 +146,31 @@ export class AgentRequestGuard implements CanActivate {
     if (!verdict.ok) return this.deny(req, verdict.reason, deviceId, tenantId);
 
     const rawMax = this.reflector.getAllAndOverride<number>(AGENT_RAW_BODY_KEY, [ctx.getHandler(), ctx.getClass()]);
+    const jsonMax = this.reflector.getAllAndOverride<number>(AGENT_JSON_BODY_KEY, [ctx.getHandler(), ctx.getClass()]);
+    let parseAfterAuth = false;
+    if (jsonMax && req.method !== 'GET' && req.method !== 'HEAD') {
+      if (Buffer.isBuffer(req.rawBody)) {
+        if (req.rawBody.length > jsonMax) {
+          throw new HttpException({ type: 'https://securityiq/errors/agent-body', title: 'Request body too large', status: 413 }, 413);
+        }
+      } else {
+        const type = String(req.headers?.['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+        if (type !== 'application/json') {
+          throw new HttpException({ type: 'https://securityiq/errors/agent-body', title: 'Send JSON (Content-Type: application/json)', status: 415 }, 415);
+        }
+        try {
+          req.rawBody = await readBoundedBody(req, jsonMax);
+        } catch (err) {
+          if (err instanceof RawBodyError) {
+            this.logger.warn(`${err.status} ${req.method} ${req.originalUrl} request=${req.id ?? '-'} device=${deviceId}: ${err.message}`);
+            throw new HttpException({ type: 'https://securityiq/errors/agent-body', title: RAW_BODY_TITLES[err.status] ?? 'Invalid request body', status: err.status }, err.status);
+          }
+          throw err;
+        }
+        input.rawBody = req.rawBody;
+        parseAfterAuth = true;
+      }
+    }
     if (rawMax && !Buffer.isBuffer(req.rawBody) && req.method !== 'GET' && req.method !== 'HEAD') {
       try {
         req.rawBody = await readBoundedBody(req, rawMax);
@@ -152,6 +189,14 @@ export class AgentRequestGuard implements CanActivate {
 
     // Authenticated: without a certificate the per-device budget applies now.
     if (!cert.fingerprint) this.limits.consume(cls, deviceId, res);
+
+    if (parseAfterAuth) {
+      try {
+        req.body = JSON.parse((req.rawBody as Buffer).toString('utf8'));
+      } catch {
+        throw new HttpException({ type: 'https://securityiq/errors/agent-body', title: 'Invalid JSON body', status: 400 }, 400);
+      }
+    }
 
     const device: AgentDeviceContext = {
       tenantId, deviceId, platform: verdict.platform, certificateFingerprint: cert.fingerprint,

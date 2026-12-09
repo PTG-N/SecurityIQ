@@ -383,4 +383,15 @@ describe('enrolment hardening (round 7)', () => {
     expect(err.status).toBe(400);
     expect(String(err.message)).toBe('csr rejected: not a valid PKCS#10 request self-signed by public_key.');
   });
+
+  it('SR-20: a hostname with CR/LF, spaces or markup is refused before anything is written', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    for (const hostname of ['laptop\r\nForged: log line', '<img src=x>', 'a b', '', 'x'.repeat(300)]) {
+      const { dataSource, state } = fakeDb(hash);
+      const req = agentRequest(token);
+      const err = await build(dataSource).service.enrol({ ...req.body, hostname }, { ...req.sig, rawBody: undefined }).catch((e) => e);
+      expect(err.status).toBe(400);
+      expect(state.used).toBe(false);
+    }
+  });
 });

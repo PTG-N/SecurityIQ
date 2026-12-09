@@ -2,10 +2,13 @@ import { Global, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   AgentCertificate, AgentCommand, AgentEnrolmentToken, AgentHeartbeat, AgentPolicy, DeviceAgent,
-  Endpoint, Evidence, ResponseAction, Tenant,
+  Endpoint, Evidence, PostureSnapshot, ResponseAction, RuleResult, Tenant,
 } from '../../entities';
 import { AgentArtefactUploadService } from './agent-artefact-upload.service';
 import { AgentAuditService } from './agent-audit.service';
+import { AgentPostureService } from './agent-posture.service';
+import { DataSecurityModule } from '../data-security/data-security.module';
+import { DetectionModule } from '../detection/detection.module';
 import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentCommandService } from './agent-command.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig, loadAgentControlConfig } from './agent-control.config';
@@ -37,8 +40,12 @@ import { DeviceCaService } from './keys/device-ca.service';
   imports: [
     TypeOrmModule.forFeature([
       AgentCertificate, AgentCommand, AgentEnrolmentToken, AgentHeartbeat, AgentPolicy,
-      DeviceAgent, Endpoint, Evidence, ResponseAction, Tenant,
+      DeviceAgent, Endpoint, Evidence, PostureSnapshot, ResponseAction, RuleResult, Tenant,
     ]),
+    // Posture reports (SR-01) run the same detection and data-security
+    // evaluation as the v1 ingest path.
+    DetectionModule,
+    DataSecurityModule,
   ],
   controllers: [AgentControlController, AgentControlAdminController],
   providers: [
@@ -65,6 +72,7 @@ import { DeviceCaService } from './keys/device-ca.service';
     AgentEnrolmentService,
     AgentEventsService,
     AgentPolicyService,
+    AgentPostureService,
     AgentRateLimitService,
     AgentRequestGuard,
     AgentSessionService,

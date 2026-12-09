@@ -21,6 +21,7 @@ import {
 } from './wire/enrolment-tokens';
 import { parseAndVerifyCsr, pemOrDer } from './wire/x509';
 import { DEVICE_ID_RE, SignatureInput } from './wire/request-auth';
+import { validHostname } from './wire/hostname';
 
 export interface EnrolResponse {
   accepted: boolean;
@@ -130,8 +131,11 @@ export class AgentEnrolmentService {
 
     const platform = text(req.platform, 16).toLowerCase();
     if (!PLATFORMS.includes(platform)) throw new BadRequestException(`platform must be one of ${PLATFORMS.join(', ')}.`);
-    const hostname = text(req.hostname, 255);
-    if (!hostname) throw new BadRequestException('hostname is required.');
+    // SR-20: stored, logged and shown in the console: host-name characters only.
+    if (!validHostname(req.hostname)) {
+      throw new BadRequestException('hostname is required: letters, digits, \'-\', \'_\' and \'.\' only, at most 253 characters.');
+    }
+    const hostname: string = req.hostname;
 
     const claim = parseEnrolmentToken(req.enrolment_token);
     if (!claim) throw new ForbiddenException(REFUSED);

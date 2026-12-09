@@ -9,7 +9,15 @@ import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AgentEventsService } from './agent-events.service';
 import { AgentRateLimitService } from './agent-rate-limit.service';
 import { AgentArtefactUploadService } from './agent-artefact-upload.service';
-import { AgentDevice, AgentRate, AgentRawBody, AgentRequestGuard, signatureInput } from './agent-request.guard';
+import { AgentDevice, AgentJsonBody, AgentRate, AgentRawBody, AgentRequestGuard, signatureInput } from './agent-request.guard';
+import { AgentPostureService } from './agent-posture.service';
+import { POSTURE_MAX_BYTES } from './wire/posture';
+import { MAX_BATCH_BYTES } from './wire/events';
+
+/** JSON bodies of session polls (heartbeat + up to 200 command results): the documented 5 MiB. */
+const AGENT_JSON_BYTES = 5 * 1024 * 1024;
+/** renew (a CSR) and artefact complete (four fields). */
+const AGENT_SMALL_JSON_BYTES = 64 * 1024;
 import { AgentSessionService } from './agent-session.service';
 import { AgentDeviceContext } from './agent-tenancy';
 import { ArtifactStore, artifactToSign, parseArtifactRef, prepareSoftwarePackage, sendSoftwarePackage } from './artifacts/artifact-store';
@@ -48,6 +56,7 @@ export class AgentControlController {
     @Optional() @Inject(AGENT_CONTROL_CONFIG) private readonly config?: AgentControlConfig,
     @Optional() private readonly settings?: AgentTenantSettingsService,
     @Optional() private readonly agentAudit?: AgentAuditService,
+    @Optional() private readonly postureService?: AgentPostureService,
   ) {}
 
   @Post('enrol')
@@ -63,6 +72,7 @@ export class AgentControlController {
   @HttpCode(200)
   @UseGuards(AgentRequestGuard)
   @AgentRate('other')
+  @AgentJsonBody(AGENT_SMALL_JSON_BYTES)
   renew(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown) {
     return this.enrolment.renew(device, body);
   }
@@ -71,6 +81,7 @@ export class AgentControlController {
   @HttpCode(200)
   @UseGuards(AgentRequestGuard)
   @AgentRate('session')
+  @AgentJsonBody(AGENT_JSON_BYTES)
   session(
     @AgentDevice() device: AgentDeviceContext,
     @Body() body: unknown,
@@ -88,6 +99,7 @@ export class AgentControlController {
   @HttpCode(200)
   @UseGuards(AgentRequestGuard)
   @AgentRate('events')
+  @AgentJsonBody(MAX_BATCH_BYTES)
   upload(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown, @Req() req: any) {
     const size = Buffer.isBuffer(req.rawBody) ? req.rawBody.length : Number(req.headers['content-length'] ?? 0);
     return this.events.upload(device, body, size);
@@ -162,6 +174,24 @@ export class AgentControlController {
     res.status(200).end(bytes);
   }
 
+  // ── Posture reports (SR-01; WIRE.md "Posture reports") ──────────────────
+
+  /**
+   * Full posture reports, authenticated like every agent call (signature
+   * with the enrolled key + live client certificate). Body `{device_id,
+   * reports}` as the v1 path took it; written for the AUTHENTICATED device
+   * in its own tenant, audited. Size-limited before parsing (5 MiB).
+   */
+  @Post('posture')
+  @HttpCode(200)
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('events')
+  @AgentJsonBody(POSTURE_MAX_BYTES)
+  posture(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown) {
+    if (!this.postureService) throw new ServiceUnavailableException('Posture reports are not available.');
+    return this.postureService.report(device, body);
+  }
+
   // ── Artefact upload (WIRE.md "Artefact upload") ──────────────────────────
 
   /**
@@ -197,6 +227,7 @@ export class AgentControlController {
   @HttpCode(200)
   @UseGuards(AgentRequestGuard)
   @AgentRate('artefact')
+  @AgentJsonBody(AGENT_SMALL_JSON_BYTES)
   completeUpload(@AgentDevice() device: AgentDeviceContext, @Param('commandId') commandId: string, @Body() body: unknown) {
     return this.uploads.complete(device, commandId, body);
   }
