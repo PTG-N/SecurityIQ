@@ -275,7 +275,7 @@ func (s *server) adminUpdate(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, "software packages are fetched by INSTALL_SOFTWARE, never pushed")
 		return
 	}
-	sum, _, err := sha256File(filepath.Join(s.opts.Dir, "artifacts", req.Kind, req.Version))
+	sum, _, err := sha256File(filepath.Join(s.opts.Dir, "artifacts", req.Kind, req.Version), maxArtifact)
 	if err != nil {
 		adminError(w, http.StatusNotFound, "artefact %s/%s: %v", req.Kind, req.Version, err)
 		return

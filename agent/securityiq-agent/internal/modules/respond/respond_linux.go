@@ -16,6 +16,14 @@ import (
 //	Terminate         pidfd_open + identity check + pidfd_send_signal(SIGKILL)
 //	Processes, Watch  /proc and the netlink proc connector (polling fallback)
 //	Isolate/Release   nftables table "inet securityiq_isolation" via nft -f
+//
+// Isolation and reboots: nftables rules live only in the kernel, so a reboot
+// drops the isolation table. The neutral module re-asserts a commanded
+// isolation at Start from <state>/isolation-intent.json
+// (isolation_state.go); on Linux that is one Isolate call, which atomically
+// replaces the table with the recorded allow list. The agent starts its
+// modules without waiting for the network once enrolled, so the window is
+// the time from boot to the agent service starting.
 func init() {
 	platformResponder = newLinuxResponder
 	for _, n := range []string{
@@ -26,8 +34,12 @@ func init() {
 	}
 }
 
+// nftOverride replaces the nft binary in tests (absolute path). Empty in
+// production: lx.Firewall then uses only its fixed system paths.
+var nftOverride string
+
 func newLinuxResponder(rt module.Runtime) (Responder, error) {
-	return &linuxResponder{rt: rt, fw: lx.Firewall{Dir: rt.StateDir()}}, nil
+	return &linuxResponder{rt: rt, fw: lx.Firewall{Dir: rt.StateDir(), NFT: nftOverride}}, nil
 }
 
 type linuxResponder struct {

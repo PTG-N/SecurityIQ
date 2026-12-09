@@ -126,13 +126,18 @@ func cmdDevices(args []string, out io.Writer) error {
 	for _, d := range list {
 		var mods []string
 		for _, m := range d.Modules {
-			s := m.Module + "=" + strings.TrimPrefix(strings.ToLower(m.State), "module_state_")
-			if m.Detail != "" && m.State != "healthy" {
+			state := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(m.State), "health_state_"), "module_state_")
+			s := m.Module + "=" + state
+			if m.Detail != "" && state != "healthy" {
 				s += " (" + m.Detail + ")"
 			}
 			mods = append(mods, s)
 		}
 		fmt.Fprintf(out, "  %s modules: %s\n", d.DeviceID, strings.Join(mods, ", "))
+		if p := d.Posture; p != nil {
+			fmt.Fprintf(out, "  %s posture: %s (received %s ago)\n", d.DeviceID, summaryLine(p.Summary),
+				time.Since(p.ReceivedAt).Round(time.Second))
+		}
 	}
 	return nil
 }
@@ -371,8 +376,6 @@ var (
 	pkgFormats   = map[string]bool{"msi": true, "msix": true, "pkg": true, "deb": true, "rpm": true}
 )
 
-const maxPackage = 100 << 20 // the agent's limit for ARTIFACT_KIND_SOFTWARE_PACKAGE
-
 func cmdPackage(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] != "add" {
 		return errors.New("usage: devcp package add <softwareId> <file.msi> --product-code {GUID} --name NAME [--version V]")
@@ -406,13 +409,15 @@ func cmdPackage(args []string, out io.Writer) error {
 	if format == "msi" && !guidRe.MatchString(*productCode) {
 		return errors.New("--product-code {GUID} is required for an MSI (the agent needs it to uninstall)")
 	}
-	data, err := readLimited(file, maxPackage)
+	pkgPath := filepath.Join(*dir, "artifacts", kindPackage, id)
+	manPath := filepath.Join(*dir, "artifacts", kindManifest, id)
+	// Copy while hashing: a package of up to 2 GB never sits in memory.
+	sum, size, err := copyHashed(file, pkgPath, maxPackageFile)
 	if err != nil {
-		return fmt.Errorf("%s: %v (at most 100 MB)", file, err)
+		return fmt.Errorf("%s: %v (at most %d MB)", file, err, maxPackageFile>>20)
 	}
-	sum := sha256.Sum256(data)
 	m := module.SoftwareManifest{ID: id, Platform: *platform, Arch: *arch, Format: format,
-		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))}
+		SHA256: hex.EncodeToString(sum), Size: size}
 	m.Product.Name, m.Product.Version, m.Product.Publisher = *name, *version, *publisher
 	m.Uninstall.MsiProductCode = strings.ToUpper(*productCode)
 	manifest, err := json.Marshal(m)
@@ -422,19 +427,53 @@ func cmdPackage(args []string, out io.Writer) error {
 	if len(manifest) > 64<<10 {
 		return errors.New("manifest larger than 64 KB")
 	}
-	pkgPath := filepath.Join(*dir, "artifacts", kindPackage, id)
-	manPath := filepath.Join(*dir, "artifacts", kindManifest, id)
-	if err := writeFile0600(pkgPath, data); err != nil {
-		return err
-	}
 	if err := writeFile0600(manPath, manifest); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "software package %q added\n  manifest %s\n  package  %s\n  %s %s/%s, %d bytes, sha256 %s\n",
-		id, manPath, pkgPath, format, *platform, *arch, len(data), m.SHA256)
+		id, manPath, pkgPath, format, *platform, *arch, size, m.SHA256)
 	fmt.Fprintf(out, "install:   devcp send first INSTALL_SOFTWARE softwareId=%s -wait 600\n", id)
 	fmt.Fprintf(out, "uninstall: devcp send first UNINSTALL_SOFTWARE softwareId=%s -wait 600\n", id)
 	return nil
+}
+
+// copyHashed copies src to dst (0600, via a temporary file) while hashing,
+// refusing a source larger than limit.
+func copyHashed(src, dst string, limit int64) ([]byte, int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > limit {
+		return nil, 0, errors.New("not a regular file within the size limit")
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return nil, 0, err
+	}
+	out, err := os.CreateTemp(filepath.Dir(dst), ".package-*.tmp")
+	if err != nil {
+		return nil, 0, err
+	}
+	tmp := out.Name()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(in, limit+1))
+	if err == nil && n > limit {
+		err = errors.New("file grew past the size limit")
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		_ = os.Chmod(tmp, 0o600)
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return nil, 0, err
+	}
+	return h.Sum(nil), n, nil
 }
 
 // ── results, events ──────────────────────────────────────────────────────

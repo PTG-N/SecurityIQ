@@ -223,7 +223,7 @@ enum ArtifactKind {
   ARTIFACT_KIND_YARA_SET = 3;
   ARTIFACT_KIND_PATCH_CATALOGUE = 4;
   ARTIFACT_KIND_QUERY_CATALOGUE = 5;
-  ARTIFACT_KIND_SOFTWARE_PACKAGE = 6; // version = softwareId; signed like every artefact; fetched on demand
+  ARTIFACT_KIND_SOFTWARE_PACKAGE = 6; // version = softwareId; fetched on demand and streamed; bound by the manifest sha256+size, no signature of its own needed (WIRE.md)
   ARTIFACT_KIND_SOFTWARE_MANIFEST = 7; // version = softwareId; JSON, signed over the securityiq-software-manifest-v1 signing bytes
 }
 

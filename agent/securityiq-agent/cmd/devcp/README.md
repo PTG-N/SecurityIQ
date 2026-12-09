@@ -134,22 +134,32 @@ test policy:
 
 **Pass:** `POLICY-ACK ... applied by every module`.
 
-Expected on a test VM: `posture` shows degraded with a delivery error. It
-still sends posture reports to the old report endpoint, which devcp does
-not have. That is not a failure of this test.
+**Pass:** the `devices` modules line shows `posture=healthy` and a
+`posture:` line with pass/fail counts a minute or so after start-up (the
+first sweep). See the failing rules with:
+
+```powershell
+.\devcp.exe posture first
+```
+
+If `posture` shows degraded, the detail says why: before enrolment the
+report is queued, and any delivery error leaves it queued until the next
+sweep (every 60 minutes by default; restarting the agent sweeps at once).
 
 Useful commands:
 
 | Command | What it does |
 | --- | --- |
 | `.\devcp.exe devices` | Lists devices, CPU, memory, isolation, module health |
+| `.\devcp.exe posture first` | Latest posture report: summary and failing rules |
 | `.\devcp.exe events -f` | Shows events as they arrive (Ctrl+C to stop) |
 | `.\devcp.exe events -type response_action` | Only one event type |
 | `.\devcp.exe results` | Command results, policy acks, update states |
 | `.\devcp.exe types` | Every command and its parameters |
 
 Everything is also saved, one JSON object per line, in
-`devcp-state\events.jsonl` and `devcp-state\results.jsonl`.
+`devcp-state\events.jsonl`, `devcp-state\results.jsonl` and (full posture
+reports) `devcp-state\posture.jsonl`.
 
 `send` waits up to 60 seconds for the result (change with `-wait`). A
 long command first shows `ACCEPTED` and then its final result.
@@ -238,6 +248,9 @@ Apps (or in Control Panel > Programs and Features).
 **Pass:** `ACCEPTED`, then `SUCCEEDED`, and the program is gone.
 
 The software id must be lower-case letters, digits, `.`, `_` or `-`.
+Packages up to 2 GB are accepted. devcp and the agent stream them to disk
+(the agent checks the size and SHA-256 against the signed manifest), so a
+large MSI does not use more memory than a small one.
 
 ### d) Patch install (accepted, then final)
 
@@ -328,8 +341,6 @@ n=$(sysctl -n hw.ncpu); pid=$(pgrep -f 'securityiq-agent serve' | head -1); echo
 - **Mac:** blocking (a) and isolation (e) are not built for macOS yet; the
   agent reports `respond` and `telemetry` as unsupported. Software install
   (c) supports only MSI on Windows.
-- **Posture reports** are not received by devcp (see section 3), so the
-  `posture` module shows degraded.
 - devcp sends each command once. If the agent was offline until the command
   expired, devcp records it as `EXPIRED`. Send it again.
 

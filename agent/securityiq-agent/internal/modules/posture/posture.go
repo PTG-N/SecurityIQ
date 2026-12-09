@@ -3,7 +3,9 @@
 //
 // Each sweep's full report still goes to the v1 posture endpoint through the
 // Deliver callback, so the server's compliance and identity scoring keep
-// working unchanged. In addition the module emits a `policy_drift` event
+// working unchanged. `serve` delivers it over the agent's mTLS control-plane
+// client (docs/agent/WIRE.md "Posture reports"); a delivery error leaves the
+// report queued and the module degraded until a later sweep delivers it. In addition the module emits a `policy_drift` event
 // whenever an actionable rule changes between pass and fail, which is the
 // signal the detection and response pipeline needs in real time.
 package posture

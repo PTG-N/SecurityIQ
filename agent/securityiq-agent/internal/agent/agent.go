@@ -50,6 +50,9 @@ type Config struct {
 	MaxBackoff      time.Duration // default 5 min
 	CommandWorkers  int           // default 4
 	CommandDeadline time.Duration // default 5 min
+	// MaxPackageBytes caps a software package; default 2 GB
+	// (DefaultMaxPackageBytes). A manifest naming a larger size is refused.
+	MaxPackageBytes int64
 }
 
 // Agent is one running agent.
@@ -99,6 +102,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if cfg.CommandDeadline <= 0 {
 		cfg.CommandDeadline = 5 * time.Minute
+	}
+	if cfg.MaxPackageBytes <= 0 {
+		cfg.MaxPackageBytes = DefaultMaxPackageBytes
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -162,6 +168,21 @@ func New(cfg Config) (*Agent, error) {
 
 // DeviceID is this device's stable identifier.
 func (a *Agent) DeviceID() string { return a.id.DeviceID }
+
+// ReportPosture delivers a batch of full posture reports over the mTLS
+// control-plane client (docs/agent/WIRE.md "Posture reports"). Before
+// enrolment there is no client certificate, so it refuses and the caller
+// keeps the batch queued.
+func (a *Agent) ReportPosture(ctx context.Context, batch interface{}) (int, error) {
+	if !a.Enrolled() {
+		return 0, errors.New("not enrolled with the control plane yet")
+	}
+	ack, err := a.client.ReportPosture(ctx, batch)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Accepted, nil
+}
 
 // Enrolled reports whether control-plane credentials are present.
 func (a *Agent) Enrolled() bool { return a.creds != nil }

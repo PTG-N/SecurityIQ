@@ -28,6 +28,7 @@ const usage = `devcp - SecurityIQ TEST control plane (NOT FOR PRODUCTION)
 Usage:
   devcp serve   [-dir D] [-addr 127.0.0.1:8443] [-host NAME]... [-key p256|ed25519] [-token T]
   devcp devices [-dir D]
+  devcp posture [<device|first>] [-json]   (latest posture report: summary and failing rules)
   devcp send    <device|first> <COMMAND_TYPE> [key=value ...] [-wait 60] [-lifetime 10m]
   devcp policy  <device|first> <file.json> [-wait 60]
   devcp package add <softwareId> <file.msi> --product-code {GUID} --name NAME [--version V] [--publisher P]
@@ -66,6 +67,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = cmdServe(ctx, rest, stdout)
 	case "devices":
 		err = cmdDevices(rest, stdout)
+	case "posture":
+		err = cmdPosture(rest, stdout)
 	case "send":
 		err = cmdSend(rest, stdout)
 	case "policy":

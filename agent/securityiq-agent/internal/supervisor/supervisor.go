@@ -25,6 +25,9 @@ type Supervisor struct {
 	client *transport.Client
 	log    *log.Logger
 
+	// reporter, when set, replaces client.Report (see UseReporter).
+	reporter Reporter
+
 	bundleID  string
 	bundleVer string
 	bundleErr error
@@ -46,6 +49,17 @@ type Report struct {
 	BundleID    string            `json:"rule_bundle_id"`
 	BundleVer   string            `json:"rule_bundle_version"`
 }
+
+// Reporter ships one batch of reports ({device_id, reports[]}) and returns
+// how many the server accepted.
+type Reporter func(batch interface{}) (accepted int, err error)
+
+// UseReporter routes delivery through r instead of the v1 transport client.
+// `serve` passes the control-plane client's ReportPosture, so posture
+// reports use the same pinned CA, mTLS certificate and request signature as
+// every other agent call (docs/agent/WIRE.md "Posture reports"). Call it
+// before the first Deliver.
+func (s *Supervisor) UseReporter(r Reporter) { s.reporter = r }
 
 func New(cfg config.Config) (*Supervisor, error) {
 	var bundleErr error
@@ -99,6 +113,10 @@ func (s *Supervisor) Sweep() (*Report, error) {
 
 // Deliver builds a posture report from a sweep that already ran, spools it and
 // attempts delivery. The posture module calls it so a sweep runs only once.
+//
+// The report is spooled before delivery is attempted. A delivery error is
+// returned with the report: the report stays queued and is retried by the
+// next Flush, but the caller can say that delivery is behind.
 func (s *Supervisor) Deliver(snap *collect.Snapshot, results []rules.Result) (*Report, error) {
 	report := &Report{
 		DeviceID:    s.id.DeviceID,
@@ -121,30 +139,46 @@ func (s *Supervisor) Deliver(snap *collect.Snapshot, results []rules.Result) (*R
 	if err := s.spool.Enqueue("posture_report", report); err != nil {
 		return report, err
 	}
-	s.Flush()
+	if err := s.Flush(); err != nil {
+		return report, err
+	}
 	return report, nil
 }
 
-// Flush drains the spool. Delivery failures are left queued for the next attempt.
-func (s *Supervisor) Flush() {
+// Flush drains the spool. Delivery failures are left queued for the next
+// attempt and returned.
+func (s *Supervisor) Flush() error {
 	envelopes, paths, err := s.spool.Peek(s.cfg.MaxBatchEvents)
-	if err != nil || len(envelopes) == 0 {
-		return
+	if err != nil {
+		return err
+	}
+	if len(envelopes) == 0 {
+		return nil
 	}
 	payloads := make([]json.RawMessage, 0, len(envelopes))
 	for _, e := range envelopes {
 		payloads = append(payloads, e.Payload)
 	}
-	ack, err := s.client.Report(map[string]interface{}{
+	batch := map[string]interface{}{
 		"device_id": s.id.DeviceID,
 		"reports":   payloads,
-	})
+	}
+	var accepted int
+	if s.reporter != nil {
+		accepted, err = s.reporter(batch)
+	} else {
+		var ack *transport.ReportAck
+		if ack, err = s.client.Report(batch); err == nil {
+			accepted = ack.Accepted
+		}
+	}
 	if err != nil {
 		s.log.Printf("delivery failed (%d queued, will retry): %v", s.spool.Depth(), err)
-		return
+		return err
 	}
 	s.spool.Ack(paths)
-	s.log.Printf("delivered %d report(s); %d still queued", ack.Accepted, s.spool.Depth())
+	s.log.Printf("delivered %d report(s); %d still queued", accepted, s.spool.Depth())
+	return nil
 }
 
 // Status fetches this device's server-side assessment.
@@ -221,7 +255,7 @@ func (s *Supervisor) Run(stop <-chan struct{}) {
 			return
 		case <-fast.C:
 			// Fast loop: drain the spool and retry anything the network ate.
-			s.Flush()
+			_ = s.Flush()
 			fast.Reset(jitter(s.cfg.FastInterval))
 		case <-slow.C:
 			if _, err := s.Sweep(); err != nil {
