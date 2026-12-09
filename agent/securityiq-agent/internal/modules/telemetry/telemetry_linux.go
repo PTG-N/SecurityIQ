@@ -20,9 +20,14 @@ import (
 // internal/sensors/linux:
 //
 //	process_start/exit   netlink proc connector, /proc polling fallback
-//	network_connect/listen  /proc/net/{tcp,udp}{,6} polling with pid mapping
-//	file_create/modify/delete/rename  inotify on fim.paths (real time)
-//	logon/logoff         /var/log/wtmp
+//	network_connect/listen  NETLINK_SOCK_DIAG snapshot diff (TCP/UDP, v4/v6),
+//	                     /proc/net fallback per table; pid via /proc/*/fd
+//	dns_query            systemd-resolved query monitor (varlink), where
+//	                     resolved runs; none otherwise (no packet capture)
+//	file_create/modify/delete/rename  inotify on fim.paths (real time),
+//	                     rescan after queue overflow; local filesystems only
+//	logon/logoff         wtmp (utmp snapshots without wtmp); failed logons
+//	                     from btmp as logon with raw_event.outcome=failure
 //
 // fim_change is left to the module's portable baseline scanner; the inotify
 // watcher emits typed file events so the two never duplicate each other.
@@ -120,8 +125,21 @@ func (s *linuxSensor) Run(ctx context.Context, emit Emitter) error {
 	}
 	if s.wantsAny(events.NetConnect, events.NetListen) {
 		ns := lx.NewNetworkSensor(sink, Name, lx.NetworkConfig{PollInterval: networkInterval(poll)})
-		s.addPart("network", fixed("proc-net"), ns.Health)
+		s.addPart("network", func() string {
+			switch ns.Source() {
+			case "sock_diag":
+				return "sock-diag"
+			case "proc_net":
+				return "proc-net"
+			}
+			return ""
+		}, ns.Health)
 		start(ns.Run)
+	}
+	if s.cfg.Wants(events.DNSQuery) {
+		ds := lx.NewDNSSensor(sink, Name, lx.DNSConfig{})
+		s.addPart("dns", ds.Mode, ds.Health)
+		start(ds.Run)
 	}
 	if s.wantsAny(events.FileCreate, events.FileModify, events.FileDelete, events.FileRename) && len(s.cfg.FIM.Paths) > 0 {
 		fs, err := lx.NewFIMSensor(sink, Name, lx.FIMConfig{
@@ -139,7 +157,7 @@ func (s *linuxSensor) Run(ctx context.Context, emit Emitter) error {
 	}
 	if s.wantsAny(events.Logon, events.Logoff) {
 		ls := lx.NewLogonSensor(sink, Name, lx.LogonConfig{})
-		s.addPart("logon", fixed("wtmp"), ls.Health)
+		s.addPart("logon", ls.Mode, ls.Health)
 		start(ls.Run)
 	}
 	<-ctx.Done()
