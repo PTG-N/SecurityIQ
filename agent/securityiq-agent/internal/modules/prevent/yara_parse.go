@@ -24,6 +24,8 @@ var yaraKeywords = map[string]bool{
 	"ascii": true, "wide": true, "nocase": true, "fullword": true, "xor": true,
 	"base64": true, "base64wide": true, "at": true, "in": true, "for": true,
 	"entrypoint": true, "matches": true, "contains": true,
+	"icontains": true, "startswith": true, "endswith": true, "iequals": true,
+	"uint8": true, "uint16": true, "uint32": true, "uint16be": true, "uint32be": true,
 }
 
 // hexFrag is a run of bytes in a hex string with no jumps inside it.
@@ -63,10 +65,6 @@ type (
 		min, max int // inclusive bounds on how many of set must match
 		set      []int
 	}
-	condSize struct {
-		op tokKind
-		n  int64
-	}
 )
 
 type parsedRule struct {
@@ -80,13 +78,14 @@ type parsedRule struct {
 }
 
 type parser struct {
-	lx    *lexer
-	depth int
+	lx      *lexer
+	depth   int
+	imports map[string]bool // modules imported by this source
 }
 
 // parseRules parses one rule source into rules. All errors are *SyntaxError.
 func parseRules(name, src string) ([]*parsedRule, error) {
-	p := &parser{lx: newLexer(name, src)}
+	p := &parser{lx: newLexer(name, src), imports: map[string]bool{}}
 	var out []*parsedRule
 	for {
 		t, err := p.lx.peek()
@@ -95,6 +94,12 @@ func parseRules(name, src string) ([]*parsedRule, error) {
 		}
 		if t.kind == tEOF {
 			return out, nil
+		}
+		if t.kind == tIdent && t.text == "import" {
+			if err := p.parseImport(); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		r, err := p.parseRule()
 		if err != nil {
@@ -105,6 +110,22 @@ func parseRules(name, src string) ([]*parsedRule, error) {
 			return nil, p.errTok(t, "more than %d rules in one source", maxRulesPerSet)
 		}
 	}
+}
+
+// parseImport reads `import "name"`; only the modules in the catalogue
+// (pe, elf, macho, math) are accepted.
+func (p *parser) parseImport() error {
+	p.lx.next()
+	t, err := p.expect(tText, "after 'import'")
+	if err != nil {
+		return err
+	}
+	name := string(t.raw)
+	if _, ok := modules[name]; !ok {
+		return p.errTok(t, "module %q is not supported (supported: elf, macho, math, pe)", name)
+	}
+	p.imports[name] = true
+	return nil
 }
 
 func (p *parser) errTok(t token, format string, a ...interface{}) error {
@@ -140,8 +161,8 @@ func (p *parser) parseRule() (*parsedRule, error) {
 	}
 	if t.kind == tIdent {
 		switch t.text {
-		case "import", "include":
-			return nil, p.errTok(t, "'%s' is not supported: modules and includes are outside the supported subset", t.text)
+		case "include":
+			return nil, p.errTok(t, "'include' is not supported: each rule set is one self-contained source")
 		case "private", "global":
 			return nil, p.errTok(t, "'%s' rules are not supported", t.text)
 		}
@@ -541,22 +562,76 @@ func parseJump(spec string) (jumpRange, error) {
 }
 
 // ---- condition ------------------------------------------------------------
+//
+// Grammar (precedence low to high):
+//
+//	expr    := and ( "or" and )*
+//	and     := not ( "and" not )*
+//	not     := "not" not | cmp
+//	cmp     := sum [ ("<"|"<="|">"|">="|"=="|"!=") sum | strop sum ]
+//	sum     := atom ( ("+"|"-") atom )*
+//	atom    := "(" expr ")" | $id | N "of" set | ("any"|"all"|"none") "of" set
+//	         | "true" | "false" | number | float | "text" | "filesize"
+//	         | uintN "(" sum ")" | module "." name [ "(" args ")" ]
+//	         | module "." array "[" sum "]" "." field
+//
+// Every level returns a typed operand; and, or, not and the rule's
+// condition need booleans.
+
+// operand is a parsed sub-expression with its static type.
+type operand struct {
+	ty      vtype
+	b       condNode // tyBool
+	v       valNode  // tyInt, tyFloat, tyStr; also tyBool module results
+	tok     token    // first token, for errors
+	literal bool     // a bare number literal
+	call    bool     // a module function result (may be used as a boolean)
+}
+
+func boolOp(b condNode, t token) operand { return operand{ty: tyBool, b: b, tok: t} }
+
+// asBool converts an operand for a boolean context.
+func (p *parser) asBool(o operand) (condNode, error) {
+	switch {
+	case o.ty == tyBool && o.b != nil:
+		return o.b, nil
+	case o.ty == tyBool:
+		return condTruthy{o.v}, nil
+	case o.call && (o.ty == tyInt || o.ty == tyFloat):
+		return condTruthy{o.v}, nil // e.g. pe.imports("kernel32.dll") counts
+	case o.literal:
+		return nil, p.errTok(o.tok, "a bare number is only valid as 'N of ...' or in a comparison")
+	case o.tok.kind == tIdent && o.tok.text == "filesize":
+		return nil, p.errTok(o.tok, "expected comparison operator after 'filesize'")
+	}
+	return nil, p.errTok(o.tok, "expected a boolean condition, found a %s expression; add a comparison operator", o.ty)
+}
 
 func (p *parser) parseExpr(r *parsedRule) (condNode, error) {
-	p.depth++
-	defer func() { p.depth-- }()
-	if p.depth > maxCondDepth {
-		t, _ := p.lx.peek()
-		return nil, p.errTok(t, "condition nested deeper than %d", maxCondDepth)
-	}
-	left, err := p.parseAnd(r)
+	o, err := p.parseOr(r)
 	if err != nil {
 		return nil, err
+	}
+	return p.asBool(o)
+}
+
+func (p *parser) enter(t token) error {
+	p.depth++
+	if p.depth > maxCondDepth {
+		return p.errTok(t, "condition nested deeper than %d", maxCondDepth)
+	}
+	return nil
+}
+
+func (p *parser) parseOr(r *parsedRule) (operand, error) {
+	left, err := p.parseAnd(r)
+	if err != nil {
+		return left, err
 	}
 	for {
 		t, err := p.lx.peek()
 		if err != nil {
-			return nil, err
+			return left, err
 		}
 		if t.kind != tIdent || t.text != "or" {
 			return left, nil
@@ -564,21 +639,29 @@ func (p *parser) parseExpr(r *parsedRule) (condNode, error) {
 		p.lx.next()
 		right, err := p.parseAnd(r)
 		if err != nil {
-			return nil, err
+			return right, err
 		}
-		left = condOr{left, right}
+		a, err := p.asBool(left)
+		if err != nil {
+			return left, err
+		}
+		b, err := p.asBool(right)
+		if err != nil {
+			return left, err
+		}
+		left = boolOp(condOr{a, b}, left.tok)
 	}
 }
 
-func (p *parser) parseAnd(r *parsedRule) (condNode, error) {
+func (p *parser) parseAnd(r *parsedRule) (operand, error) {
 	left, err := p.parseNot(r)
 	if err != nil {
-		return nil, err
+		return left, err
 	}
 	for {
 		t, err := p.lx.peek()
 		if err != nil {
-			return nil, err
+			return left, err
 		}
 		if t.kind != tIdent || t.text != "and" {
 			return left, nil
@@ -586,31 +669,232 @@ func (p *parser) parseAnd(r *parsedRule) (condNode, error) {
 		p.lx.next()
 		right, err := p.parseNot(r)
 		if err != nil {
-			return nil, err
+			return right, err
 		}
-		left = condAnd{left, right}
+		a, err := p.asBool(left)
+		if err != nil {
+			return left, err
+		}
+		b, err := p.asBool(right)
+		if err != nil {
+			return left, err
+		}
+		left = boolOp(condAnd{a, b}, left.tok)
 	}
 }
 
-func (p *parser) parseNot(r *parsedRule) (condNode, error) {
+func (p *parser) parseNot(r *parsedRule) (operand, error) {
+	t, err := p.lx.peek()
+	if err != nil {
+		return operand{}, err
+	}
+	if t.kind == tIdent && t.text == "not" {
+		p.lx.next()
+		if err := p.enter(t); err != nil {
+			return operand{}, err
+		}
+		defer func() { p.depth-- }()
+		x, err := p.parseNot(r)
+		if err != nil {
+			return x, err
+		}
+		b, err := p.asBool(x)
+		if err != nil {
+			return x, err
+		}
+		return boolOp(condNot{b}, t), nil
+	}
+	return p.parseCmp(r)
+}
+
+func isCmp(k tokKind) bool {
+	switch k {
+	case tLT, tLE, tGT, tGE, tEQ, tNE:
+		return true
+	}
+	return false
+}
+
+func (p *parser) parseCmp(r *parsedRule) (operand, error) {
+	left, err := p.parseSum(r)
+	if err != nil {
+		return left, err
+	}
+	t, err := p.lx.peek()
+	if err != nil {
+		return left, err
+	}
+	switch {
+	case isCmp(t.kind):
+		p.lx.next()
+		right, err := p.parseSum(r)
+		if err != nil {
+			return right, err
+		}
+		num := func(o operand) bool { return o.ty == tyInt || o.ty == tyFloat }
+		switch {
+		case num(left) && num(right):
+			return boolOp(condCmp{op: t.kind, a: left.v, b: right.v}, left.tok), nil
+		case left.ty == tyStr && right.ty == tyStr:
+			if t.kind != tEQ && t.kind != tNE {
+				return left, p.errTok(t, "text can only be compared with == and !=")
+			}
+			return boolOp(condCmp{op: t.kind, a: left.v, b: right.v, str: true}, left.tok), nil
+		}
+		return left, p.errTok(t, "cannot compare a %s with a %s", left.ty, right.ty)
+	case t.kind == tIdent && strOps[t.text]:
+		p.lx.next()
+		right, err := p.parseSum(r)
+		if err != nil {
+			return right, err
+		}
+		if left.ty != tyStr || right.ty != tyStr {
+			return left, p.errTok(t, "'%s' needs text on both sides", t.text)
+		}
+		return boolOp(condStrOp{op: t.text, a: left.v, b: right.v}, left.tok), nil
+	case t.kind == tIdent && (t.text == "at" || t.text == "in"):
+		return left, p.errTok(t, "expected 'and', 'or' or ')': string offsets ('%s') are not supported", t.text)
+	case t.kind == tIdent && t.text == "matches":
+		return left, p.errTok(t, "'matches' (regular expressions) is not supported")
+	}
+	return left, nil
+}
+
+func (p *parser) parseSum(r *parsedRule) (operand, error) {
+	left, err := p.parseAtom(r)
+	if err != nil {
+		return left, err
+	}
+	for {
+		t, err := p.lx.peek()
+		if err != nil {
+			return left, err
+		}
+		if t.kind != tPlus && t.kind != tMinus {
+			return left, nil
+		}
+		p.lx.next()
+		right, err := p.parseAtom(r)
+		if err != nil {
+			return right, err
+		}
+		num := func(o operand) bool { return o.ty == tyInt || o.ty == tyFloat }
+		if !num(left) || !num(right) {
+			return left, p.errTok(t, "'%s' needs numbers on both sides", t.text)
+		}
+		ty := tyInt
+		if left.ty == tyFloat || right.ty == tyFloat {
+			ty = tyFloat
+		}
+		left = operand{ty: ty, v: numArith{op: t.kind, a: left.v, b: right.v}, tok: left.tok}
+	}
+}
+
+// numArg parses "(" sum ")" for uintN and requires an integer.
+func (p *parser) parseArgs(r *parsedRule, fname string, want []vtype, optional int) ([]valNode, error) {
+	if _, err := p.expect(tLParen, "after "+fname); err != nil {
+		return nil, err
+	}
+	var out []valNode
 	t, err := p.lx.peek()
 	if err != nil {
 		return nil, err
 	}
-	if t.kind == tIdent && t.text == "not" {
+	if t.kind == tRParen {
 		p.lx.next()
-		p.depth++
-		defer func() { p.depth-- }()
-		if p.depth > maxCondDepth {
-			return nil, p.errTok(t, "condition nested deeper than %d", maxCondDepth)
+	} else {
+		for {
+			o, err := p.parseSum(r)
+			if err != nil {
+				return nil, err
+			}
+			if len(out) >= len(want) {
+				return nil, p.errTok(o.tok, "%s takes at most %d arguments", fname, len(want))
+			}
+			w := want[len(out)]
+			if o.ty != w && !(w == tyFloat && o.ty == tyInt) {
+				return nil, p.errTok(o.tok, "argument %d of %s must be %s, found %s", len(out)+1, fname, w, o.ty)
+			}
+			out = append(out, o.v)
+			sep, err := p.lx.next()
+			if err != nil {
+				return nil, err
+			}
+			if sep.kind == tRParen {
+				break
+			}
+			if sep.kind != tComma {
+				return nil, p.errTok(sep, "expected ',' or ')' in arguments of %s, found %s", fname, sep.describe())
+			}
 		}
-		x, err := p.parseNot(r)
-		if err != nil {
-			return nil, err
-		}
-		return condNot{x}, nil
 	}
-	return p.parsePrimary(r)
+	if len(out) < len(want)-optional {
+		return nil, p.errTok(t, "%s needs %d arguments, found %d", fname, len(want)-optional, len(out))
+	}
+	return out, nil
+}
+
+func (p *parser) parseModuleRef(r *parsedRule, modTok token, mod *yaraModule) (operand, error) {
+	if !p.imports[modTok.text] {
+		return operand{}, p.errTok(modTok, "module %q is used but not imported (add: import \"%s\")", modTok.text, modTok.text)
+	}
+	if _, err := p.expect(tDot, "after module name "+modTok.text); err != nil {
+		return operand{}, err
+	}
+	nameTok, err := p.expect(tIdent, "(module member)")
+	if err != nil {
+		return operand{}, err
+	}
+	full := modTok.text + "." + nameTok.text
+	if arr, ok := mod.arrays[nameTok.text]; ok {
+		if _, err := p.expect(tLBracket, "after "+full); err != nil {
+			return operand{}, err
+		}
+		idx, err := p.parseSum(r)
+		if err != nil {
+			return idx, err
+		}
+		if idx.ty != tyInt {
+			return idx, p.errTok(idx.tok, "index of %s must be an integer", full)
+		}
+		if _, err := p.expect(tRBracket, "to close "+full+"["); err != nil {
+			return operand{}, err
+		}
+		if _, err := p.expect(tDot, "after "+full+"[...]"); err != nil {
+			return operand{}, err
+		}
+		ft, err := p.expect(tIdent, "(field of "+full+")")
+		if err != nil {
+			return operand{}, err
+		}
+		f, ok := arr.fields[ft.text]
+		if !ok {
+			return operand{}, p.errTok(ft, "%s[] has no field %q", full, ft.text)
+		}
+		return operand{ty: f.ty, v: modIndex{arr: arr, idx: idx.v, field: f}, tok: modTok}, nil
+	}
+	fn, ok := mod.funcs[nameTok.text]
+	if !ok {
+		return operand{}, p.errTok(nameTok, "%s is not supported (see the package documentation for the supported module members)", full)
+	}
+	t, err := p.lx.peek()
+	if err != nil {
+		return operand{}, err
+	}
+	if fn.args == nil {
+		if t.kind == tLParen {
+			return operand{}, p.errTok(t, "%s is a field, not a function", full)
+		}
+		return operand{ty: fn.ty, v: modCall{fn: fn}, tok: modTok}, nil
+	}
+	if t.kind != tLParen {
+		return operand{}, p.errTok(t, "%s is a function: expected '('", full)
+	}
+	args, err := p.parseArgs(r, full, fn.args, fn.optArgs)
+	if err != nil {
+		return operand{}, err
+	}
+	return operand{ty: fn.ty, v: modCall{fn: fn, args: args}, tok: modTok, call: true}, nil
 }
 
 func (p *parser) lookupString(r *parsedRule, t token) ([]int, error) {
@@ -644,71 +928,85 @@ func (p *parser) lookupString(r *parsedRule, t token) ([]int, error) {
 	return idx, nil
 }
 
-func (p *parser) parsePrimary(r *parsedRule) (condNode, error) {
+func (p *parser) parseAtom(r *parsedRule) (operand, error) {
 	t, err := p.lx.next()
 	if err != nil {
-		return nil, err
+		return operand{}, err
 	}
 	switch t.kind {
 	case tLParen:
-		x, err := p.parseExpr(r)
+		if err := p.enter(t); err != nil {
+			return operand{}, err
+		}
+		defer func() { p.depth-- }()
+		x, err := p.parseOr(r)
 		if err != nil {
-			return nil, err
+			return x, err
 		}
 		if _, err := p.expect(tRParen, "to close '('"); err != nil {
-			return nil, err
+			return x, err
 		}
+		x.literal = false
 		return x, nil
 	case tStringID:
 		if strings.HasSuffix(t.text, "*") {
-			return nil, p.errTok(t, "wildcard %s is only allowed inside an 'of' set", t.text)
+			return operand{}, p.errTok(t, "wildcard %s is only allowed inside an 'of' set", t.text)
 		}
 		idx, err := p.lookupString(r, t)
 		if err != nil {
-			return nil, err
+			return operand{}, err
 		}
-		return condStr{idx[0]}, nil
+		return boolOp(condStr{idx[0]}, t), nil
 	case tNumber:
-		return p.parseOf(r, t, int(t.num), int(t.num), true)
+		nt, err := p.lx.peek()
+		if err != nil {
+			return operand{}, err
+		}
+		if nt.kind == tIdent && nt.text == "of" {
+			c, err := p.parseOf(r, t, int(t.num), int(t.num), true)
+			return boolOp(c, t), err
+		}
+		return operand{ty: tyInt, v: numLit{vInt(t.num)}, tok: t, literal: true}, nil
+	case tFloat:
+		return operand{ty: tyFloat, v: numLit{vFloat(t.f)}, tok: t, literal: true}, nil
+	case tText:
+		return operand{ty: tyStr, v: strLit{string(t.raw)}, tok: t}, nil
 	case tIdent:
 		switch t.text {
 		case "true", "false":
-			return condBool{t.text == "true"}, nil
+			return boolOp(condBool{t.text == "true"}, t), nil
 		case "any":
-			return p.parseOf(r, t, 1, -1, false)
+			c, err := p.parseOf(r, t, 1, -1, false)
+			return boolOp(c, t), err
 		case "all":
-			return p.parseOf(r, t, -1, -1, false)
+			c, err := p.parseOf(r, t, -1, -1, false)
+			return boolOp(c, t), err
 		case "none":
-			return p.parseOf(r, t, 0, 0, false)
+			c, err := p.parseOf(r, t, 0, 0, false)
+			return boolOp(c, t), err
 		case "filesize":
-			op, err := p.lx.next()
-			if err != nil {
-				return nil, err
-			}
-			switch op.kind {
-			case tLT, tLE, tGT, tGE, tEQ, tNE:
-			default:
-				return nil, p.errTok(op, "expected comparison operator after 'filesize', found %s", op.describe())
-			}
-			n, err := p.expect(tNumber, "after 'filesize "+op.text+"'")
-			if err != nil {
-				return nil, err
-			}
-			return condSize{op: op.kind, n: n.num}, nil
+			return operand{ty: tyInt, v: fileSize{}, tok: t}, nil
 		case "them":
-			return nil, p.errTok(t, "'them' must follow 'any of', 'all of', 'none of' or 'N of'")
+			return operand{}, p.errTok(t, "'them' must follow 'any of', 'all of', 'none of' or 'N of'")
+		}
+		if ri, ok := readInts[t.text]; ok {
+			args, err := p.parseArgs(r, t.text, []vtype{tyInt}, 0)
+			if err != nil {
+				return operand{}, err
+			}
+			return operand{ty: tyInt, v: readInt{n: ri.n, be: ri.be, off: args[0]}, tok: t}, nil
+		}
+		if mod, ok := modules[t.text]; ok {
+			return p.parseModuleRef(r, t, mod)
 		}
 	}
-	return nil, p.errTok(t, "unexpected %s in condition (supported: $id, N/any/all/none of them, filesize, and, or, not, parentheses)", t.describe())
+	return operand{}, p.errTok(t, "unexpected %s in condition (supported: $id, N/any/all/none of them, filesize, uintN(offset), pe/elf/macho/math module members, comparisons, + and -, and, or, not, parentheses)", t.describe())
 }
 
 // parseOf parses "of them" / "of ($a, $b*)" after the quantifier. min==-1
 // means "all of the set". numeric marks an explicit N.
 func (p *parser) parseOf(r *parsedRule, q token, min, max int, numeric bool) (condNode, error) {
 	if _, err := p.expectKeyword("of", "after quantifier"); err != nil {
-		if numeric {
-			return nil, p.errTok(q, "a bare number is only valid as 'N of ...' (arithmetic is not supported)")
-		}
 		return nil, err
 	}
 	t, err := p.lx.next()
@@ -773,17 +1071,11 @@ func (p *parser) parseOf(r *parsedRule, q token, min, max int, numeric bool) (co
 
 // ---- evaluation -------------------------------------------------------------
 
-type evalCtx struct {
-	found    []bool // per rule string
-	filesize int64
-}
-
-func (c condOr) eval(x *evalCtx) bool   { return c.a.eval(x) || c.b.eval(x) }
-func (c condAnd) eval(x *evalCtx) bool  { return c.a.eval(x) && c.b.eval(x) }
-func (c condNot) eval(x *evalCtx) bool  { return !c.x.eval(x) }
-func (c condBool) eval(*evalCtx) bool   { return c.v }
-func (c condStr) eval(x *evalCtx) bool  { return x.found[c.idx] }
-func (c condSize) eval(x *evalCtx) bool { return compareInt(c.op, x.filesize, c.n) }
+func (c condOr) eval(x *evalCtx) bool  { return c.a.eval(x) || c.b.eval(x) }
+func (c condAnd) eval(x *evalCtx) bool { return c.a.eval(x) && c.b.eval(x) }
+func (c condNot) eval(x *evalCtx) bool { return !c.x.eval(x) }
+func (c condBool) eval(*evalCtx) bool  { return c.v }
+func (c condStr) eval(x *evalCtx) bool { return x.found[c.idx] }
 func (c condOf) eval(x *evalCtx) bool {
 	n := 0
 	for _, i := range c.set {

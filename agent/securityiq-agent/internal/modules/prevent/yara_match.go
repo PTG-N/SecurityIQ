@@ -2,6 +2,7 @@ package prevent
 
 import (
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -455,11 +456,19 @@ type Match struct {
 // Scan runs every rule against buf. filesize is the real size of the file,
 // which may exceed len(buf) when content was truncated at the scan cap.
 func (rs *RuleSet) Scan(buf []byte, filesize int64) []Match {
+	return rs.ScanAt(buf, filesize, nil)
+}
+
+// ScanAt is Scan with access to the whole file through ra, for conditions
+// that read past the scanned content (module fields of large executables,
+// uintN at far offsets, math.entropy). ra may be nil.
+func (rs *RuleSet) ScanAt(buf []byte, filesize int64, ra io.ReaderAt) []Match {
 	found := make([]bool, rs.nStrings)
 	rs.findStrings(buf, found)
 	var out []Match
+	ctx := newEvalCtx(buf, filesize, ra) // shared: executables are parsed once per file
 	for _, r := range rs.rules {
-		ctx := &evalCtx{found: found[r.strBase : r.strBase+r.nStr], filesize: filesize}
+		ctx.found = found[r.strBase : r.strBase+r.nStr]
 		if r.cond.eval(ctx) {
 			m := Match{Rule: r.RuleInfo}
 			for i, f := range ctx.found {

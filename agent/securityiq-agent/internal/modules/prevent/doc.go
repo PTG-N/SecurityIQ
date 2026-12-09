@@ -15,10 +15,11 @@
 // # Supported YARA subset
 //
 // Rule structure:
-//   - rule NAME [: tag1 tag2 ...] { [meta:] [strings:] condition: }
+//   - import "pe" | "elf" | "macho" | "math" (top level; nothing else);
+//     rule NAME [: tag1 tag2 ...] { [meta:] [strings:] condition: }
 //   - Comments: // line and /* block */ (also inside hex strings).
-//   - Not supported: import, include, private and global rules, external
-//     variables, rule references in conditions.
+//   - Not supported: include, private and global rules, external variables,
+//     rule references in conditions, any other module.
 //
 // meta: key = "text" | integer | true | false. Keys with meaning to the agent:
 // description, severity (critical|high|medium|low|info, default high),
@@ -37,17 +38,51 @@
 //     ( AA | BB ), negation (~), unbounded jumps [n-], anonymous strings ($),
 //     and the fullword, xor, base64, base64wide and private modifiers.
 //   - Every string needs at least two consecutive fixed bytes, and must be
-//     used by the condition.
+//     used by the condition. The strings section is optional.
 //
 // condition: boolean expressions over
 //   - $id (the string occurs anywhere in the scanned content);
 //   - any of them, all of them, none of them, N of them, and the same with an
 //     explicit set: any of ($a, $b, $c*) where $c* matches by prefix;
-//   - filesize <, <=, >, >=, ==, != N with optional KB or MB suffix
-//     (filesize is the real file size, even when content was truncated);
+//   - integers, floats (7.5) and "text"; filesize (the real file size, even
+//     when content was truncated); uint8, uint16, uint32 (little endian),
+//     uint16be, uint32be (offset); + and - on numbers;
+//   - comparisons <, <=, >, >=, ==, != on numbers; == and != on text, and
+//     contains, icontains, startswith, endswith, iequals;
+//   - module members (after the matching import):
+//     pe: is_pe, is_dll(), is_32bit(), is_64bit(), machine, characteristics,
+//     subsystem, timestamp, entry_point (file offset), entry_point_raw (RVA),
+//     number_of_sections, number_of_imports, number_of_imported_functions,
+//     imports(dll) (count) and imports(dll, function) (both case-insensitive),
+//     section_index(name), sections[i].name / virtual_address / virtual_size
+//     / raw_data_offset / raw_data_size / characteristics, and the constants
+//     MACHINE_I386, MACHINE_AMD64, MACHINE_ARM, MACHINE_ARM64, DLL,
+//     EXECUTABLE_IMAGE, SUBSYSTEM_NATIVE, SUBSYSTEM_WINDOWS_GUI,
+//     SUBSYSTEM_WINDOWS_CUI, SECTION_CNT_CODE, SECTION_MEM_EXECUTE,
+//     SECTION_MEM_WRITE, SECTION_MEM_READ;
+//     elf: type, machine, entry_point (file offset), number_of_sections,
+//     number_of_segments, sections[i].name / size / offset / address / type,
+//     ET_REL, ET_EXEC, ET_DYN, EM_386, EM_X86_64, EM_ARM, EM_AARCH64, and the
+//     SecurityIQ extensions section_index(name), imports(symbol),
+//     has_library(soname);
+//     macho (thin binaries): cputype, filetype, entry_point (file offset),
+//     number_of_segments, has_import(symbol), has_dylib(path),
+//     CPU_TYPE_X86, CPU_TYPE_X86_64, CPU_TYPE_ARM, CPU_TYPE_ARM64,
+//     MH_EXECUTE, MH_DYLIB, MH_BUNDLE;
+//     math: entropy(offset, size) (bits per byte, 0 to 8);
 //   - true, false, and, or, not, parentheses (precedence: not > and > or).
+//   - A value that does not exist (a pe field of a file that is not a PE,
+//     a read past the end, an index out of range) makes every comparison
+//     with it false. Unlike YARA, "not" of such a comparison is true, so
+//     guard negations with pe.is_pe and the like.
 //   - Not supported: #count, @offset, !length, "at" and "in", for..of loops,
-//     arithmetic, module functions such as pe.* or math.entropy.
+//     matches, multiplication and division, other module members.
+//
+// Executables are parsed only when a rule uses a module member, at most
+// once per file, through a reader capped at 32 MB of reads (tables over
+// 16 MB are skipped, so imports become undefined) and with panics in the
+// parser recovered. math.entropy reads at most 1 MB + 4 x filesize bytes
+// per file across all rules.
 //
 // Errors carry source:line:col and a description of what was expected.
 //

@@ -235,7 +235,7 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
 	res.SHA256 = hex.EncodeToString(sum[:])
-	e.judge(&res, sum, sb.content)
+	e.judge(&res, sum, sb.content, f)
 	return res
 }
 
@@ -243,11 +243,11 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 func (e *Engine) ScanBytes(name string, data []byte) FileResult {
 	sum := sha256.Sum256(data)
 	res := FileResult{Path: name, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
-	e.judge(&res, sum, data)
+	e.judge(&res, sum, data, nil)
 	return res
 }
 
-func (e *Engine) judge(res *FileResult, sum [32]byte, content []byte) {
+func (e *Engine) judge(res *FileResult, sum [32]byte, content []byte, ra io.ReaderAt) {
 	allowed, blocked := e.Hashes.Lookup(sum)
 	if allowed {
 		res.Verdict = VerdictAllowed
@@ -262,7 +262,7 @@ func (e *Engine) judge(res *FileResult, sum [32]byte, content []byte) {
 			Description: name, Severity: blocked.severity})
 	}
 	if e.Rules != nil {
-		for _, m := range e.Rules.Scan(content, res.Size) {
+		for _, m := range e.Rules.ScanAt(content, res.Size, ra) {
 			res.Findings = append(res.Findings, Finding{Source: "yara", Rule: m.Rule.Name,
 				Description: m.Rule.Description, Severity: m.Rule.Severity,
 				Technique: m.Rule.Technique, Tactic: m.Rule.Tactic, Strings: m.Strings})
