@@ -53,8 +53,8 @@ jobs:
       run:
         working-directory: agent/securityiq-agent
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: agent/securityiq-agent/go.mod
       - run: test -z "$(gofmt -l .)"
@@ -75,8 +75,8 @@ jobs:
           - { goos: linux,   goarch: amd64, ext: "" }
           - { goos: linux,   goarch: arm64, ext: "" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: agent/securityiq-agent/go.mod
       - name: build
@@ -91,7 +91,7 @@ jobs:
           go build -trimpath \
             -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=${VERSION}" \
             -o "$GITHUB_WORKSPACE/out/securityiq-agent-${GOOS}-${GOARCH}${{ matrix.ext }}" ./cmd/agent
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bin-${{ matrix.goos }}-${{ matrix.goarch }}
           path: out/
@@ -101,11 +101,11 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: agent/securityiq-agent/go.mod
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: bin-linux-*
           path: bin
@@ -125,7 +125,7 @@ jobs:
           done
           for d in pkgs/*.deb; do dpkg-deb -I "$d"; dpkg-deb -c "$d"; done
           for t in pkgs/*.tar.gz; do tar -tvzf "$t"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-linux
           path: |
@@ -135,11 +135,13 @@ jobs:
   linux-rpm:
     needs: [version, build]
     runs-on: ubuntu-latest
+    # TODO(pinning): pin by digest (fedora:41@sha256:...) once someone with
+    # registry access records it; actions below are pinned to commit SHAs.
     container: fedora:41
     steps:
       - run: dnf install -y rpm-build git-core findutils coreutils
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: bin-linux-*
           path: bin
@@ -153,7 +155,7 @@ jobs:
               --binary "bin/securityiq-agent-linux-$arch" --out pkgs
           done
           for r in pkgs/*.rpm; do rpm -qip "$r"; rpm -qlvp "$r"; rpm -qp --scripts "$r"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-rpm
           path: pkgs/*.rpm
@@ -169,8 +171,8 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: bin-windows-*
           path: bin
@@ -208,6 +210,38 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
           }
 
+      - name: MSI takes over a state folder a non-admin created first (SR-06)
+        # A local standard user owns C:\ProgramData\SecurityIQ before the
+        # install and has planted controlplane.json in it. The MSI must move
+        # that folder aside and create a clean one: owner Administrators,
+        # protected DACL for SYSTEM and Administrators only.
+        run: |
+          $msi = (Get-ChildItem pkgs\*-x64.msi).FullName
+          $state = "$env:ProgramData\SecurityIQ"
+          if (Test-Path $state) { Remove-Item $state -Recurse -Force }
+          $pw = 'Ci-' + [guid]::NewGuid().ToString('N') + '!aA1'
+          net user siqci $pw /add | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'cannot create the test user' }
+          New-Item -ItemType Directory $state | Out-Null
+          '{"planted":true}' | Set-Content -Encoding ascii "$state\controlplane.json"
+          icacls $state /grant 'siqci:(OI)(CI)F' /T /Q | Out-Null
+          icacls $state /setowner siqci /T /Q | Out-Null
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\install-preowned.log`" SERVER_URL=https://securityiq.example.invalid" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install-preowned.log" -Tail 200; throw "msiexec /i exited $($p.ExitCode)" }
+          $acl = Get-Acl $state
+          $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+          if ($owner -ne 'S-1-5-32-544') { throw "state folder owner is $owner, not Administrators" }
+          if (-not $acl.AreAccessRulesProtected) { throw 'state folder DACL is not protected' }
+          $who = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique
+          if (Compare-Object $who @('S-1-5-18', 'S-1-5-32-544')) { throw "state folder ACL is not SYSTEM + Administrators only: $who" }
+          if (Test-Path "$state\controlplane.json") { throw 'planted controlplane.json survived the install' }
+          $aside = Get-ChildItem "$env:ProgramData" -Directory -Filter 'SecurityIQ.untrusted-*'
+          if (-not $aside -or -not (Test-Path (Join-Path $aside[0].FullName 'controlplane.json'))) { throw 'pre-owned folder was not moved aside intact' }
+          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn PURGE_STATE=1" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /x exited $($p.ExitCode)" }
+          $aside | Remove-Item -Recurse -Force
+          net user siqci /delete | Out-Null
+
       - name: MSI install and uninstall without a token
         # Installed-but-not-enrolled: files, service registration, state ACL,
         # update task; the service must stay stopped.
@@ -239,6 +273,7 @@ jobs:
           $log = "$env:RUNNER_TEMP\install-token.log"
           Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$log`" SERVER_URL=https://securityiq.example.invalid ENROLMENT_TOKEN=$marker" -Wait | Out-Null
           if (Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) { throw 'ENROLMENT_TOKEN value appears in the MSI log' }
+          if (Test-Path "$env:ProgramData\SecurityIQ\enrol.token") { throw 'staged enrol.token left behind after a failed enrolment' }
           Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn SERVER_URL=https://securityiq.example.invalid" -Wait | Out-Null
           $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn PURGE_STATE=1" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /x PURGE_STATE=1 exited $($p.ExitCode)" }
@@ -261,7 +296,7 @@ jobs:
           sc.exe delete SecurityIQSmoke | Out-Null
           if ($q -notmatch 'WIN32_EXIT_CODE\s+:\s+1066') { throw 'agent did not run as a Windows service (expected exit code 1066 while unenrolled)' }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-windows
           path: |
@@ -281,8 +316,8 @@ jobs:
       APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
       APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: bin-darwin-*
           path: bin
@@ -322,7 +357,7 @@ jobs:
             --binary-amd64 bin/securityiq-agent-darwin-amd64 --out pkgs
           pkgutil --payload-files pkgs/*.pkg
           pkgutil --check-signature pkgs/*.pkg || echo "unsigned .pkg (no APPLE_INSTALLER_IDENTITY)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-macos
           path: |
@@ -333,12 +368,12 @@ jobs:
     needs: [version, linux-packages, linux-rpm, windows, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: bin-linux-*
           path: release
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: pkg-*
           path: release
@@ -348,7 +383,7 @@ jobs:
         run: |
           find . -type f \( -name 'securityiq-agent*' \) -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: securityiq-agent-${{ needs.version.outputs.version }}
           path: release/
