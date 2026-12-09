@@ -10,9 +10,15 @@ import (
 
 var procGetDriveTypeW = syscall.NewLazyDLL("kernel32.dll").NewProc("GetDriveTypeW")
 
-const driveRemote = 4 // DRIVE_REMOTE
+const (
+	driveRemovable = 2 // DRIVE_REMOVABLE
+	driveFixed     = 3 // DRIVE_FIXED
+	driveRemote    = 4 // DRIVE_REMOTE
+)
 
-// checkVolume refuses a drive letter that is mapped to a network share.
+// checkVolume accepts only a local fixed or removable drive: a mapped
+// network share, a CD-ROM, a RAM disk or a drive letter that does not exist
+// is refused.
 func checkVolume(p string) error {
 	root, err := syscall.UTF16PtrFromString(p[:2] + `\`)
 	if err != nil {
@@ -22,8 +28,12 @@ func checkVolume(p string) error {
 		return fmt.Errorf("cannot check the drive type of %s: %v", p[:2], err)
 	}
 	t, _, _ := procGetDriveTypeW.Call(uintptr(unsafe.Pointer(root)))
-	if t == driveRemote {
+	switch t {
+	case driveFixed, driveRemovable:
+		return nil
+	case driveRemote:
 		return fmt.Errorf("%w: %s is a network drive", ErrNetwork, p[:2])
+	default:
+		return fmt.Errorf("%w: %s is not a local fixed or removable drive (type %d)", ErrNetwork, p[:2], t)
 	}
-	return nil
 }

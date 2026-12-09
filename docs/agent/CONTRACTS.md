@@ -122,9 +122,11 @@ that come from the control plane:
 | --- | --- |
 | `pathsafe.LocalAbs(p) error` | Validate a path in a policy section (fleet documents may mix `C:\…` and `/…`). Refuses UNC, device and namespace paths, relative paths and `..`. |
 | `pathsafe.ForOS(p, goos) error` | `LocalAbs` plus the absolute form of `goos` |
-| `pathsafe.Local(p) error` | Before opening a path on this device: `ForOS(p, runtime.GOOS)` plus, on Windows, no network drive (`GetDriveTypeW`) |
+| `pathsafe.Local(p) error` | Before opening a path on this device: `ForOS(p, runtime.GOOS)` plus, on Windows, a local fixed or removable drive (`GetDriveTypeW`) |
 
-Errors wrap `pathsafe.ErrNetwork`, `ErrRelative`, `ErrDotDot` or
+On Windows `Local` accepts only local fixed or removable drives (the same
+rule as the windows lane's interim `etw.CheckLocalVolume`). Errors wrap
+`pathsafe.ErrNetwork`, `ErrRelative`, `ErrDotDot` or
 `ErrChars`. Every module must validate policy paths with `LocalAbs` (prevent
 `hash_sets`, `rule_sets`, `schedule.paths`, `exclusions` that are paths,
 `canaries.extra_roots`; telemetry `fim.paths`) and call `Local` before use.
@@ -196,6 +198,14 @@ duplicate (`linux-telemetry-respond.md` item 2).
 | `enforce_blocklist` | `false` | Decision 1. When true, new processes matching a `BLOCK_PROCESS`/`BLOCK_HASH` entry are terminated (running ones swept when an entry is added). When false, BLOCK_* only records and reports the entry. Protected system processes, PIDs 0–4 and the agent itself are never killed |
 | `quarantine_max_bytes` | 512 MiB | 1 B – 8 GiB; larger files are refused |
 | `hash_max_bytes` | 256 MiB | 1 B – 4 GiB; larger process images are not hashed for `BLOCK_HASH` |
+| `isolation.allow_dns` | `true` | While isolated, outbound DNS (UDP/TCP 53) to the host's configured resolvers (WFP) or any server (netsh fallback) |
+| `isolation.allow_dhcp` | `true` | While isolated, DHCPv4 (68↔67) and DHCPv6 (546↔547), so a lease can renew |
+| `isolation.allow_agent` | `true` | While isolated, outbound TCP from the agent's own executable to any address (WFP application id), so the session survives a control-plane address change |
+
+The `isolation` switches apply at the next `ISOLATE_ENDPOINT` or agent start
+(re-apply), not to an isolation already in force. Windows WFP honours all
+three; the netsh fallback honours `allow_dns` and `allow_dhcp`; Linux and
+macOS ignore them today.
 
 Block expiry: `expiresAt` on `BLOCK_HASH` / `BLOCK_PROCESS` (Unix seconds).
 Expired entries stop matching at once, are removed from `blocklist.json`

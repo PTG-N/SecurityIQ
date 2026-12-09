@@ -16,8 +16,9 @@
 //   - any `..` component, NUL, CR or LF;
 //   - a second ':' in a Windows path (alternate data streams, `C:\x:y`).
 //
-// On Windows, Local also refuses a drive letter mapped to a network share
-// (GetDriveTypeW == DRIVE_REMOTE).
+// On Windows, Local also requires a local fixed or removable drive
+// (GetDriveTypeW): mapped network shares, CD-ROMs, RAM disks and unknown
+// letters are refused.
 package pathsafe
 
 import (
@@ -87,7 +88,8 @@ func ForOS(p, goos string) error {
 	return nil
 }
 
-// Local is ForOS for this OS plus, on Windows, a refusal of network drives.
+// Local is ForOS for this OS plus, on Windows, a local fixed or removable
+// drive.
 func Local(p string) error {
 	if err := ForOS(p, runtime.GOOS); err != nil {
 		return err
