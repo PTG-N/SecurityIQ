@@ -1,16 +1,24 @@
 name: agent-release
 
 # Builds a release of the endpoint agent from a tag `agent-vX.Y.Z`:
-# six binaries stamped with the version, .deb and .rpm (amd64, arm64), a
-# universal macOS .pkg, x64 and arm64 MSIs, and SHA256SUMS, uploaded as
-# workflow artefacts only. Nothing is published outside GitHub.
+# six binaries stamped with the version, Linux .tar.gz, .deb and .rpm (amd64,
+# arm64), a universal macOS .pkg, x64 and arm64 MSIs, and SHA256SUMS,
+# uploaded as workflow artefacts only. Nothing is published outside GitHub.
 #
-# Signing runs only when its secrets exist (each step is gated on them):
-#   WINDOWS_SIGNING_CERT (base64 .pfx), WINDOWS_SIGNING_CERT_PASSWORD
-#   APPLE_SIGNING_IDENTITY, APPLE_INSTALLER_IDENTITY, APPLE_CERTS_P12 (base64),
-#   APPLE_CERTS_PASSWORD, APPLE_NOTARY_KEY (base64 .p8), APPLE_NOTARY_KEY_ID,
-#   APPLE_NOTARY_ISSUER
-# Without them the artefacts are unsigned (pilot use only).
+# TODO(signing): code signing needs certificates the repository does not
+# hold yet. Every step marked "TODO(signing)" below is skipped until an admin
+# adds these repository secrets (never commit them):
+#   Windows Authenticode, EV code-signing certificate:
+#     WINDOWS_SIGNING_CERT (base64 .pfx), WINDOWS_SIGNING_CERT_PASSWORD
+#     (an EV certificate usually lives on an HSM or a cloud signing service;
+#     then replace the signtool /f step with that service's signing call)
+#   Apple Developer ID + notarisation:
+#     APPLE_SIGNING_IDENTITY ("Developer ID Application: ..."),
+#     APPLE_INSTALLER_IDENTITY ("Developer ID Installer: ..."),
+#     APPLE_CERTS_P12 (base64, both identities), APPLE_CERTS_PASSWORD,
+#     APPLE_NOTARY_KEY (base64 App Store Connect .p8), APPLE_NOTARY_KEY_ID,
+#     APPLE_NOTARY_ISSUER
+# Without them the artefacts are unsigned: pilot use only, never the fleet.
 
 on:
   push:
@@ -89,37 +97,40 @@ jobs:
           path: out/
           retention-days: 7
 
-  linux-deb:
+  linux-packages:
     needs: [version, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/securityiq-agent/go.mod
       - uses: actions/download-artifact@v4
         with:
           pattern: bin-linux-*
           path: bin
           merge-multiple: true
-      - name: build .deb (dpkg-deb)
+      - name: packaging tests (scripts, systemd unit, layout, sandbox install)
+        run: |
+          chmod +x bin/*
+          sudo --preserve-env=PATH,GOROOT,GOPATH,GOCACHE,GOMODCACHE,GOTOOLCHAIN \
+            scripts/test-packaging.sh --binary bin/securityiq-agent-linux-amd64
+      - name: build .tar.gz and .deb
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           for arch in amd64 arm64; do
-            packaging/linux/build-packages.sh --deb --version "$VERSION" --arch "$arch" \
+            scripts/package-linux.sh --version "$VERSION" --arch "$arch" \
               --binary "bin/securityiq-agent-linux-$arch" --out pkgs
           done
           for d in pkgs/*.deb; do dpkg-deb -I "$d"; dpkg-deb -c "$d"; done
-      - name: verify systemd units
-        run: |
-          mkdir -p x && dpkg-deb -x pkgs/securityiq-agent_*_amd64.deb x
-          cd x/usr/lib/systemd/system
-          out=$(systemd-analyze verify ./securityiq-agent.service ./securityiq-agent-update.service \
-                  ./securityiq-agent-update.path ./securityiq-agent-update.timer 2>&1 | grep -v "is not executable" || true)
-          [ -z "$out" ] || { echo "$out"; exit 1; }
-          systemd-analyze security --offline=yes ./securityiq-agent.service | tail -n 1
+          for t in pkgs/*.tar.gz; do tar -tvzf "$t"; done
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg-deb
-          path: pkgs/*.deb
+          name: pkg-linux
+          path: |
+            pkgs/*.deb
+            pkgs/*.tar.gz
 
   linux-rpm:
     needs: [version, build]
@@ -165,13 +176,13 @@ jobs:
           path: bin
           merge-multiple: true
 
-      - name: import signing certificate
+      - name: "TODO(signing): import EV code-signing certificate (needs WINDOWS_SIGNING_CERT secret)"
         if: env.WINDOWS_SIGNING_CERT != ''
         run: |
           $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT))
           "SIGN_PFX=$pfx" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - name: sign binaries (Authenticode)
+      - name: "TODO(signing): Authenticode-sign binaries (needs WINDOWS_SIGNING_CERT secret)"
         if: env.WINDOWS_SIGNING_CERT != ''
         run: |
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
@@ -188,7 +199,7 @@ jobs:
         run: |
           .\packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch x64   -Binary bin\securityiq-agent-windows-amd64.exe -OutDir pkgs
           .\packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch arm64 -Binary bin\securityiq-agent-windows-arm64.exe -OutDir pkgs
-      - name: sign MSIs
+      - name: "TODO(signing): Authenticode-sign MSIs (needs WINDOWS_SIGNING_CERT secret)"
         if: env.WINDOWS_SIGNING_CERT != ''
         run: |
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
@@ -216,6 +227,22 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\uninstall.log`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\uninstall.log" -Tail 200; throw "msiexec /x exited $($p.ExitCode)" }
           if (Get-Service SecurityIQAgent -ErrorAction SilentlyContinue) { throw 'service left behind' }
+          if (-not (Test-Path "$env:ProgramData\SecurityIQ\config.json")) { throw 'plain uninstall deleted the state directory' }
+
+      - name: MSI hides ENROLMENT_TOKEN from its log; PURGE_STATE deletes state
+        # An unreachable server: enrolment fails and the install rolls back,
+        # which is fine here; what matters is that the token never reaches
+        # the verbose log.
+        run: |
+          $msi = (Get-ChildItem pkgs\*-x64.msi).FullName
+          $marker = 'ci-marker-' + [guid]::NewGuid().ToString('N')
+          $log = "$env:RUNNER_TEMP\install-token.log"
+          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$log`" SERVER_URL=https://securityiq.example.invalid ENROLMENT_TOKEN=$marker" -Wait | Out-Null
+          if (Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) { throw 'ENROLMENT_TOKEN value appears in the MSI log' }
+          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn SERVER_URL=https://securityiq.example.invalid" -Wait | Out-Null
+          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn PURGE_STATE=1" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /x PURGE_STATE=1 exited $($p.ExitCode)" }
+          if (Test-Path "$env:ProgramData\SecurityIQ") { throw 'PURGE_STATE=1 left the state directory' }
 
       - name: Windows service handshake (needs docs/agent/proposals/release-windows-service.md)
         # Unenrolled, the agent exits at once; what matters is HOW the SCM saw
@@ -260,7 +287,7 @@ jobs:
           pattern: bin-darwin-*
           path: bin
           merge-multiple: true
-      - name: import Developer ID certificates
+      - name: "TODO(signing): import Apple Developer ID certificates (needs APPLE_CERTS_P12 secret)"
         if: env.APPLE_CERTS_P12 != ''
         run: |
           kc="$RUNNER_TEMP/signing.keychain-db"
@@ -273,12 +300,12 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" >/dev/null
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/certs.p12"
-      - name: notary key
+      - name: "TODO(signing): App Store Connect key for notarisation (needs APPLE_NOTARY_KEY secret)"
         if: env.APPLE_NOTARY_KEY != ''
         run: |
           echo "$APPLE_NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
           echo "APPLE_NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
-      - name: sign raw binaries (also the self-update artefacts)
+      - name: "sign raw binaries: Developer ID when APPLE_SIGNING_IDENTITY is set (TODO(signing)), ad-hoc otherwise"
         run: |
           chmod +x bin/*
           for f in bin/securityiq-agent-darwin-*; do
@@ -288,9 +315,9 @@ jobs:
               codesign --force --identifier com.securityiq.agent --sign - "$f"
             fi
           done
-      - name: build .pkg
+      - name: build .pkg (signed + notarised only with the TODO(signing) secrets)
         run: |
-          packaging/macos/build-pkg.sh --version "$VERSION" \
+          scripts/package-macos.sh --version "$VERSION" \
             --binary-arm64 bin/securityiq-agent-darwin-arm64 \
             --binary-amd64 bin/securityiq-agent-darwin-amd64 --out pkgs
           pkgutil --payload-files pkgs/*.pkg
@@ -303,7 +330,7 @@ jobs:
             bin/securityiq-agent-darwin-*
 
   checksums:
-    needs: [version, linux-deb, linux-rpm, windows, macos]
+    needs: [version, linux-packages, linux-rpm, windows, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

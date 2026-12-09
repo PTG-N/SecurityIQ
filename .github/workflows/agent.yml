@@ -8,12 +8,20 @@ on:
       - "proto/**"
       - "services/security-api/src/modules/response/action-catalogue.ts"
       - ".github/workflows/agent.yml"
+      - "packaging/**"
+      - "scripts/package-*.sh"
+      - "scripts/test-packaging.sh"
+      - "scripts/install-agent.*"
   pull_request:
     paths:
       - "agent/**"
       - "proto/**"
       - "services/security-api/src/modules/response/action-catalogue.ts"
       - ".github/workflows/agent.yml"
+      - "packaging/**"
+      - "scripts/package-*.sh"
+      - "scripts/test-packaging.sh"
+      - "scripts/install-agent.*"
 
 permissions:
   contents: read
@@ -65,6 +73,21 @@ jobs:
         run: |
           go build -trimpath -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=${GITHUB_SHA::12}" \
             -o "$RUNNER_TEMP/securityiq-agent-${{ matrix.goos }}-${{ matrix.goarch }}" ./cmd/agent
+
+  packaging:
+    name: packaging (scripts, systemd unit, .tar.gz/.deb layout, sandbox install)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/securityiq-agent/go.mod
+      # shellcheck, systemd-analyze, dpkg-deb and xmllint are preinstalled on
+      # ubuntu runners; the sandbox step needs root (unshare + overlayfs).
+      - run: sudo --preserve-env=PATH,GOROOT,GOPATH,GOCACHE,GOMODCACHE,GOTOOLCHAIN scripts/test-packaging.sh
 
   windows-tests:
     # Windows-only code (ETW, WFP, Windows Update) must be exercised on Windows.
