@@ -22,7 +22,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SERVER="" PACKAGE="" BINARY="" CA="" NO_START=0 ALLOW_HTTP=0
+SERVER="" PACKAGE="" BINARY="" CA="" NO_START=0 ALLOW_HTTP=0 ALLOW_ROOTS=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,6 +33,7 @@ while [ $# -gt 0 ]; do
     --token-file) export SECURITYIQ_ENROLMENT_SECRET_FILE="$2"; shift 2 ;;
     --no-service|--no-start) NO_START=1; shift ;;
     --allow-insecure-http) ALLOW_HTTP=1; shift ;;
+    --allow-system-roots) ALLOW_ROOTS=1; shift ;;
     --token) echo "error: --token was removed (command lines are visible to other processes); use --token-file or SECURITYIQ_ENROLMENT_SECRET" >&2; exit 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -51,6 +52,7 @@ esac
 enrol_args=(--server "$SERVER")
 [ -n "$CA" ] && enrol_args+=(--ca "$CA")
 [ "$ALLOW_HTTP" -eq 1 ] && enrol_args+=(--allow-insecure-http)
+[ "$ALLOW_ROOTS" -eq 1 ] && enrol_args+=(--allow-system-roots)
 [ "$NO_START" -eq 1 ] && enrol_args+=(--no-start)
 
 case "$(uname -s)" in
@@ -58,6 +60,7 @@ case "$(uname -s)" in
     export SECURITYIQ_SERVER="$SERVER"
     [ -n "$CA" ] && export SECURITYIQ_CA_FILE="$CA"
     [ "$ALLOW_HTTP" -eq 1 ] && export SECURITYIQ_ALLOW_INSECURE_HTTP=1
+    [ "$ALLOW_ROOTS" -eq 1 ] && export SECURITYIQ_ALLOW_SYSTEM_ROOTS=1
     if [ -n "$PACKAGE" ]; then
       # The package's postinst (package-hooks) enrols from the environment.
       case "$PACKAGE" in

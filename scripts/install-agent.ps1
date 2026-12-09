@@ -37,7 +37,7 @@
   fleet token (expiring, device cap, revocable).
 
 .EXAMPLE
-  .\install-agent.ps1 -Server https://securityiq.corp.example -TokenFile C:\Windows\Temp\siq.token
+  .\install-agent.ps1 -Server https://securityiq.corp.example -CaFile .\securityiq-ca.pem -TokenFile C:\secure\siq.token
 
 .EXAMPLE
   # Test install without an MSI, from a release folder holding the binary:
@@ -65,6 +65,10 @@ param(
   [string]$ExpectedSigner,
   [switch]$RequireSignature,
   [switch]$AllowInsecureHttp,
+  # '1' (or the switch-like -AllowSystemRoots 1): enrol without a CA pin,
+  # trusting every CA in the Windows store. The MSI passes its
+  # ALLOW_SYSTEM_ROOTS property here.
+  [string]$AllowSystemRoots = '',
   [switch]$SkipInstall,
   [switch]$Uninstall,
   [switch]$PurgeState,
@@ -530,6 +534,13 @@ if (Test-Path -LiteralPath $CredsPath) {
   $env:SECURITYIQ_ENROLMENT_SECRET = $secret
   $enrolled = $false
   try {
+    # SR-05: the command key learned at enrolment is the root of trust for
+    # every later command, so a first enrolment needs a pinned CA unless the
+    # operator explicitly waives it.
+    if (-not (Test-Path -LiteralPath $CaPath) -and $AllowSystemRoots -ne '1') {
+      throw ('No CA pin: pass -CaFile (MSI: CA_FILE) with the control plane''s CA. ' +
+             '-AllowSystemRoots 1 (MSI: ALLOW_SYSTEM_ROOTS=1) trusts every CA in the Windows store instead.')
+    }
     if ($hasJoin) {
       $p = Invoke-Agent -Arguments (@('join') + $agentArgs) -Log $log
       $p.WaitForExit()

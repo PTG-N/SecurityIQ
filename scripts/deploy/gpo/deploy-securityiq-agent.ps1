@@ -94,19 +94,23 @@ try {
       throw "No enrolment token for $($env:COMPUTERNAME): stage tokens\$($env:COMPUTERNAME).token (see the ACL note above)."
     }
 
+    # The control plane's CA pins enrolment (SR-05); stage it next to the MSI.
+    $caFile = Join-Path $ScriptRoot 'ca.pem'
+    if (-not (Test-Path -LiteralPath $caFile)) { throw "Stage the control plane's CA as ca.pem next to this script (SR-05)." }
     $msi = Get-ChildItem -LiteralPath $ScriptRoot -Filter 'securityiq-agent-*-x64.msi' -ErrorAction SilentlyContinue |
            Sort-Object Name | Select-Object -Last 1
     if ($msi) {
       Write-Host "Installing $($msi.Name)..."
       $msiLog = Join-Path $LogDir 'msi-install.log'
       $msiArgs = "/i `"$($msi.FullName)`" /qn /norestart /l*v `"$msiLog`" SERVER_URL=`"$Server`" ENROLMENT_TOKEN_FILE=`"$tokenFile`""
+      if (Test-Path -LiteralPath $caFile) { $msiArgs += " CA_FILE=`"$caFile`"" }
       $proc = Start-Process -FilePath msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
       if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
         throw "SecurityIQ MSI exited $($proc.ExitCode); see $msiLog"
       }
     } else {
       Write-Host 'No MSI staged; installing from the raw binary with install-agent.ps1...'
-      & (Join-Path $ScriptRoot 'install-agent.ps1') -Server $Server -TokenFile $tokenFile `
+      & (Join-Path $ScriptRoot 'install-agent.ps1') -Server $Server -TokenFile $tokenFile -CaFile $caFile `
         -Binary (Join-Path $ScriptRoot 'securityiq-agent-windows-amd64.exe')
     }
   }

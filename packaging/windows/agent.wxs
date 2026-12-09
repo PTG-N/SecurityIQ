@@ -34,7 +34,9 @@
                           Administrators and writable by nobody else; it is
                           deleted after a successful enrolment. A UNC path
                           (GPO, SYSVOL) is read and left alone.
-    CA_FILE               optional PEM pinning the control-plane CA
+    CA_FILE               PEM pinning the control-plane CA; needed to enrol
+                          (review SR-05) unless ALLOW_SYSTEM_ROOTS=1
+    ALLOW_SYSTEM_ROOTS    1: enrol without a CA pin, trusting the Windows store
     PURGE_STATE           1 on uninstall: also delete C:\ProgramData\SecurityIQ
 
   What the MSI does:
@@ -80,6 +82,7 @@
     <Property Id="StageEnrolmentToken" Hidden="yes" />
     <Property Id="ENROLMENT_TOKEN_FILE" Secure="yes" />
     <Property Id="CA_FILE" Secure="yes" />
+    <Property Id="ALLOW_SYSTEM_ROOTS" Secure="yes" />
     <Property Id="PURGE_STATE" Secure="yes" />
     <Property Id="ARPNOMODIFY" Value="1" />
 
@@ -206,7 +209,7 @@ data = null;
                   Impersonate="no"
                   Return="check"
                   HideTarget="yes"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -SkipInstall -Server &quot;[SERVER_URL]&quot; -TokenFile &quot;[ENROLMENT_TOKEN_FILE]&quot; -CaFile &quot;[CA_FILE]&quot;" />
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -SkipInstall -Server &quot;[SERVER_URL]&quot; -TokenFile &quot;[ENROLMENT_TOKEN_FILE]&quot; -CaFile &quot;[CA_FILE]&quot; -AllowSystemRoots &quot;[ALLOW_SYSTEM_ROOTS]&quot;" />
     <CustomAction Id="UnconfigureAgent"
                   Directory="INSTALLFOLDER"
                   Execute="deferred"

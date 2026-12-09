@@ -271,7 +271,7 @@ jobs:
           $msi = (Get-ChildItem pkgs\*-x64.msi).FullName
           $marker = 'ci-marker-' + [guid]::NewGuid().ToString('N')
           $log = "$env:RUNNER_TEMP\install-token.log"
-          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$log`" SERVER_URL=https://securityiq.example.invalid ENROLMENT_TOKEN=$marker" -Wait | Out-Null
+          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$log`" SERVER_URL=https://securityiq.example.invalid ALLOW_SYSTEM_ROOTS=1 ENROLMENT_TOKEN=$marker" -Wait | Out-Null
           if (Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) { throw 'ENROLMENT_TOKEN value appears in the MSI log' }
           if (Test-Path "$env:ProgramData\SecurityIQ\enrol.token") { throw 'staged enrol.token left behind after a failed enrolment' }
           Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn SERVER_URL=https://securityiq.example.invalid" -Wait | Out-Null

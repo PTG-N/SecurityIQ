@@ -33,6 +33,13 @@
 #   --timeout SECONDS     how long to wait for enrolment (default 120)
 #   --no-start            enrol only; do not start the service
 #   --allow-insecure-http development only: accept an http:// server URL
+#   --allow-system-roots  enrol without a CA pin, trusting every CA in the OS
+#                         store (also SECURITYIQ_ALLOW_SYSTEM_ROOTS=1 in the
+#                         environment or enrol.env). Without it a first
+#                         enrolment needs --ca (or an installed ca.pem):
+#                         the command key learned at enrolment is the root of
+#                         trust, so a TLS-inspecting proxy must not be able
+#                         to answer it (review SR-05).
 #
 # The token is read from the environment (or the file named there), handed to
 # the agent in that one child process's environment, and never written to
@@ -47,12 +54,15 @@ set -eu
 umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+# Never let the caller's environment switch TLS verification off for join.
+unset SECURITYIQ_INSECURE
 
 SERVER=""
 CA_SRC=""
 TIMEOUT=120
 START=1
 ALLOW_HTTP=0
+ALLOW_ROOTS="${SECURITYIQ_ALLOW_SYSTEM_ROOTS:-0}"
 
 die() { echo "securityiq-enrol: $*" >&2; exit "${EXIT:-1}"; }
 usage() { EXIT=2 die "$*"; }
@@ -64,6 +74,7 @@ while [ $# -gt 0 ]; do
     --timeout) [ $# -ge 2 ] || usage "--timeout needs a value"; TIMEOUT="$2"; shift 2 ;;
     --no-start) START=0; shift ;;
     --allow-insecure-http) ALLOW_HTTP=1; shift ;;
+    --allow-system-roots) ALLOW_ROOTS=1; shift ;;
     *) usage "unknown option: $1" ;;
   esac
 done
@@ -135,6 +146,7 @@ if [ -e "$ENROL_ENV" ] || [ -L "$ENROL_ENV" ]; then
       SECURITYIQ_ENROLMENT_SECRET) ENV_TOKEN="$val" ;;
       SECURITYIQ_SERVER) [ -n "$SERVER" ] || SERVER="$val" ;;
       SECURITYIQ_CA_FILE) [ -n "$CA_SRC" ] || CA_SRC="$val" ;;
+      SECURITYIQ_ALLOW_SYSTEM_ROOTS) [ "$val" != 1 ] || ALLOW_ROOTS=1 ;;
       *) ;;  # unknown keys are ignored, never evaluated
     esac
   done < "$ENROL_ENV"
@@ -180,11 +192,31 @@ if [ "$PLATFORM" = linux ]; then
     chmod 0644 "$tmp"
     mv -f "$tmp" "$ENV_FILE"
   fi
-  # The agent reads its configuration from the environment on Linux.
-  set -a
-  # shellcheck disable=SC1090
-  . "$ENV_FILE"
-  set +a
+  # The agent reads its configuration from the environment on Linux. The
+  # file is parsed, never sourced (a sourced line like
+  # `SECURITYIQ_CA_ARGS=--ca /etc/securityiq/ca.pem` would RUN ca.pem), and
+  # only the keys `join` needs are exported. systemd reads the same file
+  # with EnvironmentFile= semantics: KEY=rest-of-line.
+  [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] || die "$ENV_FILE must be a regular file"
+  [ "$(stat -c '%u' "$ENV_FILE")" = 0 ] || die "$ENV_FILE must be owned by root"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="$(printf '%s' "$line" | tr -d '\r')"
+    case "$line" in ''|'#'*) continue ;; esac
+    key="${line%%=*}"
+    val="${line#*=}"
+    case "$val" in \"*\") val="${val#\"}"; val="${val%\"}" ;; \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+    case "$key" in
+      SECURITYIQ_SERVER) SECURITYIQ_SERVER="$val"; export SECURITYIQ_SERVER ;;
+      SECURITYIQ_STATE_DIR) SECURITYIQ_STATE_DIR="$val"; export SECURITYIQ_STATE_DIR ;;
+      SECURITYIQ_RULES) SECURITYIQ_RULES="$val"; export SECURITYIQ_RULES ;;
+      SECURITYIQ_CA_ARGS) SECURITYIQ_CA_ARGS="$val" ;;
+      *) ;;  # anything else (e.g. SECURITYIQ_INSECURE) never reaches join
+    esac
+  done < "$ENV_FILE"
+  case "${SECURITYIQ_CA_ARGS:-}" in
+    ''|"--ca $ETC/ca.pem") ;;
+    *) die "SECURITYIQ_CA_ARGS in $ENV_FILE must be empty or --ca $ETC/ca.pem" ;;
+  esac
   case "${SECURITYIQ_SERVER:-}" in
     https://*) ;;
     http://*) [ "$ALLOW_HTTP" -eq 1 ] || die "SECURITYIQ_SERVER in $ENV_FILE is http:// (pass --server https://...)" ;;
@@ -246,6 +278,11 @@ if [ -s "$STATE/controlplane.json" ]; then
   if [ "$ENV_FILE_USED" -eq 1 ]; then rm -f "$ENROL_ENV"; fi
   start_service
   exit 0
+fi
+
+# ── A first enrolment needs a pinned CA (SR-05), unless explicitly waived. ──
+if [ ! -s "$ETC/ca.pem" ] && [ "$ALLOW_ROOTS" != 1 ]; then
+  die "no CA pin: pass --ca FILE (or SECURITYIQ_CA_FILE in $ENROL_ENV) with the control plane's CA; --allow-system-roots trusts every CA in the OS store instead"
 fi
 
 # ── Token: environment or a file the MDM placed; never echoed. ──────────────

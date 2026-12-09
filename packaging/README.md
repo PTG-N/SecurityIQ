@@ -74,13 +74,20 @@ LocalSystem, starts automatically and restarts on failure.
 | `SERVER_URL` | Server URL (https). Required on the first install. |
 | `ENROLMENT_TOKEN` | Fleet token. Hidden (`MsiHiddenProperties`): not written to the log, and never put on a child process's command line: the MSI stages it in the SYSTEM-only state folder and deletes it after enrolment. It is on msiexec's own command line if you pass it there. |
 | `ENROLMENT_TOKEN_FILE` | Path to a file that holds the token. Use this instead of `ENROLMENT_TOKEN` where you can. A local file must be owned by SYSTEM or Administrators and writable by nobody else, and is deleted after a successful enrolment; a UNC path (SYSVOL) is only read. |
-| `CA_FILE` | Optional PEM file, to pin the server's CA. |
+| `CA_FILE` | PEM file pinning the server's CA. Needed for the first enrolment (review SR-05): the command key the device learns at enrolment is the root of trust for every later command, so a TLS-inspecting proxy must not be able to answer it. |
+| `ALLOW_SYSTEM_ROOTS` | `1`: enrol without `CA_FILE`, trusting every CA in the Windows store. Pilots only. |
 | `PURGE_STATE` | `1` on uninstall: also delete `C:\ProgramData\SecurityIQ`. |
 
 ```
 msiexec /i securityiq-agent-1.2.3-x64.msi /qn /l*v C:\Windows\Logs\siq-install.log ^
-        SERVER_URL=https://securityiq.corp.example ENROLMENT_TOKEN_FILE=C:\path\to\siq.token
+        SERVER_URL=https://securityiq.corp.example CA_FILE=C:\path\to\securityiq-ca.pem ^
+        ENROLMENT_TOKEN_FILE=C:\path\to\siq.token
 ```
+
+Linux and macOS enforce the same rule: `securityiq-enrol` refuses a first
+enrolment without `--ca` / `SECURITYIQ_CA_FILE` (or an installed
+`ca.pem`) unless `--allow-system-roots` / `SECURITYIQ_ALLOW_SYSTEM_ROOTS=1`
+is given.
 
 The MSI installs the files and the service, and sets the folder permissions.
 It then enrols the device by running `securityiq-agent.exe join` with the

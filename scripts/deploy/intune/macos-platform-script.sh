@@ -19,6 +19,7 @@ TOKEN="__ENROLMENT_TOKEN__"                 # replaced at upload time
 PKG_URL="https://cdn.corp.example/securityiq/securityiq-agent.pkg"
 PKG_SHA256="__PKG_SHA256__"                 # from SHA256SUMS of the release
 APPLE_TEAM_ID="__APPLE_TEAM_ID__"           # Developer ID team that signs the pkg
+CA_PEM_B64="__CA_PEM_BASE64__"              # control plane CA, base64 PEM (SR-05)
 
 # Migration period only: leave WAZUH_PKG_URL empty once the SecurityIQ agent
 # has replaced Wazuh on the assigned group.
@@ -45,13 +46,18 @@ installer -pkg "$TMP/securityiq-agent.pkg" -target /
 if [ -s "/Library/Application Support/SecurityIQ/controlplane.json" ]; then
   /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER"
 else
-  SECURITYIQ_ENROLMENT_SECRET="$TOKEN" /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER"
+  # The CA pin goes through a root-only file in our private temp dir.
+  ( umask 077; printf '%s' "$CA_PEM_B64" | base64 -D > "$TMP/ca.pem" )
+  SECURITYIQ_ENROLMENT_SECRET="$TOKEN" /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER" --ca "$TMP/ca.pem"
 fi
 TOKEN=""
 
 if [ -n "$WAZUH_PKG_URL" ] && [ ! -x /Library/Ossec/bin/wazuh-control ]; then
   # The Wazuh pkg reads /tmp/wazuh_envs during its own install.
-  ( umask 077; echo "WAZUH_MANAGER='${WAZUH_MANAGER}' WAZUH_AGENT_GROUP='${WAZUH_GROUP}' WAZUH_REGISTRATION_PASSWORD='${WAZUH_PASSWORD}'" > /tmp/wazuh_envs )
+  # Fixed path chosen by Wazuh: remove whatever is there, then create it
+  # exclusively (noclobber = O_EXCL), never writing through a user's link.
+  rm -f /tmp/wazuh_envs
+  ( umask 077; set -C; echo "WAZUH_MANAGER='${WAZUH_MANAGER}' WAZUH_AGENT_GROUP='${WAZUH_GROUP}' WAZUH_REGISTRATION_PASSWORD='${WAZUH_PASSWORD}'" > /tmp/wazuh_envs )
   curl -fsSL "$WAZUH_PKG_URL" -o "$TMP/wazuh-agent.pkg"
   installer -pkg "$TMP/wazuh-agent.pkg" -target /
   rm -f /tmp/wazuh_envs

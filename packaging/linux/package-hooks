@@ -11,7 +11,9 @@
 #   SECURITYIQ_SERVER                    control-plane URL (https://...)
 #   SECURITYIQ_ENROLMENT_SECRET          one-time token, or
 #   SECURITYIQ_ENROLMENT_SECRET_FILE     a root-only file holding it
-#   SECURITYIQ_CA_FILE                   optional PEM to pin the control-plane CA
+#   SECURITYIQ_CA_FILE                   PEM pinning the control-plane CA (needed
+#                                        to enrol, SR-05), or
+#   SECURITYIQ_ALLOW_SYSTEM_ROOTS=1      to trust the OS CA store instead
 # or, simpler for config management and MDM, a root-only env file placed
 # BEFORE the package is installed:
 #   /etc/securityiq/enrol.env   (root:root, 0600; looser modes are refused)
@@ -90,6 +92,7 @@ MSG
   if [ -n "${SECURITYIQ_SERVER:-}" ]; then set -- "$@" --server "$SECURITYIQ_SERVER"; fi
   if [ -n "${SECURITYIQ_CA_FILE:-}" ]; then set -- "$@" --ca "$SECURITYIQ_CA_FILE"; fi
   if [ "${SECURITYIQ_ALLOW_INSECURE_HTTP:-0}" = 1 ]; then set -- "$@" --allow-insecure-http; fi
+  if [ "${SECURITYIQ_ALLOW_SYSTEM_ROOTS:-0}" = 1 ]; then set -- "$@" --allow-system-roots; fi
   if ! have_systemd; then set -- "$@" --no-start; fi
   # SECURITYIQ_ENROLMENT_SECRET(_FILE) reaches the helper through the
   # inherited environment only.

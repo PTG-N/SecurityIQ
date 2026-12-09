@@ -153,6 +153,7 @@ grep -A5 'Id="SetStageEnrolmentToken"' "$WXS" | grep -q 'HideTarget="yes"' && pa
 want "$WXS" 'Action="RollbackStagedToken"'                     "wxs: rollback removes a staged token"
 # SR-06: the state folder is taken over before anything is written into it.
 want "$WXS" '<Custom Action="PrepareStateDir" After="InstallFiles"' "wxs: state folder taken over right after InstallFiles"
+want "$WXS" 'install-agent.ps1.* -AllowSystemRoots &quot;\[ALLOW_SYSTEM_ROOTS\]&quot;'  "wxs: CA pin waiver is explicit (SR-05)"
 PS1="$ROOT/scripts/install-agent.ps1"
 APS1="$ROOT/packaging/windows/apply-update.ps1"
 if grep -Eq '^\s*\[string\]\$Token,' "$PS1"; then fail "install-agent.ps1 still takes -Token"; else pass "install-agent.ps1 has no -Token parameter"; fi
@@ -294,7 +295,7 @@ if [ "$sandbox_ok" -eq 1 ]; then
   for d in usr etc var; do mkdir -p "$WORK/ovl/$d/u" "$WORK/ovl/$d/w"; done
   cat > "$WORK/sandbox.sh" <<'SANDBOX'
 set -u
-W="$1"; PKG="$2"
+W="$1"; PKG="$2"; CAPEM="$3"
 mount --make-rprivate /
 for d in usr etc var; do
   mount -t overlay overlay -o "lowerdir=/$d,upperdir=$W/ovl/$d/u,workdir=$W/ovl/$d/w" "/$d"
@@ -341,8 +342,15 @@ echo "$out" | grep -q 'NOT enrolled' && ok "install without token: installed, no
 [ "$(mode_of /etc/securityiq/agent.env)" = "644 root" ] && ok "agent.env 0644 (no secrets in it)" || bad "agent.env $(mode_of /etc/securityiq/agent.env)"
 grep -q SECRET= /etc/securityiq/agent.env && bad "agent.env holds a secret" || ok "agent.env holds no secret"
 
+# SR-05: a first enrolment without a CA pin is refused unless waived.
+out="$(SECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token /usr/libexec/securityiq-agent/securityiq-enrol --server https://127.0.0.1:9 --no-start --timeout 5 2>&1)"; e=$?
+[ "$e" -ne 0 ] && echo "$out" | grep -q 'no CA pin' && ok "enrolment without a CA pin refused" || bad "no-CA enrolment not refused (exit $e): $out"
+out="$(SECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token /usr/libexec/securityiq-agent/securityiq-enrol --server https://127.0.0.1:9 --allow-system-roots --no-start --timeout 5 2>&1)"; e=$?
+[ "$e" -eq 1 ] && ! echo "$out" | grep -q 'no CA pin' && ok "--allow-system-roots waives the CA pin" || bad "--allow-system-roots: exit $e: $out"
+
 # enrol.env with a loose mode is refused (fail closed).
-printf 'SECURITYIQ_SERVER=https://127.0.0.1:9\nSECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token\n' > /etc/securityiq/enrol.env
+cp "$CAPEM" /var/sandbox-ca.pem
+printf 'SECURITYIQ_SERVER=https://127.0.0.1:9\nSECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token\nSECURITYIQ_CA_FILE=/var/sandbox-ca.pem\n' > /etc/securityiq/enrol.env
 chmod 0644 /etc/securityiq/enrol.env
 out="$(/usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 5 2>&1)"; e=$?
 [ "$e" -ne 0 ] && echo "$out" | grep -q 'must be mode 0600' && ok "enrol.env 0644 refused" || bad "loose enrol.env accepted (exit $e): $out"
@@ -353,6 +361,7 @@ out="$(/usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 5 2>&
 [ "$e" -eq 1 ] && ok "enrol.env 0600 used; unreachable server -> exit 1" || bad "expected exit 1, got $e: $out"
 [ -f /etc/securityiq/enrol.env ] && ok "enrol.env kept after a failed enrolment" || bad "enrol.env deleted after a failure"
 grep -q '^SECURITYIQ_SERVER=https://127.0.0.1:9$' /etc/securityiq/agent.env && ok "server URL from enrol.env written to agent.env" || bad "server URL not taken from enrol.env"
+[ -s /etc/securityiq/ca.pem ] && grep -q '^SECURITYIQ_CA_ARGS=--ca /etc/securityiq/ca.pem$' /etc/securityiq/agent.env && ok "CA pin from enrol.env installed" || bad "CA pin from enrol.env not installed"
 grep -rq 'sandbox-not-a-real-token' /etc/securityiq/agent.env /var/lib/securityiq 2>/dev/null && bad "token written to disk" || ok "token not written to config or state"
 
 # Symlinked enrol.env is refused.
@@ -398,7 +407,13 @@ out="$(/usr/libexec/securityiq-agent/securityiq-enrol --no-start 2>&1)"; e=$?
 exit $rc
 SANDBOX
   set +e
-  unshare -m bash "$WORK/sandbox.sh" "$WORK" "$WORK/x/$T"
+  # Any PEM certificate will do as a CA pin: nothing connects successfully.
+  CAPEM="$(ls /etc/ssl/certs/*.pem 2>/dev/null | head -n 1)"
+  if [ -z "$CAPEM" ]; then
+    CAPEM="$WORK/ca.pem"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/ca.key" -subj /CN=sandbox -days 1 -out "$CAPEM" >/dev/null 2>&1
+  fi
+  unshare -m bash "$WORK/sandbox.sh" "$WORK" "$WORK/x/$T" "$CAPEM"
   src=$?
   set -e
   [ "$src" -eq 0 ] || FAILS=$((FAILS + 1))
