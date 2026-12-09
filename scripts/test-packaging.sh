@@ -141,6 +141,28 @@ want "$WXS" 'HideTarget="yes"'                                 "wxs: configure a
 want "$WXS" 'Sddl="D:PAI\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)"' "wxs: state dir ACL SYSTEM + Administrators only"
 want "$WXS" '<ServiceInstall'                                  "wxs: ServiceInstall"
 want "$WXS" 'Name="SecurityIQAgent"'                           "wxs: service name matches service_windows.go"
+# SR-10: the token never reaches a child command line.
+if grep -E 'ExeCommand=' "$WXS" | grep -q 'ENROLMENT_TOKEN\]'; then
+  fail "wxs: a custom action command line carries [ENROLMENT_TOKEN]"
+else
+  pass "wxs: no custom action command line carries the token"
+fi
+want "$WXS" '<Property Id="StageEnrolmentToken" Hidden="yes"'  "wxs: staged-token CustomActionData is Hidden"
+want "$WXS" 'Id="SetStageEnrolmentToken"[^>]*'                  "wxs: token staged through CustomActionData"
+grep -A5 'Id="SetStageEnrolmentToken"' "$WXS" | grep -q 'HideTarget="yes"' && pass "wxs: token-staging action hides its target" || fail "wxs: token-staging action must be HideTarget"
+want "$WXS" 'Action="RollbackStagedToken"'                     "wxs: rollback removes a staged token"
+# SR-06: the state folder is taken over before anything is written into it.
+want "$WXS" '<Custom Action="PrepareStateDir" After="InstallFiles"' "wxs: state folder taken over right after InstallFiles"
+PS1="$ROOT/scripts/install-agent.ps1"
+APS1="$ROOT/packaging/windows/apply-update.ps1"
+if grep -Eq '^\s*\[string\]\$Token,' "$PS1"; then fail "install-agent.ps1 still takes -Token"; else pass "install-agent.ps1 has no -Token parameter"; fi
+want "$PS1" "'\*S-1-5-18:\(OI\)\(CI\)F', '\*S-1-5-32-544:\(OI\)\(CI\)F'" "install-agent.ps1: icacls grants by well-known SID"
+want "$PS1" "'/setowner', '\*S-1-5-32-544'"                   "install-agent.ps1: owner Administrators by SID"
+want "$PS1" 'untrusted-'                                       "install-agent.ps1: untrusted state is moved aside"
+# SR-13: no predictable temp files in SYSTEM-run scripts.
+for f in "$PS1" "$APS1"; do
+  if grep -Eq 'env:TEMP|\$PID\.(txt|out)' "$f"; then fail "$(basename "$f"): predictable temp file"; else pass "$(basename "$f"): no temp files"; fi
+done
 
 # ── 4. build and inspect the Linux packages ─────────────────────────────────
 echo "4. Linux packages"

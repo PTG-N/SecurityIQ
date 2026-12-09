@@ -24,7 +24,9 @@ a token in any running process's arguments ends up in its spool.
 - Windows: a token **file** whose path is passed to the MSI
   (`ENROLMENT_TOKEN_FILE=`) or to `install-agent.ps1 -TokenFile`. The MSI's
   configure action runs the agent's enrolment with the token in that child
-  process's environment only.
+  process's environment only. A local token file must be SYSTEM/Administrators
+  owned and is deleted after enrolment. Deployment logs go to
+  `%SystemRoot%\Logs\SecurityIQ`, not into the agent's state folder.
 - macOS: the `.pkg` cannot receive deployment parameters, so it installs
   only; `securityiq-enrol` runs afterwards with `SECURITYIQ_ENROLMENT_SECRET`
   in its environment. Jamf passes Script Parameters as arguments, so the

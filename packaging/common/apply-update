@@ -13,10 +13,21 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 case "$(uname -s)" in
-  Linux)  BIN=/usr/bin/securityiq-agent; set -- ;;   # state dir from agent.env
-  Darwin) BIN=/Library/SecurityIQ/bin/securityiq-agent; set -- --config /Library/SecurityIQ/etc/config.json ;;
+  Linux)
+    BIN=/usr/bin/securityiq-agent; set --   # state dir from agent.env
+    SECURE_DIR=/usr/libexec/securityiq-agent/secure-dir; STATE=/var/lib/securityiq ;;
+  Darwin)
+    BIN=/Library/SecurityIQ/bin/securityiq-agent; set -- --config /Library/SecurityIQ/etc/config.json
+    SECURE_DIR=/Library/SecurityIQ/libexec/secure-dir; STATE="/Library/Application Support/SecurityIQ" ;;
   *) echo "apply-update: unsupported OS" >&2; exit 1 ;;
 esac
+
+# Fail closed (SR-06): never apply anything from a state directory a
+# non-root user owns, can write, or could have planted files in.
+if [ ! -x "$SECURE_DIR" ] || ! "$SECURE_DIR" --check 0700 "$STATE" >&2; then
+  echo "apply-update: refused: $STATE is not trusted; reinstall the package to take it over" >&2
+  exit 1
+fi
 
 if "$BIN" 2>/dev/null | grep -q '^  apply-update'; then
   exec "$BIN" apply-update "$@"
