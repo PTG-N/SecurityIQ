@@ -3,6 +3,10 @@
 Lane: prevent · Status: proposed · Applies to: `docs/agent/CONTRACTS.md`
 ("Policy sections" table) — core lane to copy the schemas below there.
 
+Round 4 added `quick_schedule`, `archives`, `allow_list` and `cache`, ES256
+signing keys, and SHA-1/MD5 and `ignore_rules` in hash sets. They are listed in
+`prevent-clamav-parity.md` ("New policy keys").
+
 Both sections are decoded with unknown fields rejected, so a typo in the
 console fails the policy update instead of being silently ignored. On any
 error the module keeps its previous policy and reports the error in

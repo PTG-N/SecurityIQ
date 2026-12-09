@@ -5,9 +5,10 @@
 // # Signature sets
 //
 // Every verdict comes from a signed artefact (see Artefact): a hash_set
-// (SHA-256 blocklist and allowlist, JSON) or a yara_set (rule source text).
-// Each artefact is verified with Ed25519 against the public keys in the
-// "prevent" policy section before use. Missing keys, unsigned sets, tampered
+// (SHA-256, SHA-1 or MD5 blocklist and allowlist, and ignore_rules, JSON)
+// or a yara_set (rule source text). Each artefact is verified with Ed25519
+// or ECDSA P-256 (decision 8) against the public keys in the "prevent"
+// policy section before use. Missing keys, unsigned sets, tampered
 // payloads, wrong kinds or rules that fail to compile refuse the whole policy
 // update and keep the previously verified engine; with no verified engine at
 // all, scans are refused (fail closed). Allowlisted hashes are never flagged.
@@ -88,6 +89,10 @@
 //
 // # Matching
 //
+// Strings with jumps are verified through a per-fragment index of match
+// positions that only moves forward, so each byte is tested at most once
+// per fragment and padding cannot exhaust the budget (SR-11).
+//
 // All strings of all rules are reduced to an atom (the longest run of up to
 // 16 fixed bytes) and inserted into a single Aho–Corasick automaton that runs
 // over ASCII case-folded input, with bytes mapped to equivalence classes to
@@ -99,15 +104,42 @@
 //
 // # Scans
 //
-// SCAN_PATH (on demand), a scheduled scan from policy, and on-access scans
-// fed by OnFileEvent share one walker: symlinks are not followed unless
-// limits.follow_symlinks is set, and then each directory is visited once
-// (by resolved path), which breaks loops; depth, file count, file size,
-// duration and finding counts are capped; rt.Budget().Allow() is checked
-// before every file. Flagged files produce scan_result events; malicious
-// files also produce a detection event with severity high or critical and
-// the file hash. The module never moves or deletes files: quarantine is the
-// respond module's job.
+// SCAN_PATH (on demand), scheduled full and quick scans from policy, and
+// on-access scans fed by OnFileEvent share one walker: symlinks are not
+// followed unless limits.follow_symlinks is set, and then each directory is
+// visited once (by resolved path), which breaks loops, and a link to a share
+// is never followed; depth, file count, file size, duration and finding
+// counts are capped; rt.Budget().Allow() is checked before every file and
+// every archive member. Every path the module opens must be local and
+// absolute: UNC, device and NT-namespace paths and (on Windows) mapped
+// network drives are refused everywhere (security review SR-04).
+//
+// Archives: zip, gzip and tar members are expanded with the standard
+// library, nested up to archives.max_depth (3), within a member count, a
+// total and per-member decompressed size, a ratio to the size on disk (a
+// larger ratio raises SIQ.Heuristics.Archive.Bomb, medium) and a time
+// budget per file. Encrypted zip members are counted, not opened.
+//
+// Scheduled scans: schedule is the full scan; quick_schedule scans the
+// platform's drop locations (downloads, desktop, temp, startup folders) to
+// a shallow depth. Clean files are cached by device, inode/file index,
+// size, mtime and ctime (salted, expiring, dropped when the engine
+// changes) and skipped while unchanged. A scan stopped by the budget,
+// max_duration, max_files or shutdown checkpoints its position and resumes
+// later. On-access scans never use the cache.
+//
+// Allow-listing: hashes (SHA-256, SHA-1 or MD5) and ignore_rules from
+// signed hash sets or policy; allow_list.paths in policy skip rules,
+// heuristics and archive expansion for narrow paths, but a block-listed
+// hash still flags the file.
+//
+// Verdicts: flagged files produce scan_result events; malicious files
+// also produce a detection event with severity high or critical, the file
+// hash, and raw_event.recommended_action (QUARANTINE_FILE with path and
+// sha256) for the console to raise through the decision gates. If rule
+// verification runs out of budget the file is reported suspicious with
+// SIQ.Heuristics.Scan.Incomplete rather than clean (SR-11). The module
+// never moves or deletes files: quarantine is the respond module's job.
 //
 // # Ransomware
 //
