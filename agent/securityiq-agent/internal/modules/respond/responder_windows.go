@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,15 +24,26 @@ func init() {
 }
 
 type winResponder struct {
-	fw      *netshFirewall
+	fw      *netshFirewall // fallback when WFP calls fail
+	wfp     *wfpFirewall
 	pollGap time.Duration
+	logf    func(string, ...interface{})
+
+	mu       sync.Mutex
+	degraded string // why isolation runs on the netsh fallback, if it does
 }
 
 func newWindowsResponder(rt module.Runtime) (Responder, error) {
-	return &winResponder{
+	w := &winResponder{
 		fw:      newNetshFirewall(rt.StateDir(), runNetsh),
+		wfp:     newWFPFirewall(rt.StateDir(), openWFPEngine, systemDNSResolvers),
 		pollGap: 2 * time.Second,
-	}, nil
+		logf:    rt.Logger().Printf,
+	}
+	if w.fw.Isolated() {
+		w.degraded = "isolated with the netsh fallback (pre-existing firewall allow rules stay effective)"
+	}
+	return w, nil
 }
 
 // Terminate opens pid once with PROCESS_TERMINATE |
@@ -117,12 +129,56 @@ func (w *winResponder) Watch(ctx context.Context, fn func(ProcInfo)) error {
 	}
 }
 
+// Isolate applies the WFP isolation (persistent filters, survives crash and
+// reboot). Only when WFP fails does it fall back to netsh, and the module
+// then reports degraded: netsh cannot override existing allow rules.
+// Repeating Isolate re-asserts it: missing WFP filters are re-added.
 func (w *winResponder) Isolate(ctx context.Context, allow []netip.Prefix) error {
-	return w.fw.Isolate(ctx, allow)
+	added, werr := w.wfp.Isolate(ctx, allow)
+	if werr == nil {
+		if added > 0 && w.logf != nil {
+			w.logf("respond: WFP isolation: %d filters added", added)
+		}
+		if w.fw.Isolated() {
+			// An earlier isolation ran on the fallback: WFP now covers it.
+			if err := w.fw.ReleaseIsolation(ctx); err != nil && w.logf != nil {
+				w.logf("respond: removing netsh fallback isolation: %v", err)
+			}
+		}
+		w.setDegraded("")
+		return nil
+	}
+	if w.logf != nil {
+		w.logf("respond: WFP isolation failed, using netsh fallback: %v", werr)
+	}
+	if err := w.fw.Isolate(ctx, allow); err != nil {
+		return fmt.Errorf("WFP isolation: %v; netsh fallback: %w", werr, err)
+	}
+	w.setDegraded("isolated with the netsh fallback because WFP failed (" + werr.Error() + "); pre-existing firewall allow rules stay effective")
+	return nil
 }
 
+// ReleaseIsolation removes the WFP filters by their recorded keys and any
+// netsh fallback rules; both are no-ops when not present.
 func (w *winResponder) ReleaseIsolation(ctx context.Context) error {
-	return w.fw.ReleaseIsolation(ctx)
+	err := errors.Join(w.wfp.Release(ctx), w.fw.ReleaseIsolation(ctx))
+	if err == nil {
+		w.setDegraded("")
+	}
+	return err
+}
+
+func (w *winResponder) setDegraded(why string) {
+	w.mu.Lock()
+	w.degraded = why
+	w.mu.Unlock()
+}
+
+// IsolationHealth reports a degraded isolation (netsh fallback in use).
+func (w *winResponder) IsolationHealth() (bool, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.degraded != "", w.degraded
 }
 
 // netshPath is the absolute path of netsh.exe in the system directory, so
