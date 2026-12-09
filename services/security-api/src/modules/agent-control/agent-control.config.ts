@@ -71,6 +71,12 @@ export interface AgentControlConfig {
   commandLifetimeSeconds: number;
   respondHeartbeatMaxAgeSeconds: number;
   enrolmentTokenMaxTtlHours: number;
+  /**
+   * SR-02: a decision-gate approval authorises a command only if it passed
+   * within this many minutes (default 60), once, for exactly the approved
+   * parameters.
+   */
+  approvalMaxAgeMinutes: number;
   artifactDir: string;
   /**
    * Software package cap (WIRE.md "Software packages"): served packages and
@@ -207,6 +213,7 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     respondHeartbeatMaxAgeSeconds: num(env, 'AGENT_RESPOND_HEARTBEAT_MAX_AGE_SECONDS', 300, 30, 86400),
     // Decision 9: enrolment tokens expire within 90 days; this may lower that, never raise it.
     enrolmentTokenMaxTtlHours: num(env, 'AGENT_ENROLMENT_TOKEN_MAX_TTL_HOURS', 2160, 1, 2160),
+    approvalMaxAgeMinutes: num(env, 'AGENT_APPROVAL_MAX_AGE_MINUTES', 60, 1, 1440),
     artifactDir: env.AGENT_ARTIFACT_DIR ?? '',
     softwarePackageMaxBytes: num(env, 'AGENT_SOFTWARE_PACKAGE_MAX_BYTES', 2 * 1024 ** 3, 1024 * 1024, 16 * 1024 ** 3),
     softwarePublishTenants: (env.AGENT_SOFTWARE_PUBLISH_TENANTS ?? '').split(',').map((s) => s.trim()).filter(Boolean),

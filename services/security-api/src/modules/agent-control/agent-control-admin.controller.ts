@@ -156,12 +156,16 @@ export class AgentControlAdminController {
 
   /**
    * Gated operations (software install/uninstall, patches, artefact
-   * collection): need `approval_ref`, a passed decision-gate evaluation of a
-   * response action of the same type for this device. Never a command line,
+   * collection): need `approval_ref`, a passed decision-gate evaluation
+   * (within AGENT_APPROVAL_MAX_AGE_MINUTES) of a response action of the same
+   * type for this device whose parameters are exactly `params`. The approval
+   * is spent: one command per approved action (SR-02). Never a command line,
    * URL or script: parameters are catalogue ids only.
    */
   @Post('devices/:deviceId/gated-commands')
-  @Requires('agent_command:issue')
+  // SR-02: the catalogue capability of these operations, not the low-risk
+  // agent_command:issue. The approval must name exactly these params.
+  @Requires('response:execute')
   @ApiOperation({ summary: 'Issue an approved gated operation (INSTALL_SOFTWARE, UNINSTALL_SOFTWARE, INSTALL_PATCHES, COLLECT_ARTEFACT)' })
   async issueGatedCommand(
     @CurrentUser() p: Principal, @Param('deviceId') deviceId: string,

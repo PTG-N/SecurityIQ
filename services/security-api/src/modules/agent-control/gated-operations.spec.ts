@@ -67,7 +67,16 @@ function memoryDb(seed: { agent?: any; heartbeat?: any; endpoint?: any } = {}) {
         const a = e && rows.ResponseAction.find((x) => x.id === e.responseActionId && x.tenantId === e.tenantId);
         const ok = a && a.actionType === p[2] && a.targetType === 'endpoint' && a.targetId === p[3]
           && !evals.some((f) => f.responseActionId === e.responseActionId && f.evaluatedAt === e.evaluatedAt && !f.passed);
-        return ok ? [{ response_action_id: e.responseActionId }] : [];
+        // ...made within the last $5 minutes.
+        const recent = e && e.evaluatedAt.getTime() > Date.now() - Number(p[4]) * 60_000;
+        return ok && recent ? [{ response_action_id: e.responseActionId, parameters: a.parameters ?? {}, evaluated_at: e.evaluatedAt }] : [];
+      }
+      if (sql.includes('INSERT INTO agent_approval_use')) {
+        // UNIQUE (response_action_id): one command per approved action.
+        const uses = (rows.AgentApprovalUse ??= []);
+        if (uses.some((u: any) => u.responseActionId === p[1])) return [];
+        uses.push({ tenantId: p[0], responseActionId: p[1], evaluationId: p[2], commandId: p[3] });
+        return [{ id: randomUUID() }];
       }
       if (sql.includes('response_action_id = $3 AND passed')) {
         const e = evals.find((x) => x.id === p[0] && x.tenantId === p[1] && x.responseActionId === p[2] && x.passed);
@@ -353,5 +362,64 @@ describe('AgentCommandService.dispatchGatedOperation', () => {
       tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_PATCHES', params: { patchIds: 'kb1' }, approvalRef: GATE,
       responseActionId: '99999999-9999-4999-8999-999999999999', actor: 'dispatcher',
     })).rejects.toThrow(/approves another response action/);
+  });
+
+  // ── SR-02 (security review 2026-12-10): approvals bound, single use, recent ──
+
+  describe('SR-02: an approval authorises exactly one command with exactly the approved parameters', () => {
+    const softwareAct = () => action({ actionType: 'UNINSTALL_SOFTWARE', parameters: { softwareId: 'vlc' } });
+    const seededSoftware = () => seeded({ agent: activeAgent, heartbeat: heartbeat('software', 'UNINSTALL_SOFTWARE') }, softwareAct());
+    const operator = (db: any, params: Record<string, string>, approvalRef = GATE) => services(db).commands.issueGatedOperation(db, {
+      tenantId: TENANT, deviceId: DEVICE, type: 'UNINSTALL_SOFTWARE', params, approvalRef, actor: 'operator' });
+
+    it('a different parameter is refused: an approval for {softwareId: vlc} never issues {softwareId: other}', async () => {
+      const db = seededSoftware();
+      await expect(operator(db, { softwareId: 'corporate-edr' })).rejects.toThrow(/approves UNINSTALL_SOFTWARE with other parameters/);
+      expect(db.rows.AgentCommand).toHaveLength(0);
+      expect(db.rows.AgentApprovalUse ?? []).toHaveLength(0); // a refusal spends nothing
+      for (const type of ['INSTALL_PATCHES', 'COLLECT_ARTEFACT'] as const) {
+        const params = type === 'INSTALL_PATCHES' ? { patchIds: 'kb1,kb2' } : { artefactId: 'windows.prefetch' };
+        const act = action({ actionType: type, parameters: params });
+        const d = seeded({ agent: activeAgent }, act);
+        const other = type === 'INSTALL_PATCHES' ? { patchIds: 'kb1,kb2,kb999' } : { artefactId: 'browser.history' };
+        await expect(services(d).commands.issueGatedOperation(d, { tenantId: TENANT, deviceId: DEVICE, type, params: other,
+          approvalRef: GATE, actor: 'operator' })).rejects.toThrow(/other parameters/);
+        // Normalised (whitespace in the list) but otherwise exact: the approved command itself is fine.
+        const same = type === 'INSTALL_PATCHES' ? { patchIds: 'kb1, kb2' } : params;
+        if (type === 'INSTALL_PATCHES') {
+          await expect(services(d).commands.issueGatedOperation(d, { tenantId: TENANT, deviceId: DEVICE, type, params: same,
+            approvalRef: GATE, actor: 'operator' })).rejects.toThrow(/catalogue id|other parameters/); // the agent's list format has no spaces
+        }
+      }
+    });
+
+    it('reuse is refused: the dispatcher spends the approval, the operator route cannot issue it again', async () => {
+      const db = seededSoftware();
+      const r = await services(db).commands.dispatchGatedOperation(softwareAct(), { approvalRef: GATE, manager: db });
+      expect(r).toMatchObject({ dispatched: true });
+      expect(db.rows.AgentApprovalUse).toHaveLength(1);
+      await expect(operator(db, { softwareId: 'vlc' })).rejects.toThrow(/already been used/);
+      // ...nor the dispatcher a second time for the same action.
+      const again = await services(db).commands.dispatchGatedOperation(softwareAct(), { approvalRef: GATE, manager: db });
+      expect(again).toMatchObject({ dispatched: false });
+      expect(again.detail).toMatch(/already been used.*has NOT been enforced/);
+      expect(db.rows.AgentCommand).toHaveLength(1);
+    });
+
+    it('an approval older than AGENT_APPROVAL_MAX_AGE_MINUTES (60) is refused', async () => {
+      const db = seededSoftware();
+      for (const e of db.rows.DecisionGateEvaluation) e.evaluatedAt = new Date(Date.now() - 61 * 60_000);
+      await expect(operator(db, { softwareId: 'vlc' })).rejects.toThrow(/within the last 60 minutes/);
+      expect(db.rows.AgentCommand).toHaveLength(0);
+    });
+
+    it('concurrent reuse: of two simultaneous issues with one approval exactly one command is queued', async () => {
+      const db = seededSoftware();
+      const results = await Promise.allSettled([operator(db, { softwareId: 'vlc' }), operator(db, { softwareId: 'vlc' })]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter((r) => r.status === 'rejected').map((r: any) => String(r.reason?.message))[0]).toMatch(/already been used/);
+      expect(db.rows.AgentCommand).toHaveLength(1);
+      // (Real concurrency under the UNIQUE constraint: __selfcheck__/postgres.ts.)
+    });
   });
 });
