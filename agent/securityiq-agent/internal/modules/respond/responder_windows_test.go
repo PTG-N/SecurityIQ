@@ -309,6 +309,17 @@ func requireIsolationVM(t *testing.T) {
 	_ = eng.Abort()
 }
 
+// liveStateDir is a FIXED state directory for the live isolation tests, so
+// that a run killed half-way (filters are persistent and survive reboot)
+// is cleaned up by simply running the test again.
+func liveStateDir(t *testing.T, name string) string {
+	d := filepath.Join(os.TempDir(), "securityiq-isolation-live", name)
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 func dialOK(addr string) bool {
 	c, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err != nil {
@@ -324,8 +335,13 @@ func dialOK(addr string) bool {
 func TestWFPIsolationLive(t *testing.T) {
 	requireIsolationVM(t)
 	ctx := context.Background()
-	dir := t.TempDir()
-	fw := newWFPFirewall(dir, openWFPEngine, systemDNSResolvers)
+	fw := newWFPFirewall(liveStateDir(t, "wfp"), openWFPEngine, systemDNSResolvers)
+	if fw.Isolated() {
+		t.Log("releasing an isolation left by an earlier, interrupted run")
+		if err := fw.Release(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -386,7 +402,12 @@ func TestWFPIsolationLive(t *testing.T) {
 // TestIsolationLive exercises the netsh fallback. Disposable VM only.
 func TestIsolationLive(t *testing.T) {
 	requireIsolationVM(t)
-	fw := newNetshFirewall(t.TempDir(), runNetsh)
+	fw := newNetshFirewall(liveStateDir(t, "netsh"), runNetsh)
+	if fw.Isolated() {
+		if err := fw.ReleaseIsolation(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := fw.Isolate(context.Background(), liveIsolationAllow(t)); err != nil {
 		_ = fw.ReleaseIsolation(context.Background())
 		t.Fatal(err)
