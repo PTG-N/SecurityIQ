@@ -116,6 +116,7 @@ func (r *moduleRuntime) Emit(e events.Event) error {
 	if e.ID == "" {
 		e.ID = events.NewID(time.Now())
 	}
+	e.RedactSecrets()
 	if err := e.Validate(); err != nil {
 		r.host.Pipeline.invalid.Add(1)
 		return err

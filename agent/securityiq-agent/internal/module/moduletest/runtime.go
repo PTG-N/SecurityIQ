@@ -60,6 +60,7 @@ func (r *Runtime) Emit(e events.Event) error {
 	if e.ID == "" {
 		e.ID = events.NewID(time.Now())
 	}
+	e.RedactSecrets()
 	if err := e.Validate(); err != nil {
 		r.mu.Lock()
 		r.invalid = append(r.invalid, err)

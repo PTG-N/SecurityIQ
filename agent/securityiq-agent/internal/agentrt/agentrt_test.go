@@ -152,3 +152,18 @@ func TestGovernorDeniesOverCPU(t *testing.T) {
 		t.Fatalf("governor allowed at %.3f%% CPU", cpu)
 	}
 }
+
+func TestEmitRedactsSecrets(t *testing.T) {
+	h := host(t, 10)
+	rt := h.ForModule(named("telemetry"))
+	e := ev(events.ProcessStart)
+	e.Process = &events.Process{PID: 9, Name: "sh", CmdLine: "env SECURITYIQ_ENROLMENT_SECRET=abc dpkg -i x.deb"}
+	e.Raw = map[string]interface{}{"CommandLine": "x --token=abc", "other": "token=abc"}
+	if err := rt.Emit(e); err != nil {
+		t.Fatal(err)
+	}
+	got := h.Pipeline.Drain(1)[0]
+	if got.Process.CmdLine != "env SECURITYIQ_ENROLMENT_SECRET=[REDACTED] dpkg -i x.deb" || got.Raw["CommandLine"] != "x --token=[REDACTED]" {
+		t.Fatalf("not redacted: %q %v", got.Process.CmdLine, got.Raw)
+	}
+}

@@ -3,6 +3,8 @@ package collect
 import (
 	"os"
 	"time"
+
+	"github.com/securityiq/agent/internal/events"
 )
 
 // AgentVersion is stamped at build time via -ldflags.
@@ -43,6 +45,13 @@ func Sweep(deviceID string) *Snapshot {
 		}
 		if tbl.Rows == nil {
 			tbl.Rows = []Row{}
+		}
+		// Command lines can carry credentials (installers pass enrolment
+		// tokens on the command line); never record them in a snapshot.
+		for _, row := range tbl.Rows {
+			if cmd, ok := row["cmdline"].(string); ok {
+				row["cmdline"] = events.RedactCommandLine(cmd)
+			}
 		}
 		snap.Tables[c.Name()] = tbl
 	}

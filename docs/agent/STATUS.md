@@ -48,15 +48,17 @@ Applied: `control-plane-raw-body.md`, `control-plane-posture-transition.md`,
    signatures, so the key can stay inside the HSM. Standard library only.
    `docs/agent/proposals/control-plane-kms.md`
 
+9. **Fleet enrolment tokens.** Tokens are single-use, so one Intune package
+   or Jamf policy enrols one device. Proposed: per-device tokens issued by
+   the MDM, or a multi-use token bound to a tenant, an expiry and a device
+   count. `docs/agent/proposals/release-fleet-enrolment-tokens.md`
+
 ## Known gaps
 
 - Server: Azure Key Vault providers are tested against a fake vault only.
-- No CI workflow yet for `services/security-api` (release lane).
 - Windows isolation leaves existing outbound allow rules in effect; full
   isolation needs WFP filters.
 - Isolation does not survive a reboot on Linux; re-apply at start-up is proposed.
-- Agent self-update: binaries are downloaded, verified and staged; applying
-  them is the release lane's service wrapper.
 - `RUN_APPROVED_QUERY` and `COLLECT_ARTEFACT` have no owning module.
 
 ## Next lanes

@@ -44,6 +44,11 @@ never see their own events; a panicking observer is marked failed.
 | `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory |
 | `agent_health`, `agent_tamper` | — | core |
 
+The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
+`--password …` and similar) in `process.command_line` and in `raw_event`
+fields named like a command line, before validation. Posture snapshots are
+redacted the same way.
+
 Every event needs `event_key` (use `events.NewID`), `event_type`, `severity`,
 `occurred_at`, `device_id` and `module`. Hashes are lowercase hex SHA-256.
 MITRE techniques look like `T1059` or `T1059.001`.
