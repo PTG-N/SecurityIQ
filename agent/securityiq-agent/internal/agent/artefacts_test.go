@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/securityiq/agent/internal/agentrt"
+	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/sigkey"
 )
@@ -171,3 +172,12 @@ func (m namedModuleImpl) Supported() error                            { return n
 func (m namedModuleImpl) Start(context.Context, module.Runtime) error { return nil }
 func (m namedModuleImpl) Stop(context.Context) error                  { return nil }
 func (m namedModuleImpl) Health() module.Health                       { return module.Health{} }
+
+// REFRESH_POLICY is the only command the agent's own control module owns
+// (cmd/agent TestCommandSupportByOS relies on this).
+func TestControlModuleHandlesRefreshPolicy(t *testing.T) {
+	got := (&controlModule{}).Handles()
+	if len(got) != 1 || got[0] != command.RefreshPolicy {
+		t.Fatalf("control module handles %v", got)
+	}
+}
