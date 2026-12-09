@@ -21,7 +21,7 @@
  */
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -29,6 +29,7 @@ import { KeyVaultCommandKeyProvider } from '../keys/azure-key-vault';
 import { FileCommandKeyProvider, FileDeviceCaProvider, generateDevCommandKeyPem } from '../keys/providers';
 import type { CommandKeyProvider } from '../keys/providers';
 import { verifyCommandSignature } from '../wire/sigkey';
+import { manifestSigningBytes, parseSoftwareManifest } from '../wire/software-manifest';
 import { fakeKeyVault } from './fake-key-vault';
 import { validateAgentParams } from '../wire/catalogue';
 import { commandSigningBytes, policySigningBytes } from '../wire/canonical';
@@ -160,6 +161,16 @@ async function main() {
       respond: Buffer.from('{ "b": [1, 2],  "a": "é <&>" }'),
     };
     const artefact = Buffer.from('{"bundle_id":"interop","rules":[]}');
+    // Decision 4: a software package = signed manifest (domain-separated
+    // signing bytes) + raw-signed bytes matching its sha256/size.
+    const pkgBytes = Buffer.from('interop msi package bytes \u00e9');
+    const manifestBody = Buffer.from(JSON.stringify({
+      id: '7zip.7zip-24.08', platform: 'windows', arch: 'amd64', format: 'msi',
+      sha256: createHash('sha256').update(pkgBytes).digest('hex'), size: pkgBytes.length,
+      product: { name: '7-Zip', version: '24.08', publisher: 'Igor Pavlov' },
+      uninstall: { msi_product_code: '{23170F69-40C1-2702-2408-000001000000}' },
+    }));
+    assert.deepEqual(parseSoftwareManifest(manifestBody, { id: '7zip.7zip-24.08', platform: 'windows', arch: 'amd64' }).errors, []);
     const keySets: unknown[] = [];
     for (const { name, provider, algorithm } of providers) {
       const signer = await provider.signerFor(TENANT);
@@ -188,9 +199,14 @@ async function main() {
         session_response: { messages, poll_after_seconds: 0 },
         artifact_b64: artefact.toString('base64'),
         artifact_sig: (await signer.sign(artefact)).toString('base64'),
+        manifest_b64: manifestBody.toString('base64'),
+        manifest_signing_b64: manifestSigningBytes(manifestBody).toString('base64'),
+        manifest_sig: (await signer.sign(manifestSigningBytes(manifestBody))).toString('base64'),
+        package_b64: pkgBytes.toString('base64'),
+        package_sig: (await signer.sign(pkgBytes)).toString('base64'),
       });
     }
-    assert.equal(vault.signCalls(), specs.length + 2, 'every Key Vault signature came from the vault');
+    assert.equal(vault.signCalls(), specs.length + 4, 'every Key Vault signature came from the vault');
 
     const certificates: Array<{ name: string; chain_pem: string; ca_pem: string }> = [];
     for (const [name, key] of [
@@ -214,6 +230,7 @@ async function main() {
     if (!/--- PASS: TestVerifyServer/.test(log2)) throw new Error(log2);
     for (const line of log2.split('\n').filter((l) => /interop_test\.go:\d+:/.test(l))) console.log(`     go: ${line.replace(/^\s*interop_test\.go:\d+:\s*/, '')}`);
     ok(`go: for Ed25519 file, P-256 file and Key Vault HSM ES256 keys, controlplane.Client.Enrol accepts command_public_key and command.Verifier accepts the ${specs.length} TS-signed commands (incl. BLOCK_HASH expiresAt, INSTALL/UNINSTALL_SOFTWARE); replay, tampering and the other key's signatures are rejected`);
+    ok('go: agent.ManifestSigningBytes equals the TS signing bytes; each TS-signed software manifest verifies (a raw body signature does not), decodes as module.SoftwareManifest, and the raw-signed package matches its sha256/size');
     ok('go: policy.Verify accepts each TS-signed policy (raw section bytes) and rejects a changed version; each artefact signature verifies with sigkey');
     ok('go: certificates issued from the Go CSR by Ed25519 and P-256 CAs verify for clientAuth and Client.SetClientCertificate accepts them');
     console.log(`\n${passed} interop check(s) passed`);

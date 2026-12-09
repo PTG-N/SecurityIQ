@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Req, Res,
+  Body, Controller, Get, HttpCode, Logger, NotFoundException, Param, Post, Query, Req, Res,
   ServiceUnavailableException, UseGuards,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
@@ -11,7 +11,7 @@ import { AgentRateLimitService } from './agent-rate-limit.service';
 import { AgentDevice, AgentRate, AgentRequestGuard, signatureInput } from './agent-request.guard';
 import { AgentSessionService } from './agent-session.service';
 import { AgentDeviceContext } from './agent-tenancy';
-import { ArtifactStore, parseArtifactRef } from './artifacts/artifact-store';
+import { ArtifactStore, artifactToSign, parseArtifactRef } from './artifacts/artifact-store';
 import { CommandKeyService, CommandKeyUnavailableError, CommandSigner } from './keys/command-key.service';
 import { normaliseAddress } from './wire/request-auth';
 
@@ -30,6 +30,8 @@ import { normaliseAddress } from './wire/request-auth';
 @Public()
 @Controller('api/v1/agent-control')
 export class AgentControlController {
+  private readonly logger = new Logger('agent-control');
+
   constructor(
     private readonly enrolment: AgentEnrolmentService,
     private readonly sessions: AgentSessionService,
@@ -95,6 +97,13 @@ export class AgentControlController {
     if (!ref) throw new NotFoundException('No such artefact.');
     const bytes = await this.artifacts.get(ref);
     if (!bytes) throw new NotFoundException('No such artefact.');
+    // Software manifests are signed over their domain-separated signing
+    // bytes; packages only when they match their manifest (decision 4).
+    const prepared = await artifactToSign(this.artifacts, ref, bytes);
+    if ('refused' in prepared) {
+      this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${prepared.refused}`);
+      throw new NotFoundException('No such artefact.');
+    }
     // Fails closed (503) if no command key: an unsigned artefact is useless
     // to the agent, which refuses it, so it is never sent.
     let signer: CommandSigner;
@@ -104,7 +113,7 @@ export class AgentControlController {
       if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException('Artefacts cannot be signed: no command key.');
       throw err;
     }
-    const signature = (await signer.sign(bytes)).toString('base64');
+    const signature = (await signer.sign(prepared.toSign)).toString('base64');
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('X-SecurityIQ-Artifact-Signature', signature);
     res.setHeader('Cache-Control', 'no-store');

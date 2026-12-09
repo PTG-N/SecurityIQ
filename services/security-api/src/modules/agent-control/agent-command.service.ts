@@ -12,7 +12,7 @@ import { ACTION_CATALOGUE, ActionType } from '../response/action-catalogue';
 import type { DispatchContext, DispatchResult } from '../response/dispatcher.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentWakeupService } from './agent-wakeup.service';
-import { ArtifactStore, parseArtifactRef } from './artifacts/artifact-store';
+import { ArtifactStore, softwarePackageAvailable } from './artifacts/artifact-store';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
@@ -64,7 +64,7 @@ export class CommandRefusedError extends Error {}
  *   approve a response action of the SAME type for the SAME device, with
  *   every gate of that evaluation passed;
  * - INSTALL_SOFTWARE names a package the artefact store can serve for the
- *   device's platform (decision 4: packages are signed artefacts);
+ *   device's platform: a valid manifest and bytes matching it (decision 4);
  * - the lifetime is at most 15 minutes and the signature covers it.
  */
 @Injectable()
@@ -126,10 +126,10 @@ export class AgentCommandService {
     if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
 
     if (type === 'INSTALL_SOFTWARE') {
-      // The package is a signed artefact (version = softwareId). Refuse a
-      // command the agent could only fail: no store, or nothing to serve.
-      const ref = parseArtifactRef('ARTIFACT_KIND_SOFTWARE_PACKAGE', params.softwareId, agent.platform);
-      if (!ref || !this.artifacts || !(await this.artifacts.exists(ref))) {
+      // The package is two signed artefacts (manifest + bytes, version =
+      // softwareId). Refuse a command the agent could only fail: no store, no
+      // valid manifest for the platform, or no package matching it.
+      if (!this.artifacts || !(await softwarePackageAvailable(this.artifacts, params.softwareId, agent.platform))) {
         throw new CommandRefusedError(`No approved software package '${params.softwareId}' is available for ${agent.platform}.`);
       }
     }

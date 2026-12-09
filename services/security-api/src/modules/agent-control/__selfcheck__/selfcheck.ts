@@ -32,6 +32,9 @@ import {
   applyResult, isDeliverable, normaliseResultStatus, responseEligibility,
 } from '../wire/queue';
 import { TokenBucketLimiter } from '../wire/rate-limit';
+import {
+  GOLDEN_MANIFEST_BODY, GOLDEN_MANIFEST_SIGNING_BYTES, SOFTWARE_MANIFEST_DOMAIN, manifestSigningBytes,
+} from '../wire/software-manifest';
 import { resolveClientCert, verifyRequestSignature } from '../wire/request-auth';
 import { generateEnrolmentToken, hashEnrolmentToken, parseEnrolmentToken } from '../wire/tokens';
 import {
@@ -215,6 +218,15 @@ check('events: mapping onto security_event columns', () => {
   assert.equal(row.mitre_technique, 'T1059.001');
   assert.equal((row.metadata as any).agent.network.domain, 'x.test');
   assert.ok(row.occurred_at instanceof Date);
+});
+
+// ── Software manifests (decision 4) ─────────────────────────────────────────
+
+check('software: manifest signing bytes match the golden vector and software.go', () => {
+  assert.equal(manifestSigningBytes(Buffer.from(GOLDEN_MANIFEST_BODY)).toString('utf8'), GOLDEN_MANIFEST_SIGNING_BYTES);
+  const goSoftware = readFileSync(join(repoRoot(), 'agent/securityiq-agent/internal/agent/software.go'), 'utf8');
+  assert.match(goSoftware, new RegExp(`SoftwareManifestDomain\\s*=\\s*"${SOFTWARE_MANIFEST_DOMAIN}"`));
+  assert.match(goSoftware, /maxManifestBytes\s*=\s*64 << 10/);
 });
 
 // ── Queue rules ────────────────────────────────────────────────────────────

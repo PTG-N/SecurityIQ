@@ -57,7 +57,11 @@ It copies `agent/securityiq-agent` to a temporary directory, adds
    CA. The **real Go `controlplane.Client.Enrol` (accepts each
    `command_public_key`), `sigkey`, `command.Verifier`, `policy.Verify`,
    `crypto/x509` and `Client.SetClientCertificate`** accept them and reject
-   tampering, replay and signatures made by another key.
+   tampering, replay and signatures made by another key. Each key set also
+   signs a software manifest over the `securityiq-software-manifest-v1`
+   signing bytes and a package raw (decision 4); Go checks
+   `agent.ManifestSigningBytes` equals the TS bytes, verifies both, decodes
+   `module.SoftwareManifest` and matches the package sha256/size.
 
 ## Postgres (`postgres.ts`)
 

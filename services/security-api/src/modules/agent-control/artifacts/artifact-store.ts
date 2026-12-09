@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.config';
+import { manifestSigningBytes, packageMatchesManifest, parseSoftwareManifest } from '../wire/software-manifest';
 
 export const ARTIFACT_KINDS = [
   'ARTIFACT_KIND_AGENT_BINARY', 'ARTIFACT_KIND_RULE_BUNDLE', 'ARTIFACT_KIND_YARA_SET',
@@ -9,6 +10,10 @@ export const ARTIFACT_KINDS = [
   // Decision 4: an approved software package; version = the softwareId of
   // INSTALL_SOFTWARE. Signed with the command key like every artefact.
   'ARTIFACT_KIND_SOFTWARE_PACKAGE',
+  // Its signed manifest (proto 7): JSON, signed over the
+  // securityiq-software-manifest-v1 signing bytes, not raw. See
+  // wire/software-manifest.ts.
+  'ARTIFACT_KIND_SOFTWARE_MANIFEST',
 ] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
@@ -24,6 +29,7 @@ export const ARTIFACT_MAX_BYTES: Record<ArtifactKind, number> = {
   ARTIFACT_KIND_PATCH_CATALOGUE: 20 * 1024 * 1024,
   ARTIFACT_KIND_QUERY_CATALOGUE: 5 * 1024 * 1024,
   ARTIFACT_KIND_SOFTWARE_PACKAGE: 100 * 1024 * 1024,
+  ARTIFACT_KIND_SOFTWARE_MANIFEST: 64 * 1024,
 };
 
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
@@ -109,4 +115,47 @@ export class FilesystemArtifactStore extends ArtifactStore {
     }
     return false;
   }
+}
+
+/**
+ * What to sign for an artefact the agent asked for, or why it must not be
+ * served (the caller answers 404 either way: no oracle).
+ *
+ * - SOFTWARE_MANIFEST: only a manifest the agent will accept for this id and
+ *   platform/arch, signed over manifestSigningBytes(body) — never raw.
+ * - SOFTWARE_PACKAGE: only bytes that match the size and SHA-256 of the
+ *   manifest for the same id/platform/arch, signed raw.
+ * - every other kind: raw, as before.
+ */
+export async function artifactToSign(
+  store: ArtifactStore, ref: ArtifactRef, bytes: Buffer,
+): Promise<{ toSign: Buffer } | { refused: string }> {
+  if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_MANIFEST') {
+    const parsed = parseSoftwareManifest(bytes, { id: ref.version, platform: ref.platform, arch: ref.arch });
+    if (!parsed.manifest) return { refused: `invalid software manifest: ${parsed.errors.join('; ')}` };
+    return { toSign: manifestSigningBytes(bytes) };
+  }
+  if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE') {
+    const body = await store.get({ ...ref, kind: 'ARTIFACT_KIND_SOFTWARE_MANIFEST' });
+    if (!body) return { refused: 'software package without a manifest' };
+    const parsed = parseSoftwareManifest(body, { id: ref.version, platform: ref.platform, arch: ref.arch });
+    if (!parsed.manifest) return { refused: `invalid software manifest: ${parsed.errors.join('; ')}` };
+    if (!packageMatchesManifest(bytes, parsed.manifest)) return { refused: 'software package does not match its manifest (size or SHA-256)' };
+    return { toSign: bytes };
+  }
+  return { toSign: bytes };
+}
+
+/**
+ * Issue-time check for INSTALL_SOFTWARE: is there, for this platform and at
+ * least one architecture, a valid manifest AND a package matching it?
+ */
+export async function softwarePackageAvailable(store: ArtifactStore, softwareId: string, platform: string): Promise<boolean> {
+  for (const arch of ['amd64', 'arm64']) {
+    const ref = parseArtifactRef('ARTIFACT_KIND_SOFTWARE_PACKAGE', softwareId, platform, arch);
+    if (!ref) return false;
+    const bytes = await store.get(ref);
+    if (bytes && 'toSign' in (await artifactToSign(store, ref, bytes))) return true;
+  }
+  return false;
 }

@@ -20,6 +20,7 @@ package interop
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -34,9 +35,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/securityiq/agent/internal/agent"
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/policy"
 	"github.com/securityiq/agent/internal/sigkey"
 )
@@ -165,6 +168,50 @@ type keySet struct {
 	Session          controlplane.SessionResponse `json:"session_response"`
 	ArtifactB64      string                       `json:"artifact_b64"`
 	ArtifactSig      string                       `json:"artifact_sig"`
+	ManifestB64      string                       `json:"manifest_b64"`
+	ManifestSigning  string                       `json:"manifest_signing_b64"`
+	ManifestSig      string                       `json:"manifest_sig"`
+	PackageB64       string                       `json:"package_b64"`
+	PackageSig       string                       `json:"package_sig"`
+}
+
+// checkSoftware: decision 4, as internal/agent/software.go checks it.
+func checkSoftware(t *testing.T, ks keySet, key sigkey.PublicKey) {
+	b64 := func(s string) []byte {
+		b, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	body, tsSigning, msig := b64(ks.ManifestB64), b64(ks.ManifestSigning), b64(ks.ManifestSig)
+	if string(agent.ManifestSigningBytes(body)) != string(tsSigning) {
+		t.Fatalf("%s: manifest signing bytes differ:\ngo %q\nts %q", ks.Name, agent.ManifestSigningBytes(body), tsSigning)
+	}
+	if golden := string(agent.ManifestSigningBytes([]byte(`{"id":"x"}`))); golden != "31:securityiq-software-manifest-v1\n10:{\"id\":\"x\"}\n" {
+		t.Fatalf("golden manifest vector changed: %q", golden)
+	}
+	if !key.Verify(agent.ManifestSigningBytes(body), msig) {
+		t.Fatalf("%s: manifest signature rejected", ks.Name)
+	}
+	if key.Verify(body, msig) {
+		t.Fatalf("%s: manifest signature verified as a raw body signature", ks.Name)
+	}
+	var man module.SoftwareManifest
+	if err := json.Unmarshal(body, &man); err != nil {
+		t.Fatal(err)
+	}
+	if man.ID == "" || man.Format != "msi" || man.Uninstall.MsiProductCode == "" || man.Product.Name == "" {
+		t.Fatalf("%s: manifest fields lost: %+v", ks.Name, man)
+	}
+	pkg, psig := b64(ks.PackageB64), b64(ks.PackageSig)
+	sum := sha256.Sum256(pkg)
+	if int64(len(pkg)) != man.Size || hex.EncodeToString(sum[:]) != man.SHA256 {
+		t.Fatalf("%s: package does not match the manifest", ks.Name)
+	}
+	if !key.Verify(pkg, psig) {
+		t.Fatalf("%s: package signature rejected", ks.Name)
+	}
 }
 
 type serverOutput struct {
@@ -293,7 +340,8 @@ func TestVerifyServer(t *testing.T) {
 		if cmdKey.Verify(append(art, ' '), sig) || other.Verify(art, sig) {
 			t.Fatalf("%s: artefact signature verified for other bytes or key", ks.Name)
 		}
-		t.Logf("%s (%s, %d-byte key, %d-byte signatures): %d commands [%s], %d policy, 1 artefact verified",
+		checkSoftware(t, ks, cmdKey)
+		t.Logf("%s (%s, %d-byte key, %d-byte signatures): %d commands [%s], %d policy, 1 artefact, 1 software manifest + package verified",
 			ks.Name, cmdKey.Algorithm(), len(cmdKey.Bytes()), len(sig), nCmd, strings.Join(types, " "), nPol)
 	}
 

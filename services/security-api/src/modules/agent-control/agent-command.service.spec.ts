@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'crypto';
+import { createHash, generateKeyPairSync } from 'crypto';
 import { AgentCommandService, CommandRefusedError, toWireCommand } from './agent-command.service';
 import { AgentWakeupService } from './agent-wakeup.service';
 import { loadAgentControlConfig } from './agent-control.config';
@@ -384,9 +384,19 @@ describe('AgentCommandService results and expiry', () => {
 
 describe('gated operations: software, patches, artefacts (decision 4)', () => {
   const ACTION = '55555555-5555-4555-8555-555555555555';
-  const store = (available: string[]) => ({
-    exists: jest.fn(async (ref: any) => available.includes(`${ref.kind}/${ref.version}/${ref.platform}`)),
-  });
+  /** A store holding, for each `id/platform`, a valid manifest and a package matching it. */
+  const store = (available: string[]) => {
+    const pkg = Buffer.from('msi bytes');
+    return {
+      get: jest.fn(async (ref: any) => {
+        if (!available.includes(`ARTIFACT_KIND_SOFTWARE_PACKAGE/${ref.version}/${ref.platform}`)) return null;
+        if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE') return pkg;
+        return Buffer.from(JSON.stringify({ id: ref.version, platform: ref.platform, format: 'msi',
+          sha256: createHash('sha256').update(pkg).digest('hex'), size: pkg.length, product: { name: 'VLC' },
+          uninstall: { msi_product_code: '{12345678-1234-1234-1234-123456789ABC}' } }));
+      }),
+    };
+  };
   const approval = (type: string, extra: object = {}) => ({ id: GATE, type, deviceId: DEVICE, responseActionId: ACTION, ...extra });
 
   it('issues INSTALL_SOFTWARE bound to a passed approval of INSTALL_SOFTWARE for this device, with the package available', async () => {
