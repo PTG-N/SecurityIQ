@@ -1,66 +1,73 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import { KeyObject } from 'crypto';
-import { readFileSync } from 'fs';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.config';
-import { loadPrivateKeyPem, rawPublicKey } from '../wire/ed25519';
-import { IssuedCertificate, ParsedCaCert, issueClientCertificate, parseCaCertificate } from '../wire/x509';
+import { AzureCredential, KeyVaultClient, KeyVaultDeviceCaProvider } from './azure-key-vault';
+import { keyVaultResource } from './command-key.service';
+import { DeviceCa, DeviceCaProvider, FileDeviceCaProvider } from './providers';
 
-export interface DeviceCa {
-  issue(spki: Buffer, deviceId: string, tenantId: string, now: Date): Promise<IssuedCertificate & { chainPem: string }>;
-}
+export type { DeviceCa, DeviceCaProvider };
+
+/** Optional injection token: a DeviceCaProvider that overrides configuration. */
+export const DEVICE_CA_PROVIDER = 'AGENT_DEVICE_CA_PROVIDER';
 
 /**
- * The tenant's device CA, which issues mTLS client certificates.
+ * The tenant's device CA, which issues mTLS client certificates, through a
+ * DeviceCaProvider (keys/providers.ts) chosen by AGENT_DEVICE_CA_PROVIDER:
+ *
+ * - `file` (development/test): Ed25519 or P-256 key + certificate files,
+ *   shared by every tenant. Refused when NODE_ENV=production.
+ * - `azure-keyvault` (alias `kms`): per-tenant non-exportable EC-HSM P-256 key
+ *   signing with ES256, CA certificate PEM in a Key Vault secret.
  *
  * Returns NULL when no CA can be used. Enrolment then still binds the device
- * key and returns the command key, records the CSR as `pending`, and says
- * plainly that no certificate was issued — it never invents one.
- *
- * - `file` (development): Ed25519 CA key + certificate from
- *   AGENT_DEVICE_CA_KEY_FILE / AGENT_DEVICE_CA_CERT_FILE, shared by every
- *   tenant. Refused when NODE_ENV=production.
- * - `kms`: TODO(control-plane) per-tenant CA key in KMS/HSM. issueClientCertificate
- *   needs a sign callback instead of a KeyObject for that; until then NULL.
+ * key and keeps the CSR `pending`, and renewal refuses — it never invents a
+ * certificate. The reason goes to the log.
  */
 @Injectable()
 export class DeviceCaService {
   private readonly logger = new Logger('agent-device-ca');
-  private loaded: { ca: ParsedCaCert; key: KeyObject } | null = null;
+  private readonly provider: DeviceCaProvider | null;
 
-  constructor(@Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig) {}
+  constructor(
+    @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
+    @Optional() @Inject(DEVICE_CA_PROVIDER) provider?: DeviceCaProvider,
+  ) {
+    this.provider = provider ?? this.fromConfig();
+  }
 
   async caFor(tenantId: string): Promise<DeviceCa | null> {
-    const cfg = this.config.deviceCa;
-    if (cfg.provider === 'kms') {
-      this.logger.error(`KMS device CA is not implemented yet (tenant ${tenantId}); certificates stay pending.`);
+    if (!this.provider) return null;
+    try {
+      return await this.provider.caFor(tenantId);
+    } catch (err) {
+      this.logger.error(`device CA (${this.provider.name}) unavailable for tenant ${tenantId}: ${(err as Error).message}`);
       return null;
     }
-    if (cfg.provider !== 'file') return null;
-    if (this.config.production) {
-      this.logger.error('AGENT_DEVICE_CA_KEY_FILE is refused when NODE_ENV=production; certificates stay pending.');
-      return null;
-    }
-    if (!this.loaded) {
-      try {
-        const key = loadPrivateKeyPem(readFileSync(cfg.keyFile));
-        const ca = parseCaCertificate(readFileSync(cfg.certFile));
-        if (!rawPublicKey(key).equals(ca.publicKey)) throw new Error('CA key does not match CA certificate');
-        this.loaded = { ca, key };
-        this.logger.warn('Using the DEVELOPMENT device CA key file. Never use this outside development.');
-      } catch (err) {
-        this.logger.error(`device CA unavailable: ${(err as Error).message}`);
-        return null;
+  }
+
+  private fromConfig(): DeviceCaProvider | null {
+    const c = this.config;
+    const warn = (m: string) => this.logger.warn(m);
+    switch (c.deviceCa.provider) {
+      case 'file':
+        return new FileDeviceCaProvider({
+          keyFile: c.deviceCa.keyFile, certFile: c.deviceCa.certFile, production: c.production,
+          lifetimeSeconds: c.certificateLifetimeSeconds, warn,
+        });
+      case 'azure-keyvault': {
+        const kv = c.azureKeyVault;
+        try {
+          const client = new KeyVaultClient({ vaultUrl: kv.url, credential: new AzureCredential({ resource: keyVaultResource(kv.url) }) });
+          return new KeyVaultDeviceCaProvider({
+            client, keyTemplate: kv.deviceCaKey, certSecretTemplate: kv.deviceCaCertSecret,
+            lifetimeSeconds: c.certificateLifetimeSeconds, cacheSeconds: kv.cacheSeconds, requireHsm: kv.requireHsm,
+          });
+        } catch (err) {
+          this.logger.error(`Key Vault device CA is misconfigured: ${(err as Error).message}`);
+          return null;
+        }
       }
+      default:
+        return null;
     }
-    const { ca, key } = this.loaded;
-    const lifetime = this.config.certificateLifetimeSeconds;
-    return {
-      issue: async (spki, deviceId, tenant, now) => {
-        const cert = issueClientCertificate({ ca, caKey: key, spki, deviceId, tenantId: tenant, now, lifetimeSeconds: lifetime });
-        // PEM chain: leaf then issuing CA, so the proxy can build the path.
-        const caPem = ca.x509.toString();
-        return { ...cert, chainPem: cert.pem + (caPem.endsWith('\n') ? caPem : `${caPem}\n`) };
-      },
-    };
   }
 }

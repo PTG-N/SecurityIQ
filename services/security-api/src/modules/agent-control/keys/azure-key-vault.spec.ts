@@ -1,0 +1,239 @@
+import {
+  KeyObject, X509Certificate, constants, createPublicKey, generateKeyPairSync, privateDecrypt, publicEncrypt,
+} from 'crypto';
+import { mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { verifyEd25519 } from '../wire/ed25519';
+import { buildCsr, buildSelfSignedCa, parseAndVerifyCsr } from '../wire/x509';
+import {
+  AzureCredential, KeyVaultClient, KeyVaultDeviceCaProvider, KeyVaultWrappedCommandKeyProvider, createWrappedCommandKey,
+  keyVaultName,
+} from './azure-key-vault';
+import { CommandKeyUnavailableError, DeviceCaUnavailableError } from './providers';
+
+const VAULT = 'https://siq-test.vault.azure.net';
+const TENANT = '11111111-1111-4111-8111-111111111111';
+const b64url = (b: Buffer) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = (s: string) => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+
+/**
+ * A fake Azure Key Vault speaking the REST shapes the client uses (api-version
+ * 7.4): GET keys, POST sign (ES256, raw r||s), wrapkey/unwrapkey
+ * (RSA-OAEP-256), GET secrets. Keys are real node:crypto keys, so signatures
+ * and ciphertexts are genuine.
+ */
+function fakeVault(opts: { ecKty?: string; rsaKty?: string } = {}) {
+  const keys = new Map<string, { kty: string; priv: KeyObject; version: string }>();
+  const secrets = new Map<string, string>();
+  const calls: Array<{ method: string; url: string; auth: string }> = [];
+  const add = (name: string, kty: string, priv: KeyObject) => keys.set(name, { kty, priv, version: 'abc123' });
+  const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+  add(`siq-device-ca-${TENANT}`, opts.ecKty ?? 'EC-HSM', ec);
+  add('siq-command-wrap', opts.rsaKty ?? 'RSA-HSM', rsa);
+  secrets.set(`siq-device-ca-cert-${TENANT}`, buildSelfSignedCa(ec, 'SecurityIQ Device CA (kv test)', new Date(), 365 * 86400));
+
+  const json = (status: number, body: unknown) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
+  const fetch = async (url: string, init: any = {}) => {
+    calls.push({ method: init.method ?? 'GET', url, auth: init.headers?.Authorization ?? '' });
+    if (url.startsWith('http://169.254.169.254/')) {
+      return json(200, { access_token: 'mi-token', expires_on: String(Math.floor(Date.now() / 1000) + 3600) });
+    }
+    if (init.headers?.Authorization !== 'Bearer mi-token') return json(401, { error: { code: 'Unauthorized' } });
+    const u = new URL(url);
+    if (u.searchParams.get('api-version') !== '7.4') return json(400, { error: { code: 'BadParameter' } });
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'secrets') {
+      const v = secrets.get(parts[1]);
+      return v ? json(200, { value: v }) : json(404, { error: { code: 'SecretNotFound' } });
+    }
+    const k = keys.get(parts[1]);
+    if (parts[0] !== 'keys' || !k) return json(404, { error: { code: 'KeyNotFound' } });
+    const kid = `${VAULT}/keys/${parts[1]}/${k.version}`;
+    if ((init.method ?? 'GET') === 'GET') {
+      const jwk: any = createPublicKey(k.priv).export({ format: 'jwk' });
+      return json(200, { key: { ...jwk, kid, kty: k.kty }, attributes: { enabled: true } });
+    }
+    const body = JSON.parse(init.body);
+    const value = unb64url(body.value);
+    switch (parts[3]) {
+      case 'sign':
+        if (body.alg !== 'ES256' || value.length !== 32) return json(400, { error: { code: 'BadParameter' } });
+        // Key Vault signs the DIGEST it is given: emulate with a prehashed ECDSA.
+        return json(200, { kid, value: b64url(signDigestP256(k.priv, value)) });
+      case 'wrapkey':
+        return json(200, { kid, value: b64url(publicEncrypt({ key: createPublicKey(k.priv), padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, value)) });
+      case 'unwrapkey':
+        return json(200, { kid, value: b64url(privateDecrypt({ key: k.priv, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, value)) });
+      default:
+        return json(400, { error: { code: 'BadParameter' } });
+    }
+  };
+  const client = new KeyVaultClient({ vaultUrl: VAULT, credential: new AzureCredential({ env: {}, fetch: fetch as any }), fetch: fetch as any });
+  return { client, calls, keys, secrets, ec };
+}
+
+/**
+ * ECDSA P-256 over a precomputed digest, as Key Vault's `sign` does.
+ * node:crypto only signs messages, so the fake vault carries this small
+ * BigInt implementation (test-only; correctness is checked by node:crypto
+ * verifying the resulting certificates).
+ */
+const P = 2n ** 256n - 2n ** 224n + 2n ** 192n + 2n ** 96n - 1n;
+const N = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+const G: [bigint, bigint] = [
+  BigInt('0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'),
+  BigInt('0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'),
+];
+const mod = (a: bigint, m: bigint) => ((a % m) + m) % m;
+function inv(a: bigint, m: bigint): bigint {
+  let [r0, r1, s0, s1] = [mod(a, m), m, 1n, 0n];
+  while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [s0, s1] = [s1, s0 - q * s1]; }
+  return mod(s0, m);
+}
+function add(a: [bigint, bigint] | null, b: [bigint, bigint] | null): [bigint, bigint] | null {
+  if (!a) return b;
+  if (!b) return a;
+  if (a[0] === b[0] && mod(a[1] + b[1], P) === 0n) return null;
+  const l = a[0] === b[0] ? mod((3n * a[0] * a[0] - 3n) * inv(2n * a[1], P), P) : mod((b[1] - a[1]) * inv(b[0] - a[0], P), P);
+  const x = mod(l * l - a[0] - b[0], P);
+  return [x, mod(l * (a[0] - x) - a[1], P)];
+}
+function mul(k: bigint, pt: [bigint, bigint]): [bigint, bigint] {
+  let r: [bigint, bigint] | null = null;
+  let q: [bigint, bigint] | null = pt;
+  while (k > 0n) { if (k & 1n) r = add(r, q); q = add(q, q); k >>= 1n; }
+  return r as [bigint, bigint];
+}
+const big = (b: Buffer) => BigInt(`0x${b.toString('hex') || '0'}`);
+const be32 = (v: bigint) => Buffer.from(v.toString(16).padStart(64, '0'), 'hex');
+function signDigestP256(priv: KeyObject, digest: Buffer): Buffer {
+  const d = big(unb64url((priv.export({ format: 'jwk' }) as any).d));
+  const z = big(digest);
+  for (;;) {
+    const k = mod(big(require('crypto').randomBytes(32)), N);
+    if (k === 0n) continue;
+    const r = mod(mul(k, G)[0], N);
+    const s = mod(inv(k, N) * (z + r * d), N);
+    if (r && s) return Buffer.concat([be32(r), be32(s)]);
+  }
+}
+
+describe('Azure Key Vault client', () => {
+  it('uses a managed identity token and api-version 7.4, and refuses non-https vault URLs', async () => {
+    const v = fakeVault();
+    expect(await v.client.getSecret(`siq-device-ca-cert-${TENANT}`)).toMatch(/BEGIN CERTIFICATE/);
+    expect(v.calls[0].url).toMatch(/^http:\/\/169\.254\.169\.254\/metadata\/identity\/oauth2\/token\?.*resource=https%3A%2F%2Fvault\.azure\.net/);
+    expect(v.calls[1]).toMatchObject({ method: 'GET', auth: 'Bearer mi-token' });
+    expect(() => new KeyVaultClient({ vaultUrl: 'http://siq.vault.azure.net', credential: { getToken: async () => 'x' } })).toThrow(/https/);
+    expect(() => new KeyVaultClient({ vaultUrl: 'https://siq.vault.azure.net/path', credential: { getToken: async () => 'x' } })).toThrow();
+  });
+
+  it('refuses a key id that points at another vault', () => {
+    const v = fakeVault();
+    expect(() => v.client.checkKid('https://evil.vault.azure.net/keys/k/1')).toThrow(/configured vault/);
+    expect(() => v.client.checkKid(`${VAULT}/keys/k/1/../../x`)).toThrow();
+  });
+
+  it('validates object names built from templates', () => {
+    expect(keyVaultName('siq-ca-{tenant}', TENANT)).toBe(`siq-ca-${TENANT}`);
+    expect(() => keyVaultName('siq/{tenant}', TENANT)).toThrow();
+  });
+
+  it('client-secret and workload-identity credentials post to Entra ID with the vault scope', async () => {
+    const seen: any[] = [];
+    const fetch = async (url: string, init: any) => {
+      seen.push({ url, body: String(init.body) });
+      return { ok: true, status: 200, json: async () => ({ access_token: 'sp', expires_in: 3600 }), text: async () => '' };
+    };
+    const cred = new AzureCredential({ env: { AZURE_TENANT_ID: 'tid', AZURE_CLIENT_ID: 'cid', AZURE_CLIENT_SECRET: 's3cret' }, fetch: fetch as any });
+    expect(await cred.getToken()).toBe('sp');
+    expect(await cred.getToken()).toBe('sp');
+    expect(seen).toHaveLength(1); // cached
+    expect(seen[0].url).toBe('https://login.microsoftonline.com/tid/oauth2/v2.0/token');
+    expect(seen[0].body).toMatch(/scope=https%3A%2F%2Fvault\.azure\.net%2F\.default/);
+    expect(seen[0].body).toMatch(/grant_type=client_credentials/);
+  });
+});
+
+describe('KeyVaultDeviceCaProvider (EC-HSM P-256, ES256)', () => {
+  function provider(v: ReturnType<typeof fakeVault>, requireHsm = true) {
+    return new KeyVaultDeviceCaProvider({
+      client: v.client, keyTemplate: 'siq-device-ca-{tenant}', certSecretTemplate: 'siq-device-ca-cert-{tenant}',
+      lifetimeSeconds: 30 * 86400, cacheSeconds: 3600, requireHsm,
+    });
+  }
+
+  it('issues an Ed25519 client certificate signed in the vault, verifiable against the CA certificate', async () => {
+    const v = fakeVault();
+    const ca = await provider(v).caFor(TENANT);
+    expect(ca).not.toBeNull();
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const csr = parseAndVerifyCsr(buildCsr(privateKey, 'DEV-0123456789ABCDEF'));
+    const cert = await ca!.issue(csr.spki, 'DEV-0123456789ABCDEF', TENANT, new Date());
+    const leaf = new X509Certificate(cert.der);
+    expect(leaf.verify(createPublicKey(v.ec))).toBe(true);
+    expect(leaf.subject).toContain('CN=DEV-0123456789ABCDEF');
+    expect(leaf.publicKey.asymmetricKeyType).toBe('ed25519');
+    expect(cert.chainPem).toContain(ca!.ca.x509.toString().trim());
+    expect(v.calls.some((c) => c.method === 'POST' && /\/keys\/siq-device-ca-[^/]+\/abc123\/sign\?api-version=7\.4$/.test(c.url))).toBe(true);
+  });
+
+  it('refuses a software-protected key when HSM is required, a mismatched certificate, and a missing secret', async () => {
+    await expect(provider(fakeVault({ ecKty: 'EC' })).caFor(TENANT)).rejects.toBeInstanceOf(DeviceCaUnavailableError);
+    expect(await provider(fakeVault({ ecKty: 'EC' }), false).caFor(TENANT)).not.toBeNull();
+    const v = fakeVault();
+    v.secrets.set(`siq-device-ca-cert-${TENANT}`, buildSelfSignedCa(generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey, 'x', new Date(), 86400));
+    await expect(provider(v).caFor(TENANT)).rejects.toThrow(/does not match/);
+    await expect(provider(fakeVault()).caFor('22222222-2222-4222-8222-222222222222')).rejects.toThrow(/SecretNotFound|404/);
+  });
+});
+
+describe('KeyVaultWrappedCommandKeyProvider (Ed25519 seed wrapped by RSA-HSM)', () => {
+  function blobDir() {
+    return mkdtempSync(join(tmpdir(), 'siq-kv-'));
+  }
+
+  it('round-trips: create a wrapped key, then sign with it after unwrapping', async () => {
+    const v = fakeVault();
+    const blob = await createWrappedCommandKey(v.client, 'siq-command-wrap', TENANT);
+    expect(JSON.stringify(blob)).not.toMatch(/PRIVATE/);
+    const dir = blobDir();
+    writeFileSync(join(dir, `command-${TENANT}.json`), JSON.stringify(blob));
+    const p = new KeyVaultWrappedCommandKeyProvider({
+      client: v.client, unwrapKeyName: 'siq-command-wrap', blobTemplate: join(dir, 'command-{tenant}.json'), cacheSeconds: 60, requireHsm: true,
+    });
+    const signer = await p.signerFor(TENANT);
+    expect(signer.publicKeyRaw()).toEqual(Buffer.from(blob.public_key, 'base64'));
+    const sig = await signer.sign(Buffer.from('policy'));
+    expect(verifyEd25519(signer.publicKeyRaw(), Buffer.from('policy'), sig)).toBe(true);
+    const unwraps = () => v.calls.filter((c) => c.url.includes('/unwrapkey')).length;
+    await p.signerFor(TENANT);
+    expect(unwraps()).toBe(1); // cached within cacheSeconds
+    p.forget();
+    await p.signerFor(TENANT);
+    expect(unwraps()).toBe(2);
+  });
+
+  it('fails closed: other tenant\'s blob, foreign vault, wrong key name, tampered public key, software key', async () => {
+    const v = fakeVault();
+    const blob = await createWrappedCommandKey(v.client, 'siq-command-wrap', TENANT);
+    const mk = (b: any, o: any = {}) => new KeyVaultWrappedCommandKeyProvider({
+      client: o.client ?? v.client, unwrapKeyName: o.name ?? 'siq-command-wrap', blobTemplate: '/kv/command-{tenant}.json',
+      cacheSeconds: 0, requireHsm: true, readBlob: () => JSON.stringify(b),
+    });
+    for (const [b, o] of [
+      [{ ...blob, tenant_id: '99999999-9999-4999-8999-999999999999' }, {}],
+      [{ ...blob, kid: blob.kid.replace('siq-test', 'evil') }, {}],
+      [blob, { name: 'another-key' }],
+      [{ ...blob, public_key: Buffer.alloc(32, 1).toString('base64') }, {}],
+      [blob, { client: fakeVault({ rsaKty: 'RSA' }).client }],
+    ] as Array<[any, any]>) {
+      await expect(mk(b, o).signerFor(TENANT)).rejects.toBeInstanceOf(CommandKeyUnavailableError);
+    }
+    await expect(new KeyVaultWrappedCommandKeyProvider({
+      client: v.client, unwrapKeyName: 'siq-command-wrap', blobTemplate: '/kv/one-for-all.json', cacheSeconds: 0, requireHsm: true,
+    }).signerFor(TENANT)).rejects.toThrow(/\{tenant\}/);
+  });
+});

@@ -29,10 +29,32 @@ describe('CommandKeyService', () => {
     await expect(svc.signerFor('t')).rejects.toBeInstanceOf(CommandKeyUnavailableError);
   });
 
-  it('fails closed with no key and with the unimplemented KMS', async () => {
+  it('fails closed with no key and with an unconfigured Key Vault', async () => {
     await expect(new CommandKeyService(loadAgentControlConfig({})).signerFor('t')).rejects.toBeInstanceOf(CommandKeyUnavailableError);
     await expect(new CommandKeyService(loadAgentControlConfig({ AGENT_COMMAND_KEY_PROVIDER: 'kms' })).signerFor('t'))
-      .rejects.toThrow(/not implemented/);
+      .rejects.toThrow(/AGENT_AZURE_KEYVAULT_URL/);
+    await expect(new CommandKeyService(loadAgentControlConfig({
+      AGENT_COMMAND_KEY_PROVIDER: 'azure-keyvault', AGENT_AZURE_KEYVAULT_URL: 'http://plain.example' })).signerFor('t'))
+      .rejects.toBeInstanceOf(CommandKeyUnavailableError);
+  });
+
+  it('refuses the key file when the LIVE environment says production, whatever the config says', async () => {
+    const { path } = keyFile();
+    const svc = new CommandKeyService(loadAgentControlConfig({ NODE_ENV: 'development', AGENT_COMMAND_KEY_FILE: path }));
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await expect(svc.signerFor('t')).rejects.toThrow(/refused when NODE_ENV=production/);
+    } finally {
+      process.env.NODE_ENV = before;
+    }
+  });
+
+  it('uses an injected provider instead of configuration', async () => {
+    const provider = { name: 'hsm', signerFor: jest.fn(async () => ({ publicKeyRaw: () => Buffer.alloc(32), sign: async () => Buffer.alloc(64) })) };
+    const svc = new CommandKeyService(loadAgentControlConfig({}), provider);
+    await svc.signerFor('tenant-x');
+    expect(provider.signerFor).toHaveBeenCalledWith('tenant-x');
   });
 
   it('refuses a non-Ed25519 key', async () => {
