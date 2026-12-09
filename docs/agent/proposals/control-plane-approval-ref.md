@@ -1,6 +1,15 @@
 # Proposal (control-plane lane): pass the approving gate evaluation to the dispatcher
 
-**Status:** proposed; a working interim is in place.
+**Status:** applied by the control-plane lane on 9 Dec 2026 (round 2, decision 7).
+`ResponseService.execute()` passes `{ approvalRef: <final gate evaluation id>, manager }`
+to `DispatcherService.dispatch(action, ctx?)`, which hands it to
+`AgentCommandService.dispatchResponseAction(action, ctx?)`. An explicit
+reference must be a **passed evaluation of that same response action** in the
+tenant (`response_action_id` is checked too); if it is not, the command is
+refused and the "most recent batch" inference is NOT used as a fallback. The
+inference remains only for callers that pass no context. Specs:
+`agent-command.service.spec.ts` ("explicit approval reference"),
+`dispatcher-agent.spec.ts`; Postgres e2e: `agent-control.e2e.spec.ts`.
 **Touches:** `services/security-api/src/modules/response/response.service.ts`
 and `dispatcher.service.ts` (signature of `dispatch`).
 

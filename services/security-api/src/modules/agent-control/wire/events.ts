@@ -11,7 +11,7 @@
  */
 import { isIP } from 'node:net';
 
-export const EVENT_SCHEMA_VERSION = '2.0.0';
+export const EVENT_SCHEMA_VERSION = '2.1.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -23,6 +23,7 @@ export const EVENT_TYPES = [
   'logon', 'logoff',
   'device_connect', 'device_blocked',
   'detection', 'scan_result', 'response_action', 'patch_status', 'policy_drift',
+  'inventory_change',
   'agent_health', 'agent_tamper',
 ] as const;
 
@@ -206,5 +207,62 @@ export function toSecurityEventRow(
         registry: e.registry ?? undefined,
       },
     },
+  };
+}
+
+// ── Asset-inventory history ─────────────────────────────────────────────────
+
+/**
+ * Event types that are asset-inventory HISTORY, not security telemetry.
+ * They go to `change_event` (D5 change intelligence: prior and current state)
+ * and never to `security_event`, so nothing that reads security_event as
+ * detections, alerts or correlation evidence ever sees a package upgrade.
+ */
+export const INVENTORY_HISTORY_TYPES: ReadonlySet<string> = new Set(['inventory_change']);
+
+export function isInventoryHistory(eventType: unknown): boolean {
+  return typeof eventType === 'string' && INVENTORY_HISTORY_TYPES.has(eventType);
+}
+
+const INVENTORY_CHANGES = new Set(['added', 'removed', 'changed', 'truncated']);
+
+/**
+ * Map a VALIDATED `inventory_change` event to a `change_event` row
+ * (snake_case columns). By convention (docs/agent/CONTRACTS.md) raw_event
+ * carries `table`, `change` (added | removed | changed | truncated) and `key`,
+ * plus `before` / `after` rows and `changed_fields`. Unknown or missing values
+ * are recorded as such, never guessed.
+ *
+ * `authorized_change_ref` stays NULL: the agent cannot know whether a change
+ * was ticketed, and NULL is what the change model reads as "no ticket".
+ */
+export function toChangeEventRow(
+  e: WireEvent, ctx: { tenantId: string; schemaVersion: string; agentVersion: string },
+): Record<string, unknown> {
+  const raw = (e.raw_event ?? {}) as Record<string, any>;
+  const table = typeof raw.table === 'string' && raw.table ? raw.table.slice(0, 128) : 'unknown';
+  const change = typeof raw.change === 'string' && INVENTORY_CHANGES.has(raw.change) ? raw.change : 'unknown';
+  const key = typeof raw.key === 'string' ? raw.key.slice(0, 1024) : '';
+  const obj = (v: unknown) => (isObj(v) ? v : null);
+  return {
+    tenant_id: ctx.tenantId,
+    change_key: e.event_key,
+    subject_type: 'endpoint',
+    subject_id: e.device_id,
+    change_type: `inventory.${change}`,
+    field_name: key ? `${table}:${key}` : table,
+    prior_state: obj(raw.before),
+    current_state: {
+      ...(obj(raw.after) ?? {}),
+      _agent: {
+        table, change, key,
+        changed_fields: Array.isArray(raw.changed_fields) ? raw.changed_fields.slice(0, 256) : undefined,
+        severity: e.severity, module: e.module, hostname: text(e.hostname),
+        schema_version: ctx.schemaVersion, agent_version: ctx.agentVersion,
+      },
+    },
+    first_observed_at: parseTime(e.occurred_at),
+    actor: null,
+    source: AGENT_EVENT_SOURCE,
   };
 }

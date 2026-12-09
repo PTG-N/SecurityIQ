@@ -1,69 +1,73 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import { KeyObject } from 'crypto';
-import { readFileSync } from 'fs';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.config';
-import { loadPrivateKeyPem, rawPublicKey, signEd25519 } from '../wire/ed25519';
+import { AzureCredential, KeyVaultClient, KeyVaultWrappedCommandKeyProvider } from './azure-key-vault';
+import {
+  CommandKeyProvider, CommandKeyUnavailableError, CommandSigner, FileCommandKeyProvider,
+} from './providers';
 
-/** The tenant's command key: signs commands, policy and artefacts. */
-export interface CommandSigner {
-  /** Raw 32-byte Ed25519 public key, returned to agents at enrolment. */
-  publicKeyRaw(): Buffer;
-  sign(data: Buffer): Promise<Buffer>;
+// Re-exported: callers import these from here since round 1.
+export { CommandKeyUnavailableError };
+export type { CommandSigner, CommandKeyProvider };
+
+/** Optional injection token: a CommandKeyProvider that overrides configuration (tests, HSM plug-ins). */
+export const COMMAND_KEY_PROVIDER = 'AGENT_COMMAND_KEY_PROVIDER';
+
+/** Key Vault resource for Entra ID tokens: Managed HSM has its own audience. */
+export function keyVaultResource(vaultUrl: string): string {
+  return /^https:\/\/[A-Za-z0-9.-]+\.managedhsm\.azure\.net$/i.test(vaultUrl) ? 'https://managedhsm.azure.net' : 'https://vault.azure.net';
 }
 
-/** Thrown whenever no key can be used. Callers refuse; they never fall back. */
-export class CommandKeyUnavailableError extends Error {}
-
 /**
- * Resolves the command key for a tenant.
+ * Resolves the command key for a tenant through a CommandKeyProvider
+ * (keys/providers.ts) chosen by AGENT_COMMAND_KEY_PROVIDER:
  *
- * - `file` (development): one Ed25519 PKCS#8 PEM key from
- *   AGENT_COMMAND_KEY_FILE, shared by every tenant. REFUSED when
- *   NODE_ENV=production — a key file on disk is exactly what the KMS exists
- *   to avoid.
- * - `kms`: per-tenant key held in a KMS/HSM, which never releases it.
- *   TODO(control-plane): implement against the chosen KMS (AWS KMS and Azure
- *   Key Vault both support Ed25519 signing via `Sign` with no key export).
- *   Until then every call fails closed.
- * - `none`: nothing configured; every call fails closed.
+ * - `file` (development/test): one Ed25519 PEM shared by every tenant.
+ *   REFUSED when NODE_ENV=production.
+ * - `azure-keyvault` (alias `kms`): per-tenant Ed25519 seed wrapped by an
+ *   RSA-HSM key in Azure Key Vault (keys/azure-key-vault.ts). Key Vault cannot
+ *   hold Ed25519 itself; see docs/agent/proposals/control-plane-kms.md.
+ * - `none`: every call fails closed.
  */
 @Injectable()
 export class CommandKeyService {
   private readonly logger = new Logger('agent-command-key');
-  private fileKey: KeyObject | null = null;
+  private readonly provider: CommandKeyProvider | null;
+  private unavailable: string;
 
-  constructor(@Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig) {}
-
-  async signerFor(tenantId: string): Promise<CommandSigner> {
-    switch (this.config.commandKey.provider) {
-      case 'file':
-        return this.fileSigner();
-      case 'kms':
-        // TODO(control-plane): KmsCommandSigner(tenantId) — keyed by tenant.
-        throw new CommandKeyUnavailableError(
-          `KMS command signing is not implemented yet (tenant ${tenantId}); refusing to sign.`,
-        );
-      default:
-        throw new CommandKeyUnavailableError('No command key is configured (AGENT_COMMAND_KEY_FILE / KMS); refusing to sign.');
-    }
+  constructor(
+    @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
+    @Optional() @Inject(COMMAND_KEY_PROVIDER) provider?: CommandKeyProvider,
+  ) {
+    this.unavailable = 'No command key is configured (AGENT_COMMAND_KEY_PROVIDER); refusing to sign.';
+    this.provider = provider ?? this.fromConfig();
   }
 
-  private fileSigner(): CommandSigner {
-    if (this.config.production) {
-      throw new CommandKeyUnavailableError('AGENT_COMMAND_KEY_FILE is refused when NODE_ENV=production; use the KMS provider.');
-    }
-    if (!this.fileKey) {
-      try {
-        this.fileKey = loadPrivateKeyPem(readFileSync(this.config.commandKey.file));
-      } catch (err) {
-        throw new CommandKeyUnavailableError(`cannot load AGENT_COMMAND_KEY_FILE: ${(err as Error).message}`);
+  async signerFor(tenantId: string): Promise<CommandSigner> {
+    if (!this.provider) throw new CommandKeyUnavailableError(this.unavailable);
+    return this.provider.signerFor(tenantId);
+  }
+
+  private fromConfig(): CommandKeyProvider | null {
+    const c = this.config;
+    switch (c.commandKey.provider) {
+      case 'file':
+        return new FileCommandKeyProvider({ file: c.commandKey.file, production: c.production, warn: (m) => this.logger.warn(m) });
+      case 'azure-keyvault': {
+        const kv = c.azureKeyVault;
+        try {
+          const client = new KeyVaultClient({ vaultUrl: kv.url, credential: new AzureCredential({ resource: keyVaultResource(kv.url) }) });
+          return new KeyVaultWrappedCommandKeyProvider({
+            client, unwrapKeyName: kv.commandUnwrapKey, blobTemplate: kv.commandKeyBlob,
+            cacheSeconds: kv.cacheSeconds, requireHsm: kv.requireHsm,
+          });
+        } catch (err) {
+          this.unavailable = `Key Vault command key is misconfigured: ${(err as Error).message}`;
+          this.logger.error(this.unavailable);
+          return null;
+        }
       }
-      this.logger.warn('Using the DEVELOPMENT command key file. Never use this outside development.');
+      default:
+        return null;
     }
-    const key = this.fileKey;
-    return {
-      publicKeyRaw: () => rawPublicKey(key),
-      sign: async (data: Buffer) => signEd25519(key, data),
-    };
   }
 }

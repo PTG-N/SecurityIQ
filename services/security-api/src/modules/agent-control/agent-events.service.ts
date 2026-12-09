@@ -3,7 +3,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { AgentDeviceContext, withTenant } from './agent-tenancy';
 import {
-  EVENT_SCHEMA_VERSION, MAX_BATCH_BYTES, MAX_EVENTS_PER_BATCH, WireEvent, toSecurityEventRow, validateEvent,
+  EVENT_SCHEMA_VERSION, MAX_BATCH_BYTES, MAX_EVENTS_PER_BATCH, WireEvent, isInventoryHistory, toChangeEventRow,
+  toSecurityEventRow, validateEvent,
 } from './wire/events';
 
 export interface UploadAck {
@@ -20,7 +21,13 @@ const COLUMNS = [
   'rule_id', 'rule_description', 'mitre_technique', 'mitre_tactic', 'registry_key', 'registry_value',
   'response_status', 'raw_event', 'metadata',
 ] as const;
-const JSON_COLUMNS = new Set(['raw_event', 'metadata']);
+const JSON_COLUMNS = new Set(['raw_event', 'metadata', 'prior_state', 'current_state']);
+
+/** change_event columns written for inventory history, in insert order. */
+const CHANGE_COLUMNS = [
+  'tenant_id', 'change_key', 'subject_type', 'subject_id', 'change_type', 'field_name',
+  'prior_state', 'current_state', 'first_observed_at', 'actor', 'source',
+] as const;
 const CHUNK = 500;
 const MAX_REASONS = 20;
 
@@ -32,6 +39,10 @@ const MAX_REASONS = 20;
  * in `rejected` and never stored. Valid events are inserted idempotently on
  * (tenant_id, event_key): the agent's spool delivers at least once, so a
  * re-sent event is accepted again without a second row.
+ *
+ * `inventory_change` events are asset-inventory history, not telemetry: they
+ * are written to `change_event` (prior/current state) and never to
+ * security_event, so detections, alerts and correlation never see them.
  */
 @Injectable()
 export class AgentEventsService {
@@ -50,19 +61,23 @@ export class AgentEventsService {
     const events: unknown[] = Array.isArray(batch.events) ? batch.events : [];
     if (events.length > MAX_EVENTS_PER_BATCH) throw new PayloadTooLargeException(`Batches are limited to ${MAX_EVENTS_PER_BATCH} events.`);
 
-    const { rows, rejected, reasons } = AgentEventsService.prepare(device, batch, events);
-    if (rows.length) {
-      await withTenant(this.dataSource, device.tenantId, (m) => this.insert(m, rows));
+    const { rows, changes, rejected, reasons } = AgentEventsService.prepare(device, batch, events);
+    if (rows.length || changes.length) {
+      await withTenant(this.dataSource, device.tenantId, async (m) => {
+        if (rows.length) await this.insert(m, rows);
+        if (changes.length) await this.insertChanges(m, changes);
+      });
     }
     if (rejected || Number(batch.dropped) > 0) {
       this.logger.warn(`device ${device.deviceId}: ${rows.length} accepted, ${rejected} rejected, ${Number(batch.dropped) || 0} dropped on device`);
     }
-    return { accepted: rows.length, rejected, rejection_reasons: reasons };
+    return { accepted: rows.length + changes.length, rejected, rejection_reasons: reasons };
   }
 
   /** Validate and map. Pure apart from the inputs; exposed for specs. */
   static prepare(device: AgentDeviceContext, batch: Record<string, any>, events: unknown[]) {
     const rows: Record<string, unknown>[] = [];
+    const changes: Record<string, unknown>[] = [];
     const reasons: string[] = [];
     const seen = new Set<string>();
     let rejected = 0;
@@ -76,13 +91,15 @@ export class AgentEventsService {
       const ev = e as WireEvent;
       if (seen.has(ev.event_key as string)) return; // duplicate inside one batch: accepted once
       seen.add(ev.event_key as string);
-      rows.push(toSecurityEventRow(ev, {
+      const ctx = {
         tenantId: device.tenantId,
         schemaVersion: String(batch.schema_version ?? ''),
         agentVersion: String(batch.agent_version ?? '').slice(0, 64),
-      }));
+      };
+      if (isInventoryHistory(ev.event_type)) changes.push(toChangeEventRow(ev, ctx));
+      else rows.push(toSecurityEventRow(ev, ctx));
     });
-    return { rows, rejected, reasons };
+    return { rows, changes, rejected, reasons };
   }
 
   private async insert(manager: EntityManager, rows: Record<string, unknown>[]): Promise<void> {
@@ -101,6 +118,36 @@ export class AgentEventsService {
       await manager.query(
         `INSERT INTO security_event (${COLUMNS.join(', ')}) VALUES ${tuples.join(', ')}
            ON CONFLICT (tenant_id, event_key) DO NOTHING`,
+        params,
+      );
+    }
+  }
+
+  /**
+   * change_event has no unique key on change_key, so idempotency (the spool
+   * re-sends) is a NOT EXISTS on (tenant, source, change_key). Rows are
+   * inserted one statement per chunk; duplicates inside a chunk were already
+   * removed by prepare().
+   */
+  private async insertChanges(manager: EntityManager, rows: Record<string, unknown>[]): Promise<void> {
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK);
+      const params: unknown[] = [];
+      const tuples = chunk.map((row) => {
+        const slots = CHANGE_COLUMNS.map((col) => {
+          const v = row[col];
+          params.push(JSON_COLUMNS.has(col) && v !== null && v !== undefined ? JSON.stringify(v) : v ?? null);
+          const cast = col === 'tenant_id' ? '::uuid' : col === 'first_observed_at' ? '::timestamptz'
+            : JSON_COLUMNS.has(col) ? '::jsonb' : '::text';
+          return `$${params.length}${cast}`;
+        });
+        return `(${slots.join(', ')})`;
+      });
+      await manager.query(
+        `INSERT INTO change_event (${CHANGE_COLUMNS.join(', ')})
+         SELECT v.* FROM (VALUES ${tuples.join(', ')}) AS v(${CHANGE_COLUMNS.join(', ')})
+          WHERE NOT EXISTS (SELECT 1 FROM change_event c
+                             WHERE c.tenant_id = v.tenant_id AND c.source = v.source AND c.change_key = v.change_key)`,
         params,
       );
     }

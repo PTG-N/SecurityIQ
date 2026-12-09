@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { EVENT_TYPES, toSecurityEventRow, validateEvent } from './events';
+import { EVENT_TYPES, isInventoryHistory, toChangeEventRow, toSecurityEventRow, validateEvent } from './events';
 import { parseGoEventTypes } from './go-sync';
 
 const DEV = 'DEV-0123456789ABCDEF';
@@ -67,5 +67,20 @@ describe('toSecurityEventRow', () => {
       hostname: null, response_status: null,
     });
     expect((row.metadata as any).agent.network.domain).toBe('x.test');
+  });
+});
+
+describe('toChangeEventRow (inventory_change)', () => {
+  it('is history, keyed by event_key, with prior and current state and no invented ticket', () => {
+    const e = { ...base, process: undefined, event_type: 'inventory_change', module: 'inventory', severity: 'low',
+      raw_event: { table: 'users', change: 'removed', key: 'bob', before: { name: 'bob' } } };
+    expect(validateEvent(e, DEV)).toEqual([]);
+    expect(isInventoryHistory('inventory_change')).toBe(true);
+    expect(isInventoryHistory('detection')).toBe(false);
+    const row = toChangeEventRow(e, { tenantId: 't', schemaVersion: '2.1.0', agentVersion: '1' });
+    expect(row).toMatchObject({ tenant_id: 't', change_key: base.event_key, subject_type: 'endpoint', subject_id: DEV,
+      change_type: 'inventory.removed', field_name: 'users:bob', prior_state: { name: 'bob' }, source: 'AGENT' });
+    expect(toChangeEventRow({ ...e, raw_event: { change: 'exploded' } }, { tenantId: 't', schemaVersion: '', agentVersion: '' }))
+      .toMatchObject({ change_type: 'inventory.unknown', field_name: 'unknown', prior_state: null });
   });
 });

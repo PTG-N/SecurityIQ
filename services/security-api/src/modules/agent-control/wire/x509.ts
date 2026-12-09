@@ -6,7 +6,10 @@
  * or build a certificate, and the agent is standard-library only, so a
  * third-party ASN.1 package is not an option on the server either without the
  * architect's approval. The subset needed here is small and fully pinned by
- * tests: only Ed25519 keys and signatures, DER only, a fixed extension set.
+ * tests: Ed25519 device keys only; the CA itself may be Ed25519 (file-backed,
+ * development) or ECDSA P-256 with SHA-256 (a non-exportable Azure Key Vault
+ * HSM key, which cannot hold Ed25519 — see
+ * docs/agent/proposals/control-plane-kms.md). DER only, a fixed extension set.
  *
  * What the CA does NOT take from the CSR: the subject. The certificate's
  * subject is always CN=<device id>, OU=tenant:<tenant id>, chosen by the
@@ -92,6 +95,49 @@ const OID_CLIENT_AUTH = Buffer.from('06082b06010505070302', 'hex');
 
 const ALG_ED25519 = SEQ(OID_ED25519);
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+/** ecdsa-with-SHA256 (1.2.840.10045.4.3.2), parameters absent (RFC 5758). */
+const ALG_ECDSA_SHA256 = SEQ(Buffer.from('06082a8648ce3d040302', 'hex'));
+/** SubjectPublicKeyInfo prefix for an uncompressed P-256 point. */
+export const SPKI_P256_PREFIX = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d030107034200', 'hex');
+
+/** How the device CA signs: the algorithm and a (possibly remote) signing function. */
+export interface CaSigner {
+  algorithm: 'ed25519' | 'ecdsa-p256-sha256';
+  /**
+   * Sign the DER TBSCertificate. Returns the X.509 signatureValue bytes:
+   * 64 raw bytes for Ed25519, a DER ECDSA-Sig-Value for ECDSA.
+   */
+  sign(tbs: Buffer): Promise<Buffer>;
+}
+
+function algorithmIdentifier(alg: CaSigner['algorithm']): Buffer {
+  return alg === 'ed25519' ? ALG_ED25519 : ALG_ECDSA_SHA256;
+}
+
+function derUnsignedInteger(b: Buffer): Buffer {
+  let i = 0;
+  while (i < b.length - 1 && b[i] === 0) i++;
+  let v = b.subarray(i);
+  if (v[0] & 0x80) v = Buffer.concat([Buffer.from([0]), v]);
+  return tlv(0x02, v);
+}
+
+/** JOSE/Key Vault ECDSA signature (r || s, 32 bytes each for P-256) → DER ECDSA-Sig-Value. */
+export function ecdsaRawToDer(rawSig: Buffer): Buffer {
+  if (rawSig.length !== 64) throw new Error('ECDSA P-256 signature must be 64 bytes (r || s)');
+  return SEQ(derUnsignedInteger(rawSig.subarray(0, 32)), derUnsignedInteger(rawSig.subarray(32)));
+}
+
+/** A CaSigner over a local KeyObject (Ed25519 or P-256). Development and tests. */
+export function localCaSigner(key: KeyObject): CaSigner {
+  if (key.asymmetricKeyType === 'ed25519') {
+    return { algorithm: 'ed25519', sign: async (tbs) => sign(null, tbs, key) };
+  }
+  if (key.asymmetricKeyType === 'ec' && (key.asymmetricKeyDetails as any)?.namedCurve === 'prime256v1') {
+    return { algorithm: 'ecdsa-p256-sha256', sign: async (tbs) => sign('sha256', tbs, key) };
+  }
+  throw new Error('device CA key must be Ed25519 or ECDSA P-256');
+}
 
 function ext(oid: Buffer, critical: boolean, inner: Buffer): Buffer {
   return critical ? SEQ(oid, BOOL_TRUE, OCTETS(inner)) : SEQ(oid, OCTETS(inner));
@@ -132,6 +178,8 @@ export function pemOrDer(input: Buffer, label: string): Buffer {
 // ── CSR ──────────────────────────────────────────────────────────────────────
 
 export interface ParsedCsr {
+  /** Subject commonName, or '' when the CSR has none. Informational: the CA never copies the subject. */
+  commonName: string;
   /** Raw 32-byte Ed25519 public key from the CSR. */
   publicKey: Buffer;
   /** DER SubjectPublicKeyInfo, copied verbatim into the certificate. */
@@ -161,7 +209,22 @@ export function parseAndVerifyCsr(input: Buffer): ParsedCsr {
   if (sigBits.length !== 65 || sigBits[0] !== 0) throw new Error('CSR: malformed signature');
   const key = createPublicKey({ key: spki, format: 'der', type: 'spki' });
   if (!verify(null, raw(der, info), key, sigBits.subarray(1))) throw new Error('CSR: signature does not verify');
-  return { publicKey, spki: Buffer.from(spki) };
+  return { publicKey, spki: Buffer.from(spki), commonName: subjectCommonName(der, infoKids[1]) };
+}
+
+/** First commonName (2.5.4.3) in an X.501 Name; '' when absent or not a string type. */
+function subjectCommonName(der: Buffer, name: Tlv): string {
+  if (!name || name.tag !== 0x30) return '';
+  for (const rdn of children(der, name)) {
+    if (rdn.tag !== 0x31) continue;
+    for (const atv of children(der, rdn)) {
+      const [oid, val] = children(der, atv);
+      if (oid && val && raw(der, oid).equals(OID_CN) && [0x0c, 0x13, 0x16].includes(val.tag)) {
+        return value(der, val).toString(val.tag === 0x0c ? 'utf8' : 'latin1');
+      }
+    }
+  }
+  return '';
 }
 
 /** Build an Ed25519 CSR. Used by tests and the self-check to play the agent. */
@@ -176,7 +239,11 @@ export function buildCsr(privateKey: KeyObject, commonName: string): Buffer {
 export interface ParsedCaCert {
   der: Buffer;
   subject: Buffer;
+  /** Ed25519: raw 32 bytes. P-256: the uncompressed point (65 bytes). */
   publicKey: Buffer;
+  keyAlgorithm: 'ed25519' | 'ecdsa-p256';
+  /** DER SubjectPublicKeyInfo of the CA key. */
+  spki: Buffer;
   subjectKeyId: Buffer | null;
   x509: X509Certificate;
 }
@@ -193,7 +260,17 @@ export function parseCaCertificate(input: Buffer): ParsedCaCert {
   // serial, signature, issuer, validity, subject, spki
   const subject = raw(der, kids[i + 4]);
   const spki = raw(der, kids[i + 5]);
-  if (spki.length !== 44 || !spki.subarray(0, 12).equals(SPKI_ED25519_PREFIX)) throw new Error('device CA key must be Ed25519');
+  let keyAlgorithm: ParsedCaCert['keyAlgorithm'];
+  let publicKey: Buffer;
+  if (spki.length === 44 && spki.subarray(0, 12).equals(SPKI_ED25519_PREFIX)) {
+    keyAlgorithm = 'ed25519';
+    publicKey = Buffer.from(spki.subarray(12));
+  } else if (spki.length === 91 && spki.subarray(0, 26).equals(SPKI_P256_PREFIX)) {
+    keyAlgorithm = 'ecdsa-p256';
+    publicKey = Buffer.from(spki.subarray(26));
+  } else {
+    throw new Error('device CA key must be Ed25519 or ECDSA P-256');
+  }
   let subjectKeyId: Buffer | null = null;
   const extsWrapper = kids.find((k) => k.tag === 0xa3);
   if (extsWrapper) {
@@ -207,7 +284,7 @@ export function parseCaCertificate(input: Buffer): ParsedCaCert {
       }
     }
   }
-  return { der, subject: Buffer.from(subject), publicKey: Buffer.from(spki.subarray(12)), subjectKeyId, x509 };
+  return { der, subject: Buffer.from(subject), publicKey, keyAlgorithm, spki: Buffer.from(spki), subjectKeyId, x509 };
 }
 
 // ── Issuance ─────────────────────────────────────────────────────────────────
@@ -231,8 +308,38 @@ export interface IssueOptions {
   lifetimeSeconds: number;
 }
 
-/** Issue a client certificate: CN=device id, clientAuth only, not a CA. */
+export interface IssueWithOptions extends Omit<IssueOptions, 'caKey'> {
+  signer: CaSigner;
+}
+
+/** Issue a client certificate: CN=device id, clientAuth only, not a CA. Local key. */
 export function issueClientCertificate(o: IssueOptions): IssuedCertificate {
+  if (o.caKey.asymmetricKeyType !== 'ed25519') throw new Error('synchronous issuance needs an Ed25519 CA key; use issueClientCertificateWith');
+  const { tbs, notBefore, notAfter, serialHex } = buildClientTbs(o, 'ed25519');
+  return finish(tbs, 'ed25519', sign(null, tbs, o.caKey), serialHex, notBefore, notAfter);
+}
+
+/**
+ * Issue a client certificate with any CA signer (local or KMS). The signature
+ * is checked against the CA certificate's key before the certificate is
+ * returned, so a KMS that signs with the wrong key cannot produce a
+ * certificate the server would record.
+ */
+export async function issueClientCertificateWith(o: IssueWithOptions): Promise<IssuedCertificate> {
+  const expected = o.ca.keyAlgorithm === 'ed25519' ? 'ed25519' : 'ecdsa-p256-sha256';
+  if (o.signer.algorithm !== expected) throw new Error(`CA signer is ${o.signer.algorithm} but the CA certificate key is ${o.ca.keyAlgorithm}`);
+  const { tbs, notBefore, notAfter, serialHex } = buildClientTbs(o, o.signer.algorithm);
+  const signature = await o.signer.sign(tbs);
+  const caKey = createPublicKey({ key: o.ca.spki, format: 'der', type: 'spki' });
+  const ok = o.signer.algorithm === 'ed25519'
+    ? verify(null, tbs, caKey, signature)
+    : verify('sha256', tbs, { key: caKey, dsaEncoding: 'der' }, signature);
+  if (!ok) throw new Error('CA signature does not verify with the CA certificate key');
+  return finish(tbs, o.signer.algorithm, signature, serialHex, notBefore, notAfter);
+}
+
+function buildClientTbs(o: Omit<IssueOptions, 'caKey'>, alg: CaSigner['algorithm']) {
+  if (o.spki.length !== 44 || !o.spki.subarray(0, 12).equals(SPKI_ED25519_PREFIX)) throw new Error('device key must be Ed25519');
   const notBefore = new Date(Math.floor(o.now.getTime() / 1000) * 1000 - 5 * 60_000); // tolerate clock skew
   const notAfter = new Date(Math.floor(o.now.getTime() / 1000) * 1000 + o.lifetimeSeconds * 1000);
   const rawPub = o.spki.subarray(12);
@@ -247,15 +354,18 @@ export function issueClientCertificate(o: IssueOptions): IssuedCertificate {
   const tbs = SEQ(
     tlv(0xa0, tlv(0x02, Buffer.from([2]))),
     serial,
-    ALG_ED25519,
+    algorithmIdentifier(alg),
     o.ca.subject,
     SEQ(time(notBefore), time(notAfter)),
     SEQ(SET(SEQ(OID_CN, UTF8(o.deviceId))), SET(SEQ(OID_OU, UTF8(`tenant:${o.tenantId}`)))),
     o.spki,
     tlv(0xa3, SEQ(...exts)),
   );
-  const der = SEQ(tbs, ALG_ED25519, BITS(sign(null, tbs, o.caKey)));
-  const serialHex = value(serial, readTlv(serial, 0)).toString('hex');
+  return { tbs, notBefore, notAfter, serialHex: value(serial, readTlv(serial, 0)).toString('hex') };
+}
+
+function finish(tbs: Buffer, alg: CaSigner['algorithm'], signature: Buffer, serialHex: string, notBefore: Date, notAfter: Date): IssuedCertificate {
+  const der = SEQ(tbs, algorithmIdentifier(alg), BITS(signature));
   return {
     pem: toPem(der, 'CERTIFICATE'),
     der,
@@ -266,14 +376,20 @@ export function issueClientCertificate(o: IssueOptions): IssuedCertificate {
   };
 }
 
-/** Self-signed Ed25519 CA for development and tests. Never used in production. */
+/**
+ * Self-signed CA for development and tests (Ed25519 or P-256 KeyObject).
+ * Never used in production: there the CA certificate is made once, offline or
+ * by Key Vault, and only its PEM is configured.
+ */
 export function buildSelfSignedCa(caKey: KeyObject, commonName: string, now: Date, lifetimeSeconds: number): string {
+  const ed = caKey.asymmetricKeyType === 'ed25519';
   const spki = createPublicKey(caKey).export({ format: 'der', type: 'spki' }) as Buffer;
   const name = SEQ(SET(SEQ(OID_CN, UTF8(commonName))));
+  const alg = ed ? ALG_ED25519 : ALG_ECDSA_SHA256;
   const tbs = SEQ(
     tlv(0xa0, tlv(0x02, Buffer.from([2]))),
     positiveSerial(),
-    ALG_ED25519,
+    alg,
     name,
     SEQ(time(new Date(now.getTime() - 60_000)), time(new Date(now.getTime() + lifetimeSeconds * 1000))),
     name,
@@ -281,8 +397,9 @@ export function buildSelfSignedCa(caKey: KeyObject, commonName: string, now: Dat
     tlv(0xa3, SEQ(
       ext(OID_BASIC_CONSTRAINTS, true, SEQ(BOOL_TRUE)),
       ext(OID_KEY_USAGE, true, tlv(0x03, Buffer.from([0x01, 0x06]))), // keyCertSign, cRLSign
-      ext(OID_SKI, false, OCTETS(keyId(spki.subarray(12)))),
+      ext(OID_SKI, false, OCTETS(keyId(ed ? spki.subarray(12) : spki))),
     )),
   );
-  return toPem(SEQ(tbs, ALG_ED25519, BITS(sign(null, tbs, caKey))), 'CERTIFICATE');
+  const sig = ed ? sign(null, tbs, caKey) : sign('sha256', tbs, caKey);
+  return toPem(SEQ(tbs, alg, BITS(sig)), 'CERTIFICATE');
 }

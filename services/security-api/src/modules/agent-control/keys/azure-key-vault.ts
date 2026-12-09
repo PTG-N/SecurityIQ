@@ -1,0 +1,407 @@
+/**
+ * Azure Key Vault signing backends, over plain `fetch` (no Azure SDK: a new
+ * runtime dependency of the API needs the architect's approval, and the REST
+ * surface used here is five calls).
+ *
+ * ── Ed25519 and Key Vault ────────────────────────────────────────────────────
+ * Azure Key Vault and Managed HSM do NOT support Ed25519/EdDSA: key types are
+ * RSA, EC (P-256, P-256K, P-384, P-521) and oct; signing algorithms are RS*,
+ * PS*, ES* (and HS* for oct-HSM). There is no OKP key type and no `EdDSA` alg
+ * on `/keys/{name}/sign`. (Azure Cloud HSM can hold Ed25519 keys, but only
+ * through PKCS#11 / a native client, not a REST API this service can call.)
+ * So, honestly:
+ *
+ * - DEVICE CA → a non-exportable **EC-HSM P-256** key signs certificates with
+ *   ES256. The leaf certificates keep the agents' Ed25519 keys; only the
+ *   issuer signature is ECDSA, which Go's crypto/x509 and every TLS proxy
+ *   verify. The CA key never leaves the HSM. (`KeyVaultDeviceCaProvider`)
+ * - COMMAND KEY → the agent verifies Ed25519 only (contract: WIRE.md), so the
+ *   Ed25519 key is kept as a 32-byte seed **wrapped by an RSA-HSM key** in Key
+ *   Vault (RSA-OAEP-256). The API unwraps it on use and holds the plaintext
+ *   key in process memory for at most `cacheSeconds`. The ciphertext alone is
+ *   useless without Key Vault `unwrapKey` permission, every unwrap is in the
+ *   Key Vault audit log, and access can be revoked centrally — but the key
+ *   DOES exist in API memory, which is weaker than "never leaves the KMS".
+ *   (`KeyVaultWrappedCommandKeyProvider`)
+ *   docs/agent/proposals/control-plane-kms.md proposes the contract change
+ *   (agent accepts ES256 P-256 command signatures, stdlib crypto/ecdsa) that
+ *   would let the command key stay in the HSM too.
+ *
+ * Plain TypeScript (no decorators, no parameter properties) so it loads under
+ * `node --experimental-strip-types` for the self-check.
+ */
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { rawPublicKey, signEd25519 } from '../wire/ed25519';
+import { ecdsaRawToDer, parseCaCertificate } from '../wire/x509';
+import type { CaSigner, ParsedCaCert } from '../wire/x509';
+import {
+  CommandKeyUnavailableError, DeviceCaUnavailableError, deviceCaFrom,
+} from './providers';
+import type { CommandKeyProvider, CommandSigner, DeviceCa, DeviceCaProvider } from './providers';
+
+export const KEY_VAULT_API_VERSION = '7.4';
+const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+const NAME_RE = /^[0-9A-Za-z-]{1,127}$/;
+const TIMEOUT_MS = 10_000;
+
+type FetchFn = (url: string, init?: any) => Promise<{ ok: boolean; status: number; json(): Promise<any>; text(): Promise<string> }>;
+
+export class KeyVaultError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const b64url = (b: Buffer): string => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const fromB64url = (s: unknown): Buffer => {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*={0,2}$/.test(s)) throw new Error('not base64url');
+  return Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+};
+
+/** `{tenant}` substitution with a strict Key Vault name check. */
+export function keyVaultName(template: string, tenantId: string): string {
+  const name = template.split('{tenant}').join(tenantId);
+  if (!NAME_RE.test(name)) throw new Error(`'${name}' is not a valid Key Vault object name`);
+  return name;
+}
+
+// ── Credentials (Microsoft Entra ID tokens for https://vault.azure.net) ───────
+
+export interface AccessTokenSource {
+  getToken(): Promise<string>;
+}
+
+/**
+ * Picks the credential from the standard Azure environment variables:
+ * - AZURE_FEDERATED_TOKEN_FILE + AZURE_CLIENT_ID + AZURE_TENANT_ID: workload identity (AKS);
+ * - AZURE_CLIENT_SECRET + AZURE_CLIENT_ID + AZURE_TENANT_ID: service principal;
+ * - otherwise managed identity (App Service IDENTITY_ENDPOINT, else IMDS),
+ *   user-assigned when AZURE_CLIENT_ID is set.
+ * Tokens are cached until five minutes before expiry and never logged.
+ */
+export class AzureCredential implements AccessTokenSource {
+  private readonly env: Record<string, string | undefined>;
+  private readonly fetchImpl: FetchFn;
+  private readonly resource: string;
+  private cached: { token: string; expiresAt: number } | null = null;
+
+  constructor(opts: { env?: Record<string, string | undefined>; fetch?: FetchFn; resource?: string } = {}) {
+    this.env = opts.env ?? process.env;
+    this.fetchImpl = opts.fetch ?? (globalThis.fetch as unknown as FetchFn);
+    this.resource = opts.resource ?? 'https://vault.azure.net';
+  }
+
+  async getToken(): Promise<string> {
+    if (this.cached && Date.now() < this.cached.expiresAt - 300_000) return this.cached.token;
+    const { token, expiresInSeconds } = await this.fetchToken();
+    this.cached = { token, expiresAt: Date.now() + expiresInSeconds * 1000 };
+    return token;
+  }
+
+  private async fetchToken(): Promise<{ token: string; expiresInSeconds: number }> {
+    const e = this.env;
+    const authority = (e.AZURE_AUTHORITY_HOST ?? 'https://login.microsoftonline.com').replace(/\/+$/, '');
+    if (e.AZURE_TENANT_ID && e.AZURE_CLIENT_ID && (e.AZURE_FEDERATED_TOKEN_FILE || e.AZURE_CLIENT_SECRET)) {
+      const form = new URLSearchParams({ grant_type: 'client_credentials', client_id: e.AZURE_CLIENT_ID, scope: `${this.resource}/.default` });
+      if (e.AZURE_FEDERATED_TOKEN_FILE) {
+        form.set('client_assertion_type', 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
+        form.set('client_assertion', readFileSync(e.AZURE_FEDERATED_TOKEN_FILE, 'utf8').trim());
+      } else {
+        form.set('client_secret', e.AZURE_CLIENT_SECRET as string);
+      }
+      const body = await this.call(`${authority}/${encodeURIComponent(e.AZURE_TENANT_ID)}/oauth2/v2.0/token`, {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form.toString(),
+      });
+      return { token: body.access_token, expiresInSeconds: Number(body.expires_in) || 300 };
+    }
+    // Managed identity.
+    const q = new URLSearchParams({ resource: this.resource });
+    if (e.AZURE_CLIENT_ID) q.set('client_id', e.AZURE_CLIENT_ID);
+    let body: any;
+    if (e.IDENTITY_ENDPOINT && e.IDENTITY_HEADER) {
+      q.set('api-version', '2019-08-01');
+      body = await this.call(`${e.IDENTITY_ENDPOINT}?${q}`, { headers: { 'X-IDENTITY-HEADER': e.IDENTITY_HEADER } });
+    } else {
+      q.set('api-version', '2018-02-01');
+      body = await this.call(`http://169.254.169.254/metadata/identity/oauth2/token?${q}`, { headers: { Metadata: 'true' } });
+    }
+    const expiresOn = Number(body.expires_on);
+    return { token: body.access_token, expiresInSeconds: expiresOn ? Math.max(60, expiresOn - Date.now() / 1000) : 300 };
+  }
+
+  private async call(url: string, init: any): Promise<any> {
+    const res = await this.fetchImpl(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!res.ok) throw new KeyVaultError(`Entra ID token request failed (${res.status})`, res.status);
+    const body = await res.json();
+    if (typeof body?.access_token !== 'string' || !body.access_token) throw new KeyVaultError('Entra ID returned no access token', 502);
+    return body;
+  }
+}
+
+// ── Key Vault REST client ─────────────────────────────────────────────────────
+
+export interface KeyVaultKey {
+  /** Full key id including version: https://<vault>/keys/<name>/<version>. */
+  kid: string;
+  kty: string;
+  crv?: string;
+  x?: Buffer;
+  y?: Buffer;
+  enabled: boolean;
+}
+
+export class KeyVaultClient {
+  readonly vaultUrl: string;
+  private readonly credential: AccessTokenSource;
+  private readonly fetchImpl: FetchFn;
+
+  constructor(opts: { vaultUrl: string; credential: AccessTokenSource; fetch?: FetchFn }) {
+    const url = (opts.vaultUrl ?? '').replace(/\/+$/, '');
+    if (!/^https:\/\/[A-Za-z0-9.-]+$/.test(url)) {
+      throw new Error('AGENT_AZURE_KEYVAULT_URL must be https://<vault host> with no path');
+    }
+    this.vaultUrl = url;
+    this.credential = opts.credential;
+    this.fetchImpl = opts.fetch ?? (globalThis.fetch as unknown as FetchFn);
+  }
+
+  async getKey(name: string, version = ''): Promise<KeyVaultKey> {
+    if (!NAME_RE.test(name) || (version && !/^[0-9A-Za-z]{1,64}$/.test(version))) throw new Error('invalid key name or version');
+    const body = await this.request('GET', `${this.vaultUrl}/keys/${name}${version ? `/${version}` : ''}`);
+    const k = body?.key ?? {};
+    if (typeof k.kid !== 'string') throw new KeyVaultError(`key ${name} has no kid`, 502);
+    this.checkKid(k.kid);
+    return {
+      kid: k.kid, kty: String(k.kty ?? ''), crv: k.crv,
+      x: k.x ? fromB64url(k.x) : undefined, y: k.y ? fromB64url(k.y) : undefined,
+      enabled: body?.attributes?.enabled !== false,
+    };
+  }
+
+  /** ES256 etc.: `digest` is the hash the algorithm names; returns the JOSE signature (r || s). */
+  async sign(kid: string, alg: string, digest: Buffer): Promise<Buffer> {
+    this.checkKid(kid);
+    const body = await this.request('POST', `${kid}/sign`, { alg, value: b64url(digest) });
+    return fromB64url(body?.value);
+  }
+
+  async wrapKey(kid: string, alg: string, plaintext: Buffer): Promise<Buffer> {
+    this.checkKid(kid);
+    return fromB64url((await this.request('POST', `${kid}/wrapkey`, { alg, value: b64url(plaintext) }))?.value);
+  }
+
+  async unwrapKey(kid: string, alg: string, wrapped: Buffer): Promise<Buffer> {
+    this.checkKid(kid);
+    return fromB64url((await this.request('POST', `${kid}/unwrapkey`, { alg, value: b64url(wrapped) }))?.value);
+  }
+
+  async getSecret(name: string): Promise<string> {
+    if (!NAME_RE.test(name)) throw new Error('invalid secret name');
+    const body = await this.request('GET', `${this.vaultUrl}/secrets/${name}`);
+    if (typeof body?.value !== 'string') throw new KeyVaultError(`secret ${name} has no value`, 502);
+    return body.value;
+  }
+
+  /** A kid must point into THIS vault: a blob or response naming another vault is refused. */
+  checkKid(kid: string): void {
+    if (typeof kid !== 'string' || !kid.startsWith(`${this.vaultUrl}/keys/`)
+      || !/^\/keys\/[0-9A-Za-z-]{1,127}\/[0-9A-Za-z]{1,64}$/.test(kid.slice(this.vaultUrl.length))) {
+      throw new KeyVaultError('key id does not belong to the configured vault', 400);
+    }
+  }
+
+  private async request(method: string, url: string, json?: unknown): Promise<any> {
+    const token = await this.credential.getToken();
+    const res = await this.fetchImpl(`${url}?api-version=${KEY_VAULT_API_VERSION}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      body: json !== undefined ? JSON.stringify(json) : undefined,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      let code = '';
+      try { code = String((await res.json())?.error?.code ?? ''); } catch { /* body is not JSON */ }
+      throw new KeyVaultError(`Key Vault ${method} ${url.slice(this.vaultUrl.length) || url} failed (${res.status}${code ? ` ${code}` : ''})`, res.status);
+    }
+    return res.json();
+  }
+}
+
+// ── Device CA: EC-HSM P-256 key, ES256 ───────────────────────────────────────
+
+/**
+ * Per-tenant device CA whose private key is a non-exportable P-256 key in Key
+ * Vault. The CA certificate PEM is a Key Vault secret (public data, kept next
+ * to its key). Every issued certificate is verified against the CA
+ * certificate before it is returned (issueClientCertificateWith).
+ */
+export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
+  readonly name = 'azure-keyvault';
+  private readonly client: KeyVaultClient;
+  private readonly keyTemplate: string;
+  private readonly certTemplate: string;
+  private readonly lifetimeSeconds: number;
+  private readonly cacheMs: number;
+  private readonly requireHsm: boolean;
+  private readonly cache = new Map<string, { ca: ParsedCaCert; kid: string; until: number }>();
+
+  constructor(opts: {
+    client: KeyVaultClient; keyTemplate: string; certSecretTemplate: string;
+    lifetimeSeconds: number; cacheSeconds: number; requireHsm: boolean;
+  }) {
+    this.client = opts.client;
+    this.keyTemplate = opts.keyTemplate;
+    this.certTemplate = opts.certSecretTemplate;
+    this.lifetimeSeconds = opts.lifetimeSeconds;
+    this.cacheMs = opts.cacheSeconds * 1000;
+    this.requireHsm = opts.requireHsm;
+  }
+
+  async caFor(tenantId: string): Promise<DeviceCa | null> {
+    let entry = this.cache.get(tenantId);
+    if (!entry || Date.now() >= entry.until) {
+      try {
+        const ca = parseCaCertificate(Buffer.from(await this.client.getSecret(keyVaultName(this.certTemplate, tenantId)), 'utf8'));
+        if (ca.keyAlgorithm !== 'ecdsa-p256') throw new Error('the Key Vault device CA certificate must carry a P-256 key');
+        const key = await this.client.getKey(keyVaultName(this.keyTemplate, tenantId));
+        if (!key.enabled) throw new Error('the CA key is disabled');
+        if (key.kty !== 'EC-HSM' && (this.requireHsm || key.kty !== 'EC')) {
+          throw new Error(`the CA key must be EC-HSM (got ${key.kty || 'unknown'})`);
+        }
+        if (key.crv !== 'P-256' || !key.x || !key.y) throw new Error('the CA key must be P-256');
+        const point = Buffer.concat([Buffer.from([4]), key.x, key.y]);
+        if (!point.equals(ca.publicKey)) throw new Error('the CA key does not match the CA certificate');
+        entry = { ca, kid: key.kid, until: Date.now() + this.cacheMs };
+        this.cache.set(tenantId, entry);
+      } catch (err) {
+        throw new DeviceCaUnavailableError(`Key Vault device CA for tenant ${tenantId}: ${(err as Error).message}`);
+      }
+    }
+    const kid = entry.kid;
+    const client = this.client;
+    const signer: CaSigner = {
+      algorithm: 'ecdsa-p256-sha256',
+      sign: async (tbs) => ecdsaRawToDer(await client.sign(kid, 'ES256', createHash('sha256').update(tbs).digest())),
+    };
+    return deviceCaFrom(entry.ca, signer, this.lifetimeSeconds);
+  }
+}
+
+// ── Command key: Ed25519 seed wrapped by an RSA-HSM key ──────────────────────
+
+export const WRAPPED_KEY_FORMAT = 'securityiq-wrapped-ed25519-v1';
+
+/** The wrapped command key blob. Ciphertext and public data only: safe on disk. */
+export interface WrappedCommandKey {
+  format: typeof WRAPPED_KEY_FORMAT;
+  tenant_id: string;
+  /** RSA key (with version) that wrapped the seed. */
+  kid: string;
+  alg: 'RSA-OAEP-256';
+  /** base64url RSA-OAEP-256 ciphertext of the 32-byte Ed25519 seed. */
+  wrapped_seed: string;
+  /** base64 raw Ed25519 public key, checked after every unwrap. */
+  public_key: string;
+  created_at: string;
+}
+
+/**
+ * Generate a tenant's command key and wrap it. The plaintext seed exists only
+ * inside this call. Run once per tenant (and on rotation) by an operator with
+ * `wrapKey` permission; the API itself needs only `unwrapKey` and `get`.
+ */
+export async function createWrappedCommandKey(client: KeyVaultClient, wrapKeyName: string, tenantId: string): Promise<WrappedCommandKey> {
+  const key = await client.getKey(wrapKeyName);
+  if (!key.kty.startsWith('RSA')) throw new Error('the wrapping key must be RSA');
+  const { privateKey } = generateKeyPairSync('ed25519');
+  const der = privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer;
+  const seed = Buffer.from(der.subarray(PKCS8_ED25519_PREFIX.length));
+  try {
+    const wrapped = await client.wrapKey(key.kid, 'RSA-OAEP-256', seed);
+    return {
+      format: WRAPPED_KEY_FORMAT, tenant_id: tenantId, kid: key.kid, alg: 'RSA-OAEP-256',
+      wrapped_seed: b64url(wrapped), public_key: rawPublicKey(privateKey).toString('base64'),
+      created_at: new Date().toISOString(),
+    };
+  } finally {
+    seed.fill(0);
+    der.fill(0);
+  }
+}
+
+export class KeyVaultWrappedCommandKeyProvider implements CommandKeyProvider {
+  readonly name = 'azure-keyvault';
+  private readonly client: KeyVaultClient;
+  private readonly unwrapKeyName: string;
+  private readonly blobTemplate: string;
+  private readonly cacheMs: number;
+  private readonly requireHsm: boolean;
+  private readonly readBlob: (path: string) => string;
+  private readonly cache = new Map<string, { key: KeyObject; pub: Buffer; until: number }>();
+  private readonly checkedKids = new Set<string>();
+
+  constructor(opts: {
+    client: KeyVaultClient; unwrapKeyName: string; blobTemplate: string; cacheSeconds: number; requireHsm: boolean;
+    readBlob?: (path: string) => string;
+  }) {
+    this.client = opts.client;
+    this.unwrapKeyName = opts.unwrapKeyName;
+    this.blobTemplate = opts.blobTemplate;
+    this.cacheMs = opts.cacheSeconds * 1000;
+    this.requireHsm = opts.requireHsm;
+    this.readBlob = opts.readBlob ?? ((p) => readFileSync(p, 'utf8'));
+  }
+
+  async signerFor(tenantId: string): Promise<CommandSigner> {
+    let entry = this.cache.get(tenantId);
+    if (!entry || Date.now() >= entry.until) {
+      try {
+        entry = await this.unwrap(tenantId);
+      } catch (err) {
+        throw new CommandKeyUnavailableError(`Key Vault command key for tenant ${tenantId}: ${(err as Error).message}`);
+      }
+      if (this.cacheMs > 0) this.cache.set(tenantId, entry);
+    }
+    const { key, pub } = entry;
+    return { publicKeyRaw: () => Buffer.from(pub), sign: async (data: Buffer) => signEd25519(key, data) };
+  }
+
+  /** Drop every unwrapped key (rotation, or Key Vault access revoked). */
+  forget(): void {
+    this.cache.clear();
+  }
+
+  private async unwrap(tenantId: string): Promise<{ key: KeyObject; pub: Buffer; until: number }> {
+    if (!this.unwrapKeyName || !this.blobTemplate) throw new Error('AGENT_AZURE_KV_COMMAND_UNWRAP_KEY and AGENT_AZURE_KV_COMMAND_KEY_BLOB are required');
+    if (!/\{tenant\}/.test(this.blobTemplate)) throw new Error('AGENT_AZURE_KV_COMMAND_KEY_BLOB must contain {tenant}: one key per tenant');
+    const blob = JSON.parse(this.readBlob(this.blobTemplate.split('{tenant}').join(tenantId))) as WrappedCommandKey;
+    if (blob?.format !== WRAPPED_KEY_FORMAT || blob.alg !== 'RSA-OAEP-256') throw new Error('unknown wrapped key format');
+    if (blob.tenant_id !== tenantId) throw new Error('wrapped key belongs to another tenant');
+    this.client.checkKid(blob.kid);
+    const kidName = blob.kid.slice(this.client.vaultUrl.length).split('/')[2];
+    if (kidName !== this.unwrapKeyName) throw new Error(`wrapped key names '${kidName}', not the configured unwrap key`);
+    if (!this.checkedKids.has(blob.kid)) {
+      const meta = await this.client.getKey(kidName, blob.kid.split('/').pop());
+      if (!meta.enabled) throw new Error('the unwrap key is disabled');
+      if (meta.kty !== 'RSA-HSM' && (this.requireHsm || meta.kty !== 'RSA')) throw new Error(`the unwrap key must be RSA-HSM (got ${meta.kty || 'unknown'})`);
+      this.checkedKids.add(blob.kid);
+    }
+    const expectedPub = Buffer.from(blob.public_key ?? '', 'base64');
+    const seed = await this.client.unwrapKey(blob.kid, 'RSA-OAEP-256', fromB64url(blob.wrapped_seed));
+    try {
+      if (seed.length !== 32) throw new Error('unwrapped seed is not 32 bytes');
+      const der = Buffer.concat([PKCS8_ED25519_PREFIX, seed]);
+      const key = createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+      der.fill(0);
+      const pub = rawPublicKey(createPublicKey(key));
+      if (expectedPub.length !== 32 || !pub.equals(expectedPub)) throw new Error('unwrapped key does not match the recorded public key');
+      return { key, pub, until: Date.now() + this.cacheMs };
+    } finally {
+      seed.fill(0);
+    }
+  }
+}

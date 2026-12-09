@@ -5,11 +5,37 @@
  * touching process.env. Defaults are chosen to FAIL CLOSED: no key file means
  * no command signing, and production requires client certificates.
  */
+export type KeyProviderName = 'file' | 'azure-keyvault' | 'none';
+
+/**
+ * Azure Key Vault (docs/agent/proposals/control-plane-kms.md). `{tenant}` in a
+ * template is replaced by the tenant id, so every tenant has its own keys.
+ */
+export interface AzureKeyVaultConfig {
+  /** https://<vault>.vault.azure.net (or a Managed HSM URL). */
+  url: string;
+  /** RSA-HSM key that unwraps each tenant's Ed25519 command key (RSA-OAEP-256). */
+  commandUnwrapKey: string;
+  /** Path template of the wrapped command key blob (ciphertext only). */
+  commandKeyBlob: string;
+  /** EC-HSM P-256 key that signs device certificates (ES256), per tenant. */
+  deviceCaKey: string;
+  /** Key Vault secret holding the device CA certificate PEM, per tenant. */
+  deviceCaCertSecret: string;
+  /** Unwrapped command keys and CA certificates are re-fetched after this. */
+  cacheSeconds: number;
+  /** Refuse software-protected keys (kty without -HSM). Always true in production. */
+  requireHsm: boolean;
+}
+
 export interface AgentControlConfig {
   production: boolean;
-  commandKey: { provider: 'file' | 'kms' | 'none'; file: string };
-  deviceCa: { provider: 'file' | 'kms' | 'none'; keyFile: string; certFile: string };
+  commandKey: { provider: KeyProviderName; file: string };
+  deviceCa: { provider: KeyProviderName; keyFile: string; certFile: string };
+  azureKeyVault: AzureKeyVaultConfig;
   certificateLifetimeSeconds: number;
+  /** A certificate superseded by renewal stays valid this long, then is revoked. */
+  certificateSupersedeGraceSeconds: number;
   trustedProxies: string[];
   requireClientCert: boolean;
   sessionHoldSeconds: number;
@@ -36,9 +62,10 @@ function num(env: Record<string, string | undefined>, key: string, fallback: num
   return n;
 }
 
-function provider(raw: string | undefined, hasFile: boolean): 'file' | 'kms' | 'none' {
+function provider(raw: string | undefined, hasFile: boolean): KeyProviderName {
   const v = (raw ?? '').trim().toLowerCase();
-  if (v === 'kms') return 'kms';
+  // 'kms' was the round-1 placeholder name; Quest Global's KMS is Azure Key Vault.
+  if (v === 'kms' || v === 'azure-keyvault' || v === 'azure-key-vault' || v === 'keyvault') return 'azure-keyvault';
   if (v === 'file') return 'file';
   if (v === '' || v === 'auto') return hasFile ? 'file' : 'none';
   throw new Error(`unknown key provider '${raw}'`);
@@ -63,7 +90,17 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
       keyFile: caKeyFile,
       certFile: caCertFile,
     },
+    azureKeyVault: {
+      url: (env.AGENT_AZURE_KEYVAULT_URL ?? '').trim().replace(/\/+$/, ''),
+      commandUnwrapKey: (env.AGENT_AZURE_KV_COMMAND_UNWRAP_KEY ?? '').trim(),
+      commandKeyBlob: (env.AGENT_AZURE_KV_COMMAND_KEY_BLOB ?? '').trim(),
+      deviceCaKey: (env.AGENT_AZURE_KV_DEVICE_CA_KEY ?? 'siq-device-ca-{tenant}').trim(),
+      deviceCaCertSecret: (env.AGENT_AZURE_KV_DEVICE_CA_CERT_SECRET ?? 'siq-device-ca-cert-{tenant}').trim(),
+      cacheSeconds: num(env, 'AGENT_AZURE_KV_CACHE_SECONDS', 3600, 0, 86400),
+      requireHsm: production || (env.AGENT_AZURE_KV_REQUIRE_HSM ?? 'true').trim().toLowerCase() !== 'false',
+    },
     certificateLifetimeSeconds: num(env, 'AGENT_CERT_LIFETIME_DAYS', 30, 1, 397) * 86400,
+    certificateSupersedeGraceSeconds: num(env, 'AGENT_CERT_SUPERSEDE_GRACE_HOURS', 24, 0, 24 * 30) * 3600,
     trustedProxies: (env.AGENT_TRUSTED_PROXY_ADDRESSES ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     requireClientCert: requireRaw === 'true' || (requireRaw === '' && production),
     sessionHoldSeconds: num(env, 'AGENT_SESSION_HOLD_SECONDS', 25, 0, 25),

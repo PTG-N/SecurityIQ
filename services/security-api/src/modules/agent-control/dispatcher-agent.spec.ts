@@ -23,9 +23,19 @@ describe('edr_delegate with the SecurityIQ agent', () => {
       dispatched: true, target: 'securityiq-agent', reference: 'cmd-1', detail: 'queued' }) };
     const edr = { dispatch: jest.fn() };
     const result = await build(agent, edr).dispatch(action());
-    expect(agent.dispatchResponseAction).toHaveBeenCalledWith(expect.objectContaining({ actionKey: 'RESP-1' }));
+    expect(agent.dispatchResponseAction).toHaveBeenCalledWith(expect.objectContaining({ actionKey: 'RESP-1' }), undefined);
     expect(result).toMatchObject({ dispatched: true, target: 'securityiq-agent', reference: 'cmd-1' });
     expect(edr.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('passes the approval reference and transaction from the gates through unchanged (decision 7)', async () => {
+    const agent = { dispatchResponseAction: jest.fn().mockResolvedValue({
+      dispatched: true, target: 'securityiq-agent', reference: 'cmd-1', detail: 'queued' }) };
+    const manager = { marker: 'tx' };
+    const ctx = { approvalRef: '22222222-2222-4222-8222-222222222222', manager } as any;
+    await build(agent).dispatch(action(), ctx);
+    expect(agent.dispatchResponseAction).toHaveBeenCalledTimes(1);
+    expect(agent.dispatchResponseAction.mock.calls[0][1]).toBe(ctx);
   });
 
   it('falls back to the EDR connector when no agent can take it', async () => {

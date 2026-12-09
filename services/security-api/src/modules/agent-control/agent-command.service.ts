@@ -9,12 +9,12 @@ import {
   AgentCommand, AgentHeartbeat, DeviceAgent, Evidence, ResponseAction, Tenant,
 } from '../../entities';
 import { ACTION_CATALOGUE, ActionType } from '../response/action-catalogue';
-import type { DispatchResult } from '../response/dispatcher.service';
+import type { DispatchContext, DispatchResult } from '../response/dispatcher.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentWakeupService } from './agent-wakeup.service';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
-import { commandSigningBytes } from './wire/canonical';
+import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_RESPONSE_ACTIONS, AgentCommandType, MAX_COMMAND_LIFETIME_SECONDS,
   isAgentCommandType, toAgentParams, validateAgentParams,
@@ -43,30 +43,9 @@ export interface IssueCommandInput {
   actor: string;
 }
 
-/** The command as the agent receives it (proto JSON mapping, WIRE.md). */
-export interface WireCommand {
-  id: string;
-  type: string;
-  device_id: string;
-  params: Record<string, string>;
-  approval_ref: string;
-  issued_at: string;
-  expires_at: string;
-  signature: string;
-}
-
-export function toWireCommand(c: AgentCommand): WireCommand {
-  return {
-    id: c.id,
-    type: c.type,
-    device_id: c.deviceId,
-    params: c.params ?? {},
-    approval_ref: c.approvalRef ?? '',
-    issued_at: rfc3339(new Date(c.issuedAt)),
-    expires_at: rfc3339(new Date(c.expiresAt)),
-    signature: c.signature,
-  };
-}
+// Re-exported: the wire shape lives with the dependency-free wire code.
+export { toWireCommand };
+export type { WireCommand };
 
 export class CommandRefusedError extends Error {}
 
@@ -129,21 +108,18 @@ export class AgentCommandService {
     if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
 
     const signer = await this.keys.signerFor(tenantId);
-    const issuedAtSec = Math.floor(Date.now() / 1000);
     const id = randomUUID();
-    const signable = {
-      id, type, device_id: deviceId, approval_ref: approvalRef,
-      issued_at: issuedAtSec, expires_at: issuedAtSec + lifetime, params,
-    };
-    const signature = (await signer.sign(commandSigningBytes(signable))).toString('base64');
+    const signed = await signCommand((b) => signer.sign(b), {
+      id, type, deviceId, approvalRef, params, issuedAtSec: Math.floor(Date.now() / 1000), lifetimeSeconds: lifetime,
+    });
 
     const command = manager.create(AgentCommand, {
       id, tenantId, deviceId, type, params, approvalRef,
       responseActionId: input.responseActionId ?? null,
       issuedBy: input.actor,
-      issuedAt: new Date(issuedAtSec * 1000),
-      expiresAt: new Date((issuedAtSec + lifetime) * 1000),
-      signature, status: 'queued', result: null, deliveredAt: null, deliveryCount: 0, finishedAt: null,
+      issuedAt: signed.issuedAt,
+      expiresAt: signed.expiresAt,
+      signature: signed.signature, status: 'queued', result: null, deliveredAt: null, deliveryCount: 0, finishedAt: null,
     });
     await manager.insert(AgentCommand, command);
 
@@ -172,7 +148,7 @@ export class AgentCommandService {
    * failed (invalid parameters, no command key): that is a real refusal and
    * is reported as one, not silently re-routed.
    */
-  async dispatchResponseAction(action: ResponseAction): Promise<DispatchResult | null> {
+  async dispatchResponseAction(action: ResponseAction, dispatch?: DispatchContext): Promise<DispatchResult | null> {
     const type = action.actionType as ActionType;
     if (!AGENT_RESPONSE_ACTIONS.includes(type as AgentCommandType)) return null;
     if (ACTION_CATALOGUE[type]?.mode !== 'edr_delegate') return null;
@@ -197,10 +173,18 @@ export class AgentCommandService {
         return null;
       }
 
-      const approvalRef = await this.approvalRefFor(manager, action);
+      // Decision 7: the caller that evaluated the gates names the approval.
+      // An explicit reference must be a PASSED evaluation of THIS action; it
+      // is never silently replaced by the inferred one. Without one (older
+      // callers), fall back to inferring it from the latest batch.
+      const approvalRef = dispatch?.approvalRef !== undefined
+        ? await this.checkExplicitApproval(manager, action, dispatch.approvalRef)
+        : await this.approvalRefFor(manager, action);
       if (!approvalRef) {
         return { dispatched: false, target: 'securityiq-agent', reference: null,
-          detail: 'No passed decision-gate evaluation was found for this action; the agent command was NOT issued.' };
+          detail: dispatch?.approvalRef !== undefined
+            ? `Approval reference '${String(dispatch.approvalRef).slice(0, 64)}' is not a passed decision-gate evaluation of this action; the agent command was NOT issued.`
+            : 'No passed decision-gate evaluation was found for this action; the agent command was NOT issued.' };
       }
       try {
         const command = await this.issue(manager, {
@@ -223,7 +207,8 @@ export class AgentCommandService {
 
     // Inside a request the dispatcher runs within ResponseService.execute's
     // transaction. Use that connection: the gate evaluations it just wrote are
-    // not yet visible to any other.
+    // not yet visible to any other. An explicitly passed manager wins.
+    if (dispatch?.manager) return run(dispatch.manager);
     if (this.ctx.isBound && this.ctx.tenantId === action.tenantId) return run(this.ctx.manager);
     return this.dataSource.transaction(async (manager) => {
       await bindTenant(manager, action.tenantId);
@@ -231,8 +216,20 @@ export class AgentCommandService {
     });
   }
 
+  /** An explicit approval reference is valid only as a passed evaluation of this very action. */
+  async checkExplicitApproval(manager: EntityManager, action: ResponseAction, ref: unknown): Promise<string | null> {
+    if (typeof ref !== 'string' || !UUID_RE.test(ref)) return null;
+    const rows = await manager.query(
+      `SELECT id FROM decision_gate_evaluation
+        WHERE id = $1 AND tenant_id = $2 AND response_action_id = $3 AND passed`,
+      [ref, action.tenantId, action.id],
+    );
+    return rows?.length ? ref : null;
+  }
+
   /**
-   * The decision_gate_evaluation id that approves this action: from the most
+   * Fallback for callers that pass no reference (decision 7 keeps them
+   * working): the decision_gate_evaluation id that approves this action, from the most
    * recent evaluation batch (one row per gate, same transaction timestamp),
    * every gate must have passed, and the id of the final gate is used.
    */

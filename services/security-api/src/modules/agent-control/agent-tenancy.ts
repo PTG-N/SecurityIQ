@@ -34,10 +34,7 @@ export function returningRows<T = any>(result: any): T[] {
   return Array.isArray(result) ? result : [];
 }
 
-/** RFC 3339 UTC without milliseconds, as Go's time.Time JSON round-trips it. */
-export function rfc3339(d: Date): string {
-  return d.toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
+export { rfc3339 } from './wire/command-wire';
 
 export interface AgentDeviceContext {
   tenantId: string;

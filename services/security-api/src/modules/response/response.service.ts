@@ -137,14 +137,15 @@ export class ResponseService {
       const ctx = await this.buildGateContext(principal, action);
       const decision = evaluateDecisionGates(ctx);
 
+      const evaluations: DecisionGateEvaluation[] = [];
       for (const result of decision.results) {
-        await manager.save(DecisionGateEvaluation, manager.create(DecisionGateEvaluation, {
+        evaluations.push(await manager.save(DecisionGateEvaluation, manager.create(DecisionGateEvaluation, {
           tenantId: principal.tenantId,
           responseActionId: action.id,
           gate: result.gate,
           passed: result.passed,
           detail: result.detail,
-        }));
+        })));
       }
 
       if (!decision.allowed) {
@@ -165,7 +166,12 @@ export class ResponseService {
       }
 
       // Gates passed — now actually dispatch it.
-      const dispatch = await this.dispatcher.dispatch(action);
+      // The approval travels explicitly: the final gate's evaluation id, and
+      // this transaction, in which it was just written.
+      const dispatch = await this.dispatcher.dispatch(action, {
+        approvalRef: evaluations[evaluations.length - 1]?.id,
+        manager,
+      });
 
       // Dispatch acceptance is NOT completion.
       //

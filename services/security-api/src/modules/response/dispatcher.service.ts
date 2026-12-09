@@ -10,6 +10,17 @@ import { ACTION_CATALOGUE, ActionType } from './action-catalogue';
 import { EdrResponseService } from '../endpoint-security/edr-response.service';
 import { AgentCommandService } from '../agent-control/agent-command.service';
 
+/**
+ * What the caller that AUTHORISED the action knows and the dispatcher must not
+ * guess (docs/agent/proposals/control-plane-approval-ref.md).
+ */
+export interface DispatchContext {
+  /** id of the decision_gate_evaluation that approved this execution. */
+  approvalRef?: string;
+  /** The caller's transaction (tenant bound), where that evaluation was written. */
+  manager?: EntityManager;
+}
+
 export interface DispatchResult {
   dispatched: boolean;
   target: string;
@@ -127,7 +138,7 @@ export class DispatcherService {
    * Dispatch an action. Callers MUST have passed the decision gates first —
    * this class executes, it does not authorise.
    */
-  async dispatch(action: ResponseAction): Promise<DispatchResult> {
+  async dispatch(action: ResponseAction, ctx?: DispatchContext): Promise<DispatchResult> {
     const spec = ACTION_CATALOGUE[action.actionType as ActionType];
     if (!spec) {
       return { dispatched: false, target: 'none', reference: null,
@@ -152,7 +163,7 @@ export class DispatcherService {
         //    command is signed, bound to the device and to the decision-gate
         //    evaluation that approved it, and expires within 15 minutes.
         if (this.agentCommands) {
-          const viaAgent = await this.agentCommands.dispatchResponseAction(action);
+          const viaAgent = await this.agentCommands.dispatchResponseAction(action, ctx);
           if (viaAgent) return viaAgent;
         }
         // 2. Wazuh Active Response, when this deployment has enabled it. The
