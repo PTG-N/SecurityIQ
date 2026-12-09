@@ -16,8 +16,9 @@ optional and off unless you stage the Wazuh files or pass `-IncludeWazuh`.
 
 ## How the token travels
 
-The token is **single use** (agent-control burns it on success) and must
-never appear on a command line: the agent records process command lines, so
+A per-device token is **single use** (agent-control burns it on success); a
+fleet token is reusable until it expires. Either way it should not appear on a
+command line: the agent records process command lines, so
 a token in any running process's arguments ends up in its spool.
 
 - Windows: a token **file** whose path is passed to the MSI
@@ -32,11 +33,12 @@ a token in any running process's arguments ends up in its spool.
 - Linux: `SECURITYIQ_ENROLMENT_SECRET` or `SECURITYIQ_ENROLMENT_SECRET_FILE`
   in the environment of `apt-get`/`dnf`/`rpm`; the postinst passes it on.
 
-**Fleets.** One token enrols one device. GPO supports per-computer token
-files (`tokens\<COMPUTERNAME>.token`, ACL'd to that computer account). Intune
-Win32 apps, Intune platform scripts and Jamf Policies deliver the same value
-to every device, so with today's server they enrol one device each. The fix
-is server-side: `docs/agent/proposals/release-fleet-enrolment-tokens.md`.
+**Fleets.** Decision 9 (applied 9 Dec 2026) added fleet enrolment tokens:
+one token enrols up to `max_devices` devices until it expires (at most 90
+days) or is revoked, so one value can go to a whole Intune assignment, Jamf
+Policy or GPO. Create one token per rollout wave. The MSI also takes it
+directly as the Hidden property `ENROLMENT_TOKEN`, and Linux and macOS read it
+from a root-only `enrol.env`. See `packaging/README.md` for the per-OS steps.
 
 **Always pilot first.** Scope the GPO link, the Intune assignment and the
 Jamf scope to 25–50 devices before anything wider (waves in
