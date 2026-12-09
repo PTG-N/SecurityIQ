@@ -6,13 +6,29 @@ import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.confi
 export const ARTIFACT_KINDS = [
   'ARTIFACT_KIND_AGENT_BINARY', 'ARTIFACT_KIND_RULE_BUNDLE', 'ARTIFACT_KIND_YARA_SET',
   'ARTIFACT_KIND_PATCH_CATALOGUE', 'ARTIFACT_KIND_QUERY_CATALOGUE',
+  // Decision 4: an approved software package; version = the softwareId of
+  // INSTALL_SOFTWARE. Signed with the command key like every artefact.
+  'ARTIFACT_KIND_SOFTWARE_PACKAGE',
 ] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+
+/**
+ * Largest artefact the agent accepts per kind (internal/agent/update.go
+ * artifactLimits). Serving more is pointless: the agent refuses it after the
+ * download. Software packages are verified in memory, hence 100 MB.
+ */
+export const ARTIFACT_MAX_BYTES: Record<ArtifactKind, number> = {
+  ARTIFACT_KIND_AGENT_BINARY: 200 * 1024 * 1024,
+  ARTIFACT_KIND_RULE_BUNDLE: 10 * 1024 * 1024,
+  ARTIFACT_KIND_YARA_SET: 50 * 1024 * 1024,
+  ARTIFACT_KIND_PATCH_CATALOGUE: 20 * 1024 * 1024,
+  ARTIFACT_KIND_QUERY_CATALOGUE: 5 * 1024 * 1024,
+  ARTIFACT_KIND_SOFTWARE_PACKAGE: 100 * 1024 * 1024,
+};
 
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
 const PLATFORMS = ['windows', 'darwin', 'linux', 'any'];
 const ARCHES = ['amd64', 'arm64', 'any'];
-const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 
 export interface ArtifactRef {
   kind: ArtifactKind;
@@ -40,6 +56,11 @@ export function parseArtifactRef(kind: string, version: string, platform?: strin
  */
 export abstract class ArtifactStore {
   abstract get(ref: ArtifactRef): Promise<Buffer | null>;
+
+  /** Whether get(ref) would return bytes, without reading them (issue-time checks). */
+  async exists(ref: ArtifactRef): Promise<boolean> {
+    return (await this.get(ref)) !== null;
+  }
 }
 
 /**
@@ -63,12 +84,29 @@ export class FilesystemArtifactStore extends ArtifactStore {
       if (!file.startsWith(base + path.sep)) return null;
       try {
         const stat = await fs.stat(file);
-        if (!stat.isFile() || stat.size > MAX_ARTIFACT_BYTES) continue;
+        if (!stat.isFile() || stat.size > ARTIFACT_MAX_BYTES[ref.kind]) continue;
         return await fs.readFile(file);
       } catch {
         continue;
       }
     }
     return null;
+  }
+
+  async exists(ref: ArtifactRef): Promise<boolean> {
+    const root = this.config.artifactDir;
+    if (!root) return false;
+    const base = path.resolve(root);
+    for (const leaf of [`${ref.platform}-${ref.arch}`, `${ref.platform}-any`, 'any-any']) {
+      const file = path.resolve(base, ref.kind, ref.version, leaf);
+      if (!file.startsWith(base + path.sep)) return false;
+      try {
+        const stat = await fs.stat(file);
+        if (stat.isFile() && stat.size <= ARTIFACT_MAX_BYTES[ref.kind]) return true;
+      } catch {
+        continue;
+      }
+    }
+    return false;
   }
 }

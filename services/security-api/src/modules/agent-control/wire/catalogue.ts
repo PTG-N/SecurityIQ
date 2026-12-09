@@ -13,9 +13,13 @@
 export type AgentCommandType =
   | 'TERMINATE_PROCESS' | 'BLOCK_PROCESS' | 'QUARANTINE_FILE' | 'BLOCK_HASH' | 'ISOLATE_ENDPOINT'
   | 'UNBLOCK_PROCESS' | 'RESTORE_FILE' | 'UNBLOCK_HASH' | 'RELEASE_ISOLATION'
-  | 'RUN_APPROVED_QUERY' | 'COLLECT_ARTEFACT' | 'SCAN_PATH' | 'INSTALL_PATCHES' | 'REFRESH_POLICY';
+  | 'RUN_APPROVED_QUERY' | 'COLLECT_ARTEFACT' | 'SCAN_PATH' | 'INSTALL_PATCHES' | 'REFRESH_POLICY'
+  | 'INSTALL_SOFTWARE' | 'UNINSTALL_SOFTWARE';
 
-export type ParamKind = 'pid' | 'process_name' | 'abs_path' | 'sha256' | 'catalog_id' | 'catalog_id_list';
+export type ParamKind =
+  | 'pid' | 'process_name' | 'abs_path' | 'sha256' | 'catalog_id' | 'catalog_id_list'
+  /** Unix seconds, 1_000_000_000..9_999_999_999 (e.g. a block's expiry; decision 1). */
+  | 'unix_time';
 
 export interface AgentParamSpec {
   name: string;
@@ -36,12 +40,13 @@ const p = (name: string, kind: ParamKind, required: boolean): AgentParamSpec => 
 export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec> = {
   TERMINATE_PROCESS: { type: 'TERMINATE_PROCESS', needsApproval: true, reversible: false,
     params: [p('pid', 'pid', true), p('processName', 'process_name', true)] },
+  // expiresAt (optional): the block lifts itself at that time (decision 1).
   BLOCK_PROCESS: { type: 'BLOCK_PROCESS', needsApproval: true, reversible: true, reversedBy: 'UNBLOCK_PROCESS',
-    params: [p('processName', 'process_name', true)] },
+    params: [p('processName', 'process_name', true), p('expiresAt', 'unix_time', false)] },
   QUARANTINE_FILE: { type: 'QUARANTINE_FILE', needsApproval: true, reversible: true, reversedBy: 'RESTORE_FILE',
     params: [p('path', 'abs_path', true), p('sha256', 'sha256', false)] },
   BLOCK_HASH: { type: 'BLOCK_HASH', needsApproval: true, reversible: true, reversedBy: 'UNBLOCK_HASH',
-    params: [p('sha256', 'sha256', true)] },
+    params: [p('sha256', 'sha256', true), p('expiresAt', 'unix_time', false)] },
   ISOLATE_ENDPOINT: { type: 'ISOLATE_ENDPOINT', needsApproval: true, reversible: true, reversedBy: 'RELEASE_ISOLATION',
     params: [] },
 
@@ -62,6 +67,37 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   INSTALL_PATCHES: { type: 'INSTALL_PATCHES', needsApproval: true, reversible: false,
     params: [p('patchIds', 'catalog_id_list', true)] },
   REFRESH_POLICY: { type: 'REFRESH_POLICY', needsApproval: false, reversible: false, params: [] },
+
+  // Software from the approved, signed package catalogue (decision 4).
+  // softwareId is a catalogue id; the package is a signed artefact
+  // (ARTIFACT_KIND_SOFTWARE_PACKAGE, version = softwareId). No installer
+  // path, URL or command line is ever sent.
+  INSTALL_SOFTWARE: { type: 'INSTALL_SOFTWARE', needsApproval: true, reversible: false,
+    params: [p('softwareId', 'catalog_id', true)] },
+  UNINSTALL_SOFTWARE: { type: 'UNINSTALL_SOFTWARE', needsApproval: true, reversible: false,
+    params: [p('softwareId', 'catalog_id', true)] },
+};
+
+/**
+ * Commands that need decision-gate approval but are NOT response actions
+ * (no `edr_delegate` entry in the server ACTION_CATALOGUE). They are issued
+ * only through AgentCommandService.issueGatedOperation, and their approval
+ * reference must be a passed gate evaluation of a response action of the SAME
+ * type targeting the SAME device (see agent-command.service.ts).
+ */
+export const AGENT_GATED_OPERATIONS: AgentCommandType[] = [
+  'COLLECT_ARTEFACT', 'INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE',
+];
+
+/**
+ * Decision 3: how long an `accepted` (long-running) command may stay open
+ * after it was issued before the server fails it. Types not listed keep their
+ * normal expiry.
+ */
+export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, number>> = {
+  INSTALL_PATCHES: 24 * 3600,
+  INSTALL_SOFTWARE: 24 * 3600,
+  UNINSTALL_SOFTWARE: 24 * 3600,
 };
 
 /** The response actions the dispatcher may hand to an agent (server mode edr_delegate). */
@@ -123,6 +159,14 @@ export function checkKind(kind: ParamKind, v: string): string | null {
         if (!CATALOG_ID_RE.test(id)) return `"${id}" is not a catalogue id`;
       }
       return null;
+    case 'unix_time': {
+      // Go: strconv.ParseInt(v, 10, 64), 1_000_000_000 <= n <= 9_999_999_999.
+      // ParseInt takes a sign; "+1765195200" is accepted there, so here too.
+      if (!/^[+-]?\d{1,19}$/.test(v)) return 'must be a Unix time in seconds';
+      const n = BigInt(v);
+      if (n < BigInt(1_000_000_000) || n > BigInt(9_999_999_999)) return 'must be a Unix time in seconds';
+      return null;
+    }
     default:
       return `unknown parameter kind "${kind as string}"`;
   }

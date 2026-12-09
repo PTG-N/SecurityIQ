@@ -153,6 +153,16 @@ check('params: accepts valid, rejects undeclared, missing and malformed', () => 
   assert.match(validateAgentParams('RUN_COMMAND', {}).join(), /unknown command type/);
   assert.deepEqual(validateAgentParams('INSTALL_PATCHES', { patchIds: 'kb1,kb2' }), []);
   assert.ok(checkKind('catalog_id_list', 'kb1,,kb2'));
+  // unix_time (decision 1 expiresAt): seconds, 1e9..9_999_999_999, like Go checkKind.
+  assert.deepEqual(validateAgentParams('BLOCK_HASH', { sha256: 'ab'.repeat(32), expiresAt: '1765195200' }), []);
+  assert.equal(checkKind('unix_time', '1000000000'), null);
+  assert.equal(checkKind('unix_time', '9999999999'), null);
+  for (const bad of ['999999999', '10000000000', '1765195200000', '1.5e9', '', 'now']) assert.ok(checkKind('unix_time', bad), bad);
+  // Software commands (decision 4): catalogue ids only, approval required.
+  assert.deepEqual(validateAgentParams('INSTALL_SOFTWARE', { softwareId: 'vlc' }), []);
+  assert.match(validateAgentParams('INSTALL_SOFTWARE', { softwareId: 'https://x/y.msi' }).join(), /catalogue id/);
+  assert.match(validateAgentParams('UNINSTALL_SOFTWARE', { softwareId: 'vlc', args: '/S' }).join(), /undeclared/);
+  assert.ok(AGENT_COMMAND_CATALOGUE.INSTALL_SOFTWARE.needsApproval && AGENT_COMMAND_CATALOGUE.UNINSTALL_SOFTWARE.needsApproval);
   assert.deepEqual(toAgentParams({ pid: 1234, processName: 'evil.exe', sha256: '' }), { pid: '1234', processName: 'evil.exe' });
 });
 
