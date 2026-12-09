@@ -2,9 +2,14 @@ import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { TokenBucketLimiter } from './wire/rate-limit';
 
-export type AgentRateClass = 'session' | 'events' | 'enrol' | 'other' | 'artefact';
+export type AgentRateClass = 'session' | 'events' | 'enrol' | 'other' | 'artefact' | 'preauth';
 
-/** Per-device (per-address for enrolment) limits for agent endpoints. */
+/**
+ * Limits for agent endpoints. Keys are chosen by the caller so that an
+ * unauthenticated request can never spend another device's budget: a
+ * verified client certificate, a device id only after its request signature
+ * verified, or a client address (enrolment, and pre-auth without a certificate).
+ */
 @Injectable()
 export class AgentRateLimitService {
   private readonly limiters: Record<AgentRateClass, TokenBucketLimiter>;
@@ -16,6 +21,7 @@ export class AgentRateLimitService {
       enrol: new TokenBucketLimiter(config.rate.enrol),
       other: new TokenBucketLimiter(config.rate.other),
       artefact: new TokenBucketLimiter(config.rate.artefact),
+      preauth: new TokenBucketLimiter(config.rate.preauth ?? { ratePerSecond: 20, burst: 200 }),
     };
   }
 

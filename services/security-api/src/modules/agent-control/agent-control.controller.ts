@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Get, HttpCode, Logger, NotFoundException, Param, Post, Query, Req, Res,
+  Body, Controller, Get, HttpCode, Inject, Logger, NotFoundException, Optional, Param, Post, Query, Req, Res,
   ServiceUnavailableException, UnsupportedMediaTypeException, UseGuards,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
@@ -15,7 +15,10 @@ import { AgentDeviceContext } from './agent-tenancy';
 import { ArtifactStore, artifactToSign, parseArtifactRef, prepareSoftwarePackage, sendSoftwarePackage } from './artifacts/artifact-store';
 import { CommandKeyService, CommandKeyUnavailableError, CommandSigner } from './keys/command-key.service';
 import { ARTEFACT_CHUNK_BYTES } from './wire/artefact-upload';
-import { normaliseAddress } from './wire/request-auth';
+import { clientAddress } from './wire/request-auth';
+import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
+import { AgentAuditService } from './agent-audit.service';
+import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 
 /**
  * Agent-facing endpoints of the v1 wire protocol (docs/agent/WIRE.md).
@@ -42,12 +45,17 @@ export class AgentControlController {
     private readonly keys: CommandKeyService,
     private readonly limits: AgentRateLimitService,
     private readonly uploads: AgentArtefactUploadService,
+    @Optional() @Inject(AGENT_CONTROL_CONFIG) private readonly config?: AgentControlConfig,
+    @Optional() private readonly settings?: AgentTenantSettingsService,
+    @Optional() private readonly agentAudit?: AgentAuditService,
   ) {}
 
   @Post('enrol')
   @HttpCode(200)
   enrol(@Body() body: unknown, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    this.limits.consume('enrol', normaliseAddress(req.socket?.remoteAddress) || 'unknown', res);
+    // Per client address; behind the trusted TLS proxy that is the
+    // X-Forwarded-For client, not the proxy (one bucket for the whole fleet).
+    this.limits.consume('enrol', clientAddress(req.socket?.remoteAddress, req.headers?.['x-forwarded-for'], this.config?.trustedProxies ?? []), res);
     return this.enrolment.enrol(body, signatureInput(req));
   }
 
@@ -108,6 +116,19 @@ export class AgentControlController {
         this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${pkg.refused}`);
         throw new NotFoundException('No such artefact.');
       }
+      // The device tenant's max_software_package_bytes, when lower than the server's.
+      const cap = this.settings ? (await this.settings.limitsForTenant(device.tenantId)).softwarePackageMaxBytes : undefined;
+      if (cap !== undefined && pkg.opened.size > cap) {
+        pkg.opened.stream.destroy();
+        this.logger.warn(`software package ${ref.version} (${pkg.opened.size} bytes) for ${device.deviceId} not served: over the tenant's ${cap}-byte limit`);
+        throw new NotFoundException('No such artefact.');
+      }
+      // Audited before the first byte (low volume: one download per approved install).
+      await this.agentAudit?.record(device.tenantId, {
+        actor: `device:${device.deviceId}`, action: 'agent.software_package_downloaded', targetType: 'software_package',
+        targetId: `${ref.version}/${ref.platform}-${ref.arch}`,
+        payload: { sha256: pkg.opened.sha256, size: pkg.opened.size, deviceId: device.deviceId },
+      });
       try {
         await sendSoftwarePackage(res, pkg.opened);
       } catch (err) {

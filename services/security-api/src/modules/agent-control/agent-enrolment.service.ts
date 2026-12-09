@@ -1,5 +1,5 @@
 import {
-  BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger,
+  BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
@@ -9,6 +9,7 @@ import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
 import { AgentCertificate, AgentEnrolmentToken, AgentEnrolmentTokenUse, DeviceAgent, Endpoint } from '../../entities';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
+import { AgentAuditService } from './agent-audit.service';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339, withTenant } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
 import { DeviceCaService } from './keys/device-ca.service';
@@ -88,6 +89,7 @@ export class AgentEnrolmentService {
     private readonly keys: CommandKeyService,
     private readonly ca: DeviceCaService,
     private readonly audit: AuditService,
+    @Optional() private readonly agentAudit?: AgentAuditService,
   ) {}
 
   async enrol(body: unknown, sig: SignatureInput): Promise<EnrolResponse> {
@@ -120,7 +122,9 @@ export class AgentEnrolmentService {
     try {
       csr = parseAndVerifyCsr(csrBytes);
     } catch (err) {
-      throw new BadRequestException(`csr rejected: ${(err as Error).message}`);
+      // The parser's reason stays in the log: it describes our ASN.1 code, not the caller's mistake.
+      this.logger.warn(`enrolment of ${deviceId}: CSR rejected: ${(err as Error)?.message ?? err}`);
+      throw new BadRequestException('csr rejected: not a valid PKCS#10 request self-signed by public_key.');
     }
     if (!csr.publicKey.equals(publicKey)) throw new BadRequestException('csr key does not match public_key.');
 
@@ -147,6 +151,26 @@ export class AgentEnrolmentService {
     const publicKeyHex = publicKey.toString('hex');
     const csrPem = toPem(pemOrDer(csrBytes, 'CERTIFICATE REQUEST'), 'CERTIFICATE REQUEST');
 
+    try {
+      return await this.enrolInTenant(tenantId, deviceId, req, publicKeyHex, hostname, platform, csr, csrPem, commandPublicKey);
+    } catch (err) {
+      if (err instanceof ForbiddenException || err instanceof ConflictException) {
+        // The transaction rolled back, so the refusal is audited on its own
+        // (throttled: the tenant id comes from an unauthenticated token).
+        const r = err.getResponse() as { title?: string; detail?: string } | string;
+        void this.agentAudit?.recordThrottled(tenantId, `enrol|${deviceId}`, {
+          actor: `device:${deviceId}`, action: 'agent.enrolment_refused', targetType: 'device_agent', targetId: deviceId,
+          payload: { reason: typeof r === 'string' ? r : (r?.title ?? 'refused'), hostname, platform, status: err.getStatus() },
+        });
+      }
+      throw err;
+    }
+  }
+
+  private enrolInTenant(
+    tenantId: string, deviceId: string, req: Record<string, any>, publicKeyHex: string, hostname: string, platform: string,
+    csr: ReturnType<typeof parseAndVerifyCsr>, csrPem: string, commandPublicKey: Buffer,
+  ): Promise<EnrolResponse> {
     return this.dataSource.transaction(async (manager) => {
       await bindTenant(manager, tenantId);
 
@@ -283,7 +307,9 @@ export class AgentEnrolmentService {
     try {
       csr = parseAndVerifyCsr(csrBytes);
     } catch (err) {
-      throw new BadRequestException(`csr rejected: ${(err as Error).message}`);
+      // The parser's reason stays in the log: it describes our ASN.1 code, not the caller's mistake.
+      this.logger.warn(`renewal of ${device.deviceId}: CSR rejected: ${(err as Error)?.message ?? err}`);
+      throw new BadRequestException('csr rejected: not a valid self-signed PKCS#10 request.');
     }
     if (csr.commonName !== device.deviceId) {
       throw new BadRequestException('csr subject CN must be the device id.');

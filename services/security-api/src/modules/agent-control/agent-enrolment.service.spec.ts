@@ -359,3 +359,28 @@ describe('token administration', () => {
     expect((await build({}).service.listTokens(manager, TENANT)).map((t: any) => t.id)).toEqual(['b']);
   });
 });
+
+describe('enrolment hardening (round 7)', () => {
+  it('a refused enrolment is audited in the token\'s tenant, throttled, outside the rolled-back transaction', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const { dataSource } = fakeDb(hash, { expired: true });
+    const { service } = build(dataSource);
+    const records: any[] = [];
+    (service as any).agentAudit = { recordThrottled: async (t: string, k: string, e: any) => { records.push({ t, k, e }); } };
+    const req = agentRequest(token);
+    await expect(service.enrol(req.body, req.sig)).rejects.toMatchObject({ status: 403 });
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ t: TENANT, k: `enrol|${req.deviceId}`, e: {
+      action: 'agent.enrolment_refused', actor: `device:${req.deviceId}`, payload: { reason: 'Enrolment refused', status: 403, hostname: 'laptop-1' } } });
+  });
+
+  it('a malformed CSR is refused with a fixed message (the parser\'s reason stays in the log)', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const { dataSource } = fakeDb(hash);
+    const req = agentRequest(token);
+    const body = { ...req.body, csr: Buffer.from('3003020100', 'hex').toString('base64') };
+    const err = await build(dataSource).service.enrol(body, { ...req.sig, rawBody: undefined }).catch((e) => e);
+    expect(err.status).toBe(400);
+    expect(String(err.message)).toBe('csr rejected: not a valid PKCS#10 request self-signed by public_key.');
+  });
+});
