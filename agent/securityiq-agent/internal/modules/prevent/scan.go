@@ -1,6 +1,7 @@
 package prevent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,6 +40,10 @@ type Finding struct {
 	Technique   string          `json:"mitre_technique,omitempty"`
 	Tactic      string          `json:"mitre_tactic,omitempty"`
 	Strings     []string        `json:"strings,omitempty"`
+	// Member is set when the finding is inside an archive: the path of the
+	// member, nested levels separated by '!'.
+	Member       string `json:"member,omitempty"`
+	MemberSHA256 string `json:"member_sha256,omitempty"`
 }
 
 // FileResult is the outcome of scanning one file.
@@ -50,8 +55,12 @@ type FileResult struct {
 	Severity events.Severity `json:"severity,omitempty"`
 	Findings []Finding       `json:"findings,omitempty"`
 	// ContentTruncated: rules saw only the first Limits.MaxScanBytes bytes.
-	ContentTruncated bool   `json:"content_truncated,omitempty"`
-	Reason           string `json:"reason,omitempty"` // why skipped or errored
+	ContentTruncated bool         `json:"content_truncated,omitempty"`
+	Reason           string       `json:"reason,omitempty"` // why skipped or errored
+	Archive          *ArchiveInfo `json:"archive,omitempty"`
+	// Cached: the verdict came from the scan cache (file unchanged since a
+	// clean scan with the same engine).
+	Cached bool `json:"cached,omitempty"`
 }
 
 // Engine is an immutable pair of verified signature sets. A nil *Engine
@@ -73,6 +82,7 @@ type Limits struct {
 	BudgetWait     time.Duration // how long to wait for the governor before giving up
 	FollowSymlinks bool
 	Exclusions     []string
+	Archive        ArchiveLimits
 }
 
 // DefaultLimits are used for any zero field.
@@ -112,6 +122,7 @@ func (l Limits) withDefaults() Limits {
 	if l.BudgetWait <= 0 {
 		l.BudgetWait = d.BudgetWait
 	}
+	l.Archive = l.Archive.withDefaults()
 	return l
 }
 
@@ -169,6 +180,18 @@ func excluded(path string, exclusions []string) bool {
 type scanBuffer struct {
 	content []byte
 	chunk   []byte
+	member  []byte // archive member content
+	mchunk  []byte
+	// pace, when set, is asked before each archive member; false stops
+	// the expansion (resource governor).
+	pace func() bool
+}
+
+func (sb *scanBuffer) memberChunk() []byte {
+	if sb.mchunk == nil {
+		sb.mchunk = make([]byte, 64<<10)
+	}
+	return sb.mchunk
 }
 
 // ScanFile hashes and inspects one regular file.
@@ -234,32 +257,56 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 	res.Size = total
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
-	res.SHA256 = hex.EncodeToString(sum[:])
-	e.judge(&res, sum, sb.content, f)
+	if e.collect(&res, sum, sb.content, f) {
+		return res
+	}
+	if !lim.Archive.Disabled {
+		if af := archiveFormat(sb.content); af != "" {
+			var ra io.ReaderAt = f
+			if !res.ContentTruncated {
+				ra = bytes.NewReader(sb.content) // already in memory
+			}
+			e.scanArchive(&res, af, ra, res.Size, lim, sb)
+		}
+	}
+	finalize(&res)
 	return res
 }
 
 // ScanBytes inspects an in-memory buffer as if it were a file of that size.
 func (e *Engine) ScanBytes(name string, data []byte) FileResult {
 	sum := sha256.Sum256(data)
-	res := FileResult{Path: name, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
+	res := FileResult{Path: name, Size: int64(len(data))}
 	e.judge(&res, sum, data, nil)
 	return res
 }
 
 func (e *Engine) judge(res *FileResult, sum [32]byte, content []byte, ra io.ReaderAt) {
+	if e.collect(res, sum, content, ra) {
+		return
+	}
+	finalize(res)
+}
+
+func blockFinding(b *blockInfo) Finding {
+	name := b.name
+	if name == "" {
+		name = "blocklisted hash"
+	}
+	return Finding{Source: "hash", Rule: b.source, Description: name, Severity: b.severity}
+}
+
+// collect adds hash and rule findings for one file or member. It returns
+// true (and sets the verdict) when the content is allow-listed.
+func (e *Engine) collect(res *FileResult, sum [32]byte, content []byte, ra io.ReaderAt) bool {
+	res.SHA256 = hex.EncodeToString(sum[:])
 	allowed, blocked := e.Hashes.Lookup(sum)
 	if allowed {
 		res.Verdict = VerdictAllowed
-		return
+		return true
 	}
 	if blocked != nil {
-		name := blocked.name
-		if name == "" {
-			name = "blocklisted hash"
-		}
-		res.Findings = append(res.Findings, Finding{Source: "hash", Rule: blocked.source,
-			Description: name, Severity: blocked.severity})
+		res.Findings = append(res.Findings, blockFinding(blocked))
 	}
 	if e.Rules != nil {
 		for _, m := range e.Rules.ScanAt(content, res.Size, ra) {
@@ -268,7 +315,13 @@ func (e *Engine) judge(res *FileResult, sum [32]byte, content []byte, ra io.Read
 				Technique: m.Rule.Technique, Tactic: m.Rule.Tactic, Strings: m.Strings})
 		}
 	}
+	return false
+}
+
+// finalize derives the verdict and severity from the findings.
+func finalize(res *FileResult) {
 	res.Verdict = VerdictClean
+	res.Severity = ""
 	for _, f := range res.Findings {
 		if sevRank(f.Severity) > sevRank(res.Severity) {
 			res.Severity = f.Severity
