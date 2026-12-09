@@ -2,7 +2,9 @@
 package supervisor
 
 import (
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/config"
+	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/identity"
 	"github.com/securityiq/agent/internal/rules"
 	"github.com/securityiq/agent/internal/spool"
@@ -23,7 +26,10 @@ type Supervisor struct {
 	engine *rules.Engine
 	spool  *spool.Spool
 	client *transport.Client
-	log    *log.Logger
+	// clientErr is why the legacy v1 client could not be built (no https
+	// URL or no CA pin); every v1 call then fails with it.
+	clientErr error
+	log       *log.Logger
 
 	// reporter, when set, replaces client.Report (see UseReporter).
 	reporter Reporter
@@ -90,13 +96,32 @@ func New(cfg config.Config) (*Supervisor, error) {
 		id:        id,
 		engine:    engine,
 		spool:     sp,
-		client:    transport.New(cfg.ServerURL, id, cfg.InsecureSkipVerify),
+		clientErr: errors.New("legacy v1 transport not configured"),
 		log:       log.New(os.Stdout, "[securityiq] ", log.LstdFlags|log.Lmsgprefix),
 		bundleID:  bundleID,
 		bundleVer: bundleVer,
 		bundleErr: bundleErr,
 	}
+	// The v1 client is optional: `serve` delivers through UseReporter over
+	// the control-plane client. The legacy commands fail closed without it.
+	var roots *x509.CertPool
+	if roots, err = controlplane.LoadCA(cfg.CAFile); err == nil {
+		s.client, err = transport.New(cfg.ServerURL, id, roots, cfg.InsecureTLS)
+	} else if cfg.InsecureTLS {
+		s.client, err = transport.New(cfg.ServerURL, id, nil, true)
+	}
+	if err != nil {
+		s.clientErr = err
+	}
 	return s, nil
+}
+
+// legacy returns the v1 client or why there is none.
+func (s *Supervisor) legacy() (*transport.Client, error) {
+	if s.client == nil {
+		return nil, s.clientErr
+	}
+	return s.client, nil
 }
 
 // Sweep collects facts, evaluates rules, spools the report and attempts delivery.
@@ -168,8 +193,11 @@ func (s *Supervisor) Flush() error {
 		accepted, err = s.reporter(batch)
 	} else {
 		var ack *transport.ReportAck
-		if ack, err = s.client.Report(batch); err == nil {
-			accepted = ack.Accepted
+		var c *transport.Client
+		if c, err = s.legacy(); err == nil {
+			if ack, err = c.Report(batch); err == nil {
+				accepted = ack.Accepted
+			}
 		}
 	}
 	if err != nil {
@@ -183,7 +211,11 @@ func (s *Supervisor) Flush() error {
 
 // Status fetches this device's server-side assessment.
 func (s *Supervisor) Status() (*transport.DeviceStatus, error) {
-	return s.client.Status(s.id.DeviceID)
+	c, err := s.legacy()
+	if err != nil {
+		return nil, err
+	}
+	return c.Status(s.id.DeviceID)
 }
 
 // DeviceID exposes the stable identifier for display.
@@ -205,8 +237,12 @@ func (s *Supervisor) Enrol() error {
 	if s.cfg.EnrolmentSecret == "" {
 		return fmt.Errorf("no enrolment token: set SECURITYIQ_ENROLMENT_SECRET (issued by the MDM at install)")
 	}
+	c, err := s.legacy()
+	if err != nil {
+		return err
+	}
 	host, _ := os.Hostname()
-	resp, err := s.client.Enrol(transport.EnrolRequest{
+	resp, err := c.Enrol(transport.EnrolRequest{
 		DeviceID:   s.id.DeviceID,
 		PublicKey:  s.id.PublicKey,
 		Hostname:   host,
@@ -232,7 +268,7 @@ func (s *Supervisor) Enrol() error {
 func (s *Supervisor) Run(stop <-chan struct{}) {
 	s.log.Printf("agent %s starting — device=%s platform=%s server=%s",
 		collect.AgentVersion, s.id.DeviceID, collect.Platform(), s.cfg.ServerURL)
-	if s.cfg.InsecureSkipVerify {
+	if s.cfg.InsecureTLS {
 		s.log.Printf("WARNING: TLS verification disabled — development only")
 	}
 	if err := s.Enrol(); err != nil {

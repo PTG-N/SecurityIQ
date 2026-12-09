@@ -10,6 +10,19 @@ snake_case names, enums as their string names, timestamps as RFC 3339 UTC,
 All endpoints live under `/api/v1/agent-control/`, served by the NestJS module
 `services/security-api/src/modules/agent-control/`.
 
+## Transport trust (security review SR-05, SR-16)
+
+- The server URL must be `https://`; the agent refuses anything else.
+- The agent trusts only the pinned control-plane CA (`--ca` or `ca_file`),
+  never the operating system's roots. Without a pin, `serve`, `join` and
+  the legacy commands refuse to start. The command key is learned at
+  enrolment, so this pin is what protects it.
+- TLS verification cannot be skipped in a release build: the only code that
+  sets `InsecureSkipVerify` is behind `//go:build devtls`
+  (`internal/controlplane/devtls_on.go`), and `TestNoSkipVerifyInReleaseBuild`
+  enforces it.
+- Redirects are never followed; a 3xx answer is a failed request.
+
 ## Authentication
 
 Every request after enrolment carries both:
