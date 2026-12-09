@@ -30,6 +30,15 @@ func TestArtifactSigningBytesGolden(t *testing.T) {
 			"22:securityiq-artifact-v1\n29:ARTIFACT_KIND_QUERY_CATALOGUE\n1:7\n0:\n0:\n" +
 				"64:5e2b92cc57ce618dfbb54844a31775e4b95c6fb552ee6bf5a068133c12d2ad90\n"},
 	}
+	// The control plane's own golden vector (wire/canonical.ts
+	// GOLDEN_ARTIFACT, body {"rules":[]}), cross-checked byte for byte
+	// against the TypeScript signer on 9 Dec 2026.
+	rules := sha256.Sum256([]byte(`{"rules":[]}`))
+	if got, want := string(ArtifactSigningBytes("ARTIFACT_KIND_RULE_BUNDLE", "2026.12.09.1", "linux", "amd64", rules[:])),
+		"22:securityiq-artifact-v1\n25:ARTIFACT_KIND_RULE_BUNDLE\n12:2026.12.09.1\n5:linux\n5:amd64\n"+
+			"64:da506c8a9c8a9f31aa00eaeef23d49764b9ace97158a1a0a7aa628e6d446b0fb\n"; got != want {
+		t.Errorf("server golden vector:\n got %q\nwant %q", got, want)
+	}
 	for _, c := range cases {
 		if got := string(ArtifactSigningBytes(c.kind, c.version, c.platform, c.arch, sum[:])); got != c.want {
 			t.Errorf("signing bytes changed:\n got %q\nwant %q", got, c.want)
