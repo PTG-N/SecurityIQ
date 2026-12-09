@@ -1,7 +1,8 @@
 import {
   BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger,
-  NotImplementedException, ServiceUnavailableException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
@@ -32,6 +33,13 @@ const KEY_BACKENDS: Record<string, string> = {
 };
 
 /** One generic refusal for every token problem: no token oracle. */
+/** Renewal refusal: re-enrol. Same shape for every reason. */
+const REFUSED_RENEWAL = {
+  type: 'https://securityiq/errors/renewal-refused',
+  title: 'Renewal refused', status: 403,
+  detail: 'This device has no current certificate to renew. Re-enrol with a new token.',
+};
+
 const REFUSED = {
   type: 'https://securityiq/errors/enrolment-refused',
   title: 'Enrolment refused', status: 403,
@@ -211,11 +219,24 @@ export class AgentEnrolmentService {
   }
 
   /**
-   * Renew the client certificate. The CSR must be for the ENROLLED key, and
-   * renewal is accepted once less than 30% of the live certificate's lifetime
-   * remains (or when there is no live certificate).
+   * Renew the client certificate (docs/agent/WIRE.md "POST renew").
+   *
+   * By the time this runs AgentRequestGuard has verified the request
+   * signature with the ENROLLED key and, when a client certificate was
+   * presented, that it is a live certificate of this device. Renewal then
+   * requires:
+   *  1. a CSR signed by the enrolled key (proof of possession) whose subject
+   *     CN is the device id — the certificate keeps the same CN;
+   *  2. a CURRENT certificate: the one presented, or (where no certificate is
+   *     forwarded, development only) the device's newest live one. A device
+   *     with none must re-enrol;
+   *  3. that renewal is due: less than 30% of that certificate's lifetime left
+   *     (the agent asks after 70%).
+   * The new certificate is recorded; the one it supersedes stays valid for
+   * AGENT_CERT_SUPERSEDE_GRACE_HOURS (so a lost response can be retried with
+   * the old certificate) and is then revoked by revokeSuperseded().
    */
-  async renew(device: AgentDeviceContext, body: unknown): Promise<{ client_certificate: string; certificate_expires_at: string }> {
+  async renew(device: AgentDeviceContext, body: unknown, now = new Date()): Promise<{ client_certificate: string; certificate_expires_at: string }> {
     const req = (typeof body === 'object' && body !== null ? body : {}) as Record<string, any>;
     const csrBytes = fromBase64(req.csr);
     if (!csrBytes || csrBytes.length === 0) throw new BadRequestException('csr is required.');
@@ -225,39 +246,96 @@ export class AgentEnrolmentService {
     } catch (err) {
       throw new BadRequestException(`csr rejected: ${(err as Error).message}`);
     }
+    if (csr.commonName !== device.deviceId) {
+      throw new BadRequestException('csr subject CN must be the device id.');
+    }
     return withTenant(this.dataSource, device.tenantId, async (manager) => {
       const agent = await manager.findOne(DeviceAgent, { where: { tenantId: device.tenantId, deviceId: device.deviceId } });
-      if (!agent || agent.publicKey.toLowerCase() !== csr.publicKey.toString('hex')) {
+      if (!agent || agent.status !== 'active') throw new ForbiddenException(REFUSED_RENEWAL);
+      if (agent.publicKey.toLowerCase() !== csr.publicKey.toString('hex')) {
         throw new BadRequestException('csr key does not match the enrolled device key.');
       }
-      const now = new Date();
-      const live = await manager.findOne(AgentCertificate, {
-        where: { tenantId: device.tenantId, deviceId: device.deviceId, status: 'issued', revokedAt: IsNull(), notAfter: MoreThan(now) },
-        order: { notAfter: 'DESC' },
-      });
-      if (live?.notBefore && live.notAfter) {
-        const total = live.notAfter.getTime() - live.notBefore.getTime();
-        const left = live.notAfter.getTime() - now.getTime();
-        if (left > 0.3 * total) {
-          throw new ConflictException(`Renewal is not due: ${Math.round((left / total) * 100)}% of the certificate lifetime remains.`);
-        }
+
+      const liveWhere = { tenantId: device.tenantId, deviceId: device.deviceId, status: 'issued', revokedAt: IsNull(), notAfter: MoreThan(now) };
+      const current = device.certificateFingerprint
+        ? await manager.findOne(AgentCertificate, { where: { ...liveWhere, fingerprintSha256: device.certificateFingerprint } })
+        : await manager.findOne(AgentCertificate, { where: liveWhere, order: { notAfter: 'DESC' } });
+      if (!current?.notBefore || !current.notAfter) {
+        this.logger.warn(`renewal refused for ${device.deviceId}: no current certificate`);
+        throw new ForbiddenException(REFUSED_RENEWAL);
+      }
+      const total = current.notAfter.getTime() - current.notBefore.getTime();
+      const left = current.notAfter.getTime() - now.getTime();
+      if (left > 0.3 * total) {
+        throw new ConflictException(`Renewal is not due: ${Math.round((left / total) * 100)}% of the certificate lifetime remains.`);
+      }
+
+      const ca = await this.ca.caFor(device.tenantId);
+      if (!ca) {
+        throw new ServiceUnavailableException('No device CA is available; the certificate was not renewed. The current certificate stays valid.');
       }
       const csrPem = toPem(pemOrDer(csrBytes, 'CERTIFICATE REQUEST'), 'CERTIFICATE REQUEST');
-      const issued = await this.issueOrPend(manager, device.tenantId, device.deviceId, csr.spki, csrPem);
-      if (!issued) {
-        // TODO(control-plane): KMS-backed per-tenant device CA.
-        throw new NotImplementedException('No device CA is configured; certificate renewal is not available. The CSR was kept as pending.');
-      }
+      const cert = await ca.issue(csr.spki, device.deviceId, device.tenantId, now);
+      await manager.insert(AgentCertificate, manager.create(AgentCertificate, {
+        tenantId: device.tenantId, deviceId: device.deviceId, status: 'issued', serial: cert.serialHex,
+        fingerprintSha256: cert.fingerprintSha256, certificatePem: cert.pem, csrPem,
+        notBefore: cert.notBefore, notAfter: cert.notAfter, revokedAt: null, revocationReason: null,
+      }));
+      const graceUntil = new Date(now.getTime() + this.config.certificateSupersedeGraceSeconds * 1000);
       await this.audit.append(manager, {
         tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.certificate_renewed',
-        targetType: 'agent_certificate', targetId: issued.serial,
-        payload: { previousSerial: live?.serial ?? null, notAfter: issued.notAfter.toISOString() },
+        targetType: 'agent_certificate', targetId: cert.serialHex,
+        payload: {
+          previousSerial: current.serial, previousFingerprint: current.fingerprintSha256,
+          previousRevokedAfter: graceUntil.toISOString(), notAfter: cert.notAfter.toISOString(),
+        },
       });
+      this.logger.log(`renewed ${device.deviceId}: ${current.serial} → ${cert.serialHex} (old one revoked after ${graceUntil.toISOString()})`);
       return {
-        client_certificate: Buffer.from(issued.chainPem, 'utf8').toString('base64'),
-        certificate_expires_at: rfc3339(issued.notAfter),
+        client_certificate: Buffer.from(cert.chainPem, 'utf8').toString('base64'),
+        certificate_expires_at: rfc3339(cert.notAfter),
       };
     });
+  }
+
+  /**
+   * Revoke certificates superseded by a renewal more than `graceSeconds` ago
+   * (revoke-on-supersede). A certificate is superseded when a newer issued
+   * certificate exists for the same device. Audited per certificate.
+   */
+  async revokeSuperseded(manager: EntityManager, tenantId: string, graceSeconds = this.config.certificateSupersedeGraceSeconds): Promise<number> {
+    const revoked = returningRows<{ id: string; device_id: string; serial: string }>(await manager.query(
+      `UPDATE agent_certificate AS old
+          SET status = 'revoked', revoked_at = now(), revocation_reason = 'superseded', updated_at = now()
+        WHERE old.tenant_id = $1 AND old.status = 'issued' AND old.revoked_at IS NULL
+          AND EXISTS (SELECT 1 FROM agent_certificate n
+                       WHERE n.tenant_id = old.tenant_id AND n.device_id = old.device_id
+                         AND n.status = 'issued' AND n.revoked_at IS NULL
+                         AND n.created_at > old.created_at
+                         AND n.created_at <= now() - make_interval(secs => $2))
+        RETURNING old.id, old.device_id, old.serial`,
+      [tenantId, graceSeconds],
+    ));
+    for (const row of revoked) {
+      await this.audit.append(manager, {
+        tenantId, actor: 'system', action: 'agent.certificate_revoked', targetType: 'agent_certificate', targetId: row.id,
+        payload: { deviceId: row.device_id, serial: row.serial, reason: 'superseded' },
+      });
+    }
+    return revoked.length;
+  }
+
+  /** Every ten minutes: revoke-on-supersede for every tenant (RLS forces the walk). */
+  @Cron('0 */10 * * * *')
+  async revokeSupersededAllTenants(): Promise<void> {
+    const tenants: Array<{ id: string }> = await this.dataSource.query('SELECT id FROM tenant');
+    for (const tenant of tenants) {
+      try {
+        await withTenant(this.dataSource, tenant.id, (m) => this.revokeSuperseded(m, tenant.id));
+      } catch (err) {
+        this.logger.error(`supersede sweep for tenant ${tenant.id} failed: ${err}`);
+      }
+    }
   }
 
   /** Issue from the tenant CA, or record the CSR as pending. */
