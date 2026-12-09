@@ -64,6 +64,10 @@ type Module struct {
 	scheduled atomic.Int64 // completed scheduled scans, for tests
 
 	now func() time.Time
+
+	canaryDirs []string // agent-owned canary folders in use
+	corr       correlation
+
 	// firstRunDelay is the minimum wait before the first scheduled scan.
 	firstRunDelay time.Duration
 }
@@ -151,10 +155,18 @@ func (m *Module) Stop(ctx context.Context) error {
 	go func() { m.wg.Wait(); close(done) }()
 	select {
 	case <-done:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	// Canaries are removed when the module stops: nothing watches them
+	// while the agent is down, and an uninstalled agent leaves none behind.
+	if err := m.removeCanaries(); err != nil {
+		m.mu.Lock()
+		rt := m.rt
+		m.mu.Unlock()
+		rt.Logger().Printf("prevent: removing canaries: %v", err)
+	}
+	return nil
 }
 
 // ApplyPolicy validates the section, verifies every artefact and swaps the
@@ -198,21 +210,15 @@ func (m *Module) apply(p *Policy) error {
 		Threshold: mm.Threshold, Cooldown: time.Duration(mm.Cooldown)}))
 	m.engine.Store(eng)
 
-	var canaryErr error
-	if p.IsEnabled() && p.Canaries.Deploy {
-		if _, err := m.canaries.Deploy(p.Canaries.Dirs); err != nil {
-			canaryErr = err
-		}
-		if err := m.canaries.Retire(p.Canaries.Dirs); err != nil && canaryErr == nil {
-			canaryErr = err
-		}
-	}
+	canaryErr := m.syncCanaries(p)
 
 	m.mu.Lock()
 	m.pol = p
 	switch {
 	case !p.IsEnabled():
 		m.setHealth(module.Disabled, "disabled by policy")
+	case eng == nil && canaryErr != nil:
+		m.setHealth(module.Degraded, "no verified signature set loaded; scans are refused; canaries: "+canaryErr.Error())
 	case eng == nil:
 		m.setHealth(module.Degraded, "no verified signature set loaded; scans are refused")
 	case canaryErr != nil:
@@ -469,6 +475,7 @@ func (m *Module) OnFileEvent(ev events.Event) {
 		return
 	}
 	if c.IsCanary(ev.File.Path) || (ev.File.OldPath != "" && c.IsCanary(ev.File.OldPath)) {
+		m.corr.touched(m.now(), ev.Process)
 		select {
 		case m.checkNow <- struct{}{}:
 		default:
@@ -542,13 +549,21 @@ func (m *Module) emitMassMod(al MassModAlert, proc *events.Process) {
 	if len(al.Sample) > 0 {
 		file = &events.File{Path: al.Sample[0]}
 	}
+	raw := map[string]interface{}{"distinct_files": al.Distinct, "renames": al.Renames,
+		"extension_changes": al.ExtChanges, "deletes": al.Deletes,
+		"window_seconds": al.Window.Seconds(), "sample": sample}
+	// Pair with the canaries: a canary trip in the same period makes the
+	// heuristic a near-certain ransomware signal.
+	if trip, ok := m.corr.recordMass(m.now(), al, p); ok {
+		sev = events.SevCritical
+		raw["canary_tripped"] = true
+		raw["canary"] = trip
+	}
 	m.emit(events.Event{Type: events.Detection, Severity: sev, Process: p, File: file,
 		ResponseStatus: events.RespDetected,
 		Rule: &events.Rule{ID: RuleMassMod, MitreTechnique: mitreT1486, MitreTactic: tacticImpact,
 			Description: fmt.Sprintf("%d distinct files changed within %s by one process", al.Distinct, al.Window)},
-		Raw: map[string]interface{}{"distinct_files": al.Distinct, "renames": al.Renames,
-			"extension_changes": al.ExtChanges, "deletes": al.Deletes,
-			"window_seconds": al.Window.Seconds(), "sample": sample}})
+		Raw: raw})
 }
 
 func (m *Module) checkCanaries() {
@@ -558,17 +573,28 @@ func (m *Module) checkCanaries() {
 	if c == nil {
 		return
 	}
-	for _, a := range c.Check() {
+	alerts := c.Check()
+	for _, a := range alerts {
 		f := &events.File{Path: a.Path, SHA256: a.NewSHA256}
 		if a.Kind == "renamed" {
 			f = &events.File{Path: a.NewPath, OldPath: a.Path, SHA256: a.NewSHA256}
 		}
-		m.emit(events.Event{Type: events.Detection, Severity: events.SevCritical, File: f,
+		raw := map[string]interface{}{"canary": a.Path, "change": a.Kind,
+			"original_sha256": a.OldSHA256, "entropy": a.Entropy}
+		// Pair with the mass-modification heuristic and with the process
+		// telemetry saw touching the canary.
+		proc, mass := m.corr.recordTrip(m.now(), a.Path)
+		if mass != nil {
+			raw["mass_modification"] = mass
+		}
+		m.emit(events.Event{Type: events.Detection, Severity: events.SevCritical, File: f, Process: proc,
 			ResponseStatus: events.RespDetected,
 			Rule: &events.Rule{ID: RuleCanary, MitreTechnique: mitreT1486, MitreTactic: tacticImpact,
 				Description: "ransomware canary " + a.Kind},
-			Raw: map[string]interface{}{"canary": a.Path, "change": a.Kind,
-				"original_sha256": a.OldSHA256, "entropy": a.Entropy}})
+			Raw: raw})
+	}
+	if len(alerts) == 0 {
+		m.refreshCanaries()
 	}
 }
 

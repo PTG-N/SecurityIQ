@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,10 +17,18 @@ import (
 
 // BlockEntry is one blocked process name or hash. CommandID ties every
 // enforcement kill back to the approved BLOCK command that created it.
+// ExpiresAt (Unix seconds, 0 = never) comes from the command's optional
+// expiresAt parameter: the entry lifts itself then (decision 1).
 type BlockEntry struct {
 	Value     string    `json:"value"`
 	CommandID string    `json:"command_id"`
 	AddedAt   time.Time `json:"added_at"`
+	ExpiresAt int64     `json:"expires_at,omitempty"`
+}
+
+// expired reports whether the entry has lifted at now.
+func (e BlockEntry) expired(now time.Time) bool {
+	return e.ExpiresAt > 0 && now.Unix() >= e.ExpiresAt
 }
 
 type blockKind int
@@ -33,6 +42,7 @@ const (
 // Process names are stored and matched lower case on every OS.
 type blockList struct {
 	path string
+	now  func() time.Time
 	mu   sync.RWMutex
 	data blockData
 }
@@ -45,12 +55,16 @@ type blockData struct {
 
 // loadBlockList reads the list. A missing file is an empty list; a corrupt
 // file is an error (the caller refuses block-list commands rather than
-// overwrite the evidence with an empty list).
-func loadBlockList(stateDir string) (*blockList, error) {
+// overwrite the evidence with an empty list). Expired entries are kept in
+// memory until Expire removes them, so that their lifting is reported.
+func loadBlockList(stateDir string, now func() time.Time) (*blockList, error) {
 	if stateDir == "" {
 		return nil, errors.New("no state directory")
 	}
-	bl := &blockList{path: filepath.Join(stateDir, "blocklist.json"),
+	if now == nil {
+		now = time.Now
+	}
+	bl := &blockList{path: filepath.Join(stateDir, "blocklist.json"), now: now,
 		data: blockData{Version: 1, Names: map[string]BlockEntry{}, Hashes: map[string]BlockEntry{}}}
 	b, err := os.ReadFile(bl.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -89,25 +103,49 @@ func (b *blockList) set(kind blockKind) map[string]BlockEntry {
 	return b.data.Hashes
 }
 
-// Add records value; added is false if it was already present (the original
-// entry and its command id are kept).
-func (b *blockList) Add(kind blockKind, value, commandID string) (added bool, err error) {
+// AddResult says what Add did.
+type AddResult int
+
+const (
+	// Added: a new entry was recorded.
+	Added AddResult = iota
+	// Unchanged: an identical live entry already existed (its command id is kept).
+	Unchanged
+	// Updated: a live entry existed with a different expiry; the new command
+	// now owns the entry and its expiry.
+	Updated
+)
+
+// Add records value with an optional expiry (Unix seconds, 0 = never). An
+// entry that already expired is replaced as if new.
+func (b *blockList) Add(kind blockKind, value, commandID string, expiresAt int64) (AddResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	key := normalize(kind, value)
 	s := b.set(kind)
-	if _, ok := s[key]; ok {
-		return false, nil
+	now := b.now()
+	old, had := s[key]
+	result := Added
+	if had && !old.expired(now) {
+		if old.ExpiresAt == expiresAt {
+			return Unchanged, nil
+		}
+		result = Updated
 	}
-	s[key] = BlockEntry{Value: key, CommandID: commandID, AddedAt: time.Now().UTC()}
+	s[key] = BlockEntry{Value: key, CommandID: commandID, AddedAt: now.UTC(), ExpiresAt: expiresAt}
 	if err := writeJSONAtomic(b.path, b.data); err != nil {
-		delete(s, key)
-		return false, err
+		if had {
+			s[key] = old
+		} else {
+			delete(s, key)
+		}
+		return result, err
 	}
-	return true, nil
+	return result, nil
 }
 
-// Remove deletes value; removed is false if it was not present.
+// Remove deletes value; removed is false if it was not present (or had
+// already expired).
 func (b *blockList) Remove(kind blockKind, value string) (removed bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -122,22 +160,94 @@ func (b *blockList) Remove(kind blockKind, value string) (removed bool, err erro
 		s[key] = old
 		return false, err
 	}
-	return true, nil
+	return !old.expired(b.now()), nil
 }
 
-// Match looks value up.
+// Match looks value up. Expired entries never match, even before Expire
+// has removed them.
 func (b *blockList) Match(kind blockKind, value string) (BlockEntry, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	e, ok := b.set(kind)[normalize(kind, value)]
-	return e, ok
+	if !ok || e.expired(b.now()) {
+		return BlockEntry{}, false
+	}
+	return e, true
 }
 
-// Counts returns the number of names and hashes.
+// Counts returns the number of live names and hashes.
 func (b *blockList) Counts() (names, hashes int) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return len(b.data.Names), len(b.data.Hashes)
+	now := b.now()
+	for _, e := range b.data.Names {
+		if !e.expired(now) {
+			names++
+		}
+	}
+	for _, e := range b.data.Hashes {
+		if !e.expired(now) {
+			hashes++
+		}
+	}
+	return names, hashes
+}
+
+// LiftedEntry is an entry Expire removed.
+type LiftedEntry struct {
+	Kind  blockKind
+	Entry BlockEntry
+}
+
+// Expire removes every entry whose expiry has passed and persists the list.
+// It returns the removed entries only once they are off disk; on a write
+// failure nothing is removed (Match already ignores them) and the caller
+// retries later.
+func (b *blockList) Expire() ([]LiftedEntry, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	var lifted []LiftedEntry
+	for _, kind := range []blockKind{blockName, blockHash} {
+		for k, e := range b.set(kind) {
+			if e.expired(now) {
+				e.Value = k
+				lifted = append(lifted, LiftedEntry{Kind: kind, Entry: e})
+			}
+		}
+	}
+	if len(lifted) == 0 {
+		return nil, nil
+	}
+	for _, l := range lifted {
+		delete(b.set(l.Kind), l.Entry.Value)
+	}
+	if err := writeJSONAtomic(b.path, b.data); err != nil {
+		for _, l := range lifted {
+			b.set(l.Kind)[l.Entry.Value] = l.Entry
+		}
+		return nil, err
+	}
+	sort.Slice(lifted, func(i, j int) bool { return lifted[i].Entry.Value < lifted[j].Entry.Value })
+	return lifted, nil
+}
+
+// NextExpiry returns the earliest future expiry, or zero if none.
+func (b *blockList) NextExpiry() time.Time {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var next int64
+	for _, kind := range []blockKind{blockName, blockHash} {
+		for _, e := range b.set(kind) {
+			if e.ExpiresAt > 0 && (next == 0 || e.ExpiresAt < next) {
+				next = e.ExpiresAt
+			}
+		}
+	}
+	if next == 0 {
+		return time.Time{}
+	}
+	return time.Unix(next, 0)
 }
 
 // hashCache remembers image hashes per path, size and mtime.

@@ -37,7 +37,11 @@ const (
 	SoftwareUpdate Binary = "softwareupdate"
 	SystemProfiler Binary = "system_profiler"
 	PowerShell     Binary = "powershell"
-	Shutdown       Binary = "shutdown"
+	// Msiexec installs and removes MSI packages for the software module
+	// (INSTALL_SOFTWARE / UNINSTALL_SOFTWARE, decision 4) with fixed
+	// argument lists only.
+	Msiexec  Binary = "msiexec"
+	Shutdown Binary = "shutdown"
 )
 
 // candidates lists, per GOOS, the only absolute paths each binary may be
@@ -57,6 +61,7 @@ var candidates = map[string]map[Binary][]string{
 	},
 	"windows": {
 		PowerShell: {`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`},
+		Msiexec:    {`C:\Windows\System32\msiexec.exe`},
 		Shutdown:   {`C:\Windows\System32\shutdown.exe`},
 	},
 }

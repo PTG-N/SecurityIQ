@@ -43,6 +43,11 @@
 //
 // # Block-list enforcement
 //
+// Enforcement is off by default and is switched on per device group by the
+// signed policy (respond.enforce_blocklist, decision 1). Entries may carry
+// an expiry (the command's expiresAt) and lift themselves then; each lift
+// emits a response_action event.
+//
 // BLOCK_PROCESS and BLOCK_HASH are enforced in user mode: Watch reports new
 // processes, the module checks name and SHA-256 against the persisted lists,
 // and terminates matches through Terminate. Each kill emits a

@@ -76,10 +76,17 @@
 //
 // # Ransomware
 //
-// Canaries: decoy files placed in policy-listed directories and tracked in
-// StateDir/canaries.json. A modified, deleted, renamed or replaced canary
-// raises a critical detection (T1486), checked periodically and immediately
-// when a file event touches a canary. Mass modification: a per-process
+// Canaries (decision 2): decoy files placed only in agent-owned hidden
+// folders, one per fixed drive or volume (`X:\$SecurityIQ-Canary\` on
+// Windows, /var/lib/securityiq/canary on Linux and macOS, plus one folder in
+// each canaries.extra_roots entry), never in users' own folders. On by
+// default; created on start and policy change, re-armed after a trip,
+// removed on stop or when policy switches them off. Tracked in
+// StateDir/canaries.json; AgentCanaryFolders lets inventory report them.
+// A modified, deleted, renamed or replaced canary raises a critical
+// detection (T1486), checked periodically and immediately when a file event
+// touches a canary, and paired with the mass-modification heuristic (each
+// event names the other when both fire within five minutes). Mass modification: a per-process
 // sliding window counts distinct files changed; crossing the threshold
 // raises a detection (T1486), critical when many renames change the
 // extension.

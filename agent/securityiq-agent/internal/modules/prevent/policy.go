@@ -75,15 +75,26 @@ type OnAccessPolicy struct {
 	QueueSize int  `json:"queue_size,omitempty"`
 }
 
-// CanaryPolicy configures ransomware canaries.
+// CanaryPolicy configures ransomware canaries (decision 2). Canaries are on
+// by default and live only in agent-owned folders (canary_folders.go).
 type CanaryPolicy struct {
-	Dirs []string `json:"dirs,omitempty"`
-	// Deploy allows the module to write canary files into Dirs. Writing
-	// outside StateDir needs the architecture exception described in the
-	// policy proposal; without it only already-deployed canaries are watched.
-	Deploy        bool     `json:"deploy,omitempty"`
+	// Enabled switches canaries on or off (default true). Off removes the
+	// agent's canaries and canary folders.
+	Enabled *bool `json:"enabled,omitempty"`
+	// ExtraRoots are additional volumes (absolute mount points or drive
+	// roots); the module creates one agent-owned canary folder in each.
+	ExtraRoots    []string `json:"extra_roots,omitempty"`
 	CheckInterval Duration `json:"check_interval,omitempty"`
+	// Dirs is no longer accepted: decision 2 forbids canaries in users' own
+	// folders. A non-empty list refuses the policy.
+	Dirs []string `json:"dirs,omitempty"`
+	// Deploy is deprecated and ignored (canaries are on unless Enabled is
+	// false); still accepted so older policy documents do not fail.
+	Deploy *bool `json:"deploy,omitempty"`
 }
+
+// on reports whether canaries are enabled (default true).
+func (c CanaryPolicy) on() bool { return c.Enabled == nil || *c.Enabled }
 
 // MassModPolicy tunes the mass-modification heuristic.
 type MassModPolicy struct {
@@ -103,6 +114,7 @@ const (
 	defaultQueue   = 256
 	defaultCheck   = 30 * time.Second
 	maxPolicyPaths = 256
+	maxCanaryRoots = 32
 	maxPolicyKeys  = 8
 	maxPolicySets  = 64
 )
@@ -202,12 +214,15 @@ func (p *Policy) validate() error {
 	if q := p.OnAccess.QueueSize; q < 0 || q > ceilQueue {
 		return fmt.Errorf("on_access.queue_size must be 0..%d", ceilQueue)
 	}
-	if len(p.Canaries.Dirs) > maxPolicyPaths {
-		return fmt.Errorf("at most %d canaries.dirs", maxPolicyPaths)
+	if len(p.Canaries.Dirs) > 0 {
+		return fmt.Errorf("canaries.dirs is no longer supported: canaries live only in agent-owned folders (decision 2); use canaries.extra_roots for additional volumes")
 	}
-	for _, d := range p.Canaries.Dirs {
-		if !isAbs(d) || hasDotDot(d) {
-			return fmt.Errorf("canaries.dirs: %q must be absolute without '..'", d)
+	if len(p.Canaries.ExtraRoots) > maxCanaryRoots {
+		return fmt.Errorf("at most %d canaries.extra_roots", maxCanaryRoots)
+	}
+	for _, d := range p.Canaries.ExtraRoots {
+		if !isAbs(d) || hasDotDot(d) || strings.ContainsRune(d, 0) {
+			return fmt.Errorf("canaries.extra_roots: %q must be absolute without '..'", d)
 		}
 	}
 	if ci := time.Duration(p.Canaries.CheckInterval); ci != 0 && ci < floorCheck {

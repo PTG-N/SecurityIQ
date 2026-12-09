@@ -46,6 +46,16 @@ type Module struct {
 	since    time.Time
 	state    module.HealthState
 	baseCtx  context.Context
+	expiry   *watcher // block-entry expiry loop
+	expErr   error    // last failure to persist lifted entries
+
+	// now is the clock for block expiry (tests inject a fake one).
+	now func() time.Time
+	// expiryTick is how often expired block entries are lifted.
+	expiryTick time.Duration
+	// selfHash is the SHA-256 of the agent executable, computed once.
+	selfHashOnce sync.Once
+	selfHash     string
 }
 
 // platformProtectedPath may be set by an OS file in init() to refuse
@@ -65,7 +75,15 @@ func newWith(f ResponderFactory) *Module {
 		factory: f, lookup: defaultResolver, selfPID: int64(os.Getpid()),
 		protectedPath: platformProtectedPath,
 		cfg:           DefaultConfig(), since: time.Now().UTC(),
+		now: time.Now, expiryTick: 15 * time.Second,
 	}
+}
+
+func (m *Module) clock() time.Time {
+	if m.now == nil {
+		return time.Now()
+	}
+	return m.now()
 }
 
 func (m *Module) Name() string { return Name }
@@ -114,23 +132,96 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 		return fmt.Errorf("quarantine store: %w", err)
 	}
 	m.rt, m.resp, m.store, m.baseCtx = rt, resp, store, ctx
-	m.blocks, m.blockErr = loadBlockList(rt.StateDir())
+	m.blocks, m.blockErr = loadBlockList(rt.StateDir(), m.clock)
 	if m.blockErr != nil {
 		rt.Logger().Printf("respond: %v; block-list commands are refused until it is repaired", m.blockErr)
 	}
 	m.restartWatchLocked()
 	m.mu.Unlock()
+	// Entries that expired while the agent was down lift now, before any
+	// enforcement decision could use them (Match ignores them anyway).
+	m.expireBlocks()
+	m.startExpiryLoop(ctx)
 	m.reapplyIsolation(ctx)
 	return nil
 }
 
-// Stop ends block-list enforcement. Blocks, quarantine and isolation persist.
+// Stop ends block-list enforcement and the expiry loop. Blocks, quarantine
+// and isolation persist.
 func (m *Module) Stop(ctx context.Context) error {
 	m.mu.Lock()
-	w := m.watch
-	m.watch = nil
+	w, e := m.watch, m.expiry
+	m.watch, m.expiry = nil, nil
 	m.mu.Unlock()
-	return w.stop(ctx)
+	err := w.stop(ctx)
+	if eerr := e.stop(ctx); err == nil {
+		err = eerr
+	}
+	return err
+}
+
+// startExpiryLoop lifts expired block entries every expiryTick.
+func (m *Module) startExpiryLoop(ctx context.Context) {
+	tick := m.expiryTick
+	if tick <= 0 {
+		tick = 15 * time.Second
+	}
+	ectx, cancel := context.WithCancel(ctx)
+	w := &watcher{cancel: cancel, done: make(chan struct{})}
+	m.mu.Lock()
+	m.expiry = w
+	m.mu.Unlock()
+	go func() {
+		defer close(w.done)
+		t := time.NewTicker(tick)
+		defer t.Stop()
+		for {
+			select {
+			case <-ectx.Done():
+				return
+			case <-t.C:
+				m.expireBlocks()
+			}
+		}
+	}()
+}
+
+// expireBlocks removes expired entries from the list and its state file and
+// emits one response_action event per lifted entry, attributed to the BLOCK
+// command that created it.
+func (m *Module) expireBlocks() {
+	m.mu.Lock()
+	bl, rt := m.blocks, m.rt
+	m.mu.Unlock()
+	if bl == nil || rt == nil {
+		return
+	}
+	lifted, err := bl.Expire()
+	m.mu.Lock()
+	m.expErr = err
+	m.mu.Unlock()
+	if err != nil {
+		rt.Logger().Printf("respond: persist expired block entries: %v (retrying)", err)
+		return
+	}
+	for _, l := range lifted {
+		action := string(command.UnblockProcess)
+		if l.Kind == blockHash {
+			action = string(command.UnblockHash)
+		}
+		ev := m.actionEvent(l.Entry.CommandID, map[string]string{
+			"action": action, "trigger": "block_expired",
+			"expires_at": time.Unix(l.Entry.ExpiresAt, 0).UTC().Format(time.RFC3339),
+		}, events.RespAllowed, nil)
+		if l.Kind == blockName {
+			ev.Process = &events.Process{Name: l.Entry.Value}
+		} else {
+			ev.Process = &events.Process{SHA256: l.Entry.Value}
+		}
+		if err := rt.Emit(ev); err != nil {
+			rt.Logger().Printf("respond: emit block expiry for %s: %v", l.Entry.CommandID, err)
+		}
+	}
 }
 
 func (w *watcher) stop(ctx context.Context) error {
@@ -387,17 +478,40 @@ func (m *Module) block(ctx context.Context, c command.Command, kind blockKind, v
 		err := fmt.Errorf("refused: %s is a protected process and cannot be blocked", value)
 		return ev(err), out, err
 	}
+	if kind == blockHash && value == m.agentHash() {
+		err := errors.New("refused: the hash is the agent's own executable and cannot be blocked")
+		return ev(err), out, err
+	}
+	var expiresAt int64
+	if s := c.Params["expiresAt"]; s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n <= 0 {
+			err = fmt.Errorf("invalid expiresAt %q", s)
+			return ev(err), out, err
+		}
+		if n <= m.clock().Unix() {
+			err := fmt.Errorf("refused: expiresAt %s is already in the past", time.Unix(n, 0).UTC().Format(time.RFC3339))
+			return ev(err), out, err
+		}
+		expiresAt = n
+		out["expiresAt"] = time.Unix(n, 0).UTC().Format(time.RFC3339)
+		raw["expires_at"] = out["expiresAt"].(string)
+	}
 	bl, err := m.blockListReady()
 	if err != nil {
 		return ev(err), out, err
 	}
-	added, err := bl.Add(kind, value, c.ID)
+	result, err := bl.Add(kind, value, c.ID, expiresAt)
 	if err != nil {
 		return ev(err), out, fmt.Errorf("persist block list: %w", err)
 	}
-	out["added"] = added
-	if !added {
+	out["added"] = result == Added
+	switch result {
+	case Unchanged:
 		out["detail"] = "already blocked"
+	case Updated:
+		out["updated"] = true
+		out["detail"] = "already blocked; expiry replaced by this command"
 	}
 	// Sweep processes already running: they started before the block.
 	killed, failed := m.sweep(ctx, kind, value)
@@ -407,7 +521,11 @@ func (m *Module) block(ctx context.Context, c command.Command, kind blockKind, v
 	enforcing := m.cfg.EnforceBlocklist
 	m.mu.Unlock()
 	if !enforcing {
-		out["detail"] = "recorded; enforcement is disabled by policy respond.enforce_blocklist"
+		note := "recorded; enforcement is disabled by policy respond.enforce_blocklist"
+		if d, ok := out["detail"].(string); ok {
+			note = d + "; " + note
+		}
+		out["detail"] = note
 	}
 	return ev(nil), out, nil
 }
@@ -570,6 +688,18 @@ func (m *Module) release(ctx context.Context, c command.Command) (events.Event, 
 	return ev, map[string]interface{}{}, err
 }
 
+// agentHash returns the SHA-256 of the agent executable ("" if unknown).
+func (m *Module) agentHash() string {
+	m.selfHashOnce.Do(func() {
+		if exe, err := os.Executable(); err == nil {
+			if s, err := sha256File(exe, 0); err == nil {
+				m.selfHash = s
+			}
+		}
+	})
+	return m.selfHash
+}
+
 // Health is Degraded when the block list cannot be read or enforcement's
 // process watch is failing; Healthy otherwise.
 func (m *Module) Health() module.Health {
@@ -581,6 +711,8 @@ func (m *Module) Health() module.Health {
 		detail = "not started"
 	case m.blockErr != nil:
 		state, detail = module.Degraded, "block list: "+m.blockErr.Error()
+	case m.expErr != nil:
+		state, detail = module.Degraded, "block expiry: "+m.expErr.Error()
 	case m.watchErr != nil:
 		state, detail = module.Degraded, "block-list enforcement: "+m.watchErr.Error()
 	case m.store != nil && m.store.protectErr != nil:

@@ -1,9 +1,9 @@
 // Package software is the `software` module: installed-software inventory
 // with allow/deny policy. Owned by the patch lane.
 //
-// It is read-only for now and handles no commands (INSTALL_SOFTWARE and
-// UNINSTALL_SOFTWARE are proposed in
-// docs/agent/proposals/patch-software-commands.md). Each run lists
+// It also handles INSTALL_SOFTWARE and UNINSTALL_SOFTWARE (decision 4,
+// install.go): signed catalogue packages only, fixed argument lists only,
+// reported asynchronously. Each inventory run lists
 // installed software, diffs it against the previous run kept in StateDir,
 // and emits a `policy_drift` event for each newly installed item that
 // policy denies or does not approve. The first run, and the first run
@@ -64,6 +64,14 @@ type Module struct {
 	Now       func() time.Time
 	// FirstDelay before the first inventory; zero means random 1–5 min.
 	FirstDelay time.Duration
+	// Packages overrides how signed packages are obtained (tests); by
+	// default the runtime must implement PackageFetcher.
+	Packages PackageFetcher
+	// GOOS overrides the platform for install planning (tests).
+	GOOS string
+	// BudgetPoll is how often a waiting command re-checks rt.Budget();
+	// zero means 30 s.
+	BudgetPoll time.Duration
 
 	mu       sync.Mutex
 	cfg      Config
@@ -73,6 +81,11 @@ type Module struct {
 	health   module.Health
 	done     chan struct{}
 	opMu     sync.Mutex
+	rt       module.Runtime
+	ctx      context.Context
+	stopLoop context.CancelFunc
+	job      *swJob
+	jobs     sync.WaitGroup
 }
 
 // New returns a software module for this platform.
@@ -81,6 +94,7 @@ func New() *Module { return &Module{} }
 var (
 	_ module.Module         = (*Module)(nil)
 	_ module.PolicyConsumer = (*Module)(nil)
+	_ module.CommandHandler = (*Module)(nil)
 )
 
 func (m *Module) Name() string { return "software" }
@@ -196,9 +210,11 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 	if err != nil {
 		return err
 	}
+	ctx, stopLoop := context.WithCancel(ctx)
 	m.mu.Lock()
 	m.provider = p
 	m.done = make(chan struct{})
+	m.rt, m.ctx, m.stopLoop = rt, ctx, stopLoop
 	m.mu.Unlock()
 	m.setHealth(module.Healthy, "")
 	delay := m.FirstDelay
@@ -227,13 +243,34 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 	return nil
 }
 
+// Stop cancels a running install or uninstall (it completes as Failed with
+// the detail "agent stopping") and the inventory loop, and waits for both
+// up to ctx.
 func (m *Module) Stop(ctx context.Context) error {
-	if m.done == nil {
+	m.mu.Lock()
+	j, stopLoop, done := m.job, m.stopLoop, m.done
+	m.mu.Unlock()
+	if j != nil {
+		j.cancel()
+	}
+	if stopLoop != nil {
+		stopLoop()
+	}
+	wait := make(chan struct{})
+	go func() { m.jobs.Wait(); close(wait) }()
+	select {
+	case <-wait:
+	case <-ctx.Done():
+		if j != nil {
+			m.complete(j, stopping(j.c.Params["softwareId"]))
+		}
 		return nil
 	}
-	select {
-	case <-m.done:
-	case <-ctx.Done():
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
 	}
 	return nil
 }
