@@ -2,16 +2,22 @@
 //
 // interop.ts copies the agent module to a temporary directory, writes this
 // file there as internal/interop/interop_test.go (so it may import the
-// agent's internal packages) and runs it twice:
+// agent's internal packages) and runs it three times:
 //
-//	TestAgentRequests  the REAL controlplane.Client signs enrol, renew,
-//	                   session, events and artefact requests against a
-//	                   recording server; the requests go to requests.json.
-//	TestVerifyServer   the REAL command.Verifier, policy.Verify, artefact
-//	                   check, x509 chain verification and
-//	                   Client.SetClientCertificate accept what the TypeScript
-//	                   control plane produced (server.json), and reject
-//	                   tampered copies.
+//	TestAgentRequests   the REAL controlplane.Client signs enrol, renew,
+//	                    session, events and artefact requests against a
+//	                    recording server; the requests go to requests.json.
+//	TestVerifyServer    the REAL command.Verifier, policy.Verify, artefact
+//	                    check, x509 chain verification and
+//	                    Client.SetClientCertificate accept what the TypeScript
+//	                    control plane produced (server.json), and reject
+//	                    tampered copies.
+//	TestStreamedPackage the REAL agent (agent.New + Run: enrol, session,
+//	                    Runtime.FetchSoftwarePackage) fetches a ~50 MB
+//	                    software package from a Node server running the
+//	                    control plane's own artefact code: signed manifest,
+//	                    streamed unsigned package, verified by size and
+//	                    SHA-256 with flat agent memory.
 //
 // It is a template (.tmpl) so it is never compiled in place: it is not part
 // of the agent module and must not change the agent's build.
@@ -27,11 +33,15 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,7 +182,6 @@ type keySet struct {
 	ManifestSigning  string                       `json:"manifest_signing_b64"`
 	ManifestSig      string                       `json:"manifest_sig"`
 	PackageB64       string                       `json:"package_b64"`
-	PackageSig       string                       `json:"package_sig"`
 }
 
 // checkSoftware: decision 4, as internal/agent/software.go checks it.
@@ -204,13 +213,12 @@ func checkSoftware(t *testing.T, ks keySet, key sigkey.PublicKey) {
 	if man.ID == "" || man.Format != "msi" || man.Uninstall.MsiProductCode == "" || man.Product.Name == "" {
 		t.Fatalf("%s: manifest fields lost: %+v", ks.Name, man)
 	}
-	pkg, psig := b64(ks.PackageB64), b64(ks.PackageSig)
+	// The package itself is not signed (core round 4): the signed manifest
+	// binds its size and SHA-256.
+	pkg := b64(ks.PackageB64)
 	sum := sha256.Sum256(pkg)
 	if int64(len(pkg)) != man.Size || hex.EncodeToString(sum[:]) != man.SHA256 {
 		t.Fatalf("%s: package does not match the manifest", ks.Name)
-	}
-	if !key.Verify(pkg, psig) {
-		t.Fatalf("%s: package signature rejected", ks.Name)
 	}
 }
 
@@ -341,7 +349,7 @@ func TestVerifyServer(t *testing.T) {
 			t.Fatalf("%s: artefact signature verified for other bytes or key", ks.Name)
 		}
 		checkSoftware(t, ks, cmdKey)
-		t.Logf("%s (%s, %d-byte key, %d-byte signatures): %d commands [%s], %d policy, 1 artefact, 1 software manifest + package verified",
+		t.Logf("%s (%s, %d-byte key, %d-byte signatures): %d commands [%s], %d policy, 1 artefact, 1 software manifest verified, package bound by its sha256/size",
 			ks.Name, cmdKey.Algorithm(), len(cmdKey.Bytes()), len(sig), nCmd, strings.Join(types, " "), nPol)
 	}
 
@@ -376,4 +384,133 @@ func TestVerifyServer(t *testing.T) {
 		t.Logf("%s: %s-signed chain verifies for clientAuth; agent accepts it", c.Name, leaf.SignatureAlgorithm)
 	}
 	t.Logf("verified %d key sets and %d certificates", len(out.KeySets), len(out.Certificates))
+}
+
+// probe is a module whose only job is to hand the test the REAL module
+// runtime, so the test can call Runtime.FetchSoftwarePackage exactly as the
+// software module does.
+type probe struct{ rt chan module.Runtime }
+
+func (p *probe) Name() string     { return "interop-probe" }
+func (p *probe) Supported() error { return nil }
+func (p *probe) Start(_ context.Context, rt module.Runtime) error {
+	select {
+	case p.rt <- rt:
+	default:
+	}
+	return nil
+}
+func (p *probe) Stop(context.Context) error { return nil }
+func (p *probe) Health() module.Health {
+	return module.Health{State: module.Healthy, Since: time.Now()}
+}
+
+func TestStreamedPackage(t *testing.T) {
+	server := os.Getenv("INTEROP_SERVER")
+	if server == "" {
+		t.Skip("INTEROP_SERVER not set: run through interop.ts")
+	}
+	id, wantSHA := os.Getenv("INTEROP_SOFTWARE_ID"), os.Getenv("INTEROP_SOFTWARE_SHA256")
+	wantSize, err := strconv.ParseInt(os.Getenv("INTEROP_SOFTWARE_SIZE"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	p := &probe{rt: make(chan module.Runtime, 1)}
+	a, err := agent.New(agent.Config{ServerURL: server, StateDir: state, EnrolmentToken: os.Getenv("INTEROP_TOKEN"),
+		Modules: []module.Module{p}, Logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Error("agent did not stop")
+		}
+	}()
+	var rt module.Runtime
+	select {
+	case rt = <-p.rt:
+	case err := <-done:
+		t.Fatalf("agent stopped before starting modules: %v", err)
+	case <-time.After(60 * time.Second):
+		t.Fatal("agent did not enrol and start modules within 60 s")
+	}
+	sp, ok := rt.(module.SoftwarePackages)
+	if !ok {
+		t.Fatal("the real runtime does not offer software packages")
+	}
+
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	base := ms.HeapAlloc
+	var peak atomic.Uint64
+	stop, sampled := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(sampled)
+		var s runtime.MemStats
+		tick := time.NewTicker(2 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			runtime.ReadMemStats(&s)
+			if s.HeapAlloc > peak.Load() {
+				peak.Store(s.HeapAlloc)
+			}
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	start := time.Now()
+	pkg, err := sp.FetchSoftwarePackage(ctx, id)
+	elapsed := time.Since(start)
+	close(stop)
+	<-sampled
+	if err != nil {
+		t.Fatalf("agent refused the streamed package: %v", err)
+	}
+	if pkg.Manifest.ID != id || pkg.Manifest.Size != wantSize || pkg.Manifest.SHA256 != wantSHA || pkg.Manifest.Platform != runtime.GOOS {
+		t.Fatalf("manifest: %+v", pkg.Manifest)
+	}
+	if !strings.HasPrefix(pkg.Path, state) {
+		t.Fatalf("package stored outside the agent state: %s", pkg.Path)
+	}
+	f, err := os.Open(pkg.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	f.Close()
+	if err != nil || n != wantSize || hex.EncodeToString(h.Sum(nil)) != wantSHA {
+		t.Fatalf("stored package: %d bytes, %v", n, err)
+	}
+	growth := int64(peak.Load()) - int64(base)
+	t.Logf("agent fetched %s: %d MB in %s, verified against the signed manifest; peak heap growth %.1f MB",
+		id, wantSize>>20, elapsed.Round(time.Millisecond), float64(growth)/(1<<20))
+	if growth > wantSize/5 {
+		t.Fatalf("agent heap grew by %d bytes for a %d byte package; it must stream", growth, wantSize)
+	}
+
+	// A package changed in storage after publishing: the server refuses it
+	// (404), and the agent fails closed.
+	if bad := os.Getenv("INTEROP_TAMPERED_ID"); bad != "" {
+		if _, err := sp.FetchSoftwarePackage(ctx, bad); err == nil {
+			t.Fatal("agent accepted a package that does not match its manifest")
+		} else {
+			t.Logf("tampered package %s refused: %v", bad, err)
+		}
+	}
+	// An unknown id: no manifest, refused.
+	if _, err := sp.FetchSoftwarePackage(ctx, "no-such-package"); err == nil {
+		t.Fatal("agent accepted a package with no manifest")
+	}
 }

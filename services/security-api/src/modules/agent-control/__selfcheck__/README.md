@@ -41,7 +41,7 @@ node --experimental-strip-types --no-warnings \
 
 It copies `agent/securityiq-agent` to a temporary directory, adds
 `interop/interop_test.go.tmpl` there as `internal/interop/interop_test.go`
-(a template, so it never builds in place) and runs it twice:
+(a template, so it never builds in place) and runs it three times:
 
 1. the **real Go `controlplane.Client`** signs enrol, renew, session, events
    and artefact requests against a recording server; TypeScript verifies them
@@ -59,9 +59,21 @@ It copies `agent/securityiq-agent` to a temporary directory, adds
    `crypto/x509` and `Client.SetClientCertificate`** accept them and reject
    tampering, replay and signatures made by another key. Each key set also
    signs a software manifest over the `securityiq-software-manifest-v1`
-   signing bytes and a package raw (decision 4); Go checks
-   `agent.ManifestSigningBytes` equals the TS bytes, verifies both, decodes
-   `module.SoftwareManifest` and matches the package sha256/size.
+   signing bytes (decision 4); Go checks `agent.ManifestSigningBytes`
+   equals the TS bytes, verifies it, decodes `module.SoftwareManifest` and
+   matches the (unsigned) package sha256/size;
+3. **streamed software packages** (core round 4): a Node HTTP server answers
+   enrol, session and events like the control plane and serves artefacts
+   with the controller's own code (`artifacts/artifact-files.ts`,
+   `artifacts/artifact-serving.ts`). A ~50 MB package is published through
+   `publishSoftwarePackage` (streamed upload; manifest from the computed
+   sha256/size) and the manifest is signed by the Key Vault ES256 provider.
+   The **real Go agent** (`agent.New` + `Run`, with a probe module holding the
+   real runtime) enrols and calls `Runtime.FetchSoftwarePackage`: the package
+   arrives with `Content-Length`, no signature header, and is verified
+   against the signed manifest; agent heap and server RSS growth are
+   asserted small. A package changed in storage after publishing is refused
+   by the server (404) and the agent fails closed.
 
 ## Postgres (`postgres.ts`)
 
