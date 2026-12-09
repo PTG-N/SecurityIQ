@@ -180,6 +180,12 @@ packages (kind 6) are bound by the manifest. Golden vectors (also pinned by
 64:5e2b92cc57ce618dfbb54844a31775e4b95c6fb552ee6bf5a068133c12d2ad90
 ```
 
+The control plane's signer (`wire/canonical.ts` `artifactSigningBytes`,
+which encodes platform or arch `any` as `""`) was run with Node on 9 Dec 2026
+against both vectors above and its own (`{"rules":[]}`): byte-identical
+with the Go encoder. The server signs with the platform and arch the agent
+asked for.
+
 Because only the digest is signed, every kind is streamed to disk while
 hashed; no artefact is held in memory to verify it.
 
