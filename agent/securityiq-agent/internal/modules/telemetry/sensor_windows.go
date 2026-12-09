@@ -6,10 +6,13 @@ package telemetry
 // providers, with a Toolhelp32 polling fallback when the session cannot be
 // created (agent not elevated, session limit). See internal/sensors/etw.
 //
-// Sources besides ETW (they need no administrator rights and also run in
-// the polling fallback):
-//   - logon / logoff: WTSEnumerateSessionsW diff (sensors/etw/sessions.go
-//     explains why not the Security log).
+// Sources besides ETW (they also run in the polling fallback):
+//   - logon / logoff: the Security event log (4624/4625/4634/4647 through
+//     wevtapi.dll, sensors/etw/seclog*.go, mapped by seclogons.go) when the
+//     agent can read it AND the "Audit Logon" success policy is on;
+//     otherwise the WTSEnumerateSessionsW diff (sensors/etw/sessions.go),
+//     with failed logons (4625) still read from the Security log when it
+//     is readable.
 //   - network_listen: GetExtendedTcpTable / GetExtendedUdpTable diff with
 //     the owning PID (sensors/etw/nettable.go).
 //
@@ -58,7 +61,15 @@ const (
 	maxFileWriteDecodes = 2000
 	maxFileNameDecodes  = 4000
 	maxRegOpenDecodes   = 4000
+	maxNetDecodes       = 2000
+	maxDNSDecodes       = 1000
 	minAuxPoll          = 5 * time.Second
+	// netDedupWindow / dnsDedupWindow: one network_connect per process,
+	// direction and peer, one dns_query per process, name and type, per
+	// window; repeats are counted into raw_event.repeat_count.
+	netDedupWindow = 60 * time.Second
+	dnsDedupWindow = 60 * time.Second
+	maxDedupKeys   = 16384
 )
 
 type winSensor struct {
@@ -69,29 +80,47 @@ type winSensor struct {
 	self   uint32
 
 	// Only touched on the Run goroutine (handle).
-	files *fileTracker
-	keys  *keyTracker
+	files    *fileTracker
+	keys     *keyTracker
+	netDedup *dedup
+	dnsDedup *dedup
 
 	mu     sync.Mutex
 	procs  map[uint32]procInfo
 	status SensorStatus
+	logons string // logon source, for the status detail
 }
 
 func newWindowsSensor(rt module.Runtime, cfg Config) (Sensor, error) {
 	return &winSensor{
 		rt: rt, cfg: cfg, self: uint32(os.Getpid()),
-		hashes: NewHashCache(4096, 128<<20),
-		procs:  map[uint32]procInfo{},
-		files:  newFileTracker(),
-		keys:   newKeyTracker(),
-		status: SensorStatus{Mode: "starting"},
+		hashes:   NewHashCache(4096, 128<<20),
+		procs:    map[uint32]procInfo{},
+		files:    newFileTracker(),
+		keys:     newKeyTracker(),
+		netDedup: newDedup(netDedupWindow, maxDedupKeys),
+		dnsDedup: newDedup(dnsDedupWindow, maxDedupKeys),
+		status:   SensorStatus{Mode: "starting"},
 	}, nil
 }
 
 func (s *winSensor) Status() SensorStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.status
+	st := s.status
+	if s.logons != "" {
+		if st.Detail != "" {
+			st.Detail += "; "
+		}
+		st.Detail += "logons: " + s.logons
+	}
+	return st
+}
+
+func (s *winSensor) setLogonSource(src string) {
+	s.mu.Lock()
+	s.logons = src
+	s.mu.Unlock()
 }
 
 func (s *winSensor) setStatus(st SensorStatus) {
@@ -112,9 +141,11 @@ func providers(cfg Config) []etw.Provider {
 	out := []etw.Provider{{Name: "Kernel-Process", GUID: etw.KernelProcessGUID, Level: etw.LevelInformation,
 		Keywords: kw, EventIDs: ids, Required: true}}
 	if cfg.Wants(events.NetConnect) {
+		nets := newRateGate(maxNetDecodes)
 		out = append(out, etw.Provider{Name: "Kernel-Network", GUID: etw.KernelNetworkGUID, Level: etw.LevelInformation,
 			Keywords: etw.KeywordIPv4 | etw.KeywordIPv6,
-			EventIDs: []uint16{etw.EvTCPConnectV4, etw.EvTCPAcceptV4, etw.EvTCPConnectV6, etw.EvTCPAcceptV6}})
+			EventIDs: []uint16{etw.EvTCPConnectV4, etw.EvTCPAcceptV4, etw.EvTCPConnectV6, etw.EvTCPAcceptV6},
+			Gate:     func(uint16) bool { return nets.allow() }})
 	}
 	var fkw uint64
 	var fids []uint16
@@ -170,8 +201,9 @@ func providers(cfg Config) []etw.Provider {
 			}})
 	}
 	if cfg.Wants(events.DNSQuery) {
+		dns := newRateGate(maxDNSDecodes)
 		out = append(out, etw.Provider{Name: "DNS-Client", GUID: etw.DNSClientGUID, Level: etw.LevelVerbose,
-			EventIDs: []uint16{etw.EvDNSQueryCompleted}})
+			EventIDs: []uint16{etw.EvDNSQueryCompleted}, Gate: func(uint16) bool { return dns.allow() }})
 	}
 	return out
 }
@@ -307,6 +339,13 @@ func (s *winSensor) handle(r *etw.Record, emit Emitter) {
 		s.handleProcess(r, emit)
 	case etw.KernelNetworkGUID:
 		if e, ok := mapNetwork(r); ok && uint32(e.Process.PID) != s.self {
+			ok, rep := s.netDedup.allow(netDedupKey(e), r.Time)
+			if !ok {
+				return
+			}
+			if rep > 0 {
+				e.Raw["repeat_count"] = rep
+			}
 			p := s.lookup(uint32(e.Process.PID))
 			e.Process.Name, e.Process.Path = p.name, p.path
 			emit(e)
@@ -317,6 +356,13 @@ func (s *winSensor) handle(r *etw.Record, emit Emitter) {
 		s.handleRegistry(r, emit)
 	case etw.DNSClientGUID:
 		if e, ok := mapDNS(r); ok {
+			ok, rep := s.dnsDedup.allow(dnsDedupKey(r.PID, e), r.Time)
+			if !ok {
+				return
+			}
+			if rep > 0 {
+				e.Raw["repeat_count"] = rep
+			}
 			e.Process = s.actor(r.PID)
 			emit(e)
 		}
@@ -537,7 +583,56 @@ func (s *winSensor) startAux(ctx context.Context, wg *sync.WaitGroup, emit Emitt
 	}
 	if s.cfg.Wants(events.Logon) || s.cfg.Wants(events.Logoff) {
 		wg.Add(1)
-		go func() { defer wg.Done(); s.pollSessions(ctx, every, emit) }()
+		go func() { defer wg.Done(); s.runLogons(ctx, wg, every, emit) }()
+	}
+}
+
+// runLogons picks the logon source (see the file comment) and runs it.
+// The WTS poller is started on wg when the Security log cannot carry
+// successful logons, and also if the subscription fails later.
+func (s *winSensor) runLogons(ctx context.Context, wg *sync.WaitGroup, every time.Duration, emit Emitter) {
+	var wtsOnce sync.Once
+	startWTS := func() {
+		wtsOnce.Do(func() {
+			wg.Add(1)
+			go func() { defer wg.Done(); s.pollSessions(ctx, every, emit) }()
+		})
+	}
+	sub, err := etw.SubscribeSecurityLogons()
+	if err != nil {
+		s.setLogonSource("wts (Security log unreadable: " + err.Error() + ")")
+		startWTS()
+		return
+	}
+	defer sub.Close()
+	audit, aerr := etw.QueryLogonAudit()
+	full := aerr == nil && audit.LogonSuccess
+	switch {
+	case full:
+		s.setLogonSource("security-log")
+	case aerr != nil:
+		s.setLogonSource("wts, failed logons from the Security log (audit policy unreadable: " + aerr.Error() + ")")
+		startWTS()
+	default:
+		s.setLogonSource("wts, failed logons from the Security log (\"Audit Logon\" success auditing is off)")
+		startWTS()
+	}
+	m := newSecLogonMapper(full)
+	err = sub.Run(ctx, func(x string) {
+		se, perr := etw.ParseSecEvent(x)
+		if perr != nil {
+			return
+		}
+		e, ok := m.Map(se, time.Now().UTC())
+		if !ok || !s.cfg.Wants(e.Type) {
+			return
+		}
+		emit(e)
+	})
+	if err != nil && ctx.Err() == nil {
+		s.rt.Logger().Printf("telemetry: Security log subscription ended: %v; falling back to WTS sessions", err)
+		s.setLogonSource("wts (Security log subscription failed: " + err.Error() + ")")
+		startWTS()
 	}
 }
 

@@ -67,21 +67,28 @@ telemetry policy.
 | --- | --- | --- |
 | `process_start` / `process_exit` | Kernel-Process 1/2 | command line, user and SHA-256 added when budget allows |
 | `image_load` | Kernel-Process 5 | opt-in (volume) |
-| `network_connect` | Kernel-Network 12/15/28/31 | TCP connect (outbound) and accept (inbound) |
+| `network_connect` | Kernel-Network 12/15/28/31 | TCP connect (outbound) and accept (inbound); decodes capped at 2000/s; one event per process, direction and peer (remote address and port; local service port for inbound) per 60 s, repeats in `raw_event.repeat_count` |
 | `network_listen` | GetExtendedTcpTable / GetExtendedUdpTable diff | every max(poll_interval, 5 s); owning PID; first poll is the baseline; UDP sockets must survive one poll (client sockets are not "listens"); works unelevated |
-| `dns_query` | DNS-Client 3008 | |
+| `dns_query` | DNS-Client 3008 | decodes capped at 1000/s; one event per process, name and query type per 60 s, repeats in `raw_event.repeat_count` |
 | `file_create` / `file_delete` | Kernel-File 30/26 | |
 | `file_rename` | Kernel-File 27 + FileKey tracking (10/11) | `old_file_path` when the file's name was seen since the session started |
 | `file_modify` | Kernel-File 16 (Write) + FileKey tracking | opt-in; one event per file per 60 s; write decodes capped at 2000/s before TDH (sampled, reported in health detail); files opened before the session started are not attributed |
 | `registry_set` / `registry_delete` | Kernel-Registry 5/6/3 + KeyObject tracking (1/2/13) | opt-in; full `HKLM\…`/`HKU\…` path; `raw_event.key_resolved=false` when the key was opened before the session started; open/close decodes capped at 4000/s |
-| `logon` / `logoff` | WTSEnumerateSessionsW diff | every max(poll_interval, 5 s); console, RDP (client IP), fast user switching; disconnect ≠ logoff; works without audit policy; no network/service logons |
+| `logon` / `logoff` | Security event log 4624 / 4625 / 4634 / 4647 (wevtapi.dll) when readable and "Audit Logon" success auditing is on; otherwise WTSEnumerateSessionsW diff (plus 4625 from the Security log if readable) | Security log: `raw_event.sensor = "security_log"`, `outcome` (`success`/`failure`), `logon_type` (`interactive`, `network`, `remote_interactive`, `unlock`, `cached_interactive`, …), `logon_type_id`, `logon_id`, `user_sid`, `auth_package`, `logon_process`, `workstation`, `process_path`, `elevated`; failures add `failure_reason`, `status`, `sub_status` and severity `low`; `network.source_ip/port` for remote sources. Service identities and type 5 dropped; network logons and failures de-duplicated per minute with `repeat_count`; logoff only for reported logons. WTS fallback: every max(poll_interval, 5 s); console, RDP, fast user switching; no network/service logons |
 | `fim_change` | portable poller | all OSes |
 
-Why not the Security log for logons: 4624/4634 need the "Audit Logon"
-policy, the Security-Auditing provider cannot be enabled in a private ETW
-session, and network/service logons are very high volume. WTS polling
-gives interactive logons, which is what the SOC asks for, with no
-dependency on host policy.
+Logon source (round 4): the Security channel is read through
+`EvtSubscribe` (pull mode, future events only) and `EvtRender` to XML. The
+Microsoft-Windows-Security-Auditing ETW provider cannot be used: it writes
+only to the EventLog service's own session, which a private real-time
+session cannot enable. Reading the channel needs the agent's SYSTEM
+account; whether successful logons are audited is read with
+`AuditQuerySystemPolicy` (Logon/Logoff subcategories). The sensor status
+detail says which source is in use (`logons: security-log` or `logons:
+wts, …` with the reason). A burst beyond 400 records per second stays
+queued in the subscription and is read on the following wake-ups
+(no loss until the Security log itself wraps). `failed logon` is not a new
+event type: it is `logon` with `raw_event.outcome = "failure"`.
 
 Field names relied on are listed in `internal/sensors/etw/providers_windows.go`;
 `TestETWFileRegistryLive` (opt-in, elevated) confirms them on a real

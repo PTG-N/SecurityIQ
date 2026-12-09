@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/sensors/etw"
 )
 
 // Config is the module's policy section ("telemetry"). The JSON schema is
@@ -200,11 +200,11 @@ func ParseConfig(section json.RawMessage) (Config, error) {
 	}
 	if f := raw.FIM; f != nil {
 		for _, p := range f.Paths {
-			if !isAbsAnyOS(p) || strings.Contains(p, "\x00") {
-				return Config{}, fmt.Errorf("telemetry policy: fim path %q must be absolute", p)
-			}
-			if containsDotDot(p) {
-				return Config{}, fmt.Errorf("telemetry policy: fim path %q must not contain '..'", p)
+			// SR-04: local absolute paths only — no UNC or device paths
+			// (machine-account NTLM coercion), no drive-relative paths and
+			// no '..'. TEMPORARY local rules until pathsafe.LocalAbs lands.
+			if err := etw.CheckLocalAbs(p); err != nil {
+				return Config{}, fmt.Errorf("telemetry policy: fim path: %w", err)
 			}
 		}
 		cfg.FIM.Paths = append([]string(nil), f.Paths...)
@@ -257,30 +257,6 @@ func ParseConfig(section json.RawMessage) (Config, error) {
 		cfg.RateLimit.Burst = cfg.RateLimit.EventsPerSecond
 	}
 	return cfg, nil
-}
-
-// isAbsAnyOS accepts POSIX absolute paths and Windows drive/UNC paths on
-// every build OS, so one fleet-wide policy (e.g. fim.paths with both
-// "C:\Windows\..." and "/etc/ssh") validates the same everywhere. Each OS
-// then uses only the entries that are absolute for it (see fim.scan).
-func isAbsAnyOS(p string) bool {
-	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") {
-		return true
-	}
-	if len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
-		c := p[0] | 0x20
-		return c >= 'a' && c <= 'z'
-	}
-	return strings.HasPrefix(p, `\\`)
-}
-
-func containsDotDot(p string) bool {
-	for _, part := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if part == ".." {
-			return true
-		}
-	}
-	return false
 }
 
 // sensorKey summarises the fields that require rebuilding the sensor.

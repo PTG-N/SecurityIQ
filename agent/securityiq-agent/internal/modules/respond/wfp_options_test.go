@@ -1,0 +1,252 @@
+package respond
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/securityiq/agent/internal/command"
+	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/module/moduletest"
+	"github.com/securityiq/agent/internal/sensors/etw/wfp"
+)
+
+// utf16z encodes s as an application id (UTF-16LE, NUL-terminated).
+func utf16z(s string) []byte {
+	var b []byte
+	for _, r := range s {
+		b = append(b, byte(r), byte(r>>8))
+	}
+	return append(b, 0, 0)
+}
+
+const agentPath = `\device\harddiskvolume3\program files\securityiq\securityiq-agent.exe`
+
+func TestWFPPlanAgentPermit(t *testing.T) {
+	id := utf16z(agentPath)
+	plan, err := buildWFPPlan(wfpPlanInput{Allow: pfx("203.0.113.10"), Resolvers: addrs("10.0.0.53"),
+		AgentAppID: id, Opts: DefaultIsolationOptions()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range wfpLayers {
+		got := findFilters(plan, l, "permit agent")
+		if l.inbound() {
+			if len(got) != 0 {
+				t.Fatalf("%s: agent permitted inbound: %+v", l, got)
+			}
+			continue
+		}
+		if len(got) != 1 {
+			t.Fatalf("%s: agent permits %+v", l, got)
+		}
+		f := got[0]
+		if f.Action != wfpPermit || f.Weight <= weightBlockAll || f.Weight >= weightAllowHost {
+			t.Fatalf("%s: agent permit action/weight %+v", l, f)
+		}
+		var app, tcp bool
+		for _, c := range f.Conditions {
+			switch c.Field {
+			case fieldAppID:
+				app = bytes.Equal(c.Blob, id) && c.Field.key() == wfpGUID(wfp.CondALEAppID)
+			case fieldProtocol:
+				tcp = c.U8 == protoTCP
+			default:
+				t.Fatalf("unexpected condition %+v", c)
+			}
+		}
+		if !app || !tcp {
+			t.Fatalf("%s: agent conditions %+v", l, f.Conditions)
+		}
+	}
+	// The record survives JSON (blob as base64) unchanged.
+	b, _ := json.Marshal(plan)
+	var back []wfpFilterSpec
+	if err := json.Unmarshal(b, &back); err != nil || planSignature(back) != planSignature(plan) {
+		t.Fatalf("round trip: %v", err)
+	}
+
+	// Option off, or no id: no agent permit at all.
+	for _, in := range []wfpPlanInput{
+		{Allow: pfx("203.0.113.10"), AgentAppID: id, Opts: IsolationOptions{AllowDNS: true, AllowDHCP: true}},
+		{Allow: pfx("203.0.113.10"), Opts: DefaultIsolationOptions()},
+	} {
+		p, err := buildWFPPlan(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range p {
+			if strings.HasPrefix(f.Name, "permit agent") {
+				t.Fatalf("agent permit with %+v", in.Opts)
+			}
+		}
+	}
+	// A malformed id is refused, not turned into a broken filter.
+	if _, err := buildWFPPlan(wfpPlanInput{Allow: pfx("203.0.113.10"), AgentAppID: []byte("abc"), Opts: DefaultIsolationOptions()}); err == nil {
+		t.Fatal("malformed app id accepted")
+	}
+}
+
+func TestWFPPlanOptions(t *testing.T) {
+	in := wfpPlanInput{Allow: pfx("203.0.113.10", "2001:db8::/64"), Resolvers: addrs("10.0.0.53", "fd00::53"),
+		Opts: IsolationOptions{AllowAgent: true}}
+	plan, err := buildWFPPlan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range plan {
+		if strings.HasPrefix(f.Name, "permit dns") || strings.HasPrefix(f.Name, "permit dhcp") {
+			t.Fatalf("DNS/DHCP permitted against policy: %+v", f)
+		}
+		for _, c := range f.Conditions {
+			if (c.Field == fieldRemotePort || c.Field == fieldLocalPort) && (c.U16 == 53 || c.U16 == 67 || c.U16 == 68 || c.U16 == 546 || c.U16 == 547) &&
+				!strings.HasPrefix(f.Name, "permit ndp") {
+				t.Fatalf("port %d open: %+v", c.U16, f)
+			}
+		}
+	}
+	// Neighbour discovery stays: without it no IPv6 allow host answers.
+	if len(findFilters(plan, wfpConnectV6, "permit ndp")) != 1 || len(findFilters(plan, wfpRecvV6, "permit ndp")) != 1 {
+		t.Fatal("ndp missing")
+	}
+	full, _ := buildWFPPlan(wfpPlanInput{Allow: in.Allow, Resolvers: in.Resolvers, Opts: DefaultIsolationOptions()})
+	if planSignature(full) == planSignature(plan) {
+		t.Fatal("options do not change the plan signature")
+	}
+}
+
+func TestWFPFirewallAgentAppID(t *testing.T) {
+	eng := newFakeWFP()
+	fw := newWFPFirewall(t.TempDir(), eng.opener(), nil)
+	calls := 0
+	fw.appID = func() ([]byte, error) { calls++; return utf16z(agentPath), nil }
+	ctx := context.Background()
+	if _, err := fw.Isolate(ctx, pfx("203.0.113.10"), DefaultIsolationOptions()); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := fw.readRecord()
+	if err != nil || rec.AgentApp != agentPath || !rec.Options.AllowAgent {
+		t.Fatalf("record %+v %v", rec, err)
+	}
+	if n := len(findFilters(rec.Filters, wfpConnectV4, "permit agent")); n != 1 {
+		t.Fatalf("agent permits %d", n)
+	}
+	if fw.FilterCount() != len(rec.Filters) || len(eng.filters) != len(rec.Filters) {
+		t.Fatalf("count %d / engine %d / record %d", fw.FilterCount(), len(eng.filters), len(rec.Filters))
+	}
+	// Without the option the id is not even looked up; the plan changes,
+	// so the old filters are replaced and the agent permit is gone.
+	if _, err := fw.Isolate(ctx, pfx("203.0.113.10"), IsolationOptions{AllowDNS: true, AllowDHCP: true}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("app id looked up %d times", calls)
+	}
+	rec, _ = fw.readRecord()
+	if rec.AgentApp != "" || len(findFilters(rec.Filters, wfpConnectV4, "permit agent")) != 0 || len(eng.filters) != len(rec.Filters) {
+		t.Fatalf("agent permit left: %+v", rec)
+	}
+	// A failing lookup isolates without the agent permit (stricter).
+	fw.appID = func() ([]byte, error) { return nil, errors.New("no id") }
+	if _, err := fw.Isolate(ctx, pfx("203.0.113.10"), DefaultIsolationOptions()); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ = fw.readRecord()
+	if len(findFilters(rec.Filters, wfpConnectV4, "permit agent")) != 0 {
+		t.Fatal("agent permit without an id")
+	}
+	if err := fw.Release(ctx); err != nil || len(eng.filters) != 0 {
+		t.Fatalf("release: %v, %d left", err, len(eng.filters))
+	}
+}
+
+func TestParseIsolationOptions(t *testing.T) {
+	c, err := ParseConfig(nil)
+	if err != nil || c.Isolation != DefaultIsolationOptions() {
+		t.Fatalf("defaults %+v %v", c.Isolation, err)
+	}
+	c, err = ParseConfig(json.RawMessage(`{"isolation":{"allow_dns":false}}`))
+	if err != nil || c.Isolation != (IsolationOptions{AllowDNS: false, AllowDHCP: true, AllowAgent: true}) {
+		t.Fatalf("%+v %v", c.Isolation, err)
+	}
+	c, err = ParseConfig(json.RawMessage(`{"isolation":{"allow_dhcp":false,"allow_agent":false}}`))
+	if err != nil || c.Isolation != (IsolationOptions{AllowDNS: true}) {
+		t.Fatalf("%+v %v", c.Isolation, err)
+	}
+	if _, err := ParseConfig(json.RawMessage(`{"isolation":{"allow_dns":"no"}}`)); err == nil {
+		t.Fatal("bad type accepted")
+	}
+}
+
+func TestNetshHonoursOptions(t *testing.T) {
+	args := isolationRuleArgsOpts(pfx("203.0.113.10"), IsolationOptions{})
+	for _, a := range args {
+		j := strings.Join(a, " ")
+		if strings.Contains(j, "port=53") || strings.Contains(j, "port=67") || strings.Contains(j, "port=547") {
+			t.Fatalf("DNS/DHCP rule against policy: %s", j)
+		}
+	}
+	if len(args) != 2 {
+		t.Fatalf("%d rules, want 2 (allow host in/out)", len(args))
+	}
+	if n := len(isolationRuleArgsOpts(pfx("203.0.113.10"), IsolationOptions{AllowDNS: true})); n != 4 {
+		t.Fatalf("dns only: %d rules", n)
+	}
+}
+
+// optResponder records the options it was given before each Isolate.
+type optResponder struct {
+	fakeResponder
+	opts []IsolationOptions
+}
+
+func (o *optResponder) SetIsolationOptions(x IsolationOptions) { o.opts = append(o.opts, x) }
+
+func (o *optResponder) IsolationHealth() (bool, string) {
+	if len(o.isolated) > 0 {
+		return false, "isolation: WFP active, 9 persistent filters"
+	}
+	return false, ""
+}
+
+// TestIsolationOptionsRecordedAndReapplied: the options in force when the
+// command ran are the ones re-applied after a restart, even before (or
+// whatever) the policy says then — a reboot never loosens an isolation.
+func TestIsolationOptionsRecordedAndReapplied(t *testing.T) {
+	dir := t.TempDir()
+	o1 := &optResponder{}
+	o1.watchFeed = make(chan ProcInfo, 1)
+	rt := &moduletest.Runtime{Dir: dir, Module: Name}
+	m1 := newWith(func(module.Runtime) (Responder, error) { return o1, nil })
+	if err := m1.Start(context.Background(), rt); err != nil {
+		t.Fatal(err)
+	}
+	if err := m1.ApplyPolicy(json.RawMessage(`{"allow_hosts":["10.1.1.1"],"isolation":{"allow_dns":false,"allow_agent":false}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if r := m1.Execute(context.Background(), cmd(command.IsolateEndpoint, nil)); r.Status != command.Succeeded {
+		t.Fatalf("%+v", r)
+	}
+	want := IsolationOptions{AllowDHCP: true}
+	if len(o1.opts) != 1 || o1.opts[0] != want {
+		t.Fatalf("options given %+v", o1.opts)
+	}
+	if h := m1.Health(); h.State != module.Healthy || !strings.Contains(h.Detail, "WFP active") {
+		t.Fatalf("health %+v", h)
+	}
+	_ = m1.Stop(context.Background())
+
+	o2 := &optResponder{}
+	o2.watchFeed = make(chan ProcInfo, 1)
+	m2 := newWith(func(module.Runtime) (Responder, error) { return o2, nil })
+	if err := m2.Start(context.Background(), &moduletest.Runtime{Dir: dir, Module: Name}); err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Stop(context.Background())
+	if len(o2.opts) != 1 || o2.opts[0] != want || len(o2.isolated) != 1 {
+		t.Fatalf("re-apply options %+v isolated %v", o2.opts, o2.isolated)
+	}
+}

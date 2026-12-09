@@ -30,6 +30,7 @@ import (
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module/moduletest"
 	"github.com/securityiq/agent/internal/sensors/etw"
+	"github.com/securityiq/agent/internal/sensors/etw/wfp"
 )
 
 // TestHelperSleep is not a real test: it is the body of the child process
@@ -358,7 +359,10 @@ func TestWFPIsolationLive(t *testing.T) {
 	}()
 	before := dialOK("1.1.1.1:443")
 	t.Logf("before isolation: 1.1.1.1:443 reachable=%v", before)
-	n, err := fw.Isolate(ctx, liveIsolationAllow(t))
+	// Phase 1: no agent permit, so this test process is blocked like any
+	// other.
+	strict := IsolationOptions{AllowDNS: true, AllowDHCP: true}
+	n, err := fw.Isolate(ctx, liveIsolationAllow(t), strict)
 	defer func() {
 		if err := fw.Release(ctx); err != nil {
 			t.Errorf("RELEASE FAILED — run the test again or reboot the VM: %v", err)
@@ -367,7 +371,7 @@ func TestWFPIsolationLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("isolated with %d WFP filters", n)
+	t.Logf("isolated with %d WFP filters (no agent permit)", n)
 	if dialOK("1.1.1.1:443") {
 		t.Error("1.1.1.1:443 still reachable while isolated")
 	}
@@ -386,8 +390,41 @@ func TestWFPIsolationLive(t *testing.T) {
 	if missing, _ := fw.Verify(); missing != 1 {
 		t.Errorf("verify: %d missing, want 1", missing)
 	}
-	if added, err := fw.Isolate(ctx, liveIsolationAllow(t)); err != nil || added != 1 {
+	if added, err := fw.Isolate(ctx, liveIsolationAllow(t), strict); err != nil || added != 1 {
 		t.Errorf("repair added %d (%v), want 1", added, err)
+	}
+
+	// Phase 2: with the agent permit for THIS executable (the test binary
+	// stands in for the agent). It may connect out; another program may not.
+	fw.appID = agentAppID
+	id, err := agentAppID()
+	if err != nil {
+		t.Fatalf("FwpmGetAppIdFromFileName0: %v", err)
+	}
+	t.Logf("agent app id: %s", wfpAppIDText(id))
+	if n, err = fw.Isolate(ctx, liveIsolationAllow(t), DefaultIsolationOptions()); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("re-isolated with %d WFP filters (with agent permit)", n)
+	// SECURITYIQ_ISOLATION_HOLD=<seconds> keeps the isolation in force so
+	// the filters can be inspected (netsh wfp show filters) from another
+	// window before the release; at most 10 minutes.
+	if hold, _ := time.ParseDuration(os.Getenv("SECURITYIQ_ISOLATION_HOLD") + "s"); hold > 0 {
+		hold = min(hold, 10*time.Minute)
+		t.Logf("holding the isolation for %s: inspect it now (record: %s)", hold, fw.statePath)
+		time.Sleep(hold)
+	}
+	if before && !dialOK("1.1.1.1:443") {
+		t.Error("agent executable blocked despite its permit")
+	}
+	curl := filepath.Join(etw.SystemRoot(), "System32", "curl.exe")
+	if _, err := os.Stat(curl); err == nil {
+		out, err := exec.Command(curl, "-s", "-o", "NUL", "--max-time", "5", "https://1.1.1.1/").CombinedOutput()
+		if err == nil {
+			t.Errorf("another program (curl.exe) reached 1.1.1.1 while isolated: %s", out)
+		} else {
+			t.Logf("curl.exe blocked as expected: %v", err)
+		}
 	}
 	if err := fw.Release(ctx); err != nil {
 		t.Fatal(err)
@@ -416,3 +453,5 @@ func TestIsolationLive(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func wfpAppIDText(id []byte) string { return wfp.AppIDString(id) }

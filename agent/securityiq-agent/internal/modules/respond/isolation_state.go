@@ -33,18 +33,39 @@ type isolationIntent struct {
 	Allow      []string  `json:"allow"`
 	CommandID  string    `json:"command_id"`
 	IsolatedAt time.Time `json:"isolated_at"`
+	// Options are the respond.isolation options in force when the command
+	// ran; re-apply uses them, so a reboot never loosens an isolation
+	// before the policy arrives. Absent in records of older agents: then
+	// the current policy's options apply.
+	Options *IsolationOptions `json:"options,omitempty"`
 }
 
 // isolationHealther is optionally implemented by a Responder whose
 // isolation can run in a degraded mode (Windows: netsh fallback).
+//
+// detail is reported even when not degraded (for example which mechanism
+// enforces an isolation: "isolation: WFP, 34 persistent filters").
 type isolationHealther interface {
 	IsolationHealth() (degraded bool, detail string)
 }
 
+// isolationOptioner is optionally implemented by a Responder that honours
+// respond.isolation (Windows). The module passes the current options
+// before every Isolate call, including the re-apply at start.
+type isolationOptioner interface {
+	SetIsolationOptions(IsolationOptions)
+}
+
 func intentPath(stateDir string) string { return filepath.Join(stateDir, isolationIntentFile) }
 
+// writeIntent records an isolation without options (the current policy's
+// options apply at re-apply). Kept for the OS lanes' tests.
 func writeIntent(stateDir, commandID string, allow []netip.Prefix) error {
-	in := isolationIntent{CommandID: commandID, IsolatedAt: time.Now().UTC()}
+	return writeIntentOpts(stateDir, commandID, allow, nil)
+}
+
+func writeIntentOpts(stateDir, commandID string, allow []netip.Prefix, opts *IsolationOptions) error {
+	in := isolationIntent{CommandID: commandID, IsolatedAt: time.Now().UTC(), Options: opts}
 	for _, p := range allow {
 		in.Allow = append(in.Allow, p.String())
 	}
@@ -97,7 +118,7 @@ const reapplyTimeout = 2 * time.Minute
 // referencing the original command.
 func (m *Module) reapplyIsolation(ctx context.Context) {
 	m.mu.Lock()
-	rt, resp := m.rt, m.resp
+	rt, resp, opts := m.rt, m.resp, m.cfg.Isolation
 	m.mu.Unlock()
 	in, allow, err := readIntent(rt.StateDir())
 	if in == nil && err == nil {
@@ -112,6 +133,12 @@ func (m *Module) reapplyIsolation(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, reapplyTimeout)
 	defer cancel()
+	if in.Options != nil {
+		opts = *in.Options
+	}
+	if o, ok := resp.(isolationOptioner); ok {
+		o.SetIsolationOptions(opts)
+	}
 	err = resp.Isolate(ctx, allow)
 	m.mu.Lock()
 	m.isoErr = err

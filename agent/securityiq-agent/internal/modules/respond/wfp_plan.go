@@ -42,6 +42,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/securityiq/agent/internal/sensors/etw/wfp"
 )
 
 // wfpGUID is a Windows GUID in its in-memory layout.
@@ -131,22 +133,20 @@ const (
 	wfpSubLayerWeight = 0xFFFF
 )
 
-// ALE layer GUIDs (fwpmu.h).
+// ALE layer and condition field keys, from the OS-neutral wfp package
+// (internal/sensors/etw/wfp), where their structures are layout-tested.
 var (
-	layerALEAuthConnectV4    = mustWFPGUID("{C38D57D1-05A7-4C33-904F-7FBCEEE60E82}")
-	layerALEAuthConnectV6    = mustWFPGUID("{4A72393B-319F-44BC-84C3-BA54DCB3B6B4}")
-	layerALEAuthRecvAcceptV4 = mustWFPGUID("{E1CD9FE7-F4B5-4273-96C0-592E487B8650}")
-	layerALEAuthRecvAcceptV6 = mustWFPGUID("{A3B42C97-9F04-4672-B87E-CEE9C483257F}")
-)
+	layerALEAuthConnectV4    = wfpGUID(wfp.LayerALEAuthConnectV4)
+	layerALEAuthConnectV6    = wfpGUID(wfp.LayerALEAuthConnectV6)
+	layerALEAuthRecvAcceptV4 = wfpGUID(wfp.LayerALEAuthRecvAcceptV4)
+	layerALEAuthRecvAcceptV6 = wfpGUID(wfp.LayerALEAuthRecvAcceptV6)
 
-// Condition field GUIDs (fwpmu.h). ICMP type/code share the local/remote
-// port fields at the ALE layers (FWPM_CONDITION_ICMP_TYPE/CODE).
-var (
-	condIPRemoteAddress = mustWFPGUID("{B235AE9A-1D64-49B8-A44C-5FF3D9095045}")
-	condIPRemotePort    = mustWFPGUID("{C35A604D-D22B-4E1A-91B4-68F674EE674B}")
-	condIPLocalPort     = mustWFPGUID("{0C1BA1AF-5765-453F-AF22-A8F791AC775B}")
-	condIPProtocol      = mustWFPGUID("{3971EF2B-623E-4F9A-8CB1-6E79B806B9A7}")
-	condFlags           = mustWFPGUID("{632CE23B-5167-435C-86D7-E903684AA80C}")
+	condIPRemoteAddress = wfpGUID(wfp.CondIPRemoteAddress)
+	condIPRemotePort    = wfpGUID(wfp.CondIPRemotePort)
+	condIPLocalPort     = wfpGUID(wfp.CondIPLocalPort)
+	condIPProtocol      = wfpGUID(wfp.CondIPProtocol)
+	condFlags           = wfpGUID(wfp.CondFlags)
+	condALEAppID        = wfpGUID(wfp.CondALEAppID)
 )
 
 // wfpLayer names the four ALE layers the plan uses.
@@ -188,6 +188,7 @@ const (
 	fieldLocalPort  wfpField = "ip_local_port"
 	fieldProtocol   wfpField = "ip_protocol"
 	fieldFlags      wfpField = "flags"
+	fieldAppID      wfpField = "ale_app_id"
 )
 
 func (f wfpField) key() wfpGUID {
@@ -202,6 +203,8 @@ func (f wfpField) key() wfpGUID {
 		return condIPProtocol
 	case fieldFlags:
 		return condFlags
+	case fieldAppID:
+		return condALEAppID
 	}
 	return wfpGUID{}
 }
@@ -209,12 +212,11 @@ func (f wfpField) key() wfpGUID {
 type wfpMatch uint32
 
 const (
-	matchEqual       wfpMatch = 0 // FWP_MATCH_EQUAL
-	matchFlagsAllSet wfpMatch = 6 // FWP_MATCH_FLAGS_ALL_SET
+	matchEqual       = wfpMatch(wfp.MatchEqual)
+	matchFlagsAllSet = wfpMatch(wfp.MatchFlagsAllSet)
 )
 
-// FWP_CONDITION_FLAG_IS_LOOPBACK.
-const condFlagIsLoopback = 0x00000001
+const condFlagIsLoopback = wfp.ConditionFlagIsLoopback
 
 const (
 	protoICMPv6 = 58
@@ -224,7 +226,8 @@ const (
 
 // wfpCondition is one filter condition. Exactly one value is set:
 // Prefix (remote address; FWP_V4_ADDR_MASK / FWP_V6_ADDR_MASK), U8
-// (protocol), U16 (port / ICMP type) or U32 (flags).
+// (protocol), U16 (port / ICMP type), U32 (flags) or Blob (application id,
+// FWP_BYTE_BLOB_TYPE).
 //
 // WFP semantics: conditions on DIFFERENT fields are ANDed; conditions on
 // the SAME field are ORed. The plan relies on this for "UDP or TCP".
@@ -235,6 +238,7 @@ type wfpCondition struct {
 	U8     uint8        `json:"u8,omitempty"`
 	U16    uint16       `json:"u16,omitempty"`
 	U32    uint32       `json:"u32,omitempty"`
+	Blob   []byte       `json:"blob,omitempty"`
 }
 
 type wfpAction string
@@ -247,15 +251,16 @@ const (
 // FWP_ACTION_BLOCK / FWP_ACTION_PERMIT (both terminating).
 func (a wfpAction) code() uint32 {
 	if a == wfpBlock {
-		return 0x1001
+		return wfp.ActionBlock
 	}
-	return 0x1002
+	return wfp.ActionPermit
 }
 
 // Filter weights (FWP_UINT8 weight classes 0–15; higher is evaluated first
 // inside the sublayer). Every permit outranks the block-all filter.
 const (
 	weightBlockAll  uint8 = 0
+	weightAgent     uint8 = 11
 	weightAllowHost uint8 = 12
 	weightDNS       uint8 = 13
 	weightInfra     uint8 = 14 // DHCP, DHCPv6, neighbour discovery
@@ -275,22 +280,44 @@ type wfpFilterSpec struct {
 // maxWFPFilters bounds a plan (64 allow hosts × several addresses each).
 const maxWFPFilters = 1024
 
-// buildWFPPlan returns the isolation filters for allow (control plane and
-// other SOC hosts, already resolved) and resolvers (the host's configured
-// DNS servers). With no resolvers DNS is permitted to the allow hosts only
-// — never to any address, which would leave a DNS tunnel open.
+// wfpPlanInput is everything an isolation plan depends on.
+type wfpPlanInput struct {
+	// Allow: control plane and other SOC hosts, already resolved.
+	Allow []netip.Prefix
+	// Resolvers: the host's configured DNS servers.
+	Resolvers []netip.Addr
+	// AgentAppID: FwpmGetAppIdFromFileName0 of the agent executable; nil
+	// when unknown (then no agent permit is added: stricter, never looser).
+	AgentAppID []byte
+	Opts       IsolationOptions
+}
+
+// buildWFPPlan returns the isolation filters. With no resolvers DNS is
+// permitted to the allow hosts only — never to any address, which would
+// leave a DNS tunnel open. Options switch off the DNS and DHCP permits and
+// the agent's own outbound permit.
 //
 // The result is deterministic for the same inputs (sorted, deduplicated),
 // so its signature tells whether an applied isolation is still current.
-func buildWFPPlan(allow []netip.Prefix, resolvers []netip.Addr) ([]wfpFilterSpec, error) {
-	if len(allow) == 0 {
+func buildWFPPlan(in wfpPlanInput) ([]wfpFilterSpec, error) {
+	if len(in.Allow) == 0 {
 		return nil, errors.New("refused: empty allow list")
 	}
-	allow4, allow6, err := splitPrefixes(allow)
+	allow4, allow6, err := splitPrefixes(in.Allow)
 	if err != nil {
 		return nil, err
 	}
-	dns4, dns6 := splitAddrs(resolvers)
+	var dns4, dns6 []netip.Addr
+	if in.Opts.AllowDNS {
+		dns4, dns6 = splitAddrs(in.Resolvers)
+	}
+	var appID []byte
+	if in.Opts.AllowAgent && in.AgentAppID != nil {
+		if !wfp.ValidAppID(in.AgentAppID) {
+			return nil, errors.New("refused: malformed agent application id")
+		}
+		appID = append([]byte(nil), in.AgentAppID...)
+	}
 	var plan []wfpFilterSpec
 	add := func(name string, l wfpLayer, a wfpAction, w uint8, conds ...wfpCondition) {
 		plan = append(plan, wfpFilterSpec{Name: name, Layer: l, Action: a, Weight: w, Conditions: conds})
@@ -316,10 +343,13 @@ func buildWFPPlan(allow []netip.Prefix, resolvers []netip.Addr) ([]wfpFilterSpec
 		// DHCP client traffic in both directions (offers/acks arrive as new
 		// inbound flows to port 68 / 546).
 		if l.v6() {
-			add("permit dhcpv6 "+dir, l, wfpPermit, weightInfra,
-				u8(fieldProtocol, protoUDP), u16(fieldLocalPort, 546), u16(fieldRemotePort, 547))
+			if in.Opts.AllowDHCP {
+				add("permit dhcpv6 "+dir, l, wfpPermit, weightInfra,
+					u8(fieldProtocol, protoUDP), u16(fieldLocalPort, 546), u16(fieldRemotePort, 547))
+			}
 			// Neighbour discovery: RS/NS/NA out, RA/NS/NA/redirect in.
-			// ICMP type is carried in the local port field.
+			// ICMP type is carried in the local port field. Always on:
+			// without it no IPv6 allow host is reachable at all.
 			types := []uint16{133, 135, 136}
 			if l.inbound() {
 				types = []uint16{134, 135, 136, 137}
@@ -329,7 +359,7 @@ func buildWFPPlan(allow []netip.Prefix, resolvers []netip.Addr) ([]wfpFilterSpec
 				conds = append(conds, u16(fieldLocalPort, t))
 			}
 			add("permit ndp "+dir, l, wfpPermit, weightInfra, conds...)
-		} else {
+		} else if in.Opts.AllowDHCP {
 			add("permit dhcp "+dir, l, wfpPermit, weightInfra,
 				u8(fieldProtocol, protoUDP), u16(fieldLocalPort, 68), u16(fieldRemotePort, 67))
 		}
@@ -338,6 +368,15 @@ func buildWFPPlan(allow []netip.Prefix, resolvers []netip.Addr) ([]wfpFilterSpec
 				add("permit dns "+r.String(), l, wfpPermit, weightDNS,
 					addr(netip.PrefixFrom(r, r.BitLen())), u16(fieldRemotePort, 53),
 					u8(fieldProtocol, protoUDP), u8(fieldProtocol, protoTCP))
+			}
+			// The agent's own executable may open outbound TCP connections
+			// (control plane behind changing addresses, artefact storage).
+			// Outbound only, TCP only: nothing can connect in to it, and
+			// its name lookups go through the DNS client service, which
+			// the DNS permits above cover.
+			if appID != nil {
+				add("permit agent "+dir, l, wfpPermit, weightAgent,
+					wfpCondition{Field: fieldAppID, Match: matchEqual, Blob: appID}, u8(fieldProtocol, protoTCP))
 			}
 		}
 		for _, p := range hosts {

@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/securityiq/agent/internal/sensors/etw"
 )
 
 // QuarantineItem is the record kept next to every quarantined file.
@@ -25,6 +27,59 @@ type QuarantineItem struct {
 	Mode          uint32    `json:"mode"`
 	QuarantinedAt time.Time `json:"quarantined_at"`
 	CommandID     string    `json:"command_id"`
+	// Origin of the file, recorded at quarantine and enforced at restore
+	// (security review SR-03). Absent in records of older agents.
+	OwnerUID *int   `json:"owner_uid,omitempty"` // Unix
+	OwnerGID *int   `json:"owner_gid,omitempty"` // Unix
+	SDDL     string `json:"sddl,omitempty"`      // Windows owner + DACL
+	ParentID string `json:"parent_id,omitempty"` // identity of the original folder
+}
+
+// fileOrigin is what the platform file operations record about a file
+// they took out of its folder, and need to put it back the same way.
+type fileOrigin struct {
+	Size     int64
+	Mode     uint32
+	UID, GID *int
+	SDDL     string
+	ParentID string
+}
+
+func (it QuarantineItem) origin() fileOrigin {
+	return fileOrigin{Size: it.Size, Mode: it.Mode, UID: it.OwnerUID, GID: it.OwnerGID, SDDL: it.SDDL, ParentID: it.ParentID}
+}
+
+// Platform file operations (security review SR-03). Neither may follow a
+// symbolic link, junction or other reparse point in ANY component of the
+// user-side path; both act on the file only through a folder handle (Unix:
+// openat with O_NOFOLLOW per component; Windows: handles opened with
+// FILE_FLAG_OPEN_REPARSE_POINT whose final path is verified).
+//
+//   - takeOutFile moves the regular file at path to dst (inside the store,
+//     trusted) and returns its origin. It refuses non-regular files and
+//     files over maxBytes (0: no limit), and calls protected on the path
+//     the file really has (after links are excluded) when not nil.
+//   - putBackFile creates path exclusively (never replacing anything,
+//     never creating missing folders), refuses if the folder's identity
+//     differs from o.ParentID, writes src's content, restores the
+//     recorded owner and permissions (Unix mode without set-id bits;
+//     Windows owner and DACL), then removes src.
+var (
+	takeOutFile func(path, dst string, maxBytes int64, protected func(string) error) (fileOrigin, error)
+	putBackFile func(src, path string, o fileOrigin) error
+)
+
+// checkLocalPath applies SR-04: only plain local absolute paths, and on
+// Windows only local fixed or removable drives. TEMPORARY local rules
+// until the core lane's shared validator (pathsafe.LocalAbs) lands.
+func checkLocalPath(p string) error {
+	if err := etw.CheckLocalAbs(p); err != nil {
+		return fmt.Errorf("refused: %w", err)
+	}
+	if err := etw.CheckLocalVolume(p); err != nil {
+		return fmt.Errorf("refused: %w", err)
+	}
+	return nil
 }
 
 // quarantineStore keeps quarantined files under <StateDir>/quarantine as
@@ -42,7 +97,9 @@ type quarantineStore struct {
 	dir        string
 	maxBytes   int64
 	protectErr error
-	mu         sync.Mutex
+	// protected, when set, is re-checked at restore (SR-03).
+	protected func(string) error
+	mu        sync.Mutex
 }
 
 // platformProtectStore, if set by an OS file, restricts access to a store
@@ -92,6 +149,12 @@ func (q *quarantineStore) Quarantine(path, wantSHA, commandID string, protected 
 	if q.protectErr != nil {
 		return QuarantineItem{}, fmt.Errorf("refused: %w", q.protectErr)
 	}
+	if takeOutFile == nil || putBackFile == nil {
+		return QuarantineItem{}, errors.New("quarantine is not supported on this platform")
+	}
+	if err := checkLocalPath(path); err != nil {
+		return QuarantineItem{}, err
+	}
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) {
 		return QuarantineItem{}, fmt.Errorf("refused: %q is not an absolute path on this system", path)
@@ -104,23 +167,14 @@ func (q *quarantineStore) Quarantine(path, wantSHA, commandID string, protected 
 	if within(q.dir, path) {
 		return QuarantineItem{}, errors.New("refused: path is inside the quarantine store")
 	}
-	st, err := os.Lstat(path)
-	if err != nil {
-		return QuarantineItem{}, err
-	}
-	if !st.Mode().IsRegular() {
-		return QuarantineItem{}, fmt.Errorf("refused: %s is not a regular file", path)
-	}
-	if q.maxBytes > 0 && st.Size() > q.maxBytes {
-		return QuarantineItem{}, fmt.Errorf("refused: file is %d bytes, quarantine limit is %d", st.Size(), q.maxBytes)
-	}
 	id, err := newQuarantineID()
 	if err != nil {
 		return QuarantineItem{}, err
 	}
 	bin := q.binPath(id)
-	if err := moveFile(path, bin); err != nil {
-		return QuarantineItem{}, fmt.Errorf("move into quarantine: %w", err)
+	o, err := takeOutFile(path, bin, q.maxBytes, protected)
+	if err != nil {
+		return QuarantineItem{}, err
 	}
 	_ = os.Chmod(bin, 0o600)
 	var sum string
@@ -137,22 +191,19 @@ func (q *quarantineStore) Quarantine(path, wantSHA, commandID string, protected 
 		err = fmt.Errorf("refused: file hash %s does not match expected %s", sum, wantSHA)
 	}
 	if err != nil {
-		if rbErr := moveFileExclusive(bin, path); rbErr != nil {
+		if rbErr := putBackFile(bin, path, o); rbErr != nil {
 			return QuarantineItem{}, fmt.Errorf("%v; and putting the file back failed: %v (it is held as %s)", err, rbErr, bin)
-		}
-		_ = os.Chmod(path, st.Mode().Perm())
-		if platformResetACL != nil {
-			_ = platformResetACL(path)
 		}
 		return QuarantineItem{}, err
 	}
 	item := QuarantineItem{
-		ID: id, OriginalPath: path, SHA256: sum, Size: st.Size(),
-		Mode: uint32(st.Mode().Perm()), QuarantinedAt: time.Now().UTC(), CommandID: commandID,
+		ID: id, OriginalPath: path, SHA256: sum, Size: o.Size,
+		Mode: o.Mode, QuarantinedAt: time.Now().UTC(), CommandID: commandID,
+		OwnerUID: o.UID, OwnerGID: o.GID, SDDL: o.SDDL, ParentID: o.ParentID,
 	}
 	if err := writeJSONAtomic(q.metaPath(id), item); err != nil {
 		// Without metadata the file could never be restored: put it back.
-		if rbErr := moveFileExclusive(bin, path); rbErr != nil {
+		if rbErr := putBackFile(bin, path, o); rbErr != nil {
 			return QuarantineItem{}, fmt.Errorf("write metadata: %v; and putting the file back failed: %v", err, rbErr)
 		}
 		return QuarantineItem{}, fmt.Errorf("write metadata: %w", err)
@@ -161,17 +212,36 @@ func (q *quarantineStore) Quarantine(path, wantSHA, commandID string, protected 
 }
 
 // Restore puts a quarantined file back at its original path. It refuses to
-// overwrite anything there and refuses a stored file whose hash no longer
-// matches the record.
+// overwrite anything there, refuses a stored file whose hash no longer
+// matches the record, never follows a link in the original path, never
+// creates missing folders, refuses if the original folder was replaced,
+// and re-applies the path checks of QUARANTINE_FILE (SR-03, SR-04).
 func (q *quarantineStore) Restore(id string) (QuarantineItem, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if !quarantineIDRe.MatchString(id) {
 		return QuarantineItem{}, fmt.Errorf("unknown quarantine id %q", id)
 	}
+	if putBackFile == nil {
+		return QuarantineItem{}, errors.New("restore is not supported on this platform")
+	}
 	item, err := q.get(id)
 	if err != nil {
 		return QuarantineItem{}, err
+	}
+	if err := checkLocalPath(item.OriginalPath); err != nil {
+		return QuarantineItem{}, err
+	}
+	if filepath.Clean(item.OriginalPath) != item.OriginalPath || !filepath.IsAbs(item.OriginalPath) {
+		return QuarantineItem{}, fmt.Errorf("refused: recorded path %q is not clean and absolute", item.OriginalPath)
+	}
+	if q.protected != nil {
+		if err := q.protected(item.OriginalPath); err != nil {
+			return QuarantineItem{}, err
+		}
+	}
+	if within(q.dir, item.OriginalPath) {
+		return QuarantineItem{}, errors.New("refused: path is inside the quarantine store")
 	}
 	bin := q.binPath(id)
 	sum, err := sha256File(bin, 0)
@@ -181,20 +251,8 @@ func (q *quarantineStore) Restore(id string) (QuarantineItem, error) {
 	if sum != item.SHA256 {
 		return QuarantineItem{}, fmt.Errorf("refused: quarantined file was modified (hash %s, recorded %s)", sum, item.SHA256)
 	}
-	if _, err := os.Lstat(item.OriginalPath); err == nil {
-		return QuarantineItem{}, fmt.Errorf("refused: %s already exists; not overwriting", item.OriginalPath)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return QuarantineItem{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(item.OriginalPath), 0o755); err != nil {
-		return QuarantineItem{}, err
-	}
-	if err := moveFileExclusive(bin, item.OriginalPath); err != nil {
+	if err := putBackFile(bin, item.OriginalPath, item.origin()); err != nil {
 		return QuarantineItem{}, fmt.Errorf("restore: %w", err)
-	}
-	_ = os.Chmod(item.OriginalPath, os.FileMode(item.Mode)&os.ModePerm)
-	if platformResetACL != nil {
-		_ = platformResetACL(item.OriginalPath)
 	}
 	_ = os.Remove(q.metaPath(id))
 	return item, nil
@@ -237,61 +295,10 @@ func (q *quarantineStore) List() ([]QuarantineItem, error) {
 	return out, nil
 }
 
-// within reports whether p is dir or below it.
+// within reports whether p is dir or below it, comparing whole
+// components, case-insensitively on Windows.
 func within(dir, p string) bool {
-	rel, err := filepath.Rel(dir, p)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-// moveFile moves src to dst (dst must not exist), copying across volumes.
-func moveFile(src, dst string) error {
-	if _, err := os.Lstat(dst); err == nil {
-		return fmt.Errorf("%s exists", dst)
-	}
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	}
-	return copyThenRemove(src, dst)
-}
-
-// moveFileExclusive moves src to dst and never replaces an existing dst,
-// even if one appears concurrently: a hard link fails on an existing name,
-// and the copy fallback opens dst with O_EXCL.
-func moveFileExclusive(src, dst string) error {
-	if err := os.Link(src, dst); err == nil {
-		return os.Remove(src)
-	} else if errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("%s exists", dst)
-	}
-	return copyThenRemove(src, dst)
-}
-
-func copyThenRemove(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		in.Close()
-		return err
-	}
-	_, cpErr := io.Copy(out, in)
-	syncErr := out.Sync()
-	closeErr := out.Close()
-	in.Close()
-	if err := errors.Join(cpErr, syncErr, closeErr); err != nil {
-		_ = os.Remove(dst)
-		return err
-	}
-	if err := os.Remove(src); err != nil {
-		_ = os.Remove(dst) // the original is still in place: undo the copy
-		return fmt.Errorf("remove original: %w", err)
-	}
-	return nil
+	return etw.PathWithin(dir, p, runtime.GOOS == "windows")
 }
 
 // writeJSONAtomic writes v to path with mode 0600 via a temporary file.

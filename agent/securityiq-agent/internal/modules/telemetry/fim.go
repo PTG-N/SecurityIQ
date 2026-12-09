@@ -13,6 +13,7 @@ import (
 
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/sensors/etw"
 )
 
 // fim is the portable file-integrity monitor. It polls the configured paths
@@ -137,6 +138,11 @@ func (f *fim) scan(ctx context.Context) ([]events.Event, error) {
 		if !filepath.IsAbs(root) {
 			// Another OS's path in a shared policy ("/etc" on Windows would
 			// otherwise mean \etc on the current drive).
+			continue
+		}
+		if etw.CheckLocalVolume(root) != nil {
+			// SR-04: a drive letter mapped to a network share (or a SUBST
+			// onto one) is never walked: no SMB authentication as SYSTEM.
 			continue
 		}
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
