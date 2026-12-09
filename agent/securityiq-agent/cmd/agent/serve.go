@@ -16,6 +16,7 @@ import (
 	"github.com/securityiq/agent/internal/agent"
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/config"
+	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/posture"
 	"github.com/securityiq/agent/internal/rules"
@@ -44,7 +45,7 @@ func serve(cfg config.Config, caFile string) {
 
 // serveContext runs the agent until ctx is cancelled.
 func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
-	roots, err := loadRoots(caFile)
+	roots, err := loadRoots(caFile, cfg.InsecureTLS)
 	if err != nil {
 		return err
 	}
@@ -80,7 +81,7 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 		StateDir:        cfg.StateDir,
 		EnrolmentToken:  cfg.EnrolmentSecret,
 		RootCAs:         roots,
-		Insecure:        cfg.InsecureSkipVerify,
+		Insecure:        cfg.InsecureTLS,
 		Modules:         mods,
 		OnSessionOK:     healthWriter(cfg.StateDir),
 		MaxPackageBytes: cfg.MaxSoftwarePackageBytes,
@@ -96,21 +97,13 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 	return a.Run(ctx)
 }
 
-// loadRoots reads the PEM file pinning the control-plane CA. An empty path
-// means the system roots.
-func loadRoots(caFile string) (*x509.CertPool, error) {
-	if caFile == "" {
+// loadRoots reads the PEM file pinning the control-plane CA. It is required
+// (SR-05); only a devtls build running with --insecure may omit it.
+func loadRoots(caFile string, insecure bool) (*x509.CertPool, error) {
+	if caFile == "" && insecure && controlplane.DevTLS {
 		return nil, nil
 	}
-	pemBytes, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, fmt.Errorf("control-plane CA: %w", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pemBytes) {
-		return nil, fmt.Errorf("control-plane CA: no certificates in %s", caFile)
-	}
-	return roots, nil
+	return controlplane.LoadCA(caFile)
 }
 
 // healthRecord is <state>/health.json. The agent rewrites it after a

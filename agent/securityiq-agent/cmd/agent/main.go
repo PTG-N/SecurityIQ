@@ -48,13 +48,16 @@ Commands:
 
 Flags:
   --config <path>    JSON config file
-  --server <url>     SecurityIQ server URL (default http://localhost:8000)
+  --server <url>     SecurityIQ server URL; https:// only (no default)
   --rules <path>     Rule bundle path (default rules/baseline.json)
   --state <path>     State directory for identity and spool
   --once             run: perform one sweep and exit
   --json             collect/validate: emit raw JSON
-  --insecure         Skip TLS verification (development only)
-  --ca <path>        serve, join: PEM file pinning the control-plane CA
+  --ca <path>        PEM file pinning the control-plane CA. Required for every
+                     command that talks to the server; the system roots are
+                     never used
+  --insecure         Skip TLS verification. Refused unless the binary was built
+                     with -tags devtls (never a release build)
   --health-timeout <d> apply-update: wait this long for the new version (default 5m)
 `
 
@@ -73,7 +76,7 @@ func main() {
 	once := fs.Bool("once", false, "single sweep then exit")
 	asJSON := fs.Bool("json", false, "emit raw JSON")
 	insecure := fs.Bool("insecure", false, "skip TLS verification (dev only)")
-	caFile := fs.String("ca", "", "serve, join: PEM file pinning the control-plane CA")
+	caFile := fs.String("ca", "", "PEM file pinning the control-plane CA (required to talk to the server)")
 	healthTimeout := fs.Duration("health-timeout", 5*time.Minute, "apply-update: wait for the new version to report healthy")
 	_ = fs.Parse(os.Args[2:])
 
@@ -91,7 +94,10 @@ func main() {
 		cfg.StateDir = *statePath
 	}
 	if *insecure {
-		cfg.InsecureSkipVerify = true
+		cfg.InsecureTLS = true
+	}
+	if *caFile != "" {
+		cfg.CAFile = *caFile
 	}
 
 	switch command {
@@ -157,10 +163,10 @@ func main() {
 		}
 
 	case "serve":
-		serve(cfg, *caFile)
+		serve(cfg, cfg.CAFile)
 
 	case "join":
-		os.Exit(join(cfg, *caFile))
+		os.Exit(join(cfg, cfg.CAFile))
 
 	case "apply-update":
 		os.Exit(applyUpdate(cfg, *healthTimeout))

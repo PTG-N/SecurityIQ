@@ -114,6 +114,10 @@ sudo env SECURITYIQ_ENROLMENT_SECRET=<token> ./securityiq-agent serve --server h
 ```
 
 `--ca` makes the agent trust only devcp's test CA. No check is switched off.
+`--ca` is required: the agent refuses to start without a pinned CA, refuses
+any `http://` server URL, and does not follow redirects. Release builds have
+no way to skip TLS verification (`--insecure` works only in a binary built
+with `-tags devtls`, which is never shipped).
 The agent runs in the foreground; Ctrl+C stops it. Start it again with the
 same command; it does not need a new token.
 

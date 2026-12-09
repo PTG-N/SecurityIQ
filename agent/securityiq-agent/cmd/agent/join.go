@@ -16,7 +16,7 @@ import (
 // never written to disk. Exit codes: 0 enrolled (or already enrolled),
 // 1 enrolment failed, 2 usage (no token).
 func join(cfg config.Config, caFile string) int {
-	roots, err := loadRoots(caFile)
+	roots, err := loadRoots(caFile, cfg.InsecureTLS)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "securityiq-agent: %v\n", err)
 		return 1
@@ -26,7 +26,7 @@ func join(cfg config.Config, caFile string) int {
 		StateDir:       cfg.StateDir,
 		EnrolmentToken: cfg.EnrolmentSecret,
 		RootCAs:        roots,
-		Insecure:       cfg.InsecureSkipVerify,
+		Insecure:       cfg.InsecureTLS,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "securityiq-agent: %v\n", err)
