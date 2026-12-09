@@ -47,7 +47,7 @@ A request failing either check gets `401` with no detail beyond a request id.
 | `POST renew` | `RenewRequest` | `RenewResponse` | Renew when less than 30% of the certificate lifetime remains. |
 | `POST session` | `SessionRequest` | `SessionResponse` | Long poll, see below. |
 | `POST events` | `EventBatch` | `UploadAck` | Up to 1,000 events or 5 MB per batch. Validates every event against the closed type list; invalid events are counted in `rejected`, never stored. |
-| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 command-key signature (Ed25519, or ES256 r||s; see "Signing keys") over the bytes (software packages, kind 6, are bound by their signed manifest instead; see "Software packages"). The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are installed at `<state>/artifacts/<KIND>/current` next to `<KIND>/<version>` and its `.sig`. Modules read rule bundles, YARA sets, hash sets and the patch and query catalogues only through `module.VerifiedArtefacts`, which re-verifies the signature on every read; agent binaries are staged for the service wrapper (release lane). |
+| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 command-key signature (Ed25519, or ES256 r||s; see "Signing keys") over the artefact signing bytes (see "Artefact signature"; software manifests, kind 7, use their own domain and packages, kind 6, are bound by their signed manifest; see "Software packages"). The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are installed at `<state>/artifacts/<KIND>/current` next to `<KIND>/<version>` and its `.sig`. Modules read rule bundles, YARA sets, hash sets and the patch and query catalogues only through `module.VerifiedArtefacts`, which re-verifies the signature on every read; agent binaries are staged for the service wrapper (release lane). |
 
 ### Session long poll
 
@@ -141,6 +141,53 @@ Server rules before issuing a command:
 - Response actions are issued only by the dispatcher after the eight decision
   gates pass; `approval_ref` is the `decision_gate_evaluation` id.
 - Lifetime at most 15 minutes. Params exactly as declared in the agent spec.
+
+## Artefact signature (security review SR-07)
+
+Every pushed artefact kind (agent binary, rule bundle, YARA set, patch and
+query catalogues, hash set) is signed over length-prefixed fields, each
+`<decimal byte length>:<bytes>\n`, in this order:
+
+1. the literal `securityiq-artifact-v1`
+2. the kind enum name, e.g. `ARTIFACT_KIND_RULE_BUNDLE`
+3. the version
+4. the platform (`linux`, `windows`, `darwin`), or `""` for any
+5. the arch (`amd64`, `arm64`), or `""` for any
+6. the lowercase hex SHA-256 of the body
+
+The agent accepts a signature for its own platform and arch, or for `""` in
+either field. Software manifests (kind 7) keep their own domain and
+packages (kind 6) are bound by the manifest. Golden vectors (also pinned by
+`TestArtifactSigningBytesGolden`), body `{"id":"x"}`:
+
+```
+22:securityiq-artifact-v1
+25:ARTIFACT_KIND_RULE_BUNDLE
+12:2026.12.09.1
+5:linux
+5:amd64
+64:5e2b92cc57ce618dfbb54844a31775e4b95c6fb552ee6bf5a068133c12d2ad90
+```
+
+```
+22:securityiq-artifact-v1
+29:ARTIFACT_KIND_QUERY_CATALOGUE
+1:7
+0:
+0:
+64:5e2b92cc57ce618dfbb54844a31775e4b95c6fb552ee6bf5a068133c12d2ad90
+```
+
+Because only the digest is signed, every kind is streamed to disk while
+hashed; no artefact is held in memory to verify it.
+
+**Rollback protection.** Pushed artefact versions must be dotted numeric
+(`2026.12.09.1`, `1.4.0`). The agent refuses a version that is not newer
+than the highest it ever installed for that kind (recorded in
+`<kind>/.highest`, kept even when old version files are removed). The same
+version again with the same SHA-256 answers `applied` ("already
+installed"); with other content it is refused. At most one `not_before`
+notice waits per kind; a newer one replaces it.
 
 ## Policy signature
 
