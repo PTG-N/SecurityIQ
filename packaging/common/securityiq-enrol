@@ -10,6 +10,16 @@
 #   # or, when the MDM drops the token in a root-only file:
 #   sudo SECURITYIQ_ENROLMENT_SECRET_FILE=/path/token /usr/libexec/securityiq-agent/securityiq-enrol
 #
+#   # or, with no token in the environment at all: a root-only env file
+#   #   Linux  /etc/securityiq/enrol.env        macOS  /Library/SecurityIQ/etc/enrol.env
+#   # owned by root, mode 0600 (anything looser is refused), holding
+#   #   SECURITYIQ_SERVER=https://securityiq.corp.example
+#   #   SECURITYIQ_ENROLMENT_SECRET=<fleet token>
+#   #   SECURITYIQ_CA_FILE=/path/ca.pem          (optional)
+#   # The package post-install runs this helper, so dropping that file before
+#   # installing the package enrols the device with no other step. The file is
+#   # parsed (never sourced) and deleted after a successful enrolment.
+#
 # NEVER put the token itself on a command line (`sudo env TOKEN=... cmd`):
 # the posture and telemetry modules record process command lines, so a
 # token in argv of any process still running (sudo stays the parent) ends up
@@ -62,6 +72,7 @@ case "$(uname -s)" in
     ENV_FILE=$ETC/agent.env
     ENV_TEMPLATE=/usr/share/securityiq-agent/agent.env.example
     STATE=/var/lib/securityiq
+    ENROL_ENV=$ETC/enrol.env
     ;;
   Darwin)
     PLATFORM=darwin
@@ -71,10 +82,47 @@ case "$(uname -s)" in
     RULES=/Library/SecurityIQ/share/rules/baseline.json
     STATE=/usr/local/var/securityiq
     PLIST=/Library/LaunchDaemons/com.securityiq.agent.plist
+    ENROL_ENV=$ETC/enrol.env
     ;;
   *) die "unsupported OS $(uname -s)" ;;
 esac
 [ -x "$BIN" ] || die "agent binary not found at $BIN"
+
+# ── Root-only env file (MDM / config management drop). ─────────────────────
+# Values from the command line and the environment win over the file.
+ENV_TOKEN=""
+ENV_FILE_USED=0
+if [ -e "$ENROL_ENV" ] || [ -L "$ENROL_ENV" ]; then
+  [ -f "$ENROL_ENV" ] && [ ! -L "$ENROL_ENV" ] || die "$ENROL_ENV must be a regular file"
+  if [ "$PLATFORM" = linux ]; then
+    owner_mode="$(stat -c '%u %a' "$ENROL_ENV")"
+  else
+    owner_mode="$(stat -f '%u %Lp' "$ENROL_ENV")"
+  fi
+  owner="${owner_mode% *}"
+  mode="${owner_mode#* }"
+  [ "$owner" = 0 ] || die "$ENROL_ENV must be owned by root; refusing to use it"
+  case "$mode" in
+    600|400|0600|0400) ;;
+    *) die "$ENROL_ENV must be mode 0600 (it is $mode); refusing to use it" ;;
+  esac
+  [ "$(wc -c < "$ENROL_ENV")" -le 8192 ] || die "$ENROL_ENV is too large"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="$(printf '%s' "$line" | tr -d '\r')"
+    case "$line" in ''|'#'*) continue ;; esac
+    key="${line%%=*}"
+    val="${line#*=}"
+    # Strip one pair of surrounding quotes.
+    case "$val" in \"*\") val="${val#\"}"; val="${val%\"}" ;; \'*\') val="${val#\'}"; val="${val%\'}" ;; esac
+    case "$key" in
+      SECURITYIQ_ENROLMENT_SECRET) ENV_TOKEN="$val" ;;
+      SECURITYIQ_SERVER) [ -n "$SERVER" ] || SERVER="$val" ;;
+      SECURITYIQ_CA_FILE) [ -n "$CA_SRC" ] || CA_SRC="$val" ;;
+      *) ;;  # unknown keys are ignored, never evaluated
+    esac
+  done < "$ENROL_ENV"
+  ENV_FILE_USED=1
+fi
 
 # ── Validate inputs before anything is written. ─────────────────────────────
 if [ -n "$SERVER" ]; then
@@ -177,19 +225,24 @@ start_service() {
 
 if [ -s "$STATE/controlplane.json" ]; then
   echo "device is already enrolled"
+  if [ "$ENV_FILE_USED" -eq 1 ]; then rm -f "$ENROL_ENV"; fi
   start_service
   exit 0
 fi
 
 # ── Token: environment or a file the MDM placed; never echoed. ──────────────
 TOKEN="${SECURITYIQ_ENROLMENT_SECRET:-}"
+if [ -z "$TOKEN" ] && [ -z "${SECURITYIQ_ENROLMENT_SECRET_FILE:-}" ]; then
+  TOKEN="$ENV_TOKEN"
+fi
+ENV_TOKEN=""
 if [ -z "$TOKEN" ] && [ -n "${SECURITYIQ_ENROLMENT_SECRET_FILE:-}" ]; then
   [ -f "$SECURITYIQ_ENROLMENT_SECRET_FILE" ] || die "token file not found"
   [ "$(wc -c < "$SECURITYIQ_ENROLMENT_SECRET_FILE")" -le 4096 ] || die "token file is too large"
   TOKEN="$(tr -d ' \t\r\n' < "$SECURITYIQ_ENROLMENT_SECRET_FILE")"
 fi
 unset SECURITYIQ_ENROLMENT_SECRET SECURITYIQ_ENROLMENT_SECRET_FILE
-[ -n "$TOKEN" ] || usage "no enrolment token: set SECURITYIQ_ENROLMENT_SECRET (or SECURITYIQ_ENROLMENT_SECRET_FILE) for this command"
+[ -n "$TOKEN" ] || usage "no enrolment token: set SECURITYIQ_ENROLMENT_SECRET (or SECURITYIQ_ENROLMENT_SECRET_FILE) for this command, or put it in $ENROL_ENV"
 
 LOG="$STATE/enrol.log"
 : > "$LOG"
@@ -226,4 +279,9 @@ else
 fi
 TOKEN=""
 echo "device enrolled"
+# The env file's token is not needed any more on this device.
+if [ "$ENV_FILE_USED" -eq 1 ]; then
+  rm -f "$ENROL_ENV"
+  echo "removed $ENROL_ENV"
+fi
 start_service

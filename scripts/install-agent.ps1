@@ -9,20 +9,30 @@
   SecurityIQAgent service with sc.exe (fixed arguments, restart on failure)
   and a SYSTEM scheduled task that applies staged agent updates.
 
-  The MSI (packaging/windows/securityiq-agent.wxs) installs the files and the
+  The MSI (packaging/windows/agent.wxs) installs the files and the
   service itself and then runs this script with -SkipInstall for the
   configuration, ACL, enrolment and start steps, so both paths share one
   implementation.
 
   The token is read from -TokenFile, from $env:SECURITYIQ_ENROLMENT_SECRET,
-  or from -Token when this script is called in-process (`& .\install-agent.ps1
-  -Token $t` from another script). It is handed to the agent in that child
-  process's environment only, never written to disk, and burned by the
-  control plane. Do NOT pass the token on a powershell.exe command line: the
-  agent records process command lines, so it would reach the agent's spool.
+  or from -Token. It is handed to `securityiq-agent.exe join` in that child
+  process's environment only, never written to disk. With decision 9 it is a
+  fleet token (expiring, device cap, revocable), so one value serves a whole
+  Intune assignment or GPO.
+
+  -Token exists for the MSI (ENROLMENT_TOKEN property, which is Hidden and
+  whose action hides its command line in the MSI log) and for in-process
+  calls (`& .\install-agent.ps1 -Token $t`). By hand prefer -TokenFile or the
+  environment variable: a powershell.exe command line is visible to process
+  listings while it runs. The agent itself redacts *TOKEN*= / -Token values
+  from every command line it records.
 
 .EXAMPLE
   .\install-agent.ps1 -Server https://securityiq.corp.example -TokenFile C:\Windows\Temp\siq.token
+
+.EXAMPLE
+  # Test install without an MSI, from a release folder holding the binary:
+  .\install-agent.ps1 -Server https://securityiq.corp.example -Binary .\securityiq-agent-windows-amd64.exe -TokenFile .\siq.token
 
 .EXAMPLE
   .\install-agent.ps1 -Uninstall              # keeps C:\ProgramData\SecurityIQ
@@ -273,6 +283,7 @@ if (Test-Path -LiteralPath $applyPs1) {
 # ── Enrol once ───────────────────────────────────────────────────────────────
 if (-not (Test-Path -LiteralPath $CredsPath)) {
   $secret = Get-EnrolmentToken
+  $Token = $null
   if (-not $secret) {
     Write-Warning 'Installed but NOT enrolled (no token given). The service stays stopped; re-run with -TokenFile.'
     exit 0

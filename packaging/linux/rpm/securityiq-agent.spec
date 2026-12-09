@@ -63,3 +63,4 @@ fi
 /usr/lib/systemd/system/securityiq-agent-update.path
 /usr/lib/systemd/system/securityiq-agent-update.timer
 /usr/share/securityiq-agent
+%doc /usr/share/doc/securityiq-agent/README.md

@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SecurityIQ endpoint agent MSI (WiX v4). Built on a Windows build agent by
+  packaging/windows/build-msi.ps1 (CI: the `windows` job of
+  .github/workflows/agent-release.yml):
+
+    wix build -arch x64 -d Version=1.2.3 -d AgentExe=...\securityiq-agent-windows-amd64.exe
+              -d ApplyUpdatePs1=...  -d InstallPs1=...  -d Rules=...  -o securityiq-agent-1.2.3-x64.msi
+              packaging\windows\agent.wxs
+
+  Install (as SYSTEM from Intune/GPO/SCCM, or elevated):
+
+    msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://securityiq.corp.example ENROLMENT_TOKEN=<fleet token>
+    msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://... ENROLMENT_TOKEN_FILE=C:\Windows\Temp\siq.token
+    msiexec /x securityiq-agent-1.2.3-x64.msi /qn                    (keeps C:\ProgramData\SecurityIQ)
+    msiexec /x securityiq-agent-1.2.3-x64.msi /qn PURGE_STATE=1      (also deletes it)
+
+  Public properties:
+    SERVER_URL            control-plane URL (https://); needed on first install
+    ENROLMENT_TOKEN       fleet enrolment token (decision 9: expiring, device
+                          cap, revocable). Hidden: msiexec never writes its
+                          value to the install log, and the action that uses it
+                          hides its command line (HideTarget). It is still
+                          visible on msiexec's own command line while the
+                          install runs, and in the deployment tool's
+                          configuration (Intune app, GPO script); the agent
+                          redacts *TOKEN*= values from every command line it
+                          records (internal/events/redact.go).
+    ENROLMENT_TOKEN_FILE  path of a file holding the token instead (preferred
+                          where the tool can stage a file, e.g. GPO); the tool
+                          deletes the file afterwards.
+    CA_FILE               optional PEM pinning the control-plane CA
+    PURGE_STATE           1 on uninstall: also delete C:\ProgramData\SecurityIQ
+
+  What the MSI does:
+    - files to C:\Program Files\SecurityIQ
+    - C:\ProgramData\SecurityIQ (agent state, logs) with a protected ACL:
+      SYSTEM and Administrators full control, nothing inherited, nobody else
+    - the SecurityIQAgent service through WiX ServiceInstall, exactly as
+      cmd/agent/service_windows.go expects it: own process, LocalSystem,
+      automatic start, command line `securityiq-agent.exe serve` with the
+      config option pointing at C:\ProgramData\SecurityIQ\config.json,
+      recovery actions also on error exits
+    - ConfigureAgent (deferred, SYSTEM) runs install-agent.ps1 -SkipInstall,
+      which writes config.json, re-applies the ACL, registers the update
+      task, runs the binary's own `securityiq-agent.exe join` with the token
+      in that one child process's environment, and starts the service.
+      Without a token the agent is installed but stays stopped.
+  Upgrades (MajorUpgrade) keep C:\ProgramData\SecurityIQ: the device stays
+  enrolled, and the token properties may be omitted.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="SecurityIQ Endpoint Agent"
+           Manufacturer="SecurityIQ"
+           Version="$(var.Version)"
+           UpgradeCode="DA8528EF-8E53-4B4C-B74A-320A3832E03C"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of the SecurityIQ agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="SERVER_URL" Secure="yes" />
+    <!-- Hidden: WiX adds it to MsiHiddenProperties, so its value is never
+         written to the MSI log. -->
+    <Property Id="ENROLMENT_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="ENROLMENT_TOKEN_FILE" Secure="yes" />
+    <Property Id="CA_FILE" Secure="yes" />
+    <Property Id="PURGE_STATE" Secure="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Agent state: identity, credentials, spool, quarantine, logs. -->
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="STATEFOLDER" Name="SecurityIQ" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="SecurityIQ">
+        <Directory Id="RULESFOLDER" Name="rules" />
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="AgentFiles" Directory="INSTALLFOLDER">
+      <Component Id="AgentExe" Bitness="always64">
+        <File Id="AgentExe" Source="$(var.AgentExe)" Name="securityiq-agent.exe" KeyPath="yes" />
+        <ServiceInstall Id="AgentService"
+                        Name="SecurityIQAgent"
+                        DisplayName="SecurityIQ Endpoint Agent"
+                        Description="SecurityIQ endpoint agent: posture, telemetry, response and patching under signed commands."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Vital="yes"
+                        Arguments="serve --config &quot;[CommonAppDataFolder]SecurityIQ\config.json&quot;">
+          <!-- Restart after 10 s, 30 s, then every 60 s; also when the agent
+               exits with an error, not only on crashes (sc.exe failureflag 1). -->
+          <ServiceConfig OnInstall="yes" OnReinstall="yes" FailureActionsWhen="failedToStopOrReturnedError" />
+          <ServiceConfigFailureActions OnInstall="yes" OnReinstall="yes" ResetPeriod="86400">
+            <Failure Action="restartService" Delay="10000" />
+            <Failure Action="restartService" Delay="30000" />
+            <Failure Action="restartService" Delay="60000" />
+          </ServiceConfigFailureActions>
+        </ServiceInstall>
+        <!-- No Start: the service starts only after enrolment (ConfigureAgent). -->
+        <ServiceControl Id="AgentServiceControl" Name="SecurityIQAgent" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Component Id="ApplyUpdateScript" Bitness="always64">
+        <File Id="ApplyUpdatePs1" Source="$(var.ApplyUpdatePs1)" Name="apply-update.ps1" KeyPath="yes" />
+      </Component>
+      <Component Id="InstallScript" Bitness="always64">
+        <File Id="InstallPs1" Source="$(var.InstallPs1)" Name="install-agent.ps1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="RuleFiles" Directory="RULESFOLDER">
+      <Component Id="BaselineRules" Bitness="always64">
+        <File Id="BaselineJson" Source="$(var.Rules)" Name="baseline.json" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- MsiLockPermissionsEx (Windows Installer 5): P = protected, so nothing
+         is inherited from ProgramData (which grants Users read); SY = SYSTEM,
+         BA = BUILTIN\Administrators, full control, inherited by children.
+         The folder is not removed while it holds state (upgrade, plain
+         uninstall); PURGE_STATE=1 deletes it. -->
+    <ComponentGroup Id="StateFolder" Directory="STATEFOLDER">
+      <Component Id="StateDir" Guid="6C0E3F4B-2D7A-4E61-9C55-8A1B7F0D2E93" KeyPath="yes" Bitness="always64">
+        <CreateFolder>
+          <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+        </CreateFolder>
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Agent" Title="SecurityIQ Endpoint Agent" Level="1">
+      <ComponentGroupRef Id="StateFolder" />
+      <ComponentGroupRef Id="AgentFiles" />
+      <ComponentGroupRef Id="RuleFiles" />
+    </Feature>
+
+    <!-- Deferred, as SYSTEM, with a fixed command line: only our install
+         paths and the public properties are substituted. HideTarget keeps
+         the formatted command line (which carries ENROLMENT_TOKEN) out of the
+         log. install-agent.ps1 moves the token into the environment of the
+         single `securityiq-agent.exe join` child and clears it afterwards. -->
+    <CustomAction Id="ConfigureAgent"
+                  Directory="INSTALLFOLDER"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check"
+                  HideTarget="yes"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -SkipInstall -Server &quot;[SERVER_URL]&quot; -Token &quot;[ENROLMENT_TOKEN]&quot; -TokenFile &quot;[ENROLMENT_TOKEN_FILE]&quot; -CaFile &quot;[CA_FILE]&quot;" />
+    <CustomAction Id="UnconfigureAgent"
+                  Directory="INSTALLFOLDER"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -Uninstall -SkipInstall" />
+    <CustomAction Id="UnconfigureAgentPurge"
+                  Directory="INSTALLFOLDER"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -Uninstall -SkipInstall -PurgeState" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ConfigureAgent" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <!-- Never on the uninstall half of a major upgrade: state survives upgrades. -->
+      <Custom Action="UnconfigureAgent" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT PURGE_STATE=&quot;1&quot;" />
+      <Custom Action="UnconfigureAgentPurge" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PURGE_STATE=&quot;1&quot;" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

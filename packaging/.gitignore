@@ -8,3 +8,13 @@
 *.intunewin
 *.tar.gz
 *.zip
+*.tgz
+*.dmg
+*.exe
+# Linux build outputs and scratch trees (scripts/package-linux.sh, test-packaging.sh)
+securityiq-agent_*_linux_*/
+pkgs/
+bin/
+# Never: enrolment env files or tokens
+enrol.env
+*.token

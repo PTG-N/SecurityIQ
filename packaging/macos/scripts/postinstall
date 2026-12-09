@@ -1,12 +1,16 @@
 #!/bin/sh
 # .pkg postinstall: permissions, legacy v1 clean-up, load the LaunchDaemons.
 #
-# The package does NOT enrol: a pkg script receives no deployment parameters
-# and `installer` does not pass the caller's environment. The MDM runs
-#   /Library/SecurityIQ/libexec/securityiq-enrol --server https://...
-# afterwards with SECURITYIQ_ENROLMENT_SECRET(_FILE) in its environment
-# (scripts/deploy/jamf/enrol-agent.sh, intune/macos-platform-script.sh).
+# Enrolment: a pkg script receives no deployment parameters and `installer`
+# does not pass the caller's environment. Two ways in:
+#  - the MDM drops /Library/SecurityIQ/etc/enrol.env (root:wheel, 0600) with
+#    SECURITYIQ_SERVER and SECURITYIQ_ENROLMENT_SECRET BEFORE installing the
+#    pkg; this script then enrols, and securityiq-enrol deletes the file;
+#  - or the MDM runs /Library/SecurityIQ/libexec/securityiq-enrol --server ...
+#    afterwards with SECURITYIQ_ENROLMENT_SECRET(_FILE) in its environment
+#    (scripts/deploy/jamf/enrol-agent.sh, intune/macos-platform-script.sh).
 # Until then the agent daemon is loaded but not running (KeepAlive PathState).
+# A failed enrolment does not fail the install (the MDM's detection sees it).
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -33,4 +37,10 @@ fi
 
 launchctl bootstrap system /Library/LaunchDaemons/com.securityiq.agent.plist 2>/dev/null || true
 launchctl bootstrap system /Library/LaunchDaemons/com.securityiq.agent.updater.plist 2>/dev/null || true
+
+if [ -e /Library/SecurityIQ/etc/enrol.env ] && [ ! -s /usr/local/var/securityiq/controlplane.json ]; then
+  if ! /Library/SecurityIQ/libexec/securityiq-enrol; then
+    echo "securityiq-agent: WARNING: enrolment failed; re-run /Library/SecurityIQ/libexec/securityiq-enrol" >&2
+  fi
+fi
 exit 0
