@@ -252,3 +252,23 @@ func TestArchiveMemberSHA(t *testing.T) {
 		t.Fatalf("findings = %+v", r.Findings)
 	}
 }
+
+func TestArchivePacedByBudget(t *testing.T) {
+	e := markerEngine(t)
+	p := filepath.Join(t.TempDir(), "paced.zip")
+	writeFile(t, p, mkZip(t, member{name: "a.txt", data: []byte("x")}, member{name: "m.bin", data: sample()}))
+	calls := 0
+	sb := &scanBuffer{pace: func() bool { calls++; return calls < 2 }}
+	r := e.ScanFile(p, Limits{}, sb)
+	if r.Archive == nil || r.Archive.Incomplete != "resource budget unavailable" || r.Verdict != VerdictClean {
+		t.Fatalf("paced = %+v %+v", r, r.Archive)
+	}
+	// An incomplete archive is never cached as clean.
+	c := NewScanCache([32]byte{}, CacheConfig{})
+	calls = 0
+	sb = &scanBuffer{pace: func() bool { calls++; return calls < 2 }, cache: c}
+	e.ScanFile(p, Limits{}, sb)
+	if c.Len() != 0 {
+		t.Fatal("incomplete archive cached")
+	}
+}

@@ -203,6 +203,8 @@ type scanBuffer struct {
 	// pace, when set, is asked before each archive member; false stops
 	// the expansion (resource governor).
 	pace func() bool
+	// cache, when set, lets unchanged files that were clean skip the scan.
+	cache *ScanCache
 }
 
 func (sb *scanBuffer) memberChunk() []byte {
@@ -234,6 +236,14 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 		return res
 	}
 	res.Size = fi.Size()
+	var id fileID
+	idOK := false
+	if sb.cache != nil {
+		if id, idOK = fileIdentity(f, fi); idOK && sb.cache.Hit(path, id) {
+			res.Verdict, res.Cached = VerdictClean, true
+			return res
+		}
+	}
 	if res.Size > lim.MaxFileSize {
 		res.Verdict, res.Reason = VerdictSkipped, fmt.Sprintf("larger than max_file_size (%d bytes)", lim.MaxFileSize)
 		return res
@@ -295,6 +305,9 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 		}
 	}
 	e.finalize(&res)
+	if idOK && res.Verdict == VerdictClean && !res.RulesIncomplete && (res.Archive == nil || res.Archive.Incomplete == "") {
+		sb.cache.Put(path, id)
+	}
 	return res
 }
 
@@ -393,6 +406,9 @@ type Summary struct {
 	Malicious    int           `json:"malicious"`
 	Suspicious   int           `json:"suspicious"`
 	Allowlisted  int           `json:"allowlisted"`
+	Cached       int           `json:"cached"` // unchanged since a clean scan; not read
+	ResumedAfter string        `json:"resumed_after,omitempty"`
+	LastPath     string        `json:"-"` // last file handled, for checkpoints
 	Truncated    bool          `json:"truncated"`
 	StopReason   string        `json:"stop_reason,omitempty"`
 	Duration     time.Duration `json:"-"`
@@ -412,18 +428,46 @@ type walker struct {
 	sb       scanBuffer
 	onFile   func(FileResult)
 	sleep    func(time.Duration)
+	opts     ScanOptions
+	resume   []string // components of the checkpoint path below root
+	resuming bool
+}
+
+// ScanOptions are the optional parts of a tree scan.
+type ScanOptions struct {
+	// Cache lets unchanged clean files skip the scan (scheduled scans).
+	Cache *ScanCache
+	// ResumeAfter is the last file a previous, interrupted scan of the
+	// same root handled: files up to it in walk order are skipped.
+	ResumeAfter string
+	// Progress is called after each file with the running summary.
+	Progress func(s *Summary)
 }
 
 // ScanTree walks root (a file or a directory) and scans every regular file
 // within the limits. onFinding is called for each malicious or suspicious
 // file, up to lim.MaxFindings. The scan never mutates the files it reads.
 func (e *Engine) ScanTree(ctx context.Context, root string, lim Limits, budget module.Budget, onFinding func(FileResult)) Summary {
+	return e.ScanTreeOpts(ctx, root, lim, budget, onFinding, ScanOptions{})
+}
+
+// ScanTreeOpts is ScanTree with a cache, resumption and progress callback.
+func (e *Engine) ScanTreeOpts(ctx context.Context, root string, lim Limits, budget module.Budget, onFinding func(FileResult), opts ScanOptions) Summary {
 	lim = lim.withDefaults()
 	start := time.Now()
 	sum := Summary{Root: root}
 	w := &walker{ctx: ctx, eng: e, lim: lim, budget: budget, sum: &sum,
 		deadline: start.Add(lim.MaxDuration), visited: map[string]bool{}, onFile: onFinding,
-		sleep: time.Sleep}
+		sleep: time.Sleep, opts: opts}
+	w.sb.cache = opts.Cache
+	w.sb.pace = func() bool { return w.waitBudget() == nil }
+	if opts.ResumeAfter != "" {
+		if rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(opts.ResumeAfter)); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			w.resume = strings.Split(rel, string(filepath.Separator))
+			w.resuming = true
+			sum.ResumedAfter = opts.ResumeAfter
+		}
+	}
 	excl := append(append([]string(nil), lim.Exclusions...), systemExclusions()...)
 	w.lim.Exclusions = excl
 
@@ -466,9 +510,14 @@ func (w *walker) gate() error {
 	if time.Now().After(w.deadline) {
 		return w.stop("max_duration reached")
 	}
-	if w.sum.FilesScanned+w.sum.FilesSkipped+w.sum.Errors >= w.lim.MaxFiles {
+	if w.sum.FilesScanned+w.sum.FilesSkipped+w.sum.Errors+w.sum.Cached >= w.lim.MaxFiles {
 		return w.stop("max_files reached")
 	}
+	return w.waitBudget()
+}
+
+// waitBudget waits for the resource governor, up to BudgetWait.
+func (w *walker) waitBudget() error {
 	if w.budget == nil || w.budget.Allow() {
 		return nil
 	}
@@ -504,6 +553,23 @@ func (w *walker) walkDir(dir string, depth int) error {
 	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 	for _, ent := range ents {
 		p := filepath.Join(dir, ent.Name())
+		if w.resuming && depth < len(w.resume) {
+			// Skip what the interrupted scan already did. Entries sort by
+			// name, so everything before the checkpoint's component at
+			// this depth is done; the component itself is a directory to
+			// enter or the last file handled.
+			switch c := w.resume[depth]; {
+			case ent.Name() < c:
+				continue
+			case ent.Name() == c && depth == len(w.resume)-1:
+				w.resuming = false
+				continue
+			case ent.Name() == c && ent.IsDir():
+				// descend below, still resuming
+			default:
+				w.resuming = false
+			}
+		}
 		if excluded(p, w.lim.Exclusions) {
 			if ent.IsDir() {
 				w.sum.DirsSkipped++
@@ -562,12 +628,20 @@ func (w *walker) file(p string) error {
 		return err
 	}
 	r := w.eng.ScanFile(p, w.lim, &w.sb)
+	w.sum.LastPath = p
+	if w.opts.Progress != nil {
+		defer w.opts.Progress(w.sum)
+	}
 	switch r.Verdict {
 	case VerdictSkipped:
 		w.sum.FilesSkipped++
 		return nil
 	case VerdictError:
 		w.sum.Errors++
+		return nil
+	}
+	if r.Cached {
+		w.sum.Cached++
 		return nil
 	}
 	w.sum.FilesScanned++

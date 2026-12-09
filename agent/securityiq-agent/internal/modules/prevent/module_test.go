@@ -372,7 +372,7 @@ func TestScheduledScan(t *testing.T) {
 		t.Fatal("last run not recorded")
 	}
 	// The next run is a day away, not immediate.
-	next := f.m.nextScheduled(f.m.policy())
+	next := f.m.nextScheduled(f.m.policy(), kindFull)
 	if time.Until(next) < 23*time.Hour {
 		t.Fatalf("next run at %v", next)
 	}
