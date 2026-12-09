@@ -174,6 +174,16 @@ export class DispatcherService {
           detail: `${spec.label} requires a '${spec.mode}' connector, which is not configured. The action is approved and recorded but has NOT been enforced.` };
       }
 
+      case 'agent_operation':
+        // Software, patches and artefact collection: only the SecurityIQ
+        // agent performs these, through a signed command bound to the device
+        // and to the gate evaluation that approved THIS action. Without the
+        // agent path wired there is no execution path at all, and saying so
+        // beats reporting a success that did not happen.
+        if (this.agentCommands) return this.agentCommands.dispatchGatedOperation(action, ctx);
+        return { dispatched: false, target: spec.mode, reference: null,
+          detail: `${spec.label} requires the SecurityIQ agent (agent-control), which is not configured. The action is approved and recorded but has NOT been enforced.` };
+
       case 'network_delegate':
       case 'policy_enforce':
         // These still require a network or policy-plane connector that is not

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { ACTION_CATALOGUE } from '../../response/action-catalogue';
 import {
-  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, LONG_RUNNING_DEADLINE_SECONDS,
+  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, GATED_OPERATION_MODULE, LONG_RUNNING_DEADLINE_SECONDS,
   toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
@@ -64,6 +64,38 @@ describe('response actions handed to the agent', () => {
   });
 });
 
+/**
+ * Drift test for the agent operations: the server's agent_operation entries
+ * and the gated operations of command.go must be the same set, with the SAME
+ * parameters (name, required, catalogue kind). A drift would let the gates
+ * approve parameters the agent rejects, or the reverse.
+ */
+describe('agent operations in the server catalogue', () => {
+  it('are exactly the gated operations', () => {
+    const ops = Object.values(ACTION_CATALOGUE).filter((a) => a.mode === 'agent_operation').map((a) => a.type).sort();
+    expect([...AGENT_GATED_OPERATIONS].sort()).toEqual(ops);
+    for (const t of AGENT_GATED_OPERATIONS) expect(AGENT_RESPONSE_ACTIONS).not.toContain(t);
+  });
+
+  it('declare the agent parameters exactly: same names, required flags and catalogue kinds', () => {
+    for (const type of AGENT_GATED_OPERATIONS) {
+      const server = (ACTION_CATALOGUE as any)[type];
+      const agent = AGENT_COMMAND_CATALOGUE[type];
+      expect(agent.needsApproval).toBe(true);
+      expect(server.reversible).toBe(agent.reversible);
+      expect(server.parameters.map((p: any) => [p.name, p.type, p.required]))
+        .toEqual(agent.params.map((p) => [p.name, p.kind, p.required]));
+    }
+  });
+
+  it('name the agent module that must be healthy for each', () => {
+    expect(Object.keys(GATED_OPERATION_MODULE).sort()).toEqual([...AGENT_GATED_OPERATIONS].sort());
+    expect(GATED_OPERATION_MODULE).toEqual({
+      INSTALL_SOFTWARE: 'software', UNINSTALL_SOFTWARE: 'software', INSTALL_PATCHES: 'patch', COLLECT_ARTEFACT: 'collect',
+    });
+  });
+});
+
 describe('parameter validation mirrors the agent', () => {
   it('accepts well-formed params', () => {
     expect(validateAgentParams('QUARANTINE_FILE', { path: 'C:\\Users\\x\\évil.exe', sha256: 'ab'.repeat(32) })).toEqual([]);
@@ -77,12 +109,12 @@ describe('parameter validation mirrors the agent', () => {
     expect(validateAgentParams('UNINSTALL_SOFTWARE', { softwareId: 'vlc' })).toEqual([]);
   });
 
-  it('software commands are gated operations: approval needed, not response actions', () => {
+  it('software commands are gated operations: approval needed, agent_operation, not edr_delegate', () => {
     for (const t of ['INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE'] as const) {
       expect(AGENT_COMMAND_CATALOGUE[t].needsApproval).toBe(true);
       expect(AGENT_GATED_OPERATIONS).toContain(t);
       expect(AGENT_RESPONSE_ACTIONS).not.toContain(t);
-      expect((ACTION_CATALOGUE as any)[t]).toBeUndefined();
+      expect((ACTION_CATALOGUE as any)[t].mode).toBe('agent_operation');
       expect(LONG_RUNNING_DEADLINE_SECONDS[t]).toBe(86400);
     }
     expect(LONG_RUNNING_DEADLINE_SECONDS.INSTALL_PATCHES).toBe(86400);

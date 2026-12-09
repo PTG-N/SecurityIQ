@@ -134,6 +134,8 @@ export interface EligibilityInput {
   commandType: string;
   now: Date;
   maxHeartbeatAgeMs: number;
+  /** The agent module that must be healthy to take the command. Default `respond`. */
+  module?: string;
 }
 
 /**
@@ -147,14 +149,15 @@ export function responseEligibility(i: EligibilityInput): { eligible: boolean; r
   if (age > i.maxHeartbeatAgeMs) {
     return { eligible: false, reason: `the agent's last heartbeat is ${Math.round(age / 1000)}s old` };
   }
-  const respond = (i.modules ?? []).find((m) => m?.module === 'respond');
-  if (!respond) return { eligible: false, reason: "the agent does not run the 'respond' module" };
-  if (normaliseHealthState(respond.state) !== 'healthy') {
-    return { eligible: false, reason: `the agent's 'respond' module is ${normaliseHealthState(respond.state) || 'unknown'}` };
+  const name = i.module ?? 'respond';
+  const owner = (i.modules ?? []).find((m) => m?.module === name);
+  if (!owner) return { eligible: false, reason: `the agent does not run the '${name}' module` };
+  if (normaliseHealthState(owner.state) !== 'healthy') {
+    return { eligible: false, reason: `the agent's '${name}' module is ${normaliseHealthState(owner.state) || 'unknown'}` };
   }
   // supported_commands comes from Hello. Absent list = not yet known = refuse.
   if (!i.supportedCommands || !i.supportedCommands.includes(i.commandType)) {
     return { eligible: false, reason: `the agent has not declared support for ${i.commandType}` };
   }
-  return { eligible: true, reason: 'agent respond module healthy' };
+  return { eligible: true, reason: `agent ${name} module healthy` };
 }

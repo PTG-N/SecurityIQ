@@ -31,7 +31,12 @@ export type ActionType =
   | 'REVOKE_TOOL_ACCESS'
   | 'REVOKE_SESSION'
   | 'CREATE_INCIDENT'
-  | 'REQUEST_HUMAN_APPROVAL';
+  | 'REQUEST_HUMAN_APPROVAL'
+  // ── Agent operations (approved 9 Dec 2026; control-plane lane) ────────────
+  | 'INSTALL_SOFTWARE'
+  | 'UNINSTALL_SOFTWARE'
+  | 'INSTALL_PATCHES'
+  | 'COLLECT_ARTEFACT';
 
 export type ExecutionMode =
   | 'mdm_delegate' | 'edr_delegate' | 'network_delegate'
@@ -39,11 +44,22 @@ export type ExecutionMode =
   | 'policy_enforce'
   /** Handled inside SecurityIQ — no external system touched. */
   | 'internal'
+  /**
+   * A typed, catalogue-bound operation performed by the in-house SecurityIQ
+   * agent (install/uninstall from the signed package catalogue, approved
+   * patches, a catalogued artefact). Not containment, so not edr_delegate.
+   * Parameters are catalogue ids only: never a path, URL or command line.
+   */
+  | 'agent_operation'
   | 'recommend';
 
 export interface ParameterSpec {
   name: string;
-  type: 'string' | 'number' | 'hash' | 'ip' | 'domain' | 'path';
+  type: 'string' | 'number' | 'hash' | 'ip' | 'domain' | 'path'
+    /** An id from an approved catalogue (agent KindCatalogID). Never a path or URL. */
+    | 'catalog_id'
+    /** Comma-separated catalogue ids (agent KindIDList), e.g. patch ids. */
+    | 'catalog_id_list';
   required: boolean;
   description: string;
 }
@@ -344,6 +360,89 @@ export const ACTION_CATALOGUE: Record<ActionType, ActionSpec> = {
     ],
     userImpact: 'None directly. The pending action waits for a decision.',
   },
+
+  // ── Agent operations ──────────────────────────────────────────────────────
+  // Performed by the SecurityIQ agent through a signed, device-bound command
+  // that carries the decision-gate evaluation approving THIS action
+  // (docs/agent/proposals/control-plane-gated-operations.md). Parameter names
+  // mirror agent/securityiq-agent/internal/command/command.go exactly, and
+  // every parameter is a catalogue id: the agent resolves it against its own
+  // approved catalogue, so no caller can name an installer, URL or command.
+  //
+  // All four are declared IRREVERSIBLE, so the reversibility gate always
+  // demands an explicit human approval and refuses pre_authorized/automatic
+  // runs, on top of the one_click_approve ceiling.
+
+  INSTALL_SOFTWARE: {
+    type: 'INSTALL_SOFTWARE',
+    label: 'Install approved software',
+    description: 'Install a package from the signed, approved software catalogue on one endpoint.',
+    mode: 'agent_operation',
+    capability: 'response:execute',
+    // An installer runs with system rights and may change shared components,
+    // services and configuration. Uninstalling afterwards does not reliably
+    // restore the previous state, so this is not honestly reversible.
+    reversible: false,
+    blastRadius: 'device',
+    maxAutomationLevel: 'one_click_approve',
+    parameters: [
+      { name: 'softwareId', type: 'catalog_id', required: true, description: 'Approved software catalogue id' },
+    ],
+    userImpact: 'New software is installed. The application may close or restart, and a reboot may be needed.',
+  },
+
+  UNINSTALL_SOFTWARE: {
+    type: 'UNINSTALL_SOFTWARE',
+    label: 'Uninstall software',
+    description: 'Remove a catalogued software package from one endpoint.',
+    mode: 'agent_operation',
+    capability: 'response:execute',
+    // Not reversible, although INSTALL_SOFTWARE exists: reinstalling is only
+    // possible if the package is still in the approved catalogue, and the
+    // uninstaller may delete the user's settings and local data. The agent
+    // catalogue also declares it irreversible.
+    reversible: false,
+    blastRadius: 'device',
+    maxAutomationLevel: 'one_click_approve',
+    parameters: [
+      { name: 'softwareId', type: 'catalog_id', required: true, description: 'Software catalogue id to remove' },
+    ],
+    userImpact: 'The application is removed and stops working. Its settings and local data may be lost.',
+  },
+
+  INSTALL_PATCHES: {
+    type: 'INSTALL_PATCHES',
+    label: 'Install approved patches',
+    description: 'Install specific patches from the approved patch catalogue on one endpoint.',
+    mode: 'agent_operation',
+    capability: 'response:execute',
+    // Many OS and firmware updates cannot be rolled back at all, and those
+    // that can need a separate, tested rollback.
+    reversible: false,
+    blastRadius: 'device',
+    maxAutomationLevel: 'one_click_approve',
+    parameters: [
+      { name: 'patchIds', type: 'catalog_id_list', required: true, description: 'Comma-separated approved patch catalogue ids' },
+    ],
+    userImpact: 'Patches install in the background. Applications may restart and a reboot may be required.',
+  },
+
+  COLLECT_ARTEFACT: {
+    type: 'COLLECT_ARTEFACT',
+    label: 'Collect forensic artefact',
+    description: 'Copy one catalogued forensic artefact from an endpoint to SecurityIQ.',
+    mode: 'agent_operation',
+    capability: 'response:execute',
+    // The device is not changed, but data that has left it cannot be
+    // un-collected. Treated as irreversible so it always needs approval.
+    reversible: false,
+    blastRadius: 'device',
+    maxAutomationLevel: 'one_click_approve',
+    parameters: [
+      { name: 'artefactId', type: 'catalog_id', required: true, description: 'Approved artefact catalogue id' },
+    ],
+    userImpact: 'Usually none visible. Data from the device, which may include personal data, is copied to SecurityIQ.',
+  },
 };
 
 export function isKnownAction(value: string): value is ActionType {
@@ -356,7 +455,13 @@ export interface ValidationResult {
   spec?: ActionSpec;
 }
 
+// Same as the agent's catalogIDRe (command.go); a catalogue id can never be a
+// path, URL or command line.
+const CATALOG_ID = '[a-z0-9][a-z0-9._-]{0,127}';
+
 const PATTERNS: Record<string, RegExp> = {
+  catalog_id: new RegExp(`^${CATALOG_ID}$`),
+  catalog_id_list: new RegExp(`^${CATALOG_ID}(,${CATALOG_ID})*$`),
   hash: /^[a-fA-F0-9]{64}$/,
   ip: /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+$/,
   domain: /^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/,
@@ -396,6 +501,11 @@ export function validateAction(
     }
     if (p.type === 'number') {
       if (Number.isNaN(Number(value))) errors.push(`Parameter '${p.name}' must be a number.`);
+      continue;
+    }
+    if ((p.type === 'catalog_id' || p.type === 'catalog_id_list') && typeof value !== 'string') {
+      // String(['a','b']) would read as "a,b" here and reach the agent as JSON.
+      errors.push(`Parameter '${p.name}' must be a string.`);
       continue;
     }
     const pattern = PATTERNS[p.type];

@@ -79,15 +79,31 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
 };
 
 /**
- * Commands that need decision-gate approval but are NOT response actions
- * (no `edr_delegate` entry in the server ACTION_CATALOGUE). They are issued
- * only through AgentCommandService.issueGatedOperation, and their approval
- * reference must be a passed gate evaluation of a response action of the SAME
- * type targeting the SAME device (see agent-command.service.ts).
+ * Commands that need decision-gate approval but are NOT containment: the
+ * server ACTION_CATALOGUE lists them with mode `agent_operation`, not
+ * `edr_delegate`. They are issued through the dispatcher's agent_operation
+ * branch (AgentCommandService.dispatchGatedOperation) or
+ * AgentCommandService.issueGatedOperation, and their approval reference must
+ * be a passed gate evaluation of a response action of the SAME type targeting
+ * the SAME device (see agent-command.service.ts).
  */
 export const AGENT_GATED_OPERATIONS: AgentCommandType[] = [
   'COLLECT_ARTEFACT', 'INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE',
 ];
+
+/**
+ * The agent module whose heartbeat must report healthy before the dispatcher
+ * issues a gated operation (docs/agent/CONTRACTS.md, "Modules"). No agent
+ * module claims COLLECT_ARTEFACT yet; `collect` is the name reserved for it,
+ * so until a module of that name is healthy and declares the command, the
+ * dispatcher reports the action as approved but NOT enforced.
+ */
+export const GATED_OPERATION_MODULE: Record<string, string> = {
+  INSTALL_SOFTWARE: 'software',
+  UNINSTALL_SOFTWARE: 'software',
+  INSTALL_PATCHES: 'patch',
+  COLLECT_ARTEFACT: 'collect',
+};
 
 /**
  * Decision 3: how long an `accepted` (long-running) command may stay open
