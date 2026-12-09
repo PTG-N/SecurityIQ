@@ -252,6 +252,9 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 		sb.chunk = make([]byte, 256<<10)
 	}
 	sb.content = sb.content[:0]
+	if want := min(res.Size, lim.MaxScanBytes); int64(cap(sb.content)) < want {
+		sb.content = make([]byte, 0, want) // one allocation instead of doubling
+	}
 	h := e.Hashes.newDigester()
 	var total int64
 	for {
