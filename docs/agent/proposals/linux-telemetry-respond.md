@@ -32,6 +32,17 @@ Proposal:
 
 ## 3. Isolation must survive an agent restart and a reboot (windows lane)
 
+**Status (core round 4, 9 Dec 2026): implemented.** The neutral module
+(`isolation_state.go`, windows lane) persists the intent and re-applies it at
+`Start` on every OS; the Linux responder's `Isolate` atomically replaces the
+table, so a reboot re-loads the recorded allow list.
+`TestLinuxIsolationSurvivesReboot` and
+`TestLinuxIsolationReapplyFailureKeepsIntent` (`respond_linux_test.go`) run
+the real Linux responder with a recording `nft`. The rule 7 exception is
+documented in `windows-respond-policy.md`. Remaining window: boot until the
+agent service starts (release lane: start the unit early, without
+`After=network-online.target`).
+
 nftables rules are not persistent: a reboot drops the
 `inet securityiq_isolation` table, and an attacker with root can reboot to
 escape isolation. Proposal for the neutral respond module:
