@@ -8,7 +8,7 @@ Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`
 ```json
 {
   "allow_hosts": ["securityiq-cp.example.internal", "10.20.0.0/16", "10.1.1.5"],
-  "enforce_blocklist": true,
+  "enforce_blocklist": false,
   "quarantine_max_bytes": 536870912,
   "hash_max_bytes": 268435456
 }
@@ -17,7 +17,7 @@ Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`
 | Field | Type | Default | Rule |
 | --- | --- | --- | --- |
 | `allow_hosts` | string[] | `[]` | At most 64 entries; each an IP, a CIDR prefix (not `/0`) or a DNS host name. Host names are resolved when `ISOLATE_ENDPOINT` runs. |
-| `enforce_blocklist` | bool | `true` | User-mode enforcement of `BLOCK_PROCESS` / `BLOCK_HASH` (see below) |
+| `enforce_blocklist` | bool | `false` | User-mode enforcement of `BLOCK_PROCESS` / `BLOCK_HASH` (see below). Off by default until the architect decides. |
 | `quarantine_max_bytes` | int | 512 MiB | 1 B – 8 GiB; larger files are refused |
 | `hash_max_bytes` | int | 256 MiB | Process images larger than this are not hashed for `BLOCK_HASH` |
 
@@ -46,7 +46,55 @@ the previous respond policy stays.
 - A corrupt block-list file is never overwritten: block/unblock commands
   fail and health is `degraded` until it is repaired.
 
-## Windows isolation mechanism
+## Windows isolation mechanism (round 2: WFP)
+
+Primary: **Windows Filtering Platform** through `fwpuclnt.dll` (user-mode
+API, no driver; rule 5 respected). Code: `respond/wfp_plan.go` (which
+filters), `wfp_firewall.go` (apply/verify/repair/release, tested with a fake
+engine on every OS), `wfp_windows.go` (the syscalls, 64-bit only).
+
+- One provider `{5E1A3C2B-7D4F-4B8E-9A61-0C2D3E4F5A6B}` and one sublayer
+  `{5E1A3C2B-7D4F-4B8E-9A61-0C2D3E4F5A6C}`, weight 0xFFFF. Across
+  sublayers WFP lets a block win over a soft permit, so the host's own
+  firewall allow rules can no longer open a hole (the netsh limitation is
+  gone).
+- At `ALE_AUTH_CONNECT_V4/V6` and `ALE_AUTH_RECV_ACCEPT_V4/V6`: block-all
+  at weight 0; permits at higher weights for loopback (15), DHCP/DHCPv6
+  and IPv6 neighbour discovery (14), DNS **to the host's configured
+  resolvers only** (13, outbound, UDP or TCP 53; read with
+  GetAdaptersAddresses at isolation time), and `allow_hosts` in both
+  directions (12). With no resolvers found, DNS reaches the allow hosts
+  only — never "port 53 to anywhere".
+- No blanket "established" permit: WFP re-authorises existing flows on a
+  policy change, so an open C2 connection is cut (matches Linux, proposal
+  `linux-telemetry-respond.md` item 4). To be confirmed on the VM.
+- **Persistence decision:** all objects are added outside a dynamic
+  session with the PERSISTENT flag. Isolation therefore survives an agent
+  crash, a service stop and a reboot (an attacker cannot reboot out of
+  it). The filter keys are written to `<StateDir>/isolation-wfp.json`
+  *before* the transaction commits; `RELEASE_ISOLATION` deletes exactly
+  those keys (and the sublayer/provider if unused) and nothing else.
+- Every change is one WFP transaction: a failure leaves no partial state;
+  a failed re-isolation keeps the previous isolation.
+- **Fallback:** if any WFP step fails (or on 32-bit Windows) the netsh
+  mechanism below is used and module health is `degraded`.
+
+### Re-apply at start (needs the architect's sign-off on rule 7)
+
+The neutral module writes `<StateDir>/isolation-intent.json` (resolved
+allow prefixes + command id) after a successful `ISOLATE_ENDPOINT`. On
+`Start`, if it exists, the module calls `Isolate` again with exactly that
+allow list. On Windows this verifies every recorded WFP filter by key and
+re-adds missing ones under the same keys; on Linux it re-creates the
+nftables table that a reboot dropped. The outcome is a `response_action`
+event with the ORIGINAL command id and `raw_event.trigger =
+"isolation_reapply"`. A corrupt record is never guessed at: health goes
+`degraded`. `RELEASE_ISOLATION` deletes the record only after release
+succeeded. This is a device-state change outside a command handler;
+the lane reads it as re-asserting an approved command's standing effect
+and asks the architect to record that in `docs/agent/decisions/`.
+
+### netsh fallback
 
 `netsh.exe` from System32, fixed argument lists, no shell. All rules are
 named `SecurityIQ-Isolation` (netsh has no group argument; the shared name
@@ -58,16 +106,25 @@ is the group), and release deletes exactly that name:
 3. turn every profile on, set `blockinbound,blockoutbound`
    (`blockinboundalways` is kept if it was set).
 
-Any failure rolls back to the recorded state. Known limitation:
-pre-existing outbound **allow** rules on the host stay effective. Full
-isolation needs Windows Filtering Platform filters through `fwpuclnt.dll`
-(user mode, no driver) — the planned next step.
+Any failure rolls back to the recorded state. Limitation (why it is only
+the fallback): pre-existing outbound **allow** rules stay effective, and
+DNS is allowed to any server.
+
+## Quarantine store on Windows
+
+Mode bits mean nothing on Windows. The store directory and each stored
+file get a protected DACL `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` (plus the
+agent's own account when it is not SYSTEM, e.g. a developer running the
+tests). If it cannot be applied, `QUARANTINE_FILE` is refused and health
+is `degraded`. A restored file's DACL is reset to inherit from its
+folder; its original ACL is not recorded.
 
 ## Block-list enforcement (needs an architect decision)
 
 Enforcement terminates a matching process *after* it starts, from the
 process-start feed of the telemetry ETW sensor (or a 2-second Toolhelp32
-poll when telemetry is not publishing). Pre-execution blocking needs a
+poll when telemetry is not publishing; its baseline is taken when the
+watch starts, so nothing started in between is missed). Pre-execution blocking needs a
 file-system minifilter, which CLAUDE.md rule 5 puts out of scope.
 
 CLAUDE.md rule 7 says device state is mutated only inside a command
@@ -76,9 +133,18 @@ effect of an approved `BLOCK_*` command; each kill emits a
 `response_action` event carrying that command's id and
 `raw_event.trigger = "blocklist_enforcement"`. The lane reads this as
 within rule 7's intent, but asks the architect to confirm it in
-`docs/agent/decisions/`. Until then, `"enforce_blocklist": false` in the
-policy turns enforcement (and the sweep of already-running processes) off
-while still recording block entries.
+`docs/agent/decisions/`. Until then **`enforce_blocklist` defaults to
+`false`**, and the off path is inert (tested): no process watch is
+started, `BLOCK_*` does not list or terminate any process (not even the
+sweep of already-running ones, although that sweep runs inside the
+command handler), and the command result says "recorded; enforcement is
+disabled by policy". `TERMINATE_PROCESS` is unaffected. Turning the flag
+on starts the watch; turning it off stops it.
+
+Options for the architect: (a) approve as is (standing effect of an
+approved command); (b) approve only the in-handler sweep, never later
+kills; (c) require pre-execution blocking (minifilter / ESF / LSM), which
+needs rule 5 approval.
 
 ## response_action events
 
