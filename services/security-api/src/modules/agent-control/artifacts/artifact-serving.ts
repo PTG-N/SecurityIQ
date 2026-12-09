@@ -7,7 +7,9 @@
  * - SOFTWARE_PACKAGE (6): streamed from storage, never loaded, NOT signed;
  *   only when its size and SHA-256 equal the manifest's for the same
  *   id/platform/arch. The agent verifies the same against the signed manifest.
- * - every other kind: in memory, signed raw, unchanged.
+ * - every other kind: in memory, signed over artifactSigningBytes (SR-07:
+ *   domain `securityiq-artifact-v1`, kind, version, platform, arch, SHA-256
+ *   of the body), never over the raw bytes.
  */
 import type { ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
@@ -16,6 +18,7 @@ import { SOFTWARE_MANIFEST_KIND, SOFTWARE_PACKAGE_KIND, parseArtifactRef } from 
 import type { ArtifactKind, ArtifactRef } from './artifact-ref';
 import type { OpenedArtifact } from './artifact-files';
 import { manifestSigningBytes, parseSoftwareManifest } from '../wire/software-manifest';
+import { artifactSigningBytes } from '../wire/canonical';
 import type { SoftwareManifest } from '../wire/software-manifest';
 
 /** The store operations serving needs (ArtifactStore and ArtifactFiles both fit). */
@@ -42,7 +45,9 @@ export async function artifactToSign(
     return { toSign: manifestSigningBytes(bytes) };
   }
   if (ref.kind === SOFTWARE_PACKAGE_KIND) return { refused: 'software packages are streamed unsigned (prepareSoftwarePackage), never signed raw' };
-  return { toSign: bytes };
+  // SR-07: never the raw stored bytes. The signature binds kind, version,
+  // platform and arch as requested, and the body's SHA-256.
+  return { toSign: artifactSigningBytes({ kind: ref.kind, version: ref.version, platform: ref.platform, arch: ref.arch, body: bytes }) };
 }
 
 /** The valid manifest for a package ref's id/platform/arch, or why not. */

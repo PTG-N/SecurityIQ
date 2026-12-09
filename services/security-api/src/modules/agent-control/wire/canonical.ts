@@ -11,9 +11,12 @@
  * that wrong produces a signature that verifies in TypeScript and is rejected
  * by every agent, which is exactly the failure the golden vector pins.
  */
+import { createHash } from 'node:crypto';
 
 export const COMMAND_SIGNING_DOMAIN = 'securityiq-command-v1';
 export const POLICY_SIGNING_DOMAIN = 'securityiq-policy-v1';
+/** SR-07: every raw-signed artefact kind (not manifests, not packages). */
+export const ARTIFACT_SIGNING_DOMAIN = 'securityiq-artifact-v1';
 
 /** One length-prefixed field. Strings are encoded as UTF-8. */
 function field(value: string | Buffer): Buffer {
@@ -110,3 +113,55 @@ export const GOLDEN_COMMAND: SignableCommand = {
 export const GOLDEN_COMMAND_BYTES =
   '21:securityiq-command-v1\n5:cmd-1\n15:QUARANTINE_FILE\n20:DEV-0123456789ABCDEF\n6:gate-7\n' +
   '10:1765195200\n10:1765195500\n1:2\n4:path\n20:C:\\Users\\x\\évil.exe\n6:sha256\n64:' + 'ab'.repeat(32) + '\n';
+
+export interface SignableArtifact {
+  /** Enum name, e.g. ARTIFACT_KIND_RULE_BUNDLE. */
+  kind: string;
+  version: string;
+  /** windows | darwin | linux; 'any' (or empty) is encoded as "". */
+  platform: string;
+  /** amd64 | arm64; 'any' (or empty) is encoded as "". */
+  arch: string;
+  body: Buffer;
+}
+
+/**
+ * Artefact signing bytes (SR-07; WIRE.md, core lane): length-prefixed
+ * `securityiq-artifact-v1`, kind, version, platform ("" if any), arch (""
+ * if any), lowercase hex SHA-256 of the body. Binds the signature to what
+ * the agent asked for, so one artefact cannot be served as another kind,
+ * version or platform, and the command key never signs raw stored bytes.
+ * Software manifests (kind 7) keep their own domain; packages (kind 6) are
+ * not signed.
+ */
+export function artifactSigningBytes(a: SignableArtifact): Buffer {
+  const anyToEmpty = (v: string) => (v === 'any' ? '' : v ?? '');
+  return lengthPrefixed([
+    ARTIFACT_SIGNING_DOMAIN, a.kind, a.version, anyToEmpty(a.platform), anyToEmpty(a.arch),
+    createHash('sha256').update(a.body).digest('hex'),
+  ]);
+}
+
+/** Golden vector (mirrored in the agent's internal/agent update_test.go once the core lane lands it). */
+export const GOLDEN_ARTIFACT: SignableArtifact = {
+  kind: 'ARTIFACT_KIND_RULE_BUNDLE', version: '2026.12.09.1', platform: 'linux', arch: 'amd64', body: Buffer.from('{"rules":[]}'),
+};
+export const GOLDEN_ARTIFACT_BYTES =
+  '22:securityiq-artifact-v1\n25:ARTIFACT_KIND_RULE_BUNDLE\n12:2026.12.09.1\n5:linux\n5:amd64\n'
+  + `64:${createHash('sha256').update('{"rules":[]}').digest('hex')}\n`;
+
+/**
+ * The only byte strings the command key may sign: each starts with one of
+ * the length-prefixed signing domains. Anything else (raw stored bytes, a
+ * caller's payload) is refused, so the key is never a raw signing oracle.
+ */
+export const SIGNING_DOMAINS = [
+  COMMAND_SIGNING_DOMAIN, POLICY_SIGNING_DOMAIN, ARTIFACT_SIGNING_DOMAIN, 'securityiq-software-manifest-v1',
+] as const;
+
+export function hasSigningDomain(data: Buffer): boolean {
+  return SIGNING_DOMAINS.some((d) => {
+    const prefix = Buffer.from(`${Buffer.byteLength(d)}:${d}\n`, 'utf8');
+    return data.length > prefix.length && data.subarray(0, prefix.length).equals(prefix);
+  });
+}

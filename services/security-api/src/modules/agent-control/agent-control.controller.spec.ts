@@ -8,6 +8,7 @@ import { loadAgentControlConfig } from './agent-control.config';
 import { AgentControlController } from './agent-control.controller';
 import { FilesystemArtifactStore } from './artifacts/artifact-store';
 import { manifestSigningBytes } from './wire/software-manifest';
+import { artifactSigningBytes } from './wire/canonical';
 import { rawPublicKey, signEd25519, verifyEd25519 } from './wire/ed25519';
 
 /**
@@ -99,10 +100,17 @@ describe('AgentControlController.artifact', () => {
   it.each([
     ['ARTIFACT_KIND_RULE_BUNDLE', '2', '{"rules":[]}'],
     ['ARTIFACT_KIND_YARA_SET', '5', 'rule r { condition: true }'],
-  ])('still signs %s raw', async (kind, version, body) => {
+  ])('signs %s over the SR-07 artefact signing bytes, not raw', async (kind, version, body) => {
     const r = await fetch(`/${kind}/${version}?platform=linux&arch=amd64`);
     expect(r.status).toBe(200);
     expect(r.body.toString()).toBe(body);
-    expect(verifyEd25519(pub, Buffer.from(body), Buffer.from(r.headers['x-securityiq-artifact-signature'], 'base64'))).toBe(true);
+    const sig = Buffer.from(r.headers['x-securityiq-artifact-signature'], 'base64');
+    const bound = artifactSigningBytes({ kind, version, platform: 'linux', arch: 'amd64', body: Buffer.from(body) });
+    expect(verifyEd25519(pub, bound, sig)).toBe(true);
+    expect(verifyEd25519(pub, Buffer.from(body), sig)).toBe(false);
+    // Bound to the request: not valid for another version, platform or kind.
+    expect(verifyEd25519(pub, artifactSigningBytes({ kind, version: '1', platform: 'linux', arch: 'amd64', body: Buffer.from(body) }), sig)).toBe(false);
+    expect(verifyEd25519(pub, artifactSigningBytes({ kind, version, platform: 'windows', arch: 'amd64', body: Buffer.from(body) }), sig)).toBe(false);
+    expect(verifyEd25519(pub, artifactSigningBytes({ kind: 'ARTIFACT_KIND_QUERY_CATALOGUE', version, platform: 'linux', arch: 'amd64', body: Buffer.from(body) }), sig)).toBe(false);
   });
 });
