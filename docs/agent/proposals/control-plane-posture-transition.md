@@ -1,6 +1,36 @@
 # Proposal (control-plane lane): v1 posture reports for agent-control devices
 
-**Status:** applied by the core lane on 8 Dec 2026 (integration); type-check and e2e spec still to run in CI. 
+**Status:** REVERTED by the control-plane lane on 10 Dec 2026 (round 7), after
+security review finding SR-01 (`docs/agent/reviews/2026-12-10-security-review.md`).
+Originally applied by the core lane on 8 Dec 2026.
+
+> **Why reverted.** `POST /api/v1/agent/report` is `@Public()` and checks no
+> signature or certificate, so routing `DEV-…` ids through `agent_device_route`
+> let anyone who knows a device id write posture into that device's real
+> tenant. The v1 path is back to its original behaviour (default tenant only);
+> the two `tenantForDevice` call sites and the method were removed, nothing
+> else in `modules/ingest` was touched. This reverts our own earlier change,
+> so no architect sign-off was needed (coordinator instruction, 10 Dec 2026).
+>
+> **Replacement.** Agents post the same body to the authenticated route
+> `POST /api/v1/agent-control/posture` (AgentRequestGuard: enrolled key,
+> request signature over the raw body, live client certificate; 5 MiB limit
+> before parsing). It writes for the AUTHENTICATED device in its own tenant,
+> refuses any batch or report naming another device (403), marks the snapshot
+> `ingest_verified`, and audits each batch (`agent.posture_reported`). See
+> `agent-control/agent-posture.service.ts`. The core lane moves the agent to
+> this path and corrects WIRE.md "Posture reports".
+>
+> **Still open for the ingest owner (not this lane):** the v1 route remains
+> unauthenticated. An agent-control device that lives in the `default` tenant
+> can still be written to through it by device id. Until v1 is retired it
+> should refuse any `device_id` that has an `agent_device_route` row
+> (review SR-01, "Until then, refuse routed DEV-… ids on this route").
+
+---
+
+*Original proposal, for the record:*
+
 (transition)"). Not applied by this lane: `src/modules/ingest/` is outside the
 control-plane lane's files.
 **Touches:** `services/security-api/src/modules/ingest/ingest.service.ts` only.

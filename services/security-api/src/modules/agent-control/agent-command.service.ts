@@ -13,9 +13,12 @@ import type { DispatchContext, DispatchResult } from '../response/dispatcher.ser
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentWakeupService } from './agent-wakeup.service';
 import { ArtifactStore, softwarePackageAvailable } from './artifacts/artifact-store';
+import { AgentTenantSettingsService } from './agent-tenant-settings.service';
+import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
-import { EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from './wire/approval-sql';
+import { CONSUME_APPROVAL_SQL, EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from './wire/approval-sql';
+import { approvalParamsMatch } from './wire/approval-binding';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, AgentCommandType, GATED_OPERATION_MODULE,
@@ -81,6 +84,8 @@ export class AgentCommandService {
     private readonly wakeup: AgentWakeupService,
     private readonly ctx: TenantContext,
     @Optional() private readonly artifacts?: ArtifactStore,
+    @Optional() private readonly settings?: AgentTenantSettingsService,
+    @Optional() private readonly catalog?: AgentSoftwareCatalogService,
   ) {}
 
   /**
@@ -105,25 +110,27 @@ export class AgentCommandService {
 
     const approvalRef = input.approvalRef ?? '';
     let responseActionId = input.responseActionId ?? null;
+    let approval: { responseActionId: string } | null = null;
     if (spec.needsApproval) {
+      // SR-02 / SR-17: every approval-needing command (gated operation or
+      // edr_delegate response action) needs a passed, recent evaluation of a
+      // response action of THIS type for THIS device, with exactly these
+      // parameters, and spends it (single use, below).
       if (!UUID_RE.test(approvalRef)) throw new CommandRefusedError(`${type} requires a decision-gate approval reference.`);
-      if (AGENT_GATED_OPERATIONS.includes(type)) {
-        const approved = await this.gatedApproval(manager, tenantId, deviceId, type, approvalRef);
-        if (!approved) {
-          throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation approving ${type} for ${deviceId}.`);
-        }
-        // The approval and the action the command settles must be the same.
-        if (responseActionId && responseActionId !== approved.responseActionId) {
-          throw new CommandRefusedError(`Approval reference ${approvalRef} approves another response action, not ${responseActionId}.`);
-        }
-        responseActionId = responseActionId ?? approved.responseActionId;
-      } else {
-        const rows = await manager.query(
-          `SELECT 1 FROM decision_gate_evaluation WHERE id = $1 AND tenant_id = $2 AND passed`,
-          [approvalRef, tenantId],
-        );
-        if (!rows?.length) throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation.`);
+      const approved = await this.approvalFor(manager, tenantId, deviceId, type, approvalRef);
+      if (!approved) {
+        throw new CommandRefusedError(`Approval reference ${approvalRef} is not a passed decision-gate evaluation approving ${type} for ${deviceId} `
+          + `within the last ${this.approvalMaxAgeMinutes} minutes.`);
       }
+      // The approval and the action the command settles must be the same.
+      if (responseActionId && responseActionId !== approved.responseActionId) {
+        throw new CommandRefusedError(`Approval reference ${approvalRef} approves another response action, not ${responseActionId}.`);
+      }
+      if (!approvalParamsMatch(type, approved.parameters, params)) {
+        throw new CommandRefusedError(`Approval reference ${approvalRef} approves ${type} with other parameters; issue exactly the approved parameters.`);
+      }
+      responseActionId = approved.responseActionId;
+      approval = approved;
     }
 
     const lifetime = commandLifetimeSeconds(input.lifetimeSeconds, this.config.commandLifetimeSeconds, MAX_COMMAND_LIFETIME_SECONDS);
@@ -132,11 +139,18 @@ export class AgentCommandService {
     const agent = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
     if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
 
+    if ((type === 'INSTALL_SOFTWARE' || type === 'UNINSTALL_SOFTWARE') && this.catalog
+      && !(await this.catalog.publishedFor(manager, tenantId, params.softwareId, agent.platform))) {
+      // SR-08: only packages THIS tenant published (the store is shared).
+      throw new CommandRefusedError(`No software package '${params.softwareId}' published by this tenant for ${agent.platform}.`);
+    }
     if (type === 'INSTALL_SOFTWARE') {
       // The package is two signed artefacts (manifest + bytes, version =
       // softwareId). Refuse a command the agent could only fail: no store, no
       // valid manifest for the platform, or no package matching it.
-      if (!this.artifacts || !(await softwarePackageAvailable(this.artifacts, params.softwareId, agent.platform))) {
+      // The tenant may cap package size below the server's (agent_tenant_settings).
+      const maxSize = this.settings ? (await this.settings.limits(manager, tenantId)).softwarePackageMaxBytes : undefined;
+      if (!this.artifacts || !(await softwarePackageAvailable(this.artifacts, params.softwareId, agent.platform, maxSize))) {
         throw new CommandRefusedError(`No approved software package '${params.softwareId}' is available for ${agent.platform}.`);
       }
     }
@@ -146,6 +160,18 @@ export class AgentCommandService {
     const signed = await signCommand((b) => signer.sign(b), {
       id, type, deviceId, approvalRef, params, issuedAtSec: Math.floor(Date.now() / 1000), lifetimeSeconds: lifetime,
     });
+
+    // Spend the approval before anything is written: a refusal here leaves
+    // no command row behind even when the caller commits (the dispatcher
+    // turns refusals into "not enforced" results).
+    if (approval) {
+      const used = returningRows(await manager.query(CONSUME_APPROVAL_SQL,
+        [tenantId, approval.responseActionId, approvalRef, id, deviceId, type]));
+      if (!used.length) {
+        throw new CommandRefusedError(`The approval of response action ${approval.responseActionId} has already been used for a command; `
+          + 'an approval authorises one command. Approve the action again.');
+      }
+    }
 
     const command = manager.create(AgentCommand, {
       id, tenantId, deviceId, type, params, approvalRef,
@@ -375,20 +401,26 @@ export class AgentCommandService {
   }
 
   /**
-   * The approval of a gated operation (AGENT_GATED_OPERATIONS: software,
-   * patches, artefact collection — approval-needing commands that are NOT
-   * edr_delegate response actions). `ref` must be a PASSED gate evaluation of
-   * a response action whose type is this command type and whose target is
-   * this device, and no gate of the same evaluation batch may have failed.
-   * An approval for something else (another type, another device) never
-   * authorises the command.
+   * The approval of an approval-needing command (gated operations and
+   * edr_delegate response actions; SR-02, SR-17). `ref` must be a PASSED
+   * gate evaluation, within AGENT_APPROVAL_MAX_AGE_MINUTES, of a response
+   * action whose type is this command type and whose target is this device,
+   * and no gate of the same evaluation batch may have failed. Returns the
+   * approved action and its parameters; issue() requires the command's
+   * parameters to equal them and spends the approval.
    */
-  async gatedApproval(
+  async approvalFor(
     manager: EntityManager, tenantId: string, deviceId: string, type: string, ref: string,
-  ): Promise<{ responseActionId: string } | null> {
+  ): Promise<{ responseActionId: string; parameters: unknown } | null> {
     if (!UUID_RE.test(ref)) return null;
-    const rows: Array<{ response_action_id: string }> = await manager.query(GATED_APPROVAL_SQL, [ref, tenantId, type, deviceId]);
-    return rows?.length === 1 ? { responseActionId: rows[0].response_action_id } : null;
+    const rows: Array<{ response_action_id: string; parameters: unknown }> = await manager.query(GATED_APPROVAL_SQL,
+      [ref, tenantId, type, deviceId, this.approvalMaxAgeMinutes]);
+    return rows?.length === 1 ? { responseActionId: rows[0].response_action_id, parameters: rows[0].parameters ?? {} } : null;
+  }
+
+  /** How recent an approval must be (AGENT_APPROVAL_MAX_AGE_MINUTES, default 60). */
+  private get approvalMaxAgeMinutes(): number {
+    return this.config.approvalMaxAgeMinutes ?? 60;
   }
 
   /**

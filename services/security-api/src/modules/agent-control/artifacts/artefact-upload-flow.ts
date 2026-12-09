@@ -188,6 +188,11 @@ export async function completeUpload(
     return refuse({ status: 409, reason });
   };
 
+  // The limit may have been lowered (tenant setting) since the first chunk:
+  // refuse to assemble rather than fail in storage on every retry.
+  if (row.size > opts.maxBytes) {
+    return rejected(`The upload is larger than this tenant's ${opts.maxBytes}-byte artefact upload limit.`);
+  }
   // Size and SHA-256 must match the chunk headers. Not recorded as a
   // rejection: nothing was assembled, and the upload itself may be fine.
   if (body.size !== row.size || body.sha256 !== row.sha256) {

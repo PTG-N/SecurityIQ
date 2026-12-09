@@ -114,7 +114,7 @@ export class IngestService {
 
   private async ingestOne(report: AgentReport): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
-      const tenant = await this.tenantForDevice(manager, report.device_id);
+      const tenant = await this.defaultTenant(manager);
       await this.bindTenant(manager, tenant.id);
       const collectedAt = new Date(report.collected_at);
 
@@ -358,24 +358,6 @@ export class IngestService {
    * at enrolment and bound to the tenant. This shortcut exists so the stack runs
    * on a laptop; it is the one place that must change before multi-tenant use.
    */
-  /**
-   * Tenant for a reporting device (transition, docs/agent/WIRE.md "Posture
-   * reports"). Devices enrolled through agent-control are routed by
-   * agent_device_route (no RLS by design); v1-enrolled devices have no route
-   * and keep the default tenant exactly as before.
-   */
-  private async tenantForDevice(manager: EntityManager, deviceId: string): Promise<Tenant> {
-    if (typeof deviceId === 'string' && /^DEV-[0-9A-F]{16}$/.test(deviceId)) {
-      const rows = await manager.query('SELECT tenant_id FROM agent_device_route WHERE device_id = $1', [deviceId]);
-      const routed = rows?.[0]?.tenant_id;
-      if (routed) {
-        const tenant = await manager.findOne(Tenant, { where: { id: routed } });
-        if (tenant) return tenant;
-      }
-    }
-    return this.defaultTenant(manager);
-  }
-
   private async defaultTenant(manager: EntityManager): Promise<Tenant> {
     const tenant = await manager.findOne(Tenant, { where: { slug: 'default' } });
     if (!tenant) {
@@ -399,7 +381,7 @@ export class IngestService {
    */
   async deviceStatus(deviceId: string, signature: string, path: string) {
     return this.dataSource.transaction(async (manager) => {
-      const tenant = await this.tenantForDevice(manager, deviceId);
+      const tenant = await this.defaultTenant(manager);
       await this.bindTenant(manager, tenant.id);
 
       const agent = await manager.findOne(DeviceAgent, {

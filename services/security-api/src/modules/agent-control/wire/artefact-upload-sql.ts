@@ -63,17 +63,27 @@ export const SWEEP_INCOMPLETE_SQL = `
      AND created_at <= now() - make_interval(hours => $2::int)
   RETURNING id, command_id, device_id, state`;
 
-/** Sweep: complete bundles past retention become `expired` ($1 tenant). */
+/**
+ * Sweep: complete bundles past retention become `expired` ($1 tenant, $2 the
+ * tenant's retention days now in force). Past retention = its recorded
+ * expires_at, or older than the current retention when the tenant has
+ * shortened it since the bundle was stored.
+ */
 export const SWEEP_EXPIRED_SQL = `
   UPDATE agent_artefact_upload
      SET state = 'expired', deleted_at = now(), updated_at = now()
-   WHERE tenant_id = $1 AND state = 'complete' AND expires_at <= now()
+   WHERE tenant_id = $1 AND state = 'complete'
+     AND (expires_at <= now() OR stored_at <= now() - make_interval(days => $2::int))
   RETURNING id, command_id, device_id, artefact_id, storage_key`;
 
-/** A stored bundle an operator may download ($1 tenant, $2 artefact id). */
+/**
+ * A stored bundle an operator may download ($1 tenant, $2 artefact id, $3
+ * retention days in force): complete and within both retentions.
+ */
 export const DOWNLOADABLE_ARTEFACT_SQL = `
   SELECT ${UPLOAD_COLUMNS} FROM agent_artefact_upload
-   WHERE tenant_id = $1 AND artefact_id = $2 AND state = 'complete' AND expires_at > now()`;
+   WHERE tenant_id = $1 AND artefact_id = $2 AND state = 'complete' AND expires_at > now()
+     AND stored_at > now() - make_interval(days => $3::int)`;
 
 /** Uploads of one device, newest first ($1 tenant, $2 device, $3 limit). */
 export const DEVICE_UPLOADS_SQL = `

@@ -32,8 +32,32 @@ export interface AzureKeyVaultConfig {
   requireHsm: boolean;
 }
 
+export type StorageBackendName = 'filesystem' | 'azure-blob';
+
+/**
+ * Azure Blob storage for artefact uploads and software packages
+ * (AGENT_STORAGE_BACKEND=azure-blob). Two containers, so each can carry its
+ * own access, immutability and lifecycle policy: per-tenant uploads under
+ * `<prefix>tenants/<tenant>/`, release artefacts under `<prefix>artifacts/`.
+ */
+export interface AzureBlobStorageConfig {
+  accountUrl: string;
+  uploadContainer: string;
+  artifactContainer: string;
+  prefix: string;
+  /** managed-identity (default; Entra ID token) or shared-key (never in production). */
+  auth: 'managed-identity' | 'shared-key';
+  /** User-assigned managed identity client id; empty for system-assigned. */
+  clientId: string;
+  accountName: string;
+  accountKey: string;
+}
+
 export interface AgentControlConfig {
   production: boolean;
+  /** Where artefact uploads and release artefacts are stored (default: local disk). */
+  storageBackend: StorageBackendName;
+  azureBlob: AzureBlobStorageConfig;
   commandKey: { provider: KeyProviderName; file: string };
   deviceCa: { provider: KeyProviderName; keyFile: string; certFile: string };
   azureKeyVault: AzureKeyVaultConfig;
@@ -47,6 +71,12 @@ export interface AgentControlConfig {
   commandLifetimeSeconds: number;
   respondHeartbeatMaxAgeSeconds: number;
   enrolmentTokenMaxTtlHours: number;
+  /**
+   * SR-02: a decision-gate approval authorises a command only if it passed
+   * within this many minutes (default 60), once, for exactly the approved
+   * parameters.
+   */
+  approvalMaxAgeMinutes: number;
   artifactDir: string;
   /**
    * Software package cap (WIRE.md "Software packages"): served packages and
@@ -67,11 +97,11 @@ export interface AgentControlConfig {
    */
   artefactUploadDir: string;
   /**
-   * Largest bundle accepted, default 200 MiB. A server-wide value: there is
-   * no tenant-settings mechanism yet, so a tenant cannot lower it on its own.
+   * Largest bundle accepted, default 200 MiB. Server-wide cap; a tenant may
+   * lower it for itself (agent_tenant_settings), never raise it.
    */
   artefactUploadMaxBytes: number;
-  /** Stored bundles are deleted this many days after upload (default 30). */
+  /** Stored bundles are deleted this many days after upload (default 30); a tenant may shorten it. */
   artefactRetentionDays: number;
   rate: {
     session: { ratePerSecond: number; burst: number };
@@ -79,6 +109,12 @@ export interface AgentControlConfig {
     enrol: { ratePerSecond: number; burst: number };
     other: { ratePerSecond: number; burst: number };
     artefact: { ratePerSecond: number; burst: number };
+    /**
+     * Before authentication, per client address, for requests without a
+     * verified client certificate (development, or a proxy that does not
+     * forward one): bounds the database work unauthenticated callers cause.
+     */
+    preauth: { ratePerSecond: number; burst: number };
   };
 }
 
@@ -102,6 +138,39 @@ function provider(raw: string | undefined, hasFile: boolean, allowWrapped = fals
   throw new Error(`unknown key provider '${raw}'`);
 }
 
+function storageBackend(raw: string | undefined): StorageBackendName {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === '' || v === 'filesystem' || v === 'fs' || v === 'local') return 'filesystem';
+  if (v === 'azure-blob' || v === 'azureblob' || v === 'blob') return 'azure-blob';
+  throw new Error(`unknown AGENT_STORAGE_BACKEND '${raw}' (filesystem | azure-blob)`);
+}
+
+function azureBlobConfig(env: Record<string, string | undefined>, backend: StorageBackendName, production: boolean): AzureBlobStorageConfig {
+  const authRaw = (env.AGENT_AZURE_BLOB_AUTH ?? '').trim().toLowerCase();
+  const auth = authRaw === '' || authRaw === 'managed-identity' || authRaw === 'msi' ? 'managed-identity'
+    : authRaw === 'shared-key' ? 'shared-key' : null;
+  if (!auth) throw new Error(`unknown AGENT_AZURE_BLOB_AUTH '${env.AGENT_AZURE_BLOB_AUTH}' (managed-identity | shared-key)`);
+  const cfg: AzureBlobStorageConfig = {
+    accountUrl: (env.AGENT_AZURE_BLOB_ACCOUNT_URL ?? '').trim().replace(/\/+$/, ''),
+    uploadContainer: (env.AGENT_AZURE_BLOB_UPLOAD_CONTAINER ?? 'agent-artefact-uploads').trim(),
+    artifactContainer: (env.AGENT_AZURE_BLOB_ARTIFACT_CONTAINER ?? 'agent-artifacts').trim(),
+    prefix: (env.AGENT_AZURE_BLOB_PREFIX ?? '').trim(),
+    auth,
+    clientId: (env.AGENT_AZURE_BLOB_CLIENT_ID ?? '').trim(),
+    accountName: (env.AGENT_AZURE_BLOB_ACCOUNT_NAME ?? '').trim(),
+    accountKey: (env.AGENT_AZURE_BLOB_ACCOUNT_KEY ?? '').trim(),
+  };
+  if (production && (auth === 'shared-key' || cfg.accountKey)) {
+    // A storage account key is a standing credential to the whole account.
+    throw new Error('AGENT_AZURE_BLOB_AUTH=shared-key / AGENT_AZURE_BLOB_ACCOUNT_KEY are refused when NODE_ENV=production; use managed identity');
+  }
+  if (backend === 'azure-blob') {
+    if (!cfg.accountUrl) throw new Error('AGENT_STORAGE_BACKEND=azure-blob needs AGENT_AZURE_BLOB_ACCOUNT_URL');
+    if (production && !cfg.accountUrl.startsWith('https://')) throw new Error('AGENT_AZURE_BLOB_ACCOUNT_URL must be https:// in production');
+  }
+  return cfg;
+}
+
 export function loadAgentControlConfig(env: Record<string, string | undefined> = process.env): AgentControlConfig {
   const production = env.NODE_ENV === 'production';
   const commandKeyFile = env.AGENT_COMMAND_KEY_FILE ?? '';
@@ -113,8 +182,11 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     // certificate has quietly dropped half of its authentication.
     throw new Error('AGENT_REQUIRE_CLIENT_CERT=false is refused when NODE_ENV=production');
   }
+  const backend = storageBackend(env.AGENT_STORAGE_BACKEND);
   return {
     production,
+    storageBackend: backend,
+    azureBlob: azureBlobConfig(env, backend, production),
     commandKey: { provider: provider(env.AGENT_COMMAND_KEY_PROVIDER, !!commandKeyFile, true), file: commandKeyFile },
     deviceCa: {
       provider: provider(env.AGENT_DEVICE_CA_PROVIDER, !!(caKeyFile && caCertFile)),
@@ -141,6 +213,7 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     respondHeartbeatMaxAgeSeconds: num(env, 'AGENT_RESPOND_HEARTBEAT_MAX_AGE_SECONDS', 300, 30, 86400),
     // Decision 9: enrolment tokens expire within 90 days; this may lower that, never raise it.
     enrolmentTokenMaxTtlHours: num(env, 'AGENT_ENROLMENT_TOKEN_MAX_TTL_HOURS', 2160, 1, 2160),
+    approvalMaxAgeMinutes: num(env, 'AGENT_APPROVAL_MAX_AGE_MINUTES', 60, 1, 1440),
     artifactDir: env.AGENT_ARTIFACT_DIR ?? '',
     softwarePackageMaxBytes: num(env, 'AGENT_SOFTWARE_PACKAGE_MAX_BYTES', 2 * 1024 ** 3, 1024 * 1024, 16 * 1024 ** 3),
     softwarePublishTenants: (env.AGENT_SOFTWARE_PUBLISH_TENANTS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -154,6 +227,7 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
       other: { ratePerSecond: num(env, 'AGENT_RATE_OTHER_PER_SEC', 0.5, 0.001, 1000), burst: num(env, 'AGENT_RATE_OTHER_BURST', 10, 1, 10000) },
       // Chunk, status and complete calls: a 200 MiB bundle is 50 chunks.
       artefact: { ratePerSecond: num(env, 'AGENT_RATE_ARTEFACT_PER_SEC', 2, 0.01, 1000), burst: num(env, 'AGENT_RATE_ARTEFACT_BURST', 60, 1, 10000) },
+      preauth: { ratePerSecond: num(env, 'AGENT_RATE_PREAUTH_PER_SEC', 20, 0.01, 100000), burst: num(env, 'AGENT_RATE_PREAUTH_BURST', 200, 1, 1000000) },
     },
   };
 }

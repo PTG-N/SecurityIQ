@@ -2,9 +2,15 @@ import { Global, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   AgentCertificate, AgentCommand, AgentEnrolmentToken, AgentHeartbeat, AgentPolicy, DeviceAgent,
-  Endpoint, Evidence, ResponseAction, Tenant,
+  Endpoint, Evidence, PostureSnapshot, ResponseAction, RuleResult, Tenant,
 } from '../../entities';
 import { AgentArtefactUploadService } from './agent-artefact-upload.service';
+import { AgentAuditService } from './agent-audit.service';
+import { AgentPostureService } from './agent-posture.service';
+import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
+import { DataSecurityModule } from '../data-security/data-security.module';
+import { DetectionModule } from '../detection/detection.module';
+import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentCommandService } from './agent-command.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig, loadAgentControlConfig } from './agent-control.config';
 import { AgentControlAdminController } from './agent-control-admin.controller';
@@ -16,8 +22,10 @@ import { AgentRateLimitService } from './agent-rate-limit.service';
 import { AgentRequestGuard } from './agent-request.guard';
 import { AgentSessionService } from './agent-session.service';
 import { AgentWakeupService } from './agent-wakeup.service';
-import { ArtefactUploadStore, FilesystemArtefactUploadStore } from './artifacts/artefact-upload-store';
-import { ArtifactStore, FilesystemArtifactStore } from './artifacts/artifact-store';
+import { ArtefactUploadStore } from './artifacts/artefact-upload-store';
+import { ArtifactStore, BlobArtifactStore, FilesystemArtifactStore } from './artifacts/artifact-store';
+import { AzureBlobArtifactFiles } from './artifacts/azure-blob-stores';
+import { createArtefactUploadStore, createArtifactFiles } from './artifacts/storage-backend';
 import { CommandKeyService } from './keys/command-key.service';
 import { DeviceCaService } from './keys/device-ca.service';
 
@@ -33,28 +41,44 @@ import { DeviceCaService } from './keys/device-ca.service';
   imports: [
     TypeOrmModule.forFeature([
       AgentCertificate, AgentCommand, AgentEnrolmentToken, AgentHeartbeat, AgentPolicy,
-      DeviceAgent, Endpoint, Evidence, ResponseAction, Tenant,
+      DeviceAgent, Endpoint, Evidence, PostureSnapshot, ResponseAction, RuleResult, Tenant,
     ]),
+    // Posture reports (SR-01) run the same detection and data-security
+    // evaluation as the v1 ingest path.
+    DetectionModule,
+    DataSecurityModule,
   ],
   controllers: [AgentControlController, AgentControlAdminController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
-    { provide: ArtifactStore, useClass: FilesystemArtifactStore },
-    // Agent → server bundles, per tenant (WIRE.md "Artefact upload"). An
-    // object-storage ArtefactUploadStore replaces this provider.
+    // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
+    // release artefacts / software packages and agent artefact uploads.
+    {
+      provide: ArtifactStore,
+      useFactory: (config: AgentControlConfig) => {
+        const files = createArtifactFiles(config);
+        return files instanceof AzureBlobArtifactFiles ? new BlobArtifactStore(files) : new FilesystemArtifactStore(config);
+      },
+      inject: [AGENT_CONTROL_CONFIG],
+    },
+    // Agent → server bundles, per tenant (WIRE.md "Artefact upload").
     {
       provide: ArtefactUploadStore,
-      useFactory: (config: AgentControlConfig) => new FilesystemArtefactUploadStore(config.artefactUploadDir),
+      useFactory: (config: AgentControlConfig) => createArtefactUploadStore(config),
       inject: [AGENT_CONTROL_CONFIG],
     },
     AgentArtefactUploadService,
+    AgentAuditService,
     AgentCommandService,
     AgentEnrolmentService,
     AgentEventsService,
     AgentPolicyService,
+    AgentPostureService,
     AgentRateLimitService,
     AgentRequestGuard,
     AgentSessionService,
+    AgentSoftwareCatalogService,
+    AgentTenantSettingsService,
     AgentWakeupService,
     CommandKeyService,
     DeviceCaService,

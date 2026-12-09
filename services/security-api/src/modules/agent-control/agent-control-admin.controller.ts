@@ -14,6 +14,8 @@ import { AgentCommandService, toWireCommand } from './agent-command.service';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentPolicyService } from './agent-policy.service';
+import { AgentTenantSettingsService } from './agent-tenant-settings.service';
+import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
 /**
@@ -39,7 +41,38 @@ export class AgentControlAdminController {
     private readonly audit: AuditService,
     @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
     @Optional() private readonly uploads?: AgentArtefactUploadService,
+    @Optional() private readonly settings?: AgentTenantSettingsService,
+    @Optional() private readonly catalog?: AgentSoftwareCatalogService,
   ) {}
+
+  // ── Per-tenant limits (agent_tenant_settings) ───────────────────────────
+
+  /**
+   * The tenant's agent-control limits: its own values (null = server value),
+   * the server-wide caps, and what is in force (the lower of the two).
+   */
+  @Get('tenant-settings')
+  @Requires('endpoint:read')
+  @ApiOperation({ summary: 'Per-tenant agent limits: artefact upload size, software package size, upload retention' })
+  async getTenantSettings(@CurrentUser() p: Principal) {
+    if (!this.settings) throw new ServiceUnavailableException('Tenant settings are not available.');
+    return this.settings.view(this.ctx.manager, p.tenantId);
+  }
+
+  /**
+   * Lower one or more limits for this tenant: `max_artefact_upload_bytes`,
+   * `max_software_package_bytes`, `upload_retention_days` (positive
+   * integers; null restores the server value). A value above the server cap
+   * is refused (400): a tenant can lower limits, never raise them. Audited
+   * (`agent.tenant_settings_updated`) with the before and after values.
+   */
+  @Post('tenant-settings')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Lower per-tenant agent limits (never above the server caps); audited' })
+  async setTenantSettings(@CurrentUser() p: Principal, @Body() body: Record<string, unknown>) {
+    if (!this.settings) throw new ServiceUnavailableException('Tenant settings are not available.');
+    return this.settings.update(this.ctx.manager, p.tenantId, p.userId, body);
+  }
 
   /**
    * Decision 9. Body: `kind` ('single_use' default | 'reusable'), `label`,
@@ -125,12 +158,16 @@ export class AgentControlAdminController {
 
   /**
    * Gated operations (software install/uninstall, patches, artefact
-   * collection): need `approval_ref`, a passed decision-gate evaluation of a
-   * response action of the same type for this device. Never a command line,
+   * collection): need `approval_ref`, a passed decision-gate evaluation
+   * (within AGENT_APPROVAL_MAX_AGE_MINUTES) of a response action of the same
+   * type for this device whose parameters are exactly `params`. The approval
+   * is spent: one command per approved action (SR-02). Never a command line,
    * URL or script: parameters are catalogue ids only.
    */
   @Post('devices/:deviceId/gated-commands')
-  @Requires('agent_command:issue')
+  // SR-02: the catalogue capability of these operations, not the low-risk
+  // agent_command:issue. The approval must name exactly these params.
+  @Requires('response:execute')
   @ApiOperation({ summary: 'Issue an approved gated operation (INSTALL_SOFTWARE, UNINSTALL_SOFTWARE, INSTALL_PATCHES, COLLECT_ARTEFACT)' })
   async issueGatedCommand(
     @CurrentUser() p: Principal, @Param('deviceId') deviceId: string,
@@ -142,6 +179,18 @@ export class AgentControlAdminController {
       lifetimeSeconds: body?.lifetime_seconds, actor: p.userId,
     });
     return { ...toWireCommand(command), status: command.status, response_action_id: command.responseActionId };
+  }
+
+  /**
+   * SR-09: cut a device off (lost or compromised): agent revoked, every
+   * certificate revoked, re-enrolment of its key refused with any token.
+   */
+  @Post('devices/:deviceId/revoke')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Revoke a device: refuse all its calls, revoke its certificates, refuse re-enrolment (audited)' })
+  async revokeDevice(@CurrentUser() p: Principal, @Param('deviceId') deviceId: string, @Body() body: { reason?: string }) {
+    const r = await this.enrolment.revokeDevice(this.ctx.manager, p.tenantId, p.userId, deviceId, String(body?.reason ?? ''));
+    return { revoked: true, certificates_revoked: r.certificates };
   }
 
   @Post('devices/:deviceId/certificates/:id/revoke')
@@ -193,18 +242,26 @@ export class AgentControlAdminController {
     const lengthHeader = req?.headers?.['content-length'];
     const declaredLength = lengthHeader === undefined ? undefined : Number(lengthHeader);
     if (declaredLength !== undefined && !Number.isSafeInteger(declaredLength)) throw new BadRequestException('Invalid Content-Length.');
+    // The uploader tenant's max_software_package_bytes may lower the cap.
+    const maxBytes = this.settings ? (await this.settings.limits(this.ctx.manager, p.tenantId)).softwarePackageMaxBytes : undefined;
     let published;
     try {
       published = await this.artifacts.publishSoftwarePackage({
         softwareId: String(softwareId ?? ''), platform: String(platform ?? ''), arch: arch || 'any', format: String(format ?? ''),
         product: { name: String(productName ?? ''), version: productVersion || undefined, publisher: productPublisher || undefined },
-        msiProductCode: msiProductCode || undefined, body: req, declaredLength,
+        msiProductCode: msiProductCode || undefined, body: req, declaredLength, maxBytes,
       });
     } catch (err) {
-      if (err instanceof PublishError) throw publishHttpError(err);
+      if (err instanceof PublishError) {
+        const cause = (err as { cause?: unknown }).cause;
+        if (cause) this.logger.warn(`software package ${softwareId} upload by ${p.userId} failed: ${(cause as Error)?.message ?? cause}`);
+        throw publishHttpError(err);
+      }
       throw err;
     }
     const m = published.manifest;
+    // SR-08: visible to this tenant's devices only (the store is shared).
+    await this.catalog?.record(this.ctx.manager, p.tenantId, p.userId, published);
     await this.audit.append(this.ctx.manager, {
       tenantId: p.tenantId, actor: p.userId, action: 'agent.software_package.published',
       targetType: 'software_package', targetId: `${m.id}/${published.leaf}`,

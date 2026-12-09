@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Get, HttpCode, Logger, NotFoundException, Param, Post, Query, Req, Res,
+  Body, Controller, Get, HttpCode, Inject, Logger, NotFoundException, Optional, Param, Post, Query, Req, Res,
   ServiceUnavailableException, UnsupportedMediaTypeException, UseGuards,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
@@ -9,13 +9,26 @@ import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AgentEventsService } from './agent-events.service';
 import { AgentRateLimitService } from './agent-rate-limit.service';
 import { AgentArtefactUploadService } from './agent-artefact-upload.service';
-import { AgentDevice, AgentRate, AgentRawBody, AgentRequestGuard, signatureInput } from './agent-request.guard';
+import { AgentDevice, AgentJsonBody, AgentRate, AgentRawBody, AgentRequestGuard, signatureInput } from './agent-request.guard';
+import { AgentPostureService } from './agent-posture.service';
+import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
+import { parseSoftwareManifest } from './wire/software-manifest';
+import { POSTURE_MAX_BYTES } from './wire/posture';
+import { MAX_BATCH_BYTES } from './wire/events';
+
+/** JSON bodies of session polls (heartbeat + up to 200 command results): the documented 5 MiB. */
+const AGENT_JSON_BYTES = 5 * 1024 * 1024;
+/** renew (a CSR) and artefact complete (four fields). */
+const AGENT_SMALL_JSON_BYTES = 64 * 1024;
 import { AgentSessionService } from './agent-session.service';
 import { AgentDeviceContext } from './agent-tenancy';
 import { ArtifactStore, artifactToSign, parseArtifactRef, prepareSoftwarePackage, sendSoftwarePackage } from './artifacts/artifact-store';
 import { CommandKeyService, CommandKeyUnavailableError, CommandSigner } from './keys/command-key.service';
 import { ARTEFACT_CHUNK_BYTES } from './wire/artefact-upload';
-import { normaliseAddress } from './wire/request-auth';
+import { clientAddress } from './wire/request-auth';
+import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
+import { AgentAuditService } from './agent-audit.service';
+import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 
 /**
  * Agent-facing endpoints of the v1 wire protocol (docs/agent/WIRE.md).
@@ -42,12 +55,19 @@ export class AgentControlController {
     private readonly keys: CommandKeyService,
     private readonly limits: AgentRateLimitService,
     private readonly uploads: AgentArtefactUploadService,
+    @Optional() @Inject(AGENT_CONTROL_CONFIG) private readonly config?: AgentControlConfig,
+    @Optional() private readonly settings?: AgentTenantSettingsService,
+    @Optional() private readonly agentAudit?: AgentAuditService,
+    @Optional() private readonly postureService?: AgentPostureService,
+    @Optional() private readonly catalog?: AgentSoftwareCatalogService,
   ) {}
 
   @Post('enrol')
   @HttpCode(200)
   enrol(@Body() body: unknown, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    this.limits.consume('enrol', normaliseAddress(req.socket?.remoteAddress) || 'unknown', res);
+    // Per client address; behind the trusted TLS proxy that is the
+    // X-Forwarded-For client, not the proxy (one bucket for the whole fleet).
+    this.limits.consume('enrol', clientAddress(req.socket?.remoteAddress, req.headers?.['x-forwarded-for'], this.config?.trustedProxies ?? []), res);
     return this.enrolment.enrol(body, signatureInput(req));
   }
 
@@ -55,6 +75,7 @@ export class AgentControlController {
   @HttpCode(200)
   @UseGuards(AgentRequestGuard)
   @AgentRate('other')
+  @AgentJsonBody(AGENT_SMALL_JSON_BYTES)
   renew(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown) {
     return this.enrolment.renew(device, body);
   }
@@ -63,6 +84,7 @@ export class AgentControlController {
   @HttpCode(200)
   @UseGuards(AgentRequestGuard)
   @AgentRate('session')
+  @AgentJsonBody(AGENT_JSON_BYTES)
   session(
     @AgentDevice() device: AgentDeviceContext,
     @Body() body: unknown,
@@ -80,6 +102,7 @@ export class AgentControlController {
   @HttpCode(200)
   @UseGuards(AgentRequestGuard)
   @AgentRate('events')
+  @AgentJsonBody(MAX_BATCH_BYTES)
   upload(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown, @Req() req: any) {
     const size = Buffer.isBuffer(req.rawBody) ? req.rawBody.length : Number(req.headers['content-length'] ?? 0);
     return this.events.upload(device, body, size);
@@ -108,6 +131,25 @@ export class AgentControlController {
         this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${pkg.refused}`);
         throw new NotFoundException('No such artefact.');
       }
+      // SR-08: only a package the device's own tenant published, with exactly those bytes.
+      if (this.catalog && !(await this.catalog.visibleToTenant(device.tenantId, ref.version, ref.platform, ref.arch, pkg.manifest.sha256))) {
+        pkg.opened.stream.destroy();
+        this.logger.warn(`software package ${ref.version} for ${device.deviceId} not served: not published by tenant ${device.tenantId}`);
+        throw new NotFoundException('No such artefact.');
+      }
+      // The device tenant's max_software_package_bytes, when lower than the server's.
+      const cap = this.settings ? (await this.settings.limitsForTenant(device.tenantId)).softwarePackageMaxBytes : undefined;
+      if (cap !== undefined && pkg.opened.size > cap) {
+        pkg.opened.stream.destroy();
+        this.logger.warn(`software package ${ref.version} (${pkg.opened.size} bytes) for ${device.deviceId} not served: over the tenant's ${cap}-byte limit`);
+        throw new NotFoundException('No such artefact.');
+      }
+      // Audited before the first byte (low volume: one download per approved install).
+      await this.agentAudit?.record(device.tenantId, {
+        actor: `device:${device.deviceId}`, action: 'agent.software_package_downloaded', targetType: 'software_package',
+        targetId: `${ref.version}/${ref.platform}-${ref.arch}`,
+        payload: { sha256: pkg.opened.sha256, size: pkg.opened.size, deviceId: device.deviceId },
+      });
       try {
         await sendSoftwarePackage(res, pkg.opened);
       } catch (err) {
@@ -119,11 +161,20 @@ export class AgentControlController {
     const bytes = await this.artifacts.get(ref);
     if (!bytes) throw new NotFoundException('No such artefact.');
     // Software manifests are signed over their domain-separated signing
-    // bytes; every other kind raw (decision 4).
+    // bytes; every other kind over artifactSigningBytes (decision 4, SR-07).
     const prepared = await artifactToSign(this.artifacts, ref, bytes);
     if ('refused' in prepared) {
       this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${prepared.refused}`);
       throw new NotFoundException('No such artefact.');
+    }
+    if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_MANIFEST' && this.catalog) {
+      // SR-08: a manifest only for a package this tenant published (same SHA-256).
+      const m = parseSoftwareManifest(bytes, { id: ref.version, platform: ref.platform, arch: ref.arch,
+        maxPackageBytes: this.artifacts.maxBytes('ARTIFACT_KIND_SOFTWARE_PACKAGE') }).manifest;
+      if (!m || !(await this.catalog.visibleToTenant(device.tenantId, ref.version, ref.platform, ref.arch, m.sha256))) {
+        this.logger.warn(`software manifest ${ref.version} for ${device.deviceId} not served: not published by tenant ${device.tenantId}`);
+        throw new NotFoundException('No such artefact.');
+      }
     }
     // Fails closed (503) if no command key: an unsigned artefact is useless
     // to the agent, which refuses it, so it is never sent.
@@ -139,6 +190,24 @@ export class AgentControlController {
     res.setHeader('X-SecurityIQ-Artifact-Signature', signature);
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).end(bytes);
+  }
+
+  // ── Posture reports (SR-01; WIRE.md "Posture reports") ──────────────────
+
+  /**
+   * Full posture reports, authenticated like every agent call (signature
+   * with the enrolled key + live client certificate). Body `{device_id,
+   * reports}` as the v1 path took it; written for the AUTHENTICATED device
+   * in its own tenant, audited. Size-limited before parsing (5 MiB).
+   */
+  @Post('posture')
+  @HttpCode(200)
+  @UseGuards(AgentRequestGuard)
+  @AgentRate('events')
+  @AgentJsonBody(POSTURE_MAX_BYTES)
+  posture(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown) {
+    if (!this.postureService) throw new ServiceUnavailableException('Posture reports are not available.');
+    return this.postureService.report(device, body);
   }
 
   // ── Artefact upload (WIRE.md "Artefact upload") ──────────────────────────
@@ -176,6 +245,7 @@ export class AgentControlController {
   @HttpCode(200)
   @UseGuards(AgentRequestGuard)
   @AgentRate('artefact')
+  @AgentJsonBody(AGENT_SMALL_JSON_BYTES)
   completeUpload(@AgentDevice() device: AgentDeviceContext, @Param('commandId') commandId: string, @Body() body: unknown) {
     return this.uploads.complete(device, commandId, body);
   }

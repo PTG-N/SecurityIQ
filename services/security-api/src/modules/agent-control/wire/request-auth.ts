@@ -81,6 +81,25 @@ export function normaliseAddress(addr: string | undefined): string {
   return addr.startsWith('::ffff:') ? addr.slice(7) : addr;
 }
 
+/**
+ * The caller's address for per-address limits: the socket peer, or — only
+ * when that peer is a trusted proxy — the right-most X-Forwarded-For entry
+ * that is not itself a trusted proxy (entries further left are whatever the
+ * client chose to send). Without this, every request behind the
+ * TLS-terminating proxy shares the proxy's one bucket.
+ */
+export function clientAddress(remoteAddress: string | undefined, forwardedFor: unknown, trustedProxies: string[]): string {
+  const remote = normaliseAddress(remoteAddress);
+  const trusted = new Set(trustedProxies.map(normaliseAddress));
+  if (!trusted.has(remote) || typeof forwardedFor !== 'string' || !forwardedFor) return remote || 'unknown';
+  const hops = forwardedFor.split(',').map((h) => normaliseAddress(h.trim())).filter(Boolean);
+  for (let i = hops.length - 1; i >= 0; i--) {
+    if (!/^[0-9A-Fa-f:.]{2,45}$/.test(hops[i])) return remote; // not an address: do not trust the header
+    if (!trusted.has(hops[i])) return hops[i];
+  }
+  return remote;
+}
+
 export interface ClientCertInput {
   remoteAddress: string | undefined;
   /** X-Client-Cert-Sha256 header, if any. */

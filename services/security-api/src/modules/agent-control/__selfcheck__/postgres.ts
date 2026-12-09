@@ -24,9 +24,13 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import * as T from '../wire/enrolment-tokens';
-import { EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from '../wire/approval-sql';
+import { CONSUME_APPROVAL_SQL, EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from '../wire/approval-sql';
+import { approvalParamsMatch } from '../wire/approval-binding';
 import { NO_FINAL_RESULT_DETAIL, acceptedDeadline, failOverdueAcceptedSql } from '../wire/queue';
 import * as U from '../wire/artefact-upload-sql';
+import * as TS from '../wire/tenant-settings';
+import * as SW from '../wire/software-registry-sql';
+const other0 = '99999999-9999-4999-8999-999999999999';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
 
 const URL = process.env.PGURL ?? '';
@@ -152,7 +156,8 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
       VALUES ('${tenant}', '${actionId}', '${g}', ${!failed.includes(g)}, 'selfcheck') RETURNING id;`).join('\n'))).split('\n');
   const patchGates = gateBatch(ops.INSTALL_PATCHES);
   const finalGate = patchGates[patchGates.length - 1];
-  const gated = (ref: string, type: string, device: string, t = tenant) => psql(asApp(t, sub(GATED_APPROVAL_SQL, [ref, t, type, device]) + ';'));
+  const gatedRow = (ref: string, type: string, device: string, t = tenant, maxAge = 60) => psql(asApp(t, sub(GATED_APPROVAL_SQL, [ref, t, type, device, maxAge]) + ';'));
+  const gated = (ref: string, type: string, device: string, t = tenant, maxAge = 60) => gatedRow(ref, type, device, t, maxAge).split('|')[0];
   check('approval: the final gate approves INSTALL_PATCHES on this device', gated(finalGate, 'INSTALL_PATCHES', devB) === ops.INSTALL_PATCHES);
   check('approval: not another type', gated(finalGate, 'INSTALL_SOFTWARE', devB) === '');
   check('approval: not another device', gated(finalGate, 'INSTALL_PATCHES', devA) === '');
@@ -162,6 +167,39 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
   const explicit = (ref: string, actionId: string) => psql(asApp(tenant, sub(EXPLICIT_APPROVAL_SQL, [ref, tenant, actionId]) + ';'));
   check('explicit approval: an evaluation of THIS action', explicit(finalGate, ops.INSTALL_PATCHES) === finalGate);
   check('explicit approval: not of another action', explicit(finalGate, ops.COLLECT_ARTEFACT) === '');
+
+  // ── SR-02: bound to parameters, recent, single use (migration 1735930000000) ──
+  psql(asApp(tenant, `UPDATE response_action SET parameters = '{"softwareId":"vlc"}' WHERE id = '${ops.UNINSTALL_SOFTWARE}';`));
+  const unGates = gateBatch(ops.UNINSTALL_SOFTWARE);
+  const unFinal = unGates[unGates.length - 1];
+  const approvedParams = JSON.parse(gatedRow(unFinal, 'UNINSTALL_SOFTWARE', devB).split('|')[1] || 'null');
+  check('SR-02: the approval returns the approved parameters; only exactly those match',
+    approvalParamsMatch('UNINSTALL_SOFTWARE', approvedParams, { softwareId: 'vlc' }) &&
+    !approvalParamsMatch('UNINSTALL_SOFTWARE', approvedParams, { softwareId: 'corporate-edr' }), JSON.stringify(approvedParams));
+  psql(`UPDATE decision_gate_evaluation SET evaluated_at = now() - interval '2 minutes' WHERE response_action_id = '${ops.UNINSTALL_SOFTWARE}'`);
+  check('SR-02: an approval older than the window approves nothing (1-minute window), within 60 minutes it does',
+    gated(unFinal, 'UNINSTALL_SOFTWARE', devB, tenant, 1) === '' && gated(unFinal, 'UNINSTALL_SOFTWARE', devB, tenant, 60) === ops.UNINSTALL_SOFTWARE);
+  // Six issues of the same approval at the same moment: exactly one spends it.
+  const racers = await Promise.all(Array.from({ length: 6 }, () => {
+    const c = randomUUID();
+    return runScript(asApp(tenant, `${sub(CONSUME_APPROVAL_SQL, [tenant, ops.UNINSTALL_SOFTWARE, unFinal, c, devB, 'UNINSTALL_SOFTWARE'])};
+      SELECT pg_sleep(0.1) \\g /dev/null
+      INSERT INTO agent_command (id, tenant_id, device_id, type, params, approval_ref, response_action_id, issued_by, issued_at, expires_at, signature, status)
+        VALUES ('${c}', '${tenant}', '${devB}', 'UNINSTALL_SOFTWARE', '{"softwareId":"vlc"}', '${unFinal}', '${ops.UNINSTALL_SOFTWARE}',
+                'operator', now(), now() + interval '15 minutes', 'c2ln', 'queued');`));
+  }));
+  const spentBy = racers.filter((r) => r.code === 0 && /^[0-9a-f-]{36}$/.test(r.out.trim().split('\n')[0] ?? '')).length;
+  check('SR-02: 6 concurrent CONSUME_APPROVAL_SQL for one action: exactly one spends it',
+    spentBy === 1 && psql(`SELECT count(*) FROM agent_approval_use WHERE response_action_id = '${ops.UNINSTALL_SOFTWARE}'`) === '1',
+    racers.map((r) => `${r.code}:${r.out.trim().slice(0, 8)}`).join(','));
+  mustFail('SR-02: a spent approval without its command row cannot commit (deferred FK)',
+    asApp(tenant, sub(CONSUME_APPROVAL_SQL, [tenant, ops.COLLECT_ARTEFACT, finalGate, randomUUID(), devB, 'COLLECT_ARTEFACT']) + ';'), /agent_approval_use_command_id_fkey|foreign key/);
+  mustFail('SR-02: securityiq_app cannot un-spend an approval (no DELETE)',
+    asApp(tenant, `DELETE FROM agent_approval_use WHERE response_action_id = '${ops.UNINSTALL_SOFTWARE}';`), /permission denied/);
+  mustFail('SR-02: securityiq_app cannot rewrite a spent approval (no UPDATE)',
+    asApp(tenant, `UPDATE agent_approval_use SET response_action_id = gen_random_uuid() WHERE response_action_id = '${ops.UNINSTALL_SOFTWARE}';`), /permission denied/);
+  check('SR-02: spent approvals are invisible to another tenant (RLS)',
+    psql(asApp('99999999-9999-4999-8999-999999999999', 'SELECT count(*) FROM agent_approval_use;')) === '0');
 
   // The command, linked to the action, through accepted (24 h) to succeeded; the action completes.
   const cmdId = randomUUID();
@@ -233,11 +271,11 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
     [artA, artB as string].includes(won[0]) && won[1] === 'complete' && won[2] === String(30 * 86400) && won[3] === `fs:${tenant}/${won[0]}`, won.join('|'));
   check('complete: REJECT_UPLOAD_SQL no longer applies to a complete upload',
     psql(asApp(tenant, sub(U.REJECT_UPLOAD_SQL, [tenant, uploadId, 'late']) + ';')) === '');
-  const dl = psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0]]) + ';'));
+  const dl = psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';'));
   check('download: DOWNLOADABLE_ARTEFACT_SQL finds it in its tenant', dl.startsWith(uploadId));
   check('download: not from another tenant (RLS + tenant filter)', psql(asApp('99999999-9999-4999-8999-999999999999',
-    sub(U.DOWNLOADABLE_ARTEFACT_SQL, ['99999999-9999-4999-8999-999999999999', won[0]]) + ';')) === '' &&
-    psql(asApp('99999999-9999-4999-8999-999999999999', sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0]]) + ';')) === '');
+    sub(U.DOWNLOADABLE_ARTEFACT_SQL, ['99999999-9999-4999-8999-999999999999', won[0], 30]) + ';')) === '' &&
+    psql(asApp('99999999-9999-4999-8999-999999999999', sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';')) === '');
 
   // Sweeps: an incomplete upload older than 24 h, a rejected one, a fresh one, and the complete one past retention.
   const mkUpload = (state: 'receiving' | 'rejected', age: string) => {
@@ -259,15 +297,55 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
     psql(`SELECT state, deleted_at IS NOT NULL FROM agent_artefact_upload WHERE command_id = '${rejectedOld}'`) === 'rejected|t' &&
     psql(`SELECT state, deleted_at IS NULL FROM agent_artefact_upload WHERE command_id = '${fresh}'`) === 'receiving|t', sweptIncomplete);
   check('sweep: running it again finds nothing', psql(asApp(tenant, sub(U.SWEEP_INCOMPLETE_SQL, [tenant, INCOMPLETE_UPLOAD_TTL_HOURS]) + ';')) === '');
-  check('sweep: nothing expired before retention', psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant]) + ';')) === '');
+  check('sweep: nothing expired before retention', psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant, 30]) + ';')) === '');
+  // Tenant retention shortened after the bundle was stored (agent_tenant_settings):
+  // stored 5 days ago, recorded expiry still 25 days ahead.
+  psql(`UPDATE agent_artefact_upload SET stored_at = now() - interval '5 days', expires_at = now() + interval '25 days' WHERE id = '${uploadId}'`);
+  check('tenant retention: downloadable under 30 days, not under a 3-day tenant retention',
+    psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';')).startsWith(uploadId) &&
+    psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 3]) + ';')) === '');
+  check('tenant retention: the 30-day sweep keeps it', psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant, 30]) + ';')) === '');
   psql(`UPDATE agent_artefact_upload SET stored_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE id = '${uploadId}'`);
-  const sweptExpired = psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant]) + ';'));
+  const sweptExpired = psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant, 30]) + ';'));
   check('sweep: the complete bundle past retention → expired, returning its storage key',
     sweptExpired.startsWith(uploadId) && sweptExpired.endsWith(`fs:${tenant}/${won[0]}`) &&
     psql(`SELECT state, deleted_at IS NOT NULL FROM agent_artefact_upload WHERE id = '${uploadId}'`) === 'expired|t', sweptExpired);
-  check('download: an expired artefact is no longer downloadable', psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0]]) + ';')) === '');
+  check('download: an expired artefact is no longer downloadable', psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';')) === '');
   check('sweep: other tenants untouched (RLS)', psql(asApp('99999999-9999-4999-8999-999999999999',
     sub(U.SWEEP_INCOMPLETE_SQL, ['99999999-9999-4999-8999-999999999999', 0]) + ';')) === '');
+
+  // SR-08: agent_software_package (migration 1735940000000), SQL in wire/software-registry-sql.ts.
+  const swRow = psql(asApp(tenant, sub(SW.RECORD_SOFTWARE_SQL, [tenant, 'vlc-3.0', 'windows', 'any', 'msi', 'ab'.repeat(32), 1024, '{"name":"VLC"}', null, 'admin']) + ';'));
+  check('SR-08: a publication is recorded in the uploader\'s tenant', /^[0-9a-f-]{36}$/.test(swRow), swRow);
+  check('SR-08: visible to its tenant for any arch, with the published SHA-256',
+    psql(asApp(tenant, sub(SW.VISIBLE_SOFTWARE_SQL, [tenant, 'vlc-3.0', 'windows', 'amd64']) + ';')) === 'ab'.repeat(32));
+  check('SR-08: invisible to another tenant (RLS), even naming the publisher\'s tenant id',
+    psql(asApp(other0, sub(SW.VISIBLE_SOFTWARE_SQL, [other0, 'vlc-3.0', 'windows', 'amd64']) + ';')) === '' &&
+    psql(asApp(other0, sub(SW.VISIBLE_SOFTWARE_SQL, [tenant, 'vlc-3.0', 'windows', 'amd64']) + ';')) === '' &&
+    psql(asApp(other0, sub(SW.SOFTWARE_FOR_PLATFORM_SQL, [tenant, 'vlc-3.0', 'windows']) + ';')) === '');
+  mustFail('SR-08: one publication per tenant, id, platform and arch', asApp(tenant, sub(SW.RECORD_SOFTWARE_SQL,
+    [tenant, 'vlc-3.0', 'windows', 'any', 'msi', 'cd'.repeat(32), 1, '{}', null, 'x']) + ';'), /agent_software_package_uk/);
+  mustFail('SR-08: a publication cannot be rewritten (no UPDATE for the app)',
+    asApp(tenant, `UPDATE agent_software_package SET sha256 = '${'cd'.repeat(32)}' WHERE software_id = 'vlc-3.0';`), /permission denied/);
+
+  // agent_tenant_settings (migration 1735920000000): SQL in wire/tenant-settings.ts.
+  const other = '99999999-9999-4999-8999-999999999999';
+  const upsertTs = (t: string, vals: unknown[]) => psql(asApp(t, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [t, ...vals]) + ';'));
+  const set1 = upsertTs(tenant, [10 * 1024 * 1024, null, 7, 'admin']);
+  check('tenant settings: UPSERT as securityiq_app under forced RLS', set1.startsWith(`${tenant}|10485760||7|admin`), set1);
+  const set2 = psql(asApp(tenant, `${sub(TS.LOCK_TENANT_SETTINGS_SQL, [tenant])} \\g /dev/null\n${sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, null, 1048576, 3, 'admin2'])};`));
+  check('tenant settings: a second UPSERT (after the row lock) replaces the values', set2.startsWith(`${tenant}||1048576|3|admin2`), set2);
+  const tsRow = TS.toTenantSettings(Object.fromEntries(['tenant_id', 'max_artefact_upload_bytes', 'max_software_package_bytes', 'upload_retention_days', 'updated_by']
+    .map((k, i) => [k, psql(asApp(tenant, sub(TS.TENANT_SETTINGS_SQL, [tenant]) + ';')).split('|')[i] || null])));
+  check('tenant settings: effective limits only lower the server caps', JSON.stringify(TS.effectiveLimits(
+    { artefactUploadMaxBytes: 200 * 1024 * 1024, softwarePackageMaxBytes: 1024, artefactRetentionDays: 30 }, tsRow)) ===
+    JSON.stringify({ artefactUploadMaxBytes: 200 * 1024 * 1024, softwarePackageMaxBytes: 1024, artefactRetentionDays: 3 }));
+  check('tenant settings: invisible to another tenant (RLS)', psql(asApp(other, sub(TS.TENANT_SETTINGS_SQL, [tenant]) + ';')) === '');
+  mustFail('tenant settings: cannot write another tenant\'s row (RLS WITH CHECK)', asApp(other, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, 1, 1, 1, 'x']) + ';'),
+    /row-level security|violates/);
+  mustFail('tenant settings: CHECK refuses 0 bytes', asApp(tenant, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, 0, null, null, 'x']) + ';'), /agent_tenant_settings_upload_ck/);
+  mustFail('tenant settings: CHECK refuses retention over 3650 days', asApp(tenant, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, null, null, 4000, 'x']) + ';'), /agent_tenant_settings_retention_ck/);
+  mustFail('tenant settings: no DELETE for securityiq_app', asApp(tenant, `DELETE FROM agent_tenant_settings WHERE tenant_id = '${tenant}';`), /permission denied/);
 
   console.log(failures ? `\n${failures} FAILED` : '\nall Postgres checks passed');
   process.exit(failures ? 1 : 0);

@@ -133,11 +133,14 @@ describe('software manifest and package serving (decision 4, streamed)', () => {
     expect(await prepareSoftwarePackage(store, pref)).toMatchObject({ refused: expect.stringMatching(/does not match/) });
     expect(await softwarePackageAvailable(store, 'vlc', 'windows')).toBe(false);
 
-    // Other kinds stay raw.
+    // Other kinds: signed over the SR-07 artefact signing bytes, never raw.
     const rref = parseArtifactRef('ARTIFACT_KIND_RULE_BUNDLE', '2')!;
-    expect(await artifactToSign(store, rref, Buffer.from('x'))).toEqual({ toSign: Buffer.from('x') });
-    const yref = parseArtifactRef('ARTIFACT_KIND_YARA_SET', '3')!;
-    expect(await artifactToSign(store, yref, Buffer.from('rule y {}'))).toEqual({ toSign: Buffer.from('rule y {}') });
+    const sha = (b: string) => require('crypto').createHash('sha256').update(b).digest('hex');
+    expect(await artifactToSign(store, rref, Buffer.from('x'))).toEqual({
+      toSign: Buffer.from(`22:securityiq-artifact-v1\n25:ARTIFACT_KIND_RULE_BUNDLE\n1:2\n0:\n0:\n64:${sha('x')}\n`) });
+    const yref = parseArtifactRef('ARTIFACT_KIND_YARA_SET', '3', 'windows', 'arm64')!;
+    expect(await artifactToSign(store, yref, Buffer.from('rule y {}'))).toEqual({
+      toSign: Buffer.from(`22:securityiq-artifact-v1\n22:ARTIFACT_KIND_YARA_SET\n1:3\n7:windows\n5:arm64\n64:${sha('rule y {}')}\n`) });
   });
 
   it('refuses an invalid manifest, a package without a manifest, a manifest for another platform, and one over the cap', async () => {

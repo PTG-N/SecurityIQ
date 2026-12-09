@@ -5,6 +5,7 @@ import { join } from 'path';
 import { loadAgentControlConfig } from '../agent-control.config';
 import { rawPublicKey, verifyEd25519 } from '../wire/ed25519';
 import { verifyCommandSignature } from '../wire/sigkey';
+import { GOLDEN_ARTIFACT, artifactSigningBytes } from '../wire/canonical';
 import { CommandKeyService, CommandKeyUnavailableError } from './command-key.service';
 import { generateDevCommandKeyPem } from './providers';
 
@@ -23,7 +24,10 @@ describe('CommandKeyService', () => {
     const signer = await svc.signerFor('t');
     expect(signer.algorithm).toBe('Ed25519');
     expect(signer.publicKeyBytes()).toEqual(pub);
-    expect(verifyEd25519(pub, Buffer.from('x'), await signer.sign(Buffer.from('x')))).toBe(true);
+    const tbs = artifactSigningBytes(GOLDEN_ARTIFACT);
+    expect(verifyEd25519(pub, tbs, await signer.sign(tbs))).toBe(true);
+    // SR-07: never a raw signing oracle.
+    await expect(signer.sign(Buffer.from('x'))).rejects.toThrow(/signing domain/);
   });
 
   it('refuses the key file when NODE_ENV=production', async () => {
@@ -67,9 +71,10 @@ describe('CommandKeyService', () => {
     const signer = await new CommandKeyService(loadAgentControlConfig({ AGENT_COMMAND_KEY_FILE: path })).signerFor('t');
     expect(signer.algorithm).toBe('ES256');
     expect(signer.publicKeyBytes()).toHaveLength(91);
-    const sig = await signer.sign(Buffer.from('x'));
+    const tbs = artifactSigningBytes(GOLDEN_ARTIFACT);
+    const sig = await signer.sign(tbs);
     expect(sig).toHaveLength(64);
-    expect(verifyCommandSignature(signer.publicKeyBytes(), Buffer.from('x'), sig)).toBe(true);
+    expect(verifyCommandSignature(signer.publicKeyBytes(), tbs, sig)).toBe(true);
     // Never overwrites an existing key file.
     expect(() => generateDevCommandKeyPem('Ed25519', path)).toThrow();
   });

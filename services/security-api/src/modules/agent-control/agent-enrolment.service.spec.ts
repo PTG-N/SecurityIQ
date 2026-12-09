@@ -17,6 +17,8 @@ const TENANT = '11111111-1111-4111-8111-111111111111';
 function fakeDb(tokenHash: string, opts: {
   expired?: boolean; existingAgent?: any; routeTenant?: string; kind?: 'single_use' | 'reusable'; maxDevices?: number | null;
   deviceGroup?: string | null; revoked?: boolean;
+  /** SR-09: a certificate of the device revoked for this reason. */
+  revokedCertReason?: string;
 } = {}) {
   const state = {
     used: false, useCount: 0, uses: [] as any[], agents: [] as any[], certs: [] as any[], routes: new Map<string, string>(),
@@ -32,6 +34,9 @@ function fakeDb(tokenHash: string, opts: {
       const manager: any = {
         query: async (sql: string, params: any[]) => {
           if (sql.startsWith('SELECT set_config')) { state.tenantBound = params[1]; return []; }
+          if (sql.includes("coalesce(revocation_reason, '') <> 'superseded'")) {
+            return opts.revokedCertReason !== undefined && opts.revokedCertReason !== 'superseded' ? [{ '?column?': 1 }] : [];
+          }
           if (sql.includes('FROM agent_enrolment_token\n') || (sql.includes('FROM agent_enrolment_token') && sql.includes('FOR UPDATE'))) {
             const ok = state.tenantBound === params[0] && params[1] === tokenHash && usable();
             return ok ? [{ id: 'tok-1', kind, device_group: opts.deviceGroup ?? null, max_devices: maxDevices, use_count: state.useCount }] : [];
@@ -357,5 +362,73 @@ describe('token administration', () => {
     expect(all.map((t: any) => [t.id, t.status])).toEqual([['a', 'exhausted'], ['b', 'active']]);
     expect(JSON.stringify(all)).not.toMatch(/abab|cdcd|token_hash|tokenHash/);
     expect((await build({}).service.listTokens(manager, TENANT)).map((t: any) => t.id)).toEqual(['b']);
+  });
+});
+
+describe('enrolment hardening (round 7)', () => {
+  it('a refused enrolment is audited in the token\'s tenant, throttled, outside the rolled-back transaction', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const { dataSource } = fakeDb(hash, { expired: true });
+    const { service } = build(dataSource);
+    const records: any[] = [];
+    (service as any).agentAudit = { recordThrottled: async (t: string, k: string, e: any) => { records.push({ t, k, e }); } };
+    const req = agentRequest(token);
+    await expect(service.enrol(req.body, req.sig)).rejects.toMatchObject({ status: 403 });
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ t: TENANT, k: `enrol|${req.deviceId}`, e: {
+      action: 'agent.enrolment_refused', actor: `device:${req.deviceId}`, payload: { reason: 'Enrolment refused', status: 403, hostname: 'laptop-1' } } });
+  });
+
+  it('a malformed CSR is refused with a fixed message (the parser\'s reason stays in the log)', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const { dataSource } = fakeDb(hash);
+    const req = agentRequest(token);
+    const body = { ...req.body, csr: Buffer.from('3003020100', 'hex').toString('base64') };
+    const err = await build(dataSource).service.enrol(body, { ...req.sig, rawBody: undefined }).catch((e) => e);
+    expect(err.status).toBe(400);
+    expect(String(err.message)).toBe('csr rejected: not a valid PKCS#10 request self-signed by public_key.');
+  });
+
+  it('SR-20: a hostname with CR/LF, spaces or markup is refused before anything is written', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    for (const hostname of ['laptop\r\nForged: log line', '<img src=x>', 'a b', '', 'x'.repeat(300)]) {
+      const { dataSource, state } = fakeDb(hash);
+      const req = agentRequest(token);
+      const err = await build(dataSource).service.enrol({ ...req.body, hostname }, { ...req.sig, rawBody: undefined }).catch((e) => e);
+      expect(err.status).toBe(400);
+      expect(state.used).toBe(false);
+    }
+  });
+
+  it('SR-09: a revoked device is refused with any token, before the token is touched', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const req = agentRequest(token);
+    const { dataSource, state } = fakeDb(hash, { kind: 'reusable', maxDevices: 10,
+      existingAgent: { deviceId: req.deviceId, publicKey: req.pub.toString('hex'), status: 'revoked' } });
+    await expect(build(dataSource).service.enrol(req.body, req.sig)).rejects.toMatchObject({ status: 403 });
+    expect(state.useCount).toBe(0);
+  });
+
+  it('SR-09: a device whose certificate an operator revoked cannot re-enrol with the reusable fleet token; renewal supersession can', async () => {
+    const { token, hash } = generateEnrolmentToken(TENANT);
+    const req = agentRequest(token);
+    const revoked = fakeDb(hash, { kind: 'reusable', maxDevices: 10, revokedCertReason: 'laptop stolen' });
+    await expect(build(revoked.dataSource).service.enrol(req.body, req.sig)).rejects.toMatchObject({ status: 403 });
+    expect(revoked.state.certs).toHaveLength(0);
+    const superseded = fakeDb(hash, { kind: 'reusable', maxDevices: 10, revokedCertReason: 'superseded' });
+    await expect(build(superseded.dataSource).service.enrol(req.body, req.sig)).resolves.toMatchObject({ accepted: true });
+  });
+
+  it('SR-09: revokeDevice revokes the agent and its certificates, audited; unknown devices are 404', async () => {
+    const updates: any[] = [];
+    const manager: any = { update: async (e: any, where: any, v: any) => { updates.push({ e: e?.name, where, v }); return { affected: e?.name === 'DeviceAgent' ? 1 : 2 }; } };
+    const { service, audit } = build({});
+    await expect(service.revokeDevice(manager, TENANT, 'admin', 'DEV-0123456789ABCDEF', 'stolen')).resolves.toEqual({ certificates: 4 });
+    expect(updates[0]).toMatchObject({ e: 'DeviceAgent', where: { tenantId: TENANT, deviceId: 'DEV-0123456789ABCDEF' }, v: { status: 'revoked' } });
+    expect(updates.slice(1).map((u) => u.where.status)).toEqual(['issued', 'pending']);
+    expect(updates[1].v).toMatchObject({ status: 'revoked', revocationReason: 'device revoked: stolen' });
+    expect(audit.append).toHaveBeenCalledWith(manager, expect.objectContaining({ action: 'agent.device_revoked', targetId: 'DEV-0123456789ABCDEF' }));
+    const none: any = { update: async () => ({ affected: 0 }) };
+    await expect(service.revokeDevice(none, TENANT, 'admin', 'DEV-FFFFFFFFFFFFFFFF', '')).rejects.toMatchObject({ status: 404 });
   });
 });

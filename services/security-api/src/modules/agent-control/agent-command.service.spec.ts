@@ -22,9 +22,12 @@ function keyPair() {
  */
 function fakeManager(opts: {
   agent?: any; heartbeat?: any; gates?: any[]; passedGate?: boolean; action?: any;
-  /** Gated-operation approvals: [{ id, type, deviceId, responseActionId, batchPassed }]. */
-  gated?: Array<{ id: string; type: string; deviceId: string; responseActionId: string; batchPassed?: boolean }>;
+  /** Approvals: [{ id, type, deviceId, responseActionId, batchPassed, parameters }]. */
+  gated?: Array<{ id: string; type: string; deviceId: string; responseActionId: string; batchPassed?: boolean; parameters?: any }>;
+  /** Without `gated`: the approved action's id and parameters (default: the dispatch spec's action, {}). */
+  approvedActionId?: string; approvedParams?: any;
 } = {}) {
+  const spent = new Set<string>();
   const inserted: any[] = [];
   const updated: any[] = [];
   const saved: any[] = [];
@@ -47,9 +50,22 @@ function fakeManager(opts: {
     query: async (sql: string, params: unknown[] = []) => {
       queries.push(sql);
       if (sql.includes('JOIN response_action a')) {
-        const g = (opts.gated ?? []).find((x) => x.id === params[0] && x.type === params[2] && x.deviceId === params[3]
-          && x.batchPassed !== false);
-        return g ? [{ response_action_id: g.responseActionId }] : [];
+        if (opts.gated) {
+          const g = opts.gated.find((x) => x.id === params[0] && x.type === params[2] && x.deviceId === params[3]
+            && x.batchPassed !== false);
+          return g ? [{ response_action_id: g.responseActionId, parameters: g.parameters ?? {} }] : [];
+        }
+        // Response-action approvals: a passed evaluation of the dispatch spec's action (or none).
+        if (opts.passedGate === false) return [];
+        const passed = (opts.gates ?? [{ id: params[0], passed: true }]).find((g: any) => g.id === params[0] && g.passed);
+        if (opts.gates && !passed) return [];
+        return [{ response_action_id: passed?.responseActionId ?? opts.approvedActionId ?? '33333333-3333-4333-8333-333333333333',
+          parameters: opts.approvedParams ?? {} }];
+      }
+      if (sql.includes('INSERT INTO agent_approval_use')) {
+        if (spent.has(String(params[1]))) return [];
+        spent.add(String(params[1]));
+        return [{ id: `use-${params[1]}` }];
       }
       if (sql.includes('response_action_id = $3 AND passed')) {
         // Explicit approval check: a passed evaluation of THIS action.
@@ -88,7 +104,7 @@ const activeAgent = { tenantId: TENANT, deviceId: DEVICE, status: 'active', plat
 describe('AgentCommandService.issue', () => {
   it('signs exactly the canonical bytes, with a ≤15 min lifetime, and audits', async () => {
     const { service, audit, pub } = build();
-    const m = fakeManager({ agent: activeAgent });
+    const m = fakeManager({ agent: activeAgent, approvedParams: { path: 'C:\\Users\\x\\évil.exe', sha256: 'ab'.repeat(32) } });
     const cmd = await service.issue(m, {
       tenantId: TENANT, deviceId: DEVICE, type: 'QUARANTINE_FILE',
       params: { path: 'C:\\Users\\x\\évil.exe', sha256: 'ab'.repeat(32) }, approvalRef: GATE, actor: 'dispatcher',
@@ -125,6 +141,25 @@ describe('AgentCommandService.issue', () => {
     await expect(service.issue(fakeManager({ agent: activeAgent, passedGate: false }), {
       tenantId: TENANT, deviceId: DEVICE, type: 'ISOLATE_ENDPOINT', approvalRef: GATE, actor: 'u',
     })).rejects.toThrow(CommandRefusedError);
+  });
+
+  it('SR-17: a response-action approval counts only for its own type, device and parameters, once', async () => {
+    const { service } = build();
+    const base = { tenantId: TENANT, deviceId: DEVICE, type: 'ISOLATE_ENDPOINT', params: {}, approvalRef: GATE, actor: 'u' };
+    const approved = { id: GATE, type: 'ISOLATE_ENDPOINT', deviceId: DEVICE, responseActionId: '33333333-3333-4333-8333-333333333333', parameters: {} };
+    // Another device's approval, another type's approval: refused (the old check was any passed evaluation in the tenant).
+    for (const g of [{ ...approved, deviceId: 'DEV-FFFFFFFFFFFFFFFF' }, { ...approved, type: 'BLOCK_HASH' }]) {
+      const m = fakeManager({ agent: activeAgent, gated: [g] });
+      await expect(service.issue(m, base)).rejects.toThrow(/approving ISOLATE_ENDPOINT for DEV-0123456789ABCDEF/);
+      expect(m.inserted).toHaveLength(0);
+    }
+    // Other parameters than approved: refused.
+    const m = fakeManager({ agent: activeAgent, gated: [{ ...approved, type: 'TERMINATE_PROCESS', parameters: { pid: 100, processName: 'a.exe' } }] });
+    await expect(service.issue(m, { ...base, type: 'TERMINATE_PROCESS', params: { pid: '200', processName: 'a.exe' } })).rejects.toThrow(/other parameters/);
+    await expect(service.issue(m, { ...base, type: 'TERMINATE_PROCESS', params: { pid: '100', processName: 'a.exe' } })).resolves.toBeDefined();
+    // ...and only once.
+    await expect(service.issue(m, { ...base, type: 'TERMINATE_PROCESS', params: { pid: '100', processName: 'a.exe' } })).rejects.toThrow(/already been used/);
+    expect(m.inserted).toHaveLength(1);
   });
 
   it('refuses a device without an active agent', async () => {
@@ -404,7 +439,8 @@ describe('gated operations: software, patches, artefacts (decision 4)', () => {
       maxBytes: () => 2 * 1024 ** 3,
     };
   };
-  const approval = (type: string, extra: object = {}) => ({ id: GATE, type, deviceId: DEVICE, responseActionId: ACTION, ...extra });
+  const approval = (type: string, extra: object = {}) => ({
+    id: GATE, type, deviceId: DEVICE, responseActionId: ACTION, parameters: { softwareId: 'vlc' }, ...extra });
 
   it('issues INSTALL_SOFTWARE bound to a passed approval of INSTALL_SOFTWARE for this device, with the package available', async () => {
     const artifacts = store(['ARTIFACT_KIND_SOFTWARE_PACKAGE/vlc/windows']);
@@ -422,7 +458,7 @@ describe('gated operations: software, patches, artefacts (decision 4)', () => {
   it('issues UNINSTALL_SOFTWARE (no package needed) and INSTALL_PATCHES the same way', async () => {
     const { service } = build({ artifacts: store([]) });
     for (const [type, params] of [['UNINSTALL_SOFTWARE', { softwareId: 'vlc' }], ['INSTALL_PATCHES', { patchIds: 'kb5040442' }]] as const) {
-      const m = fakeManager({ agent: activeAgent, gated: [approval(type)] });
+      const m = fakeManager({ agent: activeAgent, gated: [approval(type, { parameters: params })] });
       await expect(service.issueGatedOperation(m, { tenantId: TENANT, deviceId: DEVICE, type, params, approvalRef: GATE, actor: 'op' }))
         .resolves.toMatchObject({ type });
     }
@@ -438,13 +474,30 @@ describe('gated operations: software, patches, artefacts (decision 4)', () => {
     ['a URL instead of a catalogue id', { params: { softwareId: 'https://x/y.msi' } }, [{}], /catalogue id/],
   ])('refuses %s', async (_name, patch, approvals, re) => {
     const { service } = build({ artifacts: store(['ARTIFACT_KIND_SOFTWARE_PACKAGE/vlc/windows']) });
-    const gated = (approvals as object[]).map((a) => ({ ...approval('INSTALL_SOFTWARE'), ...a }));
+    const gated = (approvals as object[]).map((a) => ({
+      ...approval('INSTALL_SOFTWARE', { parameters: (patch as any).params ?? { softwareId: 'vlc' } }), ...a }));
     const m = fakeManager({ agent: activeAgent, gated });
     await expect(service.issueGatedOperation(m, {
       tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: GATE, actor: 'op',
       ...(patch as object),
     })).rejects.toThrow(re as RegExp);
     expect(m.inserted).toHaveLength(0);
+  });
+
+  it('SR-08: INSTALL/UNINSTALL_SOFTWARE only for a package this tenant published', async () => {
+    const { service } = build({ artifacts: store(['ARTIFACT_KIND_SOFTWARE_PACKAGE/vlc/windows']) });
+    const published = new Set<string>();
+    (service as any).catalog = { publishedFor: async (_m: any, t: string, id: string, platform: string) => published.has(`${t}/${id}/${platform}`) };
+    for (const type of ['INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE']) {
+      const m = fakeManager({ agent: activeAgent, gated: [approval(type)] });
+      await expect(service.issueGatedOperation(m, { tenantId: TENANT, deviceId: DEVICE, type, params: { softwareId: 'vlc' }, approvalRef: GATE, actor: 'op' }))
+        .rejects.toThrow(/published by this tenant/);
+      expect(m.inserted).toHaveLength(0);
+    }
+    published.add(`${TENANT}/vlc/windows`);
+    const m = fakeManager({ agent: activeAgent, gated: [approval('INSTALL_SOFTWARE')] });
+    await expect(service.issueGatedOperation(m, { tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: GATE, actor: 'op' }))
+      .resolves.toMatchObject({ type: 'INSTALL_SOFTWARE' });
   });
 
   it('fails closed with no artefact store', async () => {

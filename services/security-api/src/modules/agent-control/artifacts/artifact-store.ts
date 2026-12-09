@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.config';
 import type { ArtifactKind, ArtifactRef } from './artifact-ref';
 import { ArtifactFiles, PublishError } from './artifact-files';
+import type { AzureBlobArtifactFiles } from './azure-blob-stores';
 import type { OpenedArtifact, PublishSoftwareInput, PublishedSoftware } from './artifact-files';
 
 export { ARTIFACT_KINDS, ARTIFACT_MAX_BYTES, parseArtifactRef } from './artifact-ref';
@@ -53,6 +54,23 @@ export class FilesystemArtifactStore extends ArtifactStore {
   constructor(@Inject(AGENT_CONTROL_CONFIG) config: AgentControlConfig) {
     super();
     this.files = new ArtifactFiles(config.artifactDir, { softwarePackageMaxBytes: config.softwarePackageMaxBytes });
+  }
+
+  get(ref: ArtifactRef) { return this.files.get(ref); }
+  open(ref: ArtifactRef) { return this.files.open(ref); }
+  stat(ref: ArtifactRef) { return this.files.stat(ref); }
+  maxBytes(kind: ArtifactKind) { return this.files.maxBytes(kind); }
+  publishSoftwarePackage(input: PublishSoftwareInput) { return this.files.publishSoftwarePackage(input); }
+}
+
+/**
+ * Azure Blob store (AGENT_STORAGE_BACKEND=azure-blob):
+ * `<container>/<prefix>artifacts/<KIND>/<version>/<platform>-<arch>`, same
+ * fallback (azure-blob-stores.ts). Built by the module's factory.
+ */
+export class BlobArtifactStore extends ArtifactStore {
+  constructor(private readonly files: AzureBlobArtifactFiles) {
+    super();
   }
 
   get(ref: ArtifactRef) { return this.files.get(ref); }

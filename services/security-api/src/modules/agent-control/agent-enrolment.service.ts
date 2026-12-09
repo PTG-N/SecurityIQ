@@ -1,5 +1,5 @@
 import {
-  BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger,
+  BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
@@ -9,6 +9,7 @@ import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
 import { AgentCertificate, AgentEnrolmentToken, AgentEnrolmentTokenUse, DeviceAgent, Endpoint } from '../../entities';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
+import { AgentAuditService } from './agent-audit.service';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339, withTenant } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
 import { DeviceCaService } from './keys/device-ca.service';
@@ -20,6 +21,7 @@ import {
 } from './wire/enrolment-tokens';
 import { parseAndVerifyCsr, pemOrDer } from './wire/x509';
 import { DEVICE_ID_RE, SignatureInput } from './wire/request-auth';
+import { validHostname } from './wire/hostname';
 
 export interface EnrolResponse {
   accepted: boolean;
@@ -50,6 +52,10 @@ const REFUSED = {
   title: 'Enrolment refused', status: 403,
   detail: 'The enrolment token was not accepted.',
 };
+
+/** SR-09: a certificate of this device revoked by an operator (not superseded by renewal). */
+export const OPERATOR_REVOKED_CERT_SQL = `SELECT 1 FROM agent_certificate
+  WHERE tenant_id = $1 AND device_id = $2 AND status = 'revoked' AND coalesce(revocation_reason, '') <> 'superseded' LIMIT 1`;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -88,6 +94,7 @@ export class AgentEnrolmentService {
     private readonly keys: CommandKeyService,
     private readonly ca: DeviceCaService,
     private readonly audit: AuditService,
+    @Optional() private readonly agentAudit?: AgentAuditService,
   ) {}
 
   async enrol(body: unknown, sig: SignatureInput): Promise<EnrolResponse> {
@@ -120,14 +127,19 @@ export class AgentEnrolmentService {
     try {
       csr = parseAndVerifyCsr(csrBytes);
     } catch (err) {
-      throw new BadRequestException(`csr rejected: ${(err as Error).message}`);
+      // The parser's reason stays in the log: it describes our ASN.1 code, not the caller's mistake.
+      this.logger.warn(`enrolment of ${deviceId}: CSR rejected: ${(err as Error)?.message ?? err}`);
+      throw new BadRequestException('csr rejected: not a valid PKCS#10 request self-signed by public_key.');
     }
     if (!csr.publicKey.equals(publicKey)) throw new BadRequestException('csr key does not match public_key.');
 
     const platform = text(req.platform, 16).toLowerCase();
     if (!PLATFORMS.includes(platform)) throw new BadRequestException(`platform must be one of ${PLATFORMS.join(', ')}.`);
-    const hostname = text(req.hostname, 255);
-    if (!hostname) throw new BadRequestException('hostname is required.');
+    // SR-20: stored, logged and shown in the console: host-name characters only.
+    if (!validHostname(req.hostname)) {
+      throw new BadRequestException('hostname is required: letters, digits, \'-\', \'_\' and \'.\' only, at most 253 characters.');
+    }
+    const hostname: string = req.hostname;
 
     const claim = parseEnrolmentToken(req.enrolment_token);
     if (!claim) throw new ForbiddenException(REFUSED);
@@ -147,8 +159,37 @@ export class AgentEnrolmentService {
     const publicKeyHex = publicKey.toString('hex');
     const csrPem = toPem(pemOrDer(csrBytes, 'CERTIFICATE REQUEST'), 'CERTIFICATE REQUEST');
 
+    try {
+      return await this.enrolInTenant(tenantId, deviceId, req, publicKeyHex, hostname, platform, csr, csrPem, commandPublicKey);
+    } catch (err) {
+      if (err instanceof ForbiddenException || err instanceof ConflictException) {
+        // The transaction rolled back, so the refusal is audited on its own
+        // (throttled: the tenant id comes from an unauthenticated token).
+        const r = err.getResponse() as { title?: string; detail?: string } | string;
+        void this.agentAudit?.recordThrottled(tenantId, `enrol|${deviceId}`, {
+          actor: `device:${deviceId}`, action: 'agent.enrolment_refused', targetType: 'device_agent', targetId: deviceId,
+          payload: { reason: typeof r === 'string' ? r : (r?.title ?? 'refused'), hostname, platform, status: err.getStatus() },
+        });
+      }
+      throw err;
+    }
+  }
+
+  private enrolInTenant(
+    tenantId: string, deviceId: string, req: Record<string, any>, publicKeyHex: string, hostname: string, platform: string,
+    csr: ReturnType<typeof parseAndVerifyCsr>, csrPem: string, commandPublicKey: Buffer,
+  ): Promise<EnrolResponse> {
     return this.dataSource.transaction(async (manager) => {
       await bindTenant(manager, tenantId);
+
+      // SR-09: a revoked device, or one with a certificate an operator
+      // revoked (anything but renewal's 'superseded'), never comes back with
+      // the same key — not with a reusable fleet token, not with a new one.
+      // Checked before the token is touched, so it spends nothing.
+      const prior = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
+      if (prior?.status === 'revoked') throw new ForbiddenException(REFUSED);
+      const revokedCert = await manager.query(OPERATOR_REVOKED_CERT_SQL, [tenantId, deviceId]);
+      if (revokedCert?.length) throw new ForbiddenException(REFUSED);
 
       const token = await this.consumeToken(manager, tenantId, hashEnrolmentToken(req.enrolment_token), deviceId);
       if (!token) throw new ForbiddenException(REFUSED);
@@ -283,7 +324,9 @@ export class AgentEnrolmentService {
     try {
       csr = parseAndVerifyCsr(csrBytes);
     } catch (err) {
-      throw new BadRequestException(`csr rejected: ${(err as Error).message}`);
+      // The parser's reason stays in the log: it describes our ASN.1 code, not the caller's mistake.
+      this.logger.warn(`renewal of ${device.deviceId}: CSR rejected: ${(err as Error)?.message ?? err}`);
+      throw new BadRequestException('csr rejected: not a valid self-signed PKCS#10 request.');
     }
     if (csr.commonName !== device.deviceId) {
       throw new BadRequestException('csr subject CN must be the device id.');
@@ -488,6 +531,30 @@ export class AgentEnrolmentService {
       tenantId, actor, action: 'agent.enrolment_token_revoked', targetType: 'agent_enrolment_token', targetId: id,
       payload: { kind: rows[0].kind, devicesEnrolled: Number(rows[0].use_count) },
     });
+  }
+
+  /**
+   * SR-09: revoke a device. Its agent row becomes `revoked` (the request
+   * guard then refuses every call), every live certificate is revoked, and
+   * enrolment refuses the device's key from now on with any token. The
+   * device's tenant route stays on purpose (the app cannot delete it, and it
+   * keeps the key from being enrolled into another tenant). Audited.
+   */
+  async revokeDevice(manager: EntityManager, tenantId: string, actor: string, deviceId: string, reason: string): Promise<{ certificates: number }> {
+    const why = (reason || 'unspecified').slice(0, 500);
+    const res = await manager.update(DeviceAgent, { tenantId, deviceId }, { status: 'revoked' });
+    if (!res.affected) throw new NotFoundException(`Device ${String(deviceId).slice(0, 32)} has no enrolled agent.`);
+    const certs = await manager.update(AgentCertificate, { tenantId, deviceId, status: 'issued' },
+      { status: 'revoked', revokedAt: new Date(), revocationReason: `device revoked: ${why}`.slice(0, 500) });
+    const pending = await manager.update(AgentCertificate, { tenantId, deviceId, status: 'pending' },
+      { status: 'revoked', revokedAt: new Date(), revocationReason: `device revoked: ${why}`.slice(0, 500) });
+    const certificates = (certs.affected ?? 0) + (pending.affected ?? 0);
+    await this.audit.append(manager, {
+      tenantId, actor, action: 'agent.device_revoked', targetType: 'device_agent', targetId: deviceId,
+      payload: { reason: why, certificatesRevoked: certificates },
+    });
+    this.logger.warn(`device ${deviceId} (tenant ${tenantId}) revoked by ${actor}: ${certificates} certificate(s) revoked`);
+    return { certificates };
   }
 
   async revokeCertificate(manager: EntityManager, tenantId: string, actor: string, deviceId: string, id: string, reason: string): Promise<void> {

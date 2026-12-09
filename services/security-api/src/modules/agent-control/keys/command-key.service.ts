@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { hasSigningDomain } from '../wire/canonical';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.config';
 import {
   AzureCredential, KeyVaultClient, KeyVaultCommandKeyProvider, KeyVaultWrappedCommandKeyProvider,
@@ -51,9 +52,14 @@ export class CommandKeyService {
     this.provider = provider ?? this.fromConfig();
   }
 
+  /**
+   * The tenant's signer, restricted to the signing encodings (SR-07): bytes
+   * that do not start with a known length-prefixed domain are refused, so no
+   * code path can turn the command key into a raw signing oracle.
+   */
   async signerFor(tenantId: string): Promise<CommandSigner> {
     if (!this.provider) throw new CommandKeyUnavailableError(this.unavailable);
-    return this.provider.signerFor(tenantId);
+    return domainSeparated(await this.provider.signerFor(tenantId));
   }
 
   private fromConfig(): CommandKeyProvider | null {
@@ -98,4 +104,18 @@ export class CommandKeyService {
         return null;
     }
   }
+}
+
+/** A signer that signs only domain-separated signing bytes (SR-07). */
+export function domainSeparated(signer: CommandSigner): CommandSigner {
+  return {
+    algorithm: signer.algorithm,
+    publicKeyBytes: () => signer.publicKeyBytes(),
+    sign: async (data: Buffer) => {
+      if (!Buffer.isBuffer(data) || !hasSigningDomain(data)) {
+        throw new Error('refusing to sign bytes without a securityiq signing domain (commands, policy, artefacts, manifests only)');
+      }
+      return signer.sign(data);
+    },
+  };
 }
