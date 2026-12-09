@@ -134,6 +134,11 @@ func (f *fim) scan(ctx context.Context) ([]events.Event, error) {
 	truncated := false
 	visited := 0
 	for _, root := range f.cfg.Paths {
+		if !filepath.IsAbs(root) {
+			// Another OS's path in a shared policy ("/etc" on Windows would
+			// otherwise mean \etc on the current drive).
+			continue
+		}
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if errors.Is(err, fs.ErrNotExist) {

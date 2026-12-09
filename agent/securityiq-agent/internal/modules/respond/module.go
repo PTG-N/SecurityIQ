@@ -42,6 +42,7 @@ type Module struct {
 	hashes   hashCache
 	watch    *watcher
 	watchErr error
+	isoErr   error // last isolation re-apply / record failure
 	since    time.Time
 	state    module.HealthState
 	baseCtx  context.Context
@@ -88,7 +89,9 @@ func (m *Module) Handles() []command.Type {
 }
 
 // Start builds the responder, opens the quarantine store and block lists,
-// and starts block-list enforcement. It never changes device state.
+// starts block-list enforcement (only when policy enables it) and, if the
+// device was isolated by an earlier ISOLATE_ENDPOINT, re-asserts that
+// isolation (see isolation_state.go). It changes no other device state.
 func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 	if err := m.Supported(); err != nil {
 		return err
@@ -101,12 +104,13 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 		return fmt.Errorf("responder: %w", err)
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.rt != nil {
+		m.mu.Unlock()
 		return errors.New("already started")
 	}
 	store, err := newQuarantineStore(rt.StateDir(), m.cfg.QuarantineMaxBytes)
 	if err != nil {
+		m.mu.Unlock()
 		return fmt.Errorf("quarantine store: %w", err)
 	}
 	m.rt, m.resp, m.store, m.baseCtx = rt, resp, store, ctx
@@ -115,6 +119,8 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 		rt.Logger().Printf("respond: %v; block-list commands are refused until it is repaired", m.blockErr)
 	}
 	m.restartWatchLocked()
+	m.mu.Unlock()
+	m.reapplyIsolation(ctx)
 	return nil
 }
 
@@ -152,20 +158,23 @@ func (m *Module) ApplyPolicy(section json.RawMessage) error {
 	if m.store != nil {
 		m.store.maxBytes = cfg.QuarantineMaxBytes
 	}
+	toggled := m.rt != nil && old.EnforceBlocklist != cfg.EnforceBlocklist
 	var w *watcher
-	if m.rt != nil && old.EnforceBlocklist != cfg.EnforceBlocklist {
+	if toggled {
 		w = m.watch
 		m.watch = nil
 	}
 	m.mu.Unlock()
-	if w != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = w.stop(ctx)
-		m.mu.Lock()
-		m.restartWatchLocked()
-		m.mu.Unlock()
+	if !toggled {
+		return nil
 	}
+	// Stop the old watch (if any), then start one only if now enabled.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = w.stop(ctx)
+	m.mu.Lock()
+	m.restartWatchLocked()
+	m.mu.Unlock()
 	return nil
 }
 
@@ -528,12 +537,35 @@ func (m *Module) isolate(ctx context.Context, c command.Command) (events.Event, 
 		list = append(list, p.String())
 	}
 	out["allow"] = list
+	if err == nil {
+		// Record the intent so the isolation is re-asserted at start-up.
+		// The isolation itself is in effect, so a record failure is
+		// reported, not turned into a command failure.
+		if werr := writeIntent(m.rt.StateDir(), c.ID, allow); werr != nil {
+			out["detail"] = "isolated, but the re-apply record could not be written: " + werr.Error()
+			m.mu.Lock()
+			m.isoErr = werr
+			m.mu.Unlock()
+		} else {
+			m.mu.Lock()
+			m.isoErr = nil
+			m.mu.Unlock()
+		}
+	}
 	ev := m.actionEvent(c.ID, map[string]string{"action": string(c.Type), "allow": strings.Join(list, ",")}, events.RespIsolated, err)
 	return ev, out, err
 }
 
 func (m *Module) release(ctx context.Context, c command.Command) (events.Event, map[string]interface{}, error) {
 	err := m.resp.ReleaseIsolation(ctx)
+	if err == nil {
+		err = removeIntent(m.rt.StateDir())
+		if err == nil {
+			m.mu.Lock()
+			m.isoErr = nil
+			m.mu.Unlock()
+		}
+	}
 	ev := m.actionEvent(c.ID, map[string]string{"action": string(c.Type)}, events.RespAllowed, err)
 	return ev, map[string]interface{}{}, err
 }
@@ -551,8 +583,17 @@ func (m *Module) Health() module.Health {
 		state, detail = module.Degraded, "block list: "+m.blockErr.Error()
 	case m.watchErr != nil:
 		state, detail = module.Degraded, "block-list enforcement: "+m.watchErr.Error()
+	case m.store != nil && m.store.protectErr != nil:
+		state, detail = module.Degraded, m.store.protectErr.Error()
+	case m.isoErr != nil:
+		state, detail = module.Degraded, "isolation: "+m.isoErr.Error()
 	case !m.cfg.EnforceBlocklist:
 		detail = "block-list enforcement disabled by policy"
+	}
+	if h, ok := m.resp.(isolationHealther); ok && state == module.Healthy {
+		if deg, why := h.IsolationHealth(); deg {
+			state, detail = module.Degraded, why
+		}
 	}
 	if state != m.state {
 		m.state, m.since = state, time.Now().UTC()

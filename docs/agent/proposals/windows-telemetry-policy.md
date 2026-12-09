@@ -13,8 +13,9 @@ telemetry policy.
 ```json
 {
   "enabled": true,
-  "event_types": ["process_start", "process_exit", "network_connect", "dns_query",
-                  "file_create", "file_delete", "file_rename", "fim_change"],
+  "event_types": ["process_start", "process_exit", "network_connect", "network_listen",
+                  "dns_query", "file_create", "file_delete", "file_rename", "fim_change",
+                  "logon", "logoff"],
   "exclude_process_names": ["backupagent.exe"],
   "hash_processes": true,
   "poll_interval_seconds": 2,
@@ -39,7 +40,7 @@ telemetry policy.
 | `exclude_process_names` | string[] | `[]` | Bare executable names, case-insensitive; events from those processes are dropped |
 | `hash_processes` | bool | `true` | Fill `process_sha256` on `process_start` (cached by path, size, mtime) |
 | `poll_interval_seconds` | int | `2` | 1–300; polling fallback period |
-| `fim.paths` | string[] | `[]` | Absolute paths (native, `C:\…` or UNC), no `..`; FIM runs only if non-empty and `fim_change` is selected |
+| `fim.paths` | string[] | `[]` | Absolute paths (POSIX `/…`, `C:\…` or UNC) on every OS, no `..`; each agent uses only the entries absolute on its own OS, so one fleet policy can list both. FIM runs only if non-empty and `fim_change` is selected |
 | `fim.interval_seconds` | int | `300` | 10–86400 |
 | `fim.max_files` | int | `20000` | 1–200000; beyond it health is `degraded` and deletions are not reported |
 | `fim.hash_max_bytes` | int | 32 MiB | 0–1 GiB; larger files are compared by size/mtime/mode only |
@@ -60,20 +61,31 @@ telemetry policy.
   the module state directory); `fim_change` carries `raw_event.change` =
   `created | modified | deleted` plus old/new size, mode, mtime and hash.
 
-## Windows coverage today
+## Windows coverage today (round 2)
 
 | Event type | Source | Notes |
 | --- | --- | --- |
 | `process_start` / `process_exit` | Kernel-Process 1/2 | command line, user and SHA-256 added when budget allows |
 | `image_load` | Kernel-Process 5 | opt-in (volume) |
 | `network_connect` | Kernel-Network 12/15/28/31 | TCP connect (outbound) and accept (inbound) |
+| `network_listen` | GetExtendedTcpTable / GetExtendedUdpTable diff | every max(poll_interval, 5 s); owning PID; first poll is the baseline; UDP sockets must survive one poll (client sockets are not "listens"); works unelevated |
 | `dns_query` | DNS-Client 3008 | |
-| `file_create` / `file_delete` / `file_rename` | Kernel-File 30/26/27 | rename carries the new path only (TODO: old path) |
-| `registry_set` / `registry_delete` | Kernel-Registry 5/6/3 | opt-in; key may be relative (TODO: KeyObject tracking) |
+| `file_create` / `file_delete` | Kernel-File 30/26 | |
+| `file_rename` | Kernel-File 27 + FileKey tracking (10/11) | `old_file_path` when the file's name was seen since the session started |
+| `file_modify` | Kernel-File 16 (Write) + FileKey tracking | opt-in; one event per file per 60 s; write decodes capped at 2000/s before TDH (sampled, reported in health detail); files opened before the session started are not attributed |
+| `registry_set` / `registry_delete` | Kernel-Registry 5/6/3 + KeyObject tracking (1/2/13) | opt-in; full `HKLM\…`/`HKU\…` path; `raw_event.key_resolved=false` when the key was opened before the session started; open/close decodes capped at 4000/s |
+| `logon` / `logoff` | WTSEnumerateSessionsW diff | every max(poll_interval, 5 s); console, RDP (client IP), fast user switching; disconnect ≠ logoff; works without audit policy; no network/service logons |
 | `fim_change` | portable poller | all OSes |
-| `file_modify` | — | TODO: needs path-scoped Kernel-File write filtering to stay in budget |
-| `network_listen` | — | TODO: GetExtendedTcpTable diff |
-| `logon` / `logoff` | — | TODO: Security log subscription (EvtSubscribe) |
+
+Why not the Security log for logons: 4624/4634 need the "Audit Logon"
+policy, the Security-Auditing provider cannot be enabled in a private ETW
+session, and network/service logons are very high volume. WTS polling
+gives interactive logons, which is what the SOC asks for, with no
+dependency on host policy.
+
+Field names relied on are listed in `internal/sensors/etw/providers_windows.go`;
+`TestETWFileRegistryLive` (opt-in, elevated) confirms them on a real
+machine.
 
 ## Related requests to the core lane
 
