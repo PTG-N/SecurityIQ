@@ -384,17 +384,24 @@ describe('AgentCommandService results and expiry', () => {
 
 describe('gated operations: software, patches, artefacts (decision 4)', () => {
   const ACTION = '55555555-5555-4555-8555-555555555555';
-  /** A store holding, for each `id/platform`, a valid manifest and a package matching it. */
+  /**
+   * A store holding, for each `id/platform`, a valid manifest and a package of
+   * its size. Packages are never read at issue time: stat only (streamed
+   * packages, core round 4); get() never returns package bytes.
+   */
   const store = (available: string[]) => {
     const pkg = Buffer.from('msi bytes');
+    const has = (ref: any) => available.includes(`ARTIFACT_KIND_SOFTWARE_PACKAGE/${ref.version}/${ref.platform}`);
     return {
       get: jest.fn(async (ref: any) => {
-        if (!available.includes(`ARTIFACT_KIND_SOFTWARE_PACKAGE/${ref.version}/${ref.platform}`)) return null;
-        if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE') return pkg;
+        if (!has(ref) || ref.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE') return null;
         return Buffer.from(JSON.stringify({ id: ref.version, platform: ref.platform, format: 'msi',
           sha256: createHash('sha256').update(pkg).digest('hex'), size: pkg.length, product: { name: 'VLC' },
           uninstall: { msi_product_code: '{12345678-1234-1234-1234-123456789ABC}' } }));
       }),
+      stat: jest.fn(async (ref: any) => (has(ref) && ref.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE' ? { size: pkg.length } : null)),
+      open: jest.fn(async () => { throw new Error('issue-time checks must not open packages'); }),
+      maxBytes: () => 2 * 1024 ** 3,
     };
   };
   const approval = (type: string, extra: object = {}) => ({ id: GATE, type, deviceId: DEVICE, responseActionId: ACTION, ...extra });

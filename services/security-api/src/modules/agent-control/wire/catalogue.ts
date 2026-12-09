@@ -93,10 +93,10 @@ export const AGENT_GATED_OPERATIONS: AgentCommandType[] = [
 
 /**
  * The agent module whose heartbeat must report healthy before the dispatcher
- * issues a gated operation (docs/agent/CONTRACTS.md, "Modules"). No agent
- * module claims COLLECT_ARTEFACT yet; `collect` is the name reserved for it,
- * so until a module of that name is healthy and declares the command, the
- * dispatcher reports the action as approved but NOT enforced.
+ * issues a gated operation (docs/agent/CONTRACTS.md, "Modules"). The
+ * `collect` module (collect lane) takes COLLECT_ARTEFACT; until a module of
+ * that name is healthy and declares the command, the dispatcher reports the
+ * action as approved but NOT enforced.
  */
 export const GATED_OPERATION_MODULE: Record<string, string> = {
   INSTALL_SOFTWARE: 'software',
@@ -114,6 +114,9 @@ export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, num
   INSTALL_PATCHES: 24 * 3600,
   INSTALL_SOFTWARE: 24 * 3600,
   UNINSTALL_SOFTWARE: 24 * 3600,
+  // The collect module answers `accepted` and uploads the artefact later
+  // (WIRE.md documents the 2-hour deadline).
+  COLLECT_ARTEFACT: 2 * 3600,
 };
 
 /** The response actions the dispatcher may hand to an agent (server mode edr_delegate). */

@@ -18,10 +18,22 @@
  *    Go verifies them with controlplane.Client.Enrol (key acceptance),
  *    sigkey, command.Verifier, policy.Verify, crypto/x509 and
  *    Client.SetClientCertificate, and refuses tampered copies.
+ * 3. The REAL Go agent (agent.New + Run) enrols against a Node server that
+ *    serves artefacts with the control plane's own code
+ *    (artifacts/artifact-files.ts, artifact-serving.ts), and fetches a ~50 MB
+ *    software package published through the streamed upload: signed
+ *    manifest, unsigned streamed package with Content-Length, verified by
+ *    size and SHA-256; agent heap and server RSS stay flat.
  */
 import { strict as assert } from 'node:assert';
-import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
+import { ArtifactFiles } from '../artifacts/artifact-files';
+import { parseArtifactRef } from '../artifacts/artifact-ref';
+import { artifactToSign, prepareSoftwarePackage, sendSoftwarePackage } from '../artifacts/artifact-serving';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -162,7 +174,7 @@ async function main() {
     };
     const artefact = Buffer.from('{"bundle_id":"interop","rules":[]}');
     // Decision 4: a software package = signed manifest (domain-separated
-    // signing bytes) + raw-signed bytes matching its sha256/size.
+    // signing bytes) + unsigned bytes matching its sha256/size.
     const pkgBytes = Buffer.from('interop msi package bytes \u00e9');
     const manifestBody = Buffer.from(JSON.stringify({
       id: '7zip.7zip-24.08', platform: 'windows', arch: 'amd64', format: 'msi',
@@ -202,11 +214,11 @@ async function main() {
         manifest_b64: manifestBody.toString('base64'),
         manifest_signing_b64: manifestSigningBytes(manifestBody).toString('base64'),
         manifest_sig: (await signer.sign(manifestSigningBytes(manifestBody))).toString('base64'),
+        // Packages are not signed (core round 4): the manifest binds them.
         package_b64: pkgBytes.toString('base64'),
-        package_sig: (await signer.sign(pkgBytes)).toString('base64'),
       });
     }
-    assert.equal(vault.signCalls(), specs.length + 4, 'every Key Vault signature came from the vault');
+    assert.equal(vault.signCalls(), specs.length + 3, 'every Key Vault signature came from the vault');
 
     const certificates: Array<{ name: string; chain_pem: string; ca_pem: string }> = [];
     for (const [name, key] of [
@@ -230,13 +242,160 @@ async function main() {
     if (!/--- PASS: TestVerifyServer/.test(log2)) throw new Error(log2);
     for (const line of log2.split('\n').filter((l) => /interop_test\.go:\d+:/.test(l))) console.log(`     go: ${line.replace(/^\s*interop_test\.go:\d+:\s*/, '')}`);
     ok(`go: for Ed25519 file, P-256 file and Key Vault HSM ES256 keys, controlplane.Client.Enrol accepts command_public_key and command.Verifier accepts the ${specs.length} TS-signed commands (incl. BLOCK_HASH expiresAt, INSTALL/UNINSTALL_SOFTWARE); replay, tampering and the other key's signatures are rejected`);
-    ok('go: agent.ManifestSigningBytes equals the TS signing bytes; each TS-signed software manifest verifies (a raw body signature does not), decodes as module.SoftwareManifest, and the raw-signed package matches its sha256/size');
+    ok('go: agent.ManifestSigningBytes equals the TS signing bytes; each TS-signed software manifest verifies (a raw body signature does not), decodes as module.SoftwareManifest, and the package matches its sha256/size');
     ok('go: policy.Verify accepts each TS-signed policy (raw section bytes) and rejects a changed version; each artefact signature verifies with sigkey');
     ok('go: certificates issued from the Go CSR by Ed25519 and P-256 CAs verify for clientAuth and Client.SetClientCertificate accepts them');
+
+    // ── 3. The real agent fetches a streamed ~50 MB package from the control plane's artefact code ──
+    await streamedPackage(mod, keyDir, deviceId, token);
+
     console.log(`\n${passed} interop check(s) passed`);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+}
+
+/**
+ * Step 3. A Node HTTP server answers enrol/session/events like the control
+ * plane, and serves artefacts with the SAME code the controller uses
+ * (artifacts/artifact-files.ts + artifact-serving.ts): the package is
+ * published through publishSoftwarePackage (streamed upload, manifest from
+ * computed values), the manifest is signed by the Key Vault-shaped ES256
+ * provider, and the package is streamed unsigned. The real Go agent
+ * (agent.New + Run) enrols, starts modules, and Runtime.FetchSoftwarePackage
+ * downloads and verifies it.
+ */
+async function streamedPackage(mod: string, keyDir: string, deviceId: string, token: string) {
+  const goarch = execFileSync('go', ['env', 'GOARCH'], { encoding: 'utf8', env: { ...process.env, GOTOOLCHAIN: 'local' } }).trim();
+  const goos = execFileSync('go', ['env', 'GOOS'], { encoding: 'utf8', env: { ...process.env, GOTOOLCHAIN: 'local' } }).trim();
+  const store = join(keyDir, 'artifacts');
+  const files = new ArtifactFiles(store);
+
+  // ~50 MB, generated in 1 MiB chunks and hashed independently of the store.
+  const SIZE = 50 * 1024 * 1024 + 12345;
+  const expected = createHash('sha256');
+  const gen = Readable.from((function* () {
+    for (let sent = 0; sent < SIZE;) {
+      const c = randomBytes(Math.min(1024 * 1024, SIZE - sent));
+      expected.update(c);
+      sent += c.length;
+      yield c;
+    }
+  })());
+  const published = await files.publishSoftwarePackage({
+    softwareId: 'interop-tool-1.0', platform: goos, arch: goarch, format: goos === 'windows' ? 'msi' : 'deb',
+    product: { name: 'Interop Tool', version: '1.0' },
+    msiProductCode: goos === 'windows' ? '{12345678-1234-1234-1234-123456789ABC}' : undefined,
+    body: gen, declaredLength: SIZE,
+  });
+  const sha256 = expected.digest('hex');
+  assert.equal(published.manifest.sha256, sha256, 'manifest sha256 is the computed one');
+  assert.equal(published.manifest.size, SIZE);
+  // A second package, then changed in storage (same size): the server must refuse it.
+  const bad = await files.publishSoftwarePackage({
+    softwareId: 'interop-tampered', platform: goos, arch: 'any', format: goos === 'windows' ? 'msi' : 'deb',
+    product: { name: 'Tampered' }, msiProductCode: goos === 'windows' ? '{12345678-1234-1234-1234-123456789ABC}' : undefined,
+    body: Readable.from([Buffer.alloc(4096, 1)]),
+  });
+  writeFileSync(join(store, 'ARTIFACT_KIND_SOFTWARE_PACKAGE', 'interop-tampered', bad.leaf), Buffer.alloc(4096, 2));
+
+  const vault = fakeKeyVault(TENANT);
+  const signer = await new KeyVaultCommandKeyProvider({ client: vault.client, keyTemplate: 'siq-command-key-{tenant}', requireHsm: true }).signerFor(TENANT);
+  const caKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+  writeFileSync(join(keyDir, 'stream-ca.key'), caKey.export({ format: 'pem', type: 'pkcs8' }) as string);
+  writeFileSync(join(keyDir, 'stream-ca.crt'), buildSelfSignedCa(caKey, 'SecurityIQ Device CA (stream)', new Date(), 86400));
+  const ca = (await new FileDeviceCaProvider({ keyFile: join(keyDir, 'stream-ca.key'), certFile: join(keyDir, 'stream-ca.crt'), production: false, lifetimeSeconds: 86400 }).caFor(TENANT))!;
+
+  let enrolledHex = '';
+  const served: Array<{ kind: string; status: number; contentLength: unknown; signature: unknown }> = [];
+  const API = '/api/v1/agent-control/';
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', async () => {
+      const body = Buffer.concat(chunks);
+      const url = req.url ?? '';
+      const reply = (status: number, obj: unknown) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(obj)); };
+      try {
+        const input: SignatureInput = {
+          method: req.method ?? '', pathWithQuery: url, rawBody: req.method === 'GET' ? undefined : body,
+          headerDevice: String(req.headers['x-securityiq-device'] ?? ''), headerPublicKey: String(req.headers['x-securityiq-publickey'] ?? ''),
+          headerSignature: String(req.headers['x-securityiq-signature'] ?? ''),
+        };
+        if (url === `${API}enrol`) {
+          const json = JSON.parse(body.toString('utf8'));
+          if (json.enrolment_token !== token) return reply(200, { accepted: false, message: 'bad token' });
+          const pub = fromBase64(json.public_key)!;
+          if (!verifyRequestSignature(input, pub.toString('hex')).ok || json.device_id !== deviceIdFromPublicKey(pub)) return reply(401, {});
+          enrolledHex = pub.toString('hex');
+          const cert = await ca.issue(parseAndVerifyCsr(fromBase64(json.csr)!).spki, json.device_id, TENANT, new Date());
+          return reply(200, { accepted: true, message: 'enrolled', tenant_id: TENANT,
+            client_certificate: Buffer.from(cert.chainPem).toString('base64'), command_public_key: signer.publicKeyBytes().toString('base64') });
+        }
+        if (!enrolledHex || !verifyRequestSignature(input, enrolledHex).ok) return reply(401, {});
+        if (url === `${API}session`) return setTimeout(() => reply(200, { messages: [], poll_after_seconds: 1 }), 200);
+        if (url === `${API}events`) return reply(200, { accepted: (JSON.parse(body.toString('utf8')).events ?? []).length, rejected: 0 });
+        const m = /^\/api\/v1\/agent-control\/artifacts\/([^/?]+)\/([^/?]+)\?(.*)$/.exec(url);
+        const q = new URLSearchParams(m?.[3] ?? '');
+        const ref = m ? parseArtifactRef(decodeURIComponent(m[1]), decodeURIComponent(m[2]), q.get('platform') ?? '', q.get('arch') ?? '') : null;
+        if (!ref) return reply(404, {});
+        // ── The controller's artefact branch, with the same functions ──
+        if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE') {
+          const pkg = await prepareSoftwarePackage(files, ref);
+          if ('refused' in pkg) { served.push({ kind: ref.kind, status: 404, contentLength: null, signature: null }); return reply(404, {}); }
+          served.push({ kind: ref.kind, status: 200, contentLength: res.getHeader('Content-Length'), signature: undefined });
+          await sendSoftwarePackage(res, pkg.opened);
+          served[served.length - 1].contentLength = res.getHeader('Content-Length');
+          served[served.length - 1].signature = res.getHeader('X-SecurityIQ-Artifact-Signature');
+          return;
+        }
+        const bytes = await files.get(ref);
+        const prepared = bytes ? await artifactToSign(files, ref, bytes) : { refused: 'none' };
+        if (!bytes || 'refused' in prepared) { served.push({ kind: ref.kind, status: 404, contentLength: null, signature: null }); return reply(404, {}); }
+        const sig = (await signer.sign(prepared.toSign)).toString('base64');
+        served.push({ kind: ref.kind, status: 200, contentLength: bytes.length, signature: sig });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('X-SecurityIQ-Artifact-Signature', sig);
+        res.end(bytes);
+      } catch (err) {
+        if (!res.headersSent) reply(500, { error: String(err) });
+        else res.destroy();
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  global.gc?.();
+  const rssBefore = process.memoryUsage().rss;
+  let rssPeak = rssBefore;
+  const sampler = setInterval(() => { rssPeak = Math.max(rssPeak, process.memoryUsage().rss); }, 10);
+  try {
+    const log = await new Promise<string>((resolve, reject) => {
+      execFile('go', ['test', '-count=1', '-v', '-run', '^TestStreamedPackage$', './internal/interop/'], {
+        cwd: mod, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 600_000,
+        env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', INTEROP_SERVER: url, INTEROP_TOKEN: token,
+          INTEROP_SOFTWARE_ID: 'interop-tool-1.0', INTEROP_SOFTWARE_SHA256: sha256, INTEROP_SOFTWARE_SIZE: String(SIZE),
+          INTEROP_TAMPERED_ID: 'interop-tampered' },
+      }, (err, stdout, stderr) => (err ? reject(new Error(`${err.message}\n${stdout}\n${stderr}`)) : resolve(stdout)));
+    });
+    if (!/--- PASS: TestStreamedPackage/.test(log)) throw new Error(log);
+    for (const line of log.split('\n').filter((l) => /interop_test\.go:\d+:/.test(l))) console.log(`     go: ${line.replace(/^\s*interop_test\.go:\d+:\s*/, '')}`);
+  } finally {
+    clearInterval(sampler);
+    server.close();
+  }
+  const pkgServed = served.filter((s) => s.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE' && s.status === 200);
+  assert.equal(pkgServed.length, 1, 'the good package was served once');
+  assert.equal(String(pkgServed[0].contentLength), String(SIZE), 'Content-Length');
+  assert.equal(pkgServed[0].signature, undefined, 'no signature header on a package');
+  assert.ok(served.some((s) => s.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE' && s.status === 404), 'the tampered package was refused');
+  assert.ok(served.filter((s) => s.kind === 'ARTIFACT_KIND_SOFTWARE_MANIFEST' && s.status === 200).every((s) => typeof s.signature === 'string'), 'manifests signed');
+  const growthMb = (rssPeak - rssBefore) / (1024 * 1024);
+  console.log(`     ts: served ${SIZE} bytes; server RSS peak growth ${growthMb.toFixed(1)} MB`);
+  assert.ok(growthMb < 40, `server RSS grew ${growthMb.toFixed(1)} MB while streaming a ${SIZE >> 20} MB package`);
+  ok(`go+ts: the REAL agent (agent.New + Run, enrolled against the TS server) fetched a ${SIZE >> 20} MB package published through publishSoftwarePackage, streamed by prepareSoftwarePackage/sendSoftwarePackage with Content-Length and no signature, and verified it against the Key Vault ES256-signed manifest with flat heap`);
+  ok('go+ts: a package changed in storage after publishing is refused by the server (404) and the agent fails closed; an unknown id is refused');
 }
 
 main().catch((err) => {

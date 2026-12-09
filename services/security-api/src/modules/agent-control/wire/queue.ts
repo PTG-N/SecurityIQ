@@ -38,7 +38,7 @@ export function failOverdueAcceptedSql(forDevice: boolean): string {
 /**
  * Decision 3: until when an `accepted` command stays open. Long-running types
  * (INSTALL_PATCHES, INSTALL_SOFTWARE, UNINSTALL_SOFTWARE) get 24 hours from
- * issue; every other type keeps its normal expiry.
+ * issue, COLLECT_ARTEFACT 2 hours; every other type keeps its normal expiry.
  */
 export function acceptedDeadline(type: string, issuedAt: Date, expiresAt: Date): Date {
   const seconds = LONG_RUNNING_DEADLINE_SECONDS[type as AgentCommandType];

@@ -1,7 +1,9 @@
 # Proposal (core lane, round 4): streamed software packages
 
 **Status:** proposed 9 Dec 2026, for the **control-plane** and **patch**
-lanes. The agent side is done (`internal/agent/software.go`,
+lanes. **Control-plane part applied** 9 Dec 2026 (control-plane round 5,
+see "Applied" below). **Patch-lane part still open** (`software/install.go`
+still caps packages at 100 MB). The agent side is done (`internal/agent/software.go`,
 `controlplane.Client.FetchArtifactTo`, `cmd/devcp`). Reference:
 `docs/agent/WIRE.md` "Software packages".
 
@@ -52,7 +54,41 @@ Needed only to serve packages over 100 MB, but recommended now:
    `Content-Length`, no signature header, and the process RSS does not grow
    by the package size.
 
+### Applied (control-plane round 5, 9 Dec 2026)
+
+- Items 1-4 as proposed, in dependency-free files so the interop check can
+  run them: `artifacts/artifact-ref.ts` (kinds, limits; kind 6 = 2 GB),
+  `artifacts/artifact-files.ts` (`open` streams from an open file handle,
+  bounded to the stat'd size, with a SHA-256 computed once per file version
+  and cached; `get` never returns package bytes; `stat` for the issue-time
+  check), `artifacts/artifact-serving.ts` (`prepareSoftwarePackage`,
+  `sendSoftwarePackage`; `artifactToSign` refuses kind 6).
+  `artifact-store.ts` is the Nest wrapper and re-exports the old names.
+- The controller streams kind 6 with `Content-Length`, no
+  `X-SecurityIQ-Artifact-Signature`, and no command-key call; it is served
+  only when size and SHA-256 equal the manifest's. Manifests (kind 7) and
+  every other kind are unchanged (in memory, signed).
+- The cap is `AGENT_SOFTWARE_PACKAGE_MAX_BYTES` (default 2 GB, range
+  1 MiB-16 GiB), also applied to manifest `size` at serve time.
+- New: `POST /api/v1/agent-control/admin/software-packages/:softwareId`
+  streams an upload (raw `application/octet-stream`) to storage, computing
+  sha256 and size while writing; the manifest is generated from those
+  values. Published id/platform/arch is immutable (409). The store is shared
+  by all tenants, so only tenants in `AGENT_SOFTWARE_PUBLISH_TENANTS` may
+  upload (empty by default).
+- Item 5 (proxy buffering) is documented in `.env.example`; no proxy config
+  is in this lane.
+- Item 6: `artifact-store.spec.ts` streams a 150 MB sparse package (right
+  `Content-Length`, no signature header, RSS growth under 64 MB);
+  `__selfcheck__/interop.ts` has the real agent fetch and verify a ~50 MB
+  package from this code.
+
 ## Patch lane (`internal/modules/software/`)
+
+**Not applied (not the control-plane lane's folder).** Until it is, a
+package between 100 MB and 2 GB is served by the control plane and verified
+by the agent, then refused by the software module.
+
 
 `install.go` has `maxPackageSize = 100 << 20 // matches the agent's artefact
 cap` and `verifyPackage` refuses larger files. With the new agent cap a

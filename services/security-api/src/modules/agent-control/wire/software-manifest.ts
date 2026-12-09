@@ -7,8 +7,11 @@
  *   X-SecurityIQ-Artifact-Signature is the command key over
  *   manifestSigningBytes(body) — domain-separated, NOT a raw signature over
  *   the body, so a manifest signature can never pass as another artefact's.
- * - ARTIFACT_KIND_SOFTWARE_PACKAGE (6): the package bytes (max 100 MB),
- *   signed raw like every artefact, and equal to the manifest's sha256/size.
+ * - ARTIFACT_KIND_SOFTWARE_PACKAGE (6): the package bytes, streamed and NOT
+ *   signed (core round 4, WIRE.md "Software packages"): the agent accepts
+ *   them only when byte count and SHA-256 equal the signed manifest's `size`
+ *   and `sha256`. Capped by AGENT_SOFTWARE_PACKAGE_MAX_BYTES (default 2 GB,
+ *   the agent's default `max_software_package_bytes`).
  *
  * Both are fetched on demand when the agent handles INSTALL_SOFTWARE; the
  * server never sends an UpdateNotice for kind 6 (the agent refuses one).
@@ -21,7 +24,8 @@ import { createHash } from 'node:crypto';
 
 export const SOFTWARE_MANIFEST_DOMAIN = 'securityiq-software-manifest-v1';
 export const MAX_MANIFEST_BYTES = 64 * 1024;
-export const MAX_PACKAGE_BYTES = 100 * 1024 * 1024;
+/** Default package cap, equal to the agent's DefaultMaxPackageBytes (2 << 30). */
+export const DEFAULT_MAX_PACKAGE_BYTES = 2 * 1024 ** 3;
 export const SOFTWARE_FORMATS = ['msi', 'msix', 'pkg', 'deb', 'rpm'] as const;
 export type SoftwareFormat = (typeof SOFTWARE_FORMATS)[number];
 
@@ -58,10 +62,12 @@ export interface SoftwareManifest {
  * Parse and check a manifest body for `id` on `platform`/`arch` (arch 'any'
  * or '' skips the arch match). Mirrors the agent's checkManifest and adds the
  * catalogue rules the agent relies on: a product name, and a product code for
- * MSI (UNINSTALL_SOFTWARE needs it). Returns the manifest or the reasons.
+ * MSI (UNINSTALL_SOFTWARE needs it). `maxPackageBytes` is the server's
+ * package cap (default DEFAULT_MAX_PACKAGE_BYTES). Returns the manifest or
+ * the reasons.
  */
 export function parseSoftwareManifest(
-  body: Buffer, expect: { id: string; platform?: string; arch?: string },
+  body: Buffer, expect: { id: string; platform?: string; arch?: string; maxPackageBytes?: number },
 ): { manifest: SoftwareManifest; errors: [] } | { manifest: null; errors: string[] } {
   const errors: string[] = [];
   if (body.length === 0 || body.length > MAX_MANIFEST_BYTES) return { manifest: null, errors: [`manifest must be 1–${MAX_MANIFEST_BYTES} bytes`] };
@@ -82,7 +88,8 @@ export function parseSoftwareManifest(
   }
   if (!(SOFTWARE_FORMATS as readonly string[]).includes(m.format)) errors.push(`format must be one of ${SOFTWARE_FORMATS.join(', ')}`);
   if (typeof m.sha256 !== 'string' || !SHA256_RE.test(m.sha256)) errors.push('sha256 must be 64 lower-case hex digits');
-  if (!Number.isSafeInteger(m.size) || m.size <= 0 || m.size > MAX_PACKAGE_BYTES) errors.push(`size must be 1–${MAX_PACKAGE_BYTES}`);
+  const maxPackage = expect.maxPackageBytes ?? DEFAULT_MAX_PACKAGE_BYTES;
+  if (!Number.isSafeInteger(m.size) || m.size <= 0 || m.size > maxPackage) errors.push(`size must be 1–${maxPackage}`);
   if (typeof m.product !== 'object' || m.product === null || typeof m.product.name !== 'string' || !m.product.name.trim()) {
     errors.push('product.name is required');
   } else {
@@ -101,7 +108,11 @@ export function parseSoftwareManifest(
   return errors.length ? { manifest: null, errors } : { manifest: m as SoftwareManifest, errors: [] };
 }
 
-/** Do the package bytes match the manifest (size and SHA-256), as the agent checks? */
+/**
+ * Do in-memory package bytes match the manifest (size and SHA-256), as the
+ * agent checks? Small packages and tests only: the server streams packages
+ * (artifacts/artifact-files.ts) and never loads them.
+ */
 export function packageMatchesManifest(bytes: Buffer, manifest: SoftwareManifest): boolean {
   return bytes.length === manifest.size && createHash('sha256').update(bytes).digest('hex') === manifest.sha256;
 }

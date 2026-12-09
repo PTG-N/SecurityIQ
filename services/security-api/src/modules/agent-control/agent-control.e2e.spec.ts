@@ -44,12 +44,14 @@ import { AgentPolicyService } from './agent-policy.service';
 import { bindTenant } from './agent-tenancy';
 import { commandSigningBytes, policySigningBytes } from './wire/canonical';
 import { deviceIdFromPublicKey, rawPublicKey, signEd25519, verifyEd25519 } from './wire/ed25519';
+import { manifestSigningBytes } from './wire/software-manifest';
 import { buildCsr, buildSelfSignedCa } from './wire/x509';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const OWNER_URL = process.env.DATABASE_OWNER_URL || DATABASE_URL;
 const describeDb = DATABASE_URL ? describe : describe.skip;
 const API = '/api/v1/agent-control';
+const E2E_PACKAGE = Buffer.alloc(5 * 1024 * 1024 + 11, 0x42);
 
 function migrationClasses(): Function[] {
   const dir = join(__dirname, '../../migrations');
@@ -129,6 +131,13 @@ describeDb('agent-control e2e (Postgres)', () => {
     writeFileSync(join(work, 'ca.crt'), buildSelfSignedCa(ca, 'SecurityIQ Device CA (e2e)', new Date(), 86400));
     mkdirSync(join(work, 'artifacts/ARTIFACT_KIND_RULE_BUNDLE/2'), { recursive: true });
     writeFileSync(join(work, 'artifacts/ARTIFACT_KIND_RULE_BUNDLE/2/any-any'), '{"bundle_id":"e2e","rules":[{"id":"r1"}]}');
+    // A streamed software package (kind 6) and its manifest (kind 7).
+    mkdirSync(join(work, 'artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/e2e-tool'), { recursive: true });
+    mkdirSync(join(work, 'artifacts/ARTIFACT_KIND_SOFTWARE_MANIFEST/e2e-tool'), { recursive: true });
+    writeFileSync(join(work, 'artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/e2e-tool/linux-any'), E2E_PACKAGE);
+    writeFileSync(join(work, 'artifacts/ARTIFACT_KIND_SOFTWARE_MANIFEST/e2e-tool/linux-any'), JSON.stringify({
+      id: 'e2e-tool', platform: 'linux', format: 'deb', sha256: createHash('sha256').update(E2E_PACKAGE).digest('hex'),
+      size: E2E_PACKAGE.length, product: { name: 'E2E Tool' }, uninstall: {} }));
 
     Object.assign(process.env, {
       NODE_ENV: 'test',
@@ -315,6 +324,23 @@ describeDb('agent-control e2e (Postgres)', () => {
       .set('X-SecurityIQ-Device', deviceId).set('X-SecurityIQ-PublicKey', devicePub.toString('hex'))
       .set('X-SecurityIQ-Signature', signEd25519(device, Buffer.from(uri)).toString('hex'))
       .expect(401);
+
+    // 7b. Software package (kind 6): streamed with Content-Length and NO
+    //     signature header; its manifest (kind 7) signed over the
+    //     domain-separated signing bytes.
+    const binary = (res: any, cb: any) => { const c: Buffer[] = []; res.on('data', (d: Buffer) => c.push(d)); res.on('end', () => cb(null, Buffer.concat(c))); };
+    const getSigned = (u: string) => request(http).get(u)
+      .set('X-SecurityIQ-Device', deviceId)
+      .set('X-SecurityIQ-PublicKey', devicePub.toString('hex'))
+      .set('X-SecurityIQ-Signature', signEd25519(device, Buffer.from(u)).toString('hex'))
+      .set('X-Client-Cert-Sha256', certFingerprint)
+      .buffer(true).parse(binary);
+    const pkgRes = await getSigned(`${API}/artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/e2e-tool?platform=linux&arch=amd64`).expect(200);
+    expect(pkgRes.headers['content-length']).toBe(String(E2E_PACKAGE.length));
+    expect(pkgRes.headers['x-securityiq-artifact-signature']).toBeUndefined();
+    expect(Buffer.compare(pkgRes.body, E2E_PACKAGE)).toBe(0);
+    const manRes = await getSigned(`${API}/artifacts/ARTIFACT_KIND_SOFTWARE_MANIFEST/e2e-tool?platform=linux&arch=amd64`).expect(200);
+    expect(verifyEd25519(commandKey, manifestSigningBytes(manRes.body), Buffer.from(manRes.headers['x-securityiq-artifact-signature'], 'base64'))).toBe(true);
 
     // 8. Renewal: not due yet (409); once 70% of the lifetime has passed, a new
     //    certificate with the same CN; the old one survives the grace period,
