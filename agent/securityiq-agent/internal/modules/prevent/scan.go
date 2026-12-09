@@ -503,6 +503,12 @@ func (w *walker) walkDir(dir string, depth int) error {
 				w.sum.FilesSkipped++
 				continue
 			}
+			// Never follow a link to a share or device (SR-04): stat on
+			// it would already authenticate to the remote host.
+			if target, err := os.Readlink(p); err != nil || remotePrefix(target) || driveIsRemote(target) {
+				w.sum.FilesSkipped++
+				continue
+			}
 			fi, err := os.Stat(p)
 			if err != nil {
 				w.sum.Errors++ // dangling link or loop

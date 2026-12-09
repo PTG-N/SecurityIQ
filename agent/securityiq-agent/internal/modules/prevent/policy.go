@@ -138,16 +138,26 @@ func ParsePolicy(section json.RawMessage) (*Policy, error) {
 	return p, nil
 }
 
+// isAbs reports whether a policy path is absolute (a Unix path or a
+// Windows drive path). UNC and device paths are refused before this is
+// asked (checkPathSyntax, SR-04).
 func isAbs(p string) bool {
-	return filepath.IsAbs(p) || isWindowsAbsPath(p)
+	return !remotePrefix(p) && (strings.HasPrefix(p, "/") || isWindowsDriveAbs(p))
 }
 
-func isWindowsAbsPath(p string) bool {
-	if len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
-		c := p[0] | 0x20
-		return c >= 'a' && c <= 'z'
+// checkArtefactPath allows an absolute local path or a plain path relative
+// to the state directory (no '..', no drive or root prefix).
+func checkArtefactPath(f string) error {
+	if remotePrefix(f) || strings.HasPrefix(f, "/") || isWindowsDriveAbs(f) {
+		return checkPathSyntax(f)
 	}
-	return strings.HasPrefix(p, `\\`)
+	if err := checkPatternSafe(f); err != nil {
+		return err
+	}
+	if hasDotDot(f) || strings.ContainsRune(f, ':') || strings.HasPrefix(f, `\`) {
+		return fmt.Errorf("%w: %q must be absolute or relative to the state directory, without '..'", errUnsafePath, f)
+	}
+	return nil
 }
 
 func hasDotDot(p string) bool {
@@ -178,13 +188,18 @@ func (p *Policy) validate() error {
 	}
 	for _, list := range [][]string{p.HashSets, p.RuleSets} {
 		for _, f := range list {
-			if f == "" || hasDotDot(f) || strings.ContainsRune(f, 0) {
-				return fmt.Errorf("artefact path %q must be absolute or relative to the state directory, without '..'", f)
+			if err := checkArtefactPath(f); err != nil {
+				return fmt.Errorf("artefact path: %v", err)
 			}
 		}
 	}
 	if len(p.Exclusions) > maxPolicyPaths {
 		return fmt.Errorf("at most %d exclusions", maxPolicyPaths)
+	}
+	for _, ex := range p.Exclusions {
+		if err := checkPatternSafe(ex); err != nil {
+			return fmt.Errorf("exclusions: %v", err)
+		}
 	}
 	l := &p.Limits
 	if l.MaxFiles < 0 || l.MaxDepth < 0 || l.MaxFileSizeMB < 0 || l.MaxScanMB < 0 || l.MaxFindings < 0 {
@@ -207,8 +222,8 @@ func (p *Policy) validate() error {
 			return fmt.Errorf("schedule.paths needs 1 to %d absolute paths", maxPolicyPaths)
 		}
 		for _, sp := range s.Paths {
-			if !isAbs(sp) || hasDotDot(sp) {
-				return fmt.Errorf("schedule.paths: %q must be absolute without '..'", sp)
+			if err := checkPathSyntax(sp); err != nil {
+				return fmt.Errorf("schedule.paths: %v", err)
 			}
 		}
 	}
@@ -222,8 +237,8 @@ func (p *Policy) validate() error {
 		return fmt.Errorf("at most %d canaries.extra_roots", maxCanaryRoots)
 	}
 	for _, d := range p.Canaries.ExtraRoots {
-		if !isAbs(d) || hasDotDot(d) || strings.ContainsRune(d, 0) {
-			return fmt.Errorf("canaries.extra_roots: %q must be absolute without '..'", d)
+		if err := checkPathSyntax(d); err != nil {
+			return fmt.Errorf("canaries.extra_roots: %v", err)
 		}
 	}
 	if ci := time.Duration(p.Canaries.CheckInterval); ci != 0 && ci < floorCheck {
@@ -274,15 +289,19 @@ func (p *Policy) loadEngine(stateDir string) (*Engine, error) {
 	if len(p.HashSets)+len(p.RuleSets) == 0 {
 		return nil, nil
 	}
-	resolve := func(f string) string {
-		if isAbs(f) {
-			return f
+	resolve := func(f string) (string, error) {
+		if !isAbs(f) {
+			f = filepath.Join(stateDir, f)
 		}
-		return filepath.Join(stateDir, f)
+		return f, localAbs(f)
 	}
 	eng := &Engine{Hashes: NewHashSet()}
 	for _, f := range p.HashSets {
-		a, err := LoadArtefactFile(resolve(f), p.keys, KindHashSet)
+		path, err := resolve(f)
+		if err != nil {
+			return nil, err
+		}
+		a, err := LoadArtefactFile(path, p.keys, KindHashSet)
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +312,11 @@ func (p *Policy) loadEngine(stateDir string) (*Engine, error) {
 	}
 	var srcs []RuleSource
 	for _, f := range p.RuleSets {
-		a, err := LoadArtefactFile(resolve(f), p.keys, KindYaraSet)
+		path, err := resolve(f)
+		if err != nil {
+			return nil, err
+		}
+		a, err := LoadArtefactFile(path, p.keys, KindYaraSet)
 		if err != nil {
 			return nil, err
 		}

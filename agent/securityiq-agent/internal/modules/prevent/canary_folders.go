@@ -85,6 +85,9 @@ func AgentCanaryFolders() []string {
 }
 
 func isOwnedCanaryFolder(dir string) bool {
+	if localAbs(dir) != nil {
+		return false // never probe a network or device path (SR-04)
+	}
 	fi, err := os.Lstat(filepath.Join(dir, CanaryOwnerFile))
 	return err == nil && fi.Mode().IsRegular()
 }
@@ -92,6 +95,12 @@ func isOwnedCanaryFolder(dir string) bool {
 // ensureCanaryFolder creates dir (and its parents) if missing, adopts it if
 // it exists empty, and refuses a folder the agent does not own.
 func ensureCanaryFolder(dir string) error {
+	if err := localAbs(dir); err != nil {
+		return err
+	}
+	if !driveIsFixed(dir) {
+		return fmt.Errorf("%s is not on a local fixed drive; not using it", dir)
+	}
 	fi, err := os.Lstat(dir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):

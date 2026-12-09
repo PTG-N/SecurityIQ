@@ -356,6 +356,9 @@ func (m *Module) runScan(ctx context.Context, root, trigger, commandID string) (
 	if !p.IsEnabled() {
 		return Summary{Root: root}, errors.New("prevent is disabled by policy")
 	}
+	if err := localAbs(root); err != nil {
+		return Summary{Root: root}, err // SR-04: never touch a network path
+	}
 	eng := m.engine.Load()
 	if eng == nil {
 		return Summary{Root: root}, errNoEngine
@@ -394,7 +397,12 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 		res.Status, res.Detail = command.Failed, "module not started"
 		return res
 	}
-	path := filepath.Clean(c.Params["path"])
+	raw := c.Params["path"]
+	if err := localAbs(raw); err != nil {
+		res.Status, res.Detail = command.Failed, err.Error()
+		return res
+	}
+	path := filepath.Clean(raw)
 	s, err := m.runScan(ctx, path, "on_demand", c.ID)
 	if err != nil {
 		res.Status, res.Detail = command.Failed, err.Error()
@@ -437,6 +445,9 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 // emits events for a flagged verdict. It is the on-access entry point the
 // telemetry module will call (docs/agent/proposals/prevent-on-access-hook.md).
 func (m *Module) ScanFileNow(path string) (FileResult, error) {
+	if err := localAbs(path); err != nil {
+		return FileResult{Path: path, Verdict: VerdictSkipped, Reason: err.Error()}, err
+	}
 	eng := m.engine.Load()
 	if eng == nil || !m.policy().IsEnabled() {
 		return FileResult{Path: path, Verdict: VerdictSkipped}, errNoEngine
@@ -495,6 +506,9 @@ func (m *Module) OnFileEvent(ev events.Event) {
 	case events.FileCreate, events.FileModify, events.FileRename, events.FIMChange:
 	default:
 		return
+	}
+	if localAbs(ev.File.Path) != nil {
+		return // a file on a share or device: never opened by the agent (SR-04)
 	}
 	if _, dup := m.queued.LoadOrStore(ev.File.Path, struct{}{}); dup {
 		return
