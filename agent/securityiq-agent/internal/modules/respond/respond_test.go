@@ -504,7 +504,28 @@ func TestQuarantineRestoreRoundTrip(t *testing.T) {
 		t.Fatal("restore overwrote an existing file")
 	}
 	_ = os.Remove(p)
-	_ = os.Remove(filepath.Dir(p)) // restore recreates the directory
+	// The folder is renamed away and re-created (same path, new folder):
+	// restore refuses, and never re-creates a missing folder (SR-03).
+	sub := filepath.Dir(p)
+	if err := os.Rename(sub, sub+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if r := m.Execute(ctx, cmd(command.RestoreFile, map[string]string{"quarantineId": id})); r.Status != command.Failed {
+		t.Fatalf("restore into a missing folder: %+v", r)
+	}
+	if _, err := os.Stat(sub); !os.IsNotExist(err) {
+		t.Fatal("restore re-created the missing folder")
+	}
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if r := m.Execute(ctx, cmd(command.RestoreFile, map[string]string{"quarantineId": id})); r.Status != command.Failed {
+		t.Fatalf("restore into a replaced folder: %+v", r)
+	}
+	_ = os.Remove(sub)
+	if err := os.Rename(sub+".moved", sub); err != nil {
+		t.Fatal(err)
+	}
 
 	r = m.Execute(ctx, cmd(command.RestoreFile, map[string]string{"quarantineId": id}))
 	if r.Status != command.Succeeded {

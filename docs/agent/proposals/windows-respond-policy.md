@@ -54,6 +54,36 @@ the previous respond policy stays.
   put back and the command fails.
 - `RESTORE_FILE` refuses to overwrite an existing file and refuses a stored
   file whose hash no longer matches its record.
+- **Links and junctions (security review SR-03, round 4):** quarantine and
+  restore never follow a symbolic link, junction or other reparse point in
+  ANY component of the path. Unix: every component is opened with
+  `openat(O_NOFOLLOW)` from `/`, and the file is read, created
+  (`O_CREAT|O_EXCL|O_NOFOLLOW`) and unlinked only relative to the held
+  folder descriptor (`quarantine_unix.go`). Windows: handles opened with
+  `FILE_FLAG_OPEN_REPARSE_POINT`, reparse points refused, the folder held
+  without `FILE_SHARE_DELETE`, and each handle's
+  `GetFinalPathNameByHandleW` must equal the canonical path — on restore
+  this is checked on the new, empty file before any byte is written; the
+  file is moved and deleted by handle (`quarantine_windows.go`).
+- Quarantine records the original folder's identity (dev:inode or volume
+  serial:file index) and the owner (Unix uid/gid; Windows owner + DACL as
+  SDDL). Restore refuses if the folder no longer exists (it never creates
+  folders) or was replaced, re-applies the `QUARANTINE_FILE` path checks,
+  and restores the original owner and permissions: Unix mode without
+  set-uid/set-gid/sticky bits; Windows owner and DACL with
+  `SeRestorePrivilege`. Records from older agents (no SDDL) get the
+  folder's inherited permissions.
+- **Local paths only (SR-04):** `QUARANTINE_FILE` and `RESTORE_FILE` refuse
+  UNC and device paths (`\\server\share`, `//server/share`, `\\?\…`,
+  `\\.\…`), drive-relative paths, `..`, alternate data streams, DOS device
+  names and, on Windows, any drive that is not a local fixed or removable
+  volume (mapped network and SUBST drives). Same rules for telemetry
+  `fim.paths`. TEMPORARY local helper (`internal/sensors/etw/localpath*.go`)
+  until the core lane's shared validator (`pathsafe.LocalAbs`) lands.
+- **Protected paths (SR-18):** the Windows check canonicalises first
+  (GetFullPathNameW, 8.3 names expanded) and compares whole path
+  components case-insensitively; quarantine re-runs it on the handle's
+  verified final path.
 - A corrupt block-list file is never overwritten: block/unblock commands
   fail and health is `degraded` until it is repaired.
 

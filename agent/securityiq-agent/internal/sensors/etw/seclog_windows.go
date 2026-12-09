@@ -179,7 +179,7 @@ func QueryLogonAudit() (AuditState, error) {
 	if err := procAuditQuerySystemPolicy.Find(); err != nil {
 		return AuditState{}, err
 	}
-	_ = enablePrivilege("SeSecurityPrivilege")
+	_ = EnablePrivilege("SeSecurityPrivilege")
 	guids := [2]GUID{auditLogonGUID, auditLogoffGUID}
 	var out *AuditPolicyInformation
 	ok, _, e := procAuditQuerySystemPolicy.Call(uintptr(unsafe.Pointer(&guids[0])), 2, uintptr(unsafe.Pointer(&out)))
@@ -195,8 +195,8 @@ func QueryLogonAudit() (AuditState, error) {
 	return st, nil
 }
 
-// enablePrivilege enables a privilege the process token already holds.
-func enablePrivilege(name string) error {
+// EnablePrivilege enables a privilege the process token already holds.
+func EnablePrivilege(name string) error {
 	var tok syscall.Token
 	p, _ := syscall.GetCurrentProcess()
 	if err := syscall.OpenProcessToken(p, syscall.TOKEN_ADJUST_PRIVILEGES|syscall.TOKEN_QUERY, &tok); err != nil {

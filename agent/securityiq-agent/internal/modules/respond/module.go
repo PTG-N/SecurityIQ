@@ -131,6 +131,7 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 		m.mu.Unlock()
 		return fmt.Errorf("quarantine store: %w", err)
 	}
+	store.protected = m.protectedQuarantinePath
 	m.rt, m.resp, m.store, m.baseCtx = rt, resp, store, ctx
 	m.blocks, m.blockErr = loadBlockList(rt.StateDir(), m.clock)
 	if m.blockErr != nil {

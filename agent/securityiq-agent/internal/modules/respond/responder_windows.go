@@ -253,18 +253,44 @@ var bootCritical = map[string]bool{
 // windowsProtectedPath refuses quarantining OS files whose loss bricks the
 // device: protected process images and boot-critical binaries under the
 // Windows directory, and anything in the component store (WinSxS).
+//
+// SR-18: the path is first refused if it is not a plain local path
+// (\\?\, \\localhost\C$ and other UNC/device forms), then canonicalised
+// (GetFullPathNameW, 8.3 names expanded) and compared by whole path
+// components, case-insensitively, against the canonical Windows
+// directory. Junctions are handled by the quarantine itself, which calls
+// this again with the handle's verified final path.
 func windowsProtectedPath(p string) error {
-	root := strings.ToLower(etw.SystemRoot())
-	lp := strings.ToLower(filepath.Clean(p))
-	if !strings.HasPrefix(lp, root+`\`) {
+	if err := etw.CheckLocalAbs(p); err != nil {
+		return fmt.Errorf("refused: %w", err)
+	}
+	cp, err := etw.CanonicalPath(p)
+	if err != nil {
+		return fmt.Errorf("refused: cannot canonicalise %s: %w", p, err)
+	}
+	return protectedUnder(windowsRoot(), cp)
+}
+
+// windowsRoot is the canonical Windows directory.
+func windowsRoot() string {
+	root := etw.SystemRoot()
+	if c, err := etw.CanonicalPath(root); err == nil {
+		return c
+	}
+	return root
+}
+
+// protectedUnder applies the rules to a canonical path.
+func protectedUnder(root, cp string) error {
+	if !etw.PathWithin(root, cp, true) {
 		return nil
 	}
-	if strings.HasPrefix(lp, root+`\winsxs\`) {
+	if etw.PathWithin(filepath.Join(root, "WinSxS"), cp, true) {
 		return errors.New("refused: file is in the Windows component store")
 	}
-	name := baseName(lp)
+	name := strings.ToLower(baseName(cp))
 	if IsCritical(name) || bootCritical[name] {
-		return fmt.Errorf("refused: %s is a protected Windows system file", p)
+		return fmt.Errorf("refused: %s is a protected Windows system file", cp)
 	}
 	return nil
 }

@@ -48,6 +48,15 @@ go test -count=1 -v ./internal/modules/respond/ ./internal/modules/telemetry/ ./
 Takes about a minute. The last lines should say `ok` three times. Some
 tests print `SKIP` — that is expected (they belong to (b) and (c)).
 
+Round 4 adds quarantine tests that create **directory junctions** inside
+the test's own temp folder with `cmd /c mklink /J` (no administrator
+rights needed) and check that restore refuses to write through them
+(`TestRestoreRefusesJunctionParent`, `TestQuarantineRefusesJunctionFolder`),
+that a restored file keeps its owner (`TestRestoreKeepsOwnerAndDACL`) and
+that `\\?\`, `\\localhost\C$` and 8.3 forms of Windows system files are
+refused (`TestWindowsProtectedPathCanonical`). They touch nothing outside
+the temp folder.
+
 Windows Defender may scan the copied test programs (`siqtest-….exe`,
 `siqtel-….exe` in your temp folder); that is harmless.
 
