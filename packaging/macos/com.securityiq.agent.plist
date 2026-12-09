@@ -4,10 +4,14 @@
   SecurityIQ endpoint agent LaunchDaemon (root). Installed by the .pkg to
   /Library/LaunchDaemons/com.securityiq.agent.plist, owner root:wheel, 0644.
 
-  KeepAlive/PathState: launchd starts the agent only once enrolment has
-  written controlplane.json (securityiq-enrol), and keeps it running from then
-  on: the same "stay down until enrolled, then always restart" contract as the
-  systemd unit's ConditionPathExists + Restart=always.
+  RunAtLoad: start as soon as launchd loads the job at boot (LaunchDaemons
+  load before any user logs in), so a recorded isolation is re-applied early.
+  KeepAlive/PathState: launchd keeps the agent running for as long as
+  enrolment's controlplane.json exists (securityiq-enrol writes it), and starts
+  it when it appears: the same "stay down until enrolled, then always
+  restart" contract as the systemd unit's ConditionPathExists +
+  Restart=always. Before enrolment the RunAtLoad start exits at once (no
+  credentials, no token) and is not restarted.
 
   securityiq-enrol adds the CA option and its PEM path to ProgramArguments when a CA pin is
   given at enrolment.
@@ -24,7 +28,7 @@
     <string>/Library/SecurityIQ/etc/config.json</string>
   </array>
   <key>RunAtLoad</key>
-  <false/>
+  <true/>
   <key>KeepAlive</key>
   <dict>
     <key>PathState</key>
