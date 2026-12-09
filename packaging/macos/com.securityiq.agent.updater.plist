@@ -16,7 +16,7 @@
   </array>
   <key>WatchPaths</key>
   <array>
-    <string>/usr/local/var/securityiq/artifacts/ARTIFACT_KIND_AGENT_BINARY</string>
+    <string>/Library/Application Support/SecurityIQ/artifacts/ARTIFACT_KIND_AGENT_BINARY</string>
   </array>
   <key>StartInterval</key>
   <integer>21600</integer>

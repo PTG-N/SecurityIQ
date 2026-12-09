@@ -27,7 +27,7 @@ WAZUH_MANAGER="wazuh-manager.internal"
 WAZUH_GROUP="pilot"
 WAZUH_PASSWORD="__WAZUH_REGISTRATION_PASSWORD__"   # a SEPARATE secret from TOKEN
 
-if [ -s /usr/local/var/securityiq/controlplane.json ] && \
+if [ -s "/Library/Application Support/SecurityIQ/controlplane.json" ] && \
    launchctl print system/com.securityiq.agent >/dev/null 2>&1 && \
    { [ -z "$WAZUH_PKG_URL" ] || [ -x /Library/Ossec/bin/wazuh-control ]; }; then
   echo "SecurityIQ agent already installed and enrolled."
@@ -42,7 +42,7 @@ pkgutil --check-signature "$TMP/securityiq-agent.pkg" | grep -q "($APPLE_TEAM_ID
   echo "ERROR: package is not signed by team $APPLE_TEAM_ID" >&2; exit 1; }
 installer -pkg "$TMP/securityiq-agent.pkg" -target /
 
-if [ -s /usr/local/var/securityiq/controlplane.json ]; then
+if [ -s "/Library/Application Support/SecurityIQ/controlplane.json" ]; then
   /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER"
 else
   SECURITYIQ_ENROLMENT_SECRET="$TOKEN" /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER"

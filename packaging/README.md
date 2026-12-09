@@ -134,7 +134,7 @@ Logs in `C:\ProgramData\SecurityIQ\logs\`:
 ## 4. macOS
 
 **Files:** `/Library/SecurityIQ/` (binary in `bin/`, helpers in `libexec/`).
-**State:** `/usr/local/var/securityiq`, mode 0700, root only.
+**State:** `/Library/Application Support/SecurityIQ`, root:wheel, mode 0700. Not `/usr/local/var`: on Intel Macs Homebrew gives that directory to the user, who could swap the agent's state (review SR-06). The postinstall moves an existing `/usr/local/var/securityiq` across only when no non-root user could have changed it; otherwise the Mac must enrol again.
 **Logs:** `/Library/Logs/SecurityIQ/agent.log`, `apply-update.log`.
 **Daemons:** `/Library/LaunchDaemons/com.securityiq.agent.plist`
 (RunAtLoad, KeepAlive) and `com.securityiq.agent.updater.plist`.
@@ -277,7 +277,7 @@ reinstall.
 | OS | Keep state (can re-install without re-enrolling) | Remove everything |
 | --- | --- | --- |
 | Windows | `msiexec /x {product code} /qn` | add `PURGE_STATE=1` |
-| macOS | `sudo launchctl bootout system/com.securityiq.agent.updater; sudo launchctl bootout system/com.securityiq.agent; sudo rm -rf /Library/SecurityIQ /Library/LaunchDaemons/com.securityiq.agent*.plist` | also `sudo rm -rf /usr/local/var/securityiq /Library/Logs/SecurityIQ` |
+| macOS | `sudo launchctl bootout system/com.securityiq.agent.updater; sudo launchctl bootout system/com.securityiq.agent; sudo rm -rf /Library/SecurityIQ /Library/LaunchDaemons/com.securityiq.agent*.plist` | also `sudo rm -rf "/Library/Application Support/SecurityIQ" /Library/Logs/SecurityIQ` |
 | Debian/Ubuntu | `sudo apt-get remove securityiq-agent` | `sudo apt-get purge securityiq-agent` |
 | RHEL/Fedora | `sudo dnf remove securityiq-agent` | then `sudo rm -rf /etc/securityiq /var/lib/securityiq` |
 | Tarball | `sudo ./install.sh --uninstall` | `sudo ./install.sh --uninstall --purge` |

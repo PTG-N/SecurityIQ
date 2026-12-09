@@ -52,6 +52,7 @@ R="$WORK/root"
 install -D -m 0755 "$BINARY"                                  "$R/usr/bin/securityiq-agent"
 install -D -m 0755 "$ROOT/packaging/common/securityiq-enrol"  "$R/usr/libexec/securityiq-agent/securityiq-enrol"
 install -D -m 0755 "$ROOT/packaging/common/apply-update"      "$R/usr/libexec/securityiq-agent/apply-update"
+install -D -m 0755 "$ROOT/packaging/common/secure-dir"        "$R/usr/libexec/securityiq-agent/secure-dir"
 install -D -m 0755 "$HERE/package-hooks"                      "$R/usr/libexec/securityiq-agent/package-hooks"
 for unit in securityiq-agent.service securityiq-agent-update.service securityiq-agent-update.path securityiq-agent-update.timer; do
   install -D -m 0644 "$HERE/systemd/$unit" "$R/usr/lib/systemd/system/$unit"

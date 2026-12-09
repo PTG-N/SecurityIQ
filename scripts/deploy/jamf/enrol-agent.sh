@@ -30,7 +30,7 @@ if [ ! -x "$ENROL" ]; then
   exit 1
 fi
 
-if [ -s /usr/local/var/securityiq/controlplane.json ]; then
+if [ -s "/Library/Application Support/SecurityIQ/controlplane.json" ]; then
   echo "SecurityIQ agent already enrolled; making sure it runs."
   "$ENROL" --server "$SERVER" || exit 1
 else

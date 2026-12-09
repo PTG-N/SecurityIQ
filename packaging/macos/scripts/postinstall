@@ -15,11 +15,49 @@ set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
+STATE="/Library/Application Support/SecurityIQ"
+OLD_STATE=/usr/local/var/securityiq
+CONFIG=/Library/SecurityIQ/etc/config.json
+SECURE_DIR=/Library/SecurityIQ/libexec/secure-dir
+
 chown -R root:wheel /Library/SecurityIQ
 chmod 0755 /Library/SecurityIQ /Library/SecurityIQ/bin /Library/SecurityIQ/libexec
 chmod 0755 /Library/SecurityIQ/bin/securityiq-agent /Library/SecurityIQ/libexec/*
-install -d -m 0755 -o root -g wheel /Library/SecurityIQ/etc
-install -d -m 0700 -o root -g wheel /usr/local/var/securityiq
+
+# Configuration and state: root:wheel, created or taken over before anything
+# is written into them; an untrusted directory is moved aside (SR-06). The
+# state lives under /Library/Application Support, whose parents only root can
+# change; /usr/local/var belongs to the Homebrew user on Intel Macs.
+"$SECURE_DIR" --gid 0 0755 /Library/SecurityIQ/etc
+fresh_state=0
+[ -e "$STATE" ] || fresh_state=1
+"$SECURE_DIR" --gid 0 0700 "$STATE"
+
+# Upgrade from a release that kept state in /usr/local/var/securityiq: move
+# the enrolment across only if no non-root user could ever have changed it
+# (secure-dir --check also checks every parent). Otherwise leave it where it
+# is, untouched, and the device must enrol again with a fresh token.
+if [ -d "$OLD_STATE" ] && [ ! -L "$OLD_STATE" ] && [ ! -s "$STATE/controlplane.json" ]; then
+  if [ "$fresh_state" -eq 1 ] && "$SECURE_DIR" --check --gid 0 0700 "$OLD_STATE" >/dev/null 2>&1; then
+    rmdir "$STATE"
+    if mv "$OLD_STATE" "$STATE"; then
+      echo "securityiq-agent: moved the agent state from $OLD_STATE to $STATE"
+    fi
+    "$SECURE_DIR" --gid 0 0700 "$STATE"
+  else
+    echo "securityiq-agent: WARNING: $OLD_STATE cannot be trusted (a non-root user can change it);" >&2
+    echo "securityiq-agent: it was NOT migrated. Enrol this Mac again with securityiq-enrol." >&2
+  fi
+fi
+# Point an existing config at the new state directory (written by
+# securityiq-enrol, so the line has this exact form).
+if [ -f "$CONFIG" ] && grep -qF "\"state_dir\": \"$OLD_STATE\"" "$CONFIG"; then
+  tmp="$(mktemp "$CONFIG.XXXXXX")"
+  sed "s|\"state_dir\": \"$OLD_STATE\"|\"state_dir\": \"$STATE\"|" "$CONFIG" > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$CONFIG"
+fi
+
 install -d -m 0750 -o root -g admin /Library/Logs/SecurityIQ
 
 for p in com.securityiq.agent com.securityiq.agent.updater; do
@@ -38,7 +76,7 @@ fi
 launchctl bootstrap system /Library/LaunchDaemons/com.securityiq.agent.plist 2>/dev/null || true
 launchctl bootstrap system /Library/LaunchDaemons/com.securityiq.agent.updater.plist 2>/dev/null || true
 
-if [ -e /Library/SecurityIQ/etc/enrol.env ] && [ ! -s /usr/local/var/securityiq/controlplane.json ]; then
+if [ -e /Library/SecurityIQ/etc/enrol.env ] && [ ! -s "$STATE/controlplane.json" ]; then
   if ! /Library/SecurityIQ/libexec/securityiq-enrol; then
     echo "securityiq-agent: WARNING: enrolment failed; re-run /Library/SecurityIQ/libexec/securityiq-enrol" >&2
   fi

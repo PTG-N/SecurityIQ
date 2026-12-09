@@ -7,7 +7,9 @@
 #   sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
 #        /usr/libexec/securityiq-agent/securityiq-enrol --server https://securityiq.corp.example
 #
-#   # or, when the MDM drops the token in a root-only file:
+#   # or, when the MDM drops the token in a root-only file (owned by root,
+#   # no group or other access; anything looser is refused; deleted after a
+#   # successful enrolment):
 #   sudo SECURITYIQ_ENROLMENT_SECRET_FILE=/path/token /usr/libexec/securityiq-agent/securityiq-enrol
 #
 #   # or, with no token in the environment at all: a root-only env file
@@ -34,7 +36,12 @@
 #
 # The token is read from the environment (or the file named there), handed to
 # the agent in that one child process's environment, and never written to
-# disk, printed or put on a command line. The control plane burns it on
+# disk, printed or put on a command line. `securityiq-agent join` reads it
+# only from SECURITYIQ_ENROLMENT_SECRET, so the environment is the channel.
+#
+# Before anything is written, the configuration and state directories are
+# created or taken over by secure-dir (root-owned; an untrusted one is moved
+# aside), so nothing a non-root user planted there is ever read (SR-06). The control plane burns it on
 # success. Exit codes: 0 enrolled (or already enrolled), 1 failed, 2 usage.
 set -eu
 umask 077
@@ -68,6 +75,7 @@ case "$(uname -s)" in
   Linux)
     PLATFORM=linux
     BIN=/usr/bin/securityiq-agent
+    SECURE_DIR=/usr/libexec/securityiq-agent/secure-dir
     ETC=/etc/securityiq
     ENV_FILE=$ETC/agent.env
     ENV_TEMPLATE=/usr/share/securityiq-agent/agent.env.example
@@ -77,16 +85,25 @@ case "$(uname -s)" in
   Darwin)
     PLATFORM=darwin
     BIN=/Library/SecurityIQ/bin/securityiq-agent
+    SECURE_DIR=/Library/SecurityIQ/libexec/secure-dir
     ETC=/Library/SecurityIQ/etc
     CONFIG=$ETC/config.json
     RULES=/Library/SecurityIQ/share/rules/baseline.json
-    STATE=/usr/local/var/securityiq
+    # Not /usr/local/var: Homebrew gives that to the user on Intel Macs, who
+    # could then swap the agent's state at any time (SR-06).
+    STATE="/Library/Application Support/SecurityIQ"
     PLIST=/Library/LaunchDaemons/com.securityiq.agent.plist
     ENROL_ENV=$ETC/enrol.env
     ;;
   *) die "unsupported OS $(uname -s)" ;;
 esac
 [ -x "$BIN" ] || die "agent binary not found at $BIN"
+[ -x "$SECURE_DIR" ] || die "$SECURE_DIR not found; reinstall the package"
+
+# ── Root-owned configuration and state directories, before any read. ──────
+# The env file below lives in $ETC, so $ETC is secured first.
+"$SECURE_DIR" 0755 "$ETC" || die "cannot secure $ETC"
+"$SECURE_DIR" 0700 "$STATE" || die "cannot secure $STATE"
 
 # ── Root-only env file (MDM / config management drop). ─────────────────────
 # Values from the command line and the environment win over the file.
@@ -139,9 +156,6 @@ if [ -n "$CA_SRC" ]; then
   grep -q -- "-----BEGIN CERTIFICATE-----" "$CA_SRC" || die "CA file has no PEM certificate: $CA_SRC"
 fi
 
-mkdir -p "$ETC" "$STATE"
-chmod 0755 "$ETC"
-chmod 0700 "$STATE"
 if [ -n "$CA_SRC" ]; then
   install -m 0644 "$CA_SRC" "$ETC/ca.pem"
 fi
@@ -153,14 +167,14 @@ if [ "$PLATFORM" = linux ]; then
     install -m 0644 "$ENV_TEMPLATE" "$ENV_FILE"
   fi
   if [ -n "$SERVER" ]; then
-    tmp="$ENV_FILE.tmp.$$"
+    tmp="$(mktemp "$ENV_FILE.XXXXXX")"
     grep -v '^SECURITYIQ_SERVER=' "$ENV_FILE" > "$tmp" || true
     echo "SECURITYIQ_SERVER=$SERVER" >> "$tmp"
     chmod 0644 "$tmp"
     mv -f "$tmp" "$ENV_FILE"
   fi
   if [ -f "$ETC/ca.pem" ]; then
-    tmp="$ENV_FILE.tmp.$$"
+    tmp="$(mktemp "$ENV_FILE.XXXXXX")"
     grep -v '^SECURITYIQ_CA_ARGS=' "$ENV_FILE" > "$tmp" || true
     echo "SECURITYIQ_CA_ARGS=--ca $ETC/ca.pem" >> "$tmp"
     chmod 0644 "$tmp"
@@ -181,7 +195,7 @@ if [ "$PLATFORM" = linux ]; then
 else
   if [ -n "$SERVER" ] || [ ! -f "$CONFIG" ]; then
     [ -n "$SERVER" ] || die "set the control-plane URL with --server"
-    tmp="$CONFIG.tmp.$$"
+    tmp="$(mktemp "$CONFIG.XXXXXX")"
     cat > "$tmp" <<JSON
 {
   "server_url": "$SERVER",
@@ -193,6 +207,10 @@ JSON
     chmod 0644 "$tmp"
     mv -f "$tmp" "$CONFIG"
   fi
+  # The state directory moved from /usr/local/var/securityiq (SR-06); the
+  # package's postinstall migrates the config. Never run on the old path.
+  grep -qF "\"state_dir\": \"$STATE\"" "$CONFIG" ||
+    die "$CONFIG does not use $STATE as state_dir; re-run the package installer"
   AGENT_ARGS="--config $CONFIG"
   if [ -f "$ETC/ca.pem" ]; then
     AGENT_ARGS="$AGENT_ARGS --ca $ETC/ca.pem"
@@ -236,10 +254,25 @@ if [ -z "$TOKEN" ] && [ -z "${SECURITYIQ_ENROLMENT_SECRET_FILE:-}" ]; then
   TOKEN="$ENV_TOKEN"
 fi
 ENV_TOKEN=""
+TOKEN_FILE=""
 if [ -z "$TOKEN" ] && [ -n "${SECURITYIQ_ENROLMENT_SECRET_FILE:-}" ]; then
-  [ -f "$SECURITYIQ_ENROLMENT_SECRET_FILE" ] || die "token file not found"
-  [ "$(wc -c < "$SECURITYIQ_ENROLMENT_SECRET_FILE")" -le 4096 ] || die "token file is too large"
-  TOKEN="$(tr -d ' \t\r\n' < "$SECURITYIQ_ENROLMENT_SECRET_FILE")"
+  TOKEN_FILE="$SECURITYIQ_ENROLMENT_SECRET_FILE"
+  case "$TOKEN_FILE" in /*) ;; *) die "token file must be an absolute path" ;; esac
+  [ -f "$TOKEN_FILE" ] && [ ! -L "$TOKEN_FILE" ] || die "token file not found or not a regular file"
+  # Root-only: owned by root, no group or other access. A file others can
+  # read has leaked the token already; one they can write could swap it.
+  if [ "$PLATFORM" = linux ]; then
+    owner_mode="$(stat -c '%u %a' "$TOKEN_FILE")"
+  else
+    owner_mode="$(stat -f '%u %Lp' "$TOKEN_FILE")"
+  fi
+  [ "${owner_mode% *}" = 0 ] || die "token file must be owned by root; refusing to use it"
+  case "${owner_mode#* }" in
+    600|400|0600|0400) ;;
+    *) die "token file must be mode 0600 (it is ${owner_mode#* }); refusing to use it" ;;
+  esac
+  [ "$(wc -c < "$TOKEN_FILE")" -le 4096 ] || die "token file is too large"
+  TOKEN="$(tr -d ' \t\r\n' < "$TOKEN_FILE")"
 fi
 unset SECURITYIQ_ENROLMENT_SECRET SECURITYIQ_ENROLMENT_SECRET_FILE
 [ -n "$TOKEN" ] || usage "no enrolment token: set SECURITYIQ_ENROLMENT_SECRET (or SECURITYIQ_ENROLMENT_SECRET_FILE) for this command, or put it in $ENROL_ENV"
@@ -279,6 +312,11 @@ else
 fi
 TOKEN=""
 echo "device enrolled"
+# The token is burned; delete the file that carried it.
+if [ -n "$TOKEN_FILE" ]; then
+  rm -f "$TOKEN_FILE"
+  echo "removed the token file"
+fi
 # The env file's token is not needed any more on this device.
 if [ "$ENV_FILE_USED" -eq 1 ]; then
   rm -f "$ENROL_ENV"

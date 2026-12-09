@@ -40,8 +40,12 @@ UNITS="securityiq-agent.service securityiq-agent-update.path securityiq-agent-up
 have_systemd() { [ -d /run/systemd/system ]; }
 
 configure() {
-  install -d -m 0755 "$ETC"
-  install -d -m 0700 "$STATE"
+  # Configuration and state: root:root, created or taken over before
+  # anything is written into them. A directory another user owns (or that
+  # holds their files or links) is moved aside, never trusted (SR-06). A
+  # refusal fails the package transaction: fail closed.
+  "$LIBEXEC/secure-dir" 0755 "$ETC"
+  "$LIBEXEC/secure-dir" 0700 "$STATE"
   if [ ! -f "$ETC/agent.env" ]; then
     install -m 0644 /usr/share/securityiq-agent/agent.env.example "$ETC/agent.env"
   fi

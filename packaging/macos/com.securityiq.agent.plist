@@ -33,7 +33,7 @@
   <dict>
     <key>PathState</key>
     <dict>
-      <key>/usr/local/var/securityiq/controlplane.json</key>
+      <key>/Library/Application Support/SecurityIQ/controlplane.json</key>
       <true/>
     </dict>
   </dict>
