@@ -13,15 +13,21 @@
 //     diffed; executable path and arguments from kern.procargs2.
 //   - files: kqueue EVFILT_VNODE on a bounded set of watched directories,
 //     each change confirmed by re-reading the directory.
+//   - network: the net.inet.{tcp,udp}.pcblist_n sysctls (what netstat
+//     reads) polled and diffed; the owner is xsocket_n.so_last_pid.
+//   - logon/logoff: /var/run/utmpx (struct utmpx32 records) diffed.
 //   - response: kill(2) after an identity check, and pf isolation in a
 //     dedicated anchor loaded with /sbin/pfctl (fixed argument vector, no
 //     shell).
 //
 // What polling cannot do, and ESF would: see a process that starts and exits
 // between two polls, block an exec before the program runs (ES AUTH events),
-// and report file events system-wide without a watch per directory.
+// report file events system-wide without a watch per directory, and report
+// image loads (NOTIFY_MMAP). DNS queries need a Network Extension (DNS
+// proxy); there is no user-mode source for them.
 //
-// The parsers, the process differ, the directory differ and the pf anchor
-// generator are platform-neutral so their tests run on every OS. Everything
+// The parsers (kinfo_proc, procargs2, pcblist_n, utmpx), the process,
+// socket, session and directory differs and the pf anchor generator are
+// platform-neutral so their tests run on every OS. Everything
 // that calls into the kernel is in *_darwin.go files.
 package esf

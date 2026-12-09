@@ -23,9 +23,16 @@ const (
 // passed directly. syscall.Syscall6 on darwin traps straight into the
 // kernel; __sysctl's number (202) has never changed.
 func rawSysctl(mib []int32, old *byte, oldlen *uintptr) error {
+	return rawSysctlNew(mib, old, oldlen, nil, 0)
+}
+
+// rawSysctlNew is rawSysctl with a "new value" buffer, used only for the
+// read-only name-to-MIB lookup below (it changes no kernel state).
+func rawSysctlNew(mib []int32, old *byte, oldlen *uintptr, newp *byte, newlen uintptr) error {
 	_, _, e := syscall.Syscall6(syscall.SYS___SYSCTL,
 		uintptr(unsafe.Pointer(&mib[0])), uintptr(len(mib)),
-		uintptr(unsafe.Pointer(old)), uintptr(unsafe.Pointer(oldlen)), 0, 0)
+		uintptr(unsafe.Pointer(old)), uintptr(unsafe.Pointer(oldlen)),
+		uintptr(unsafe.Pointer(newp)), newlen)
 	if e != 0 {
 		return e
 	}
@@ -53,7 +60,7 @@ func sysctlBytes(mib []int32) ([]byte, error) {
 		}
 		return buf[:n], nil
 	}
-	return nil, errors.New("kern.proc: process table kept growing")
+	return nil, errors.New("sysctl: value kept growing between size probe and read")
 }
 
 // ListKinfo returns every process (kern.proc.all).

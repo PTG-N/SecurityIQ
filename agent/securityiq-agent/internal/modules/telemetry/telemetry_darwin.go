@@ -4,9 +4,9 @@ package telemetry
 
 import (
 	"context"
+	"os"
 	"os/user"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,18 +18,20 @@ import (
 	"github.com/securityiq/agent/internal/sensors/etw"
 )
 
-// The macOS sensor (macos lane), user mode, without the Endpoint Security
-// entitlement:
+// The macOS sensor (macos lane), user mode, standard library only, without
+// cgo or the Endpoint Security entitlement:
 //
 //	process_start/exit  kern.proc.all polled every poll_interval_seconds and
 //	                    diffed; path and arguments from kern.procargs2
 //	file_create/modify/delete/rename  kqueue EVFILT_VNODE on fim.paths
+//	network_connect/listen  net.inet.{tcp,udp}.pcblist_n polled and diffed;
+//	                    owning pid from xsocket_n.so_last_pid
+//	logon/logoff        /var/run/utmpx (struct utmpx32) diffed
 //
 // fim_change stays with the module's portable baseline scanner, as on Linux.
-// Not available on macOS in user mode without cgo: network_connect,
-// network_listen, dns_query, image_load, logon/logoff. The sensor always
-// reports Degraded so the console shows the gap instead of a false
-// "healthy".
+// Not available: dns_query (needs a Network Extension) and image_load
+// (needs Endpoint Security). The sensor reports Degraded only when the
+// policy wants one of those or a source is failing, and names each.
 func init() { platformSensor = newDarwinSensor }
 
 func newDarwinSensor(rt module.Runtime, cfg Config) (Sensor, error) {
@@ -41,21 +43,31 @@ type darwinSensor struct {
 	cfg Config
 
 	mu    sync.Mutex
-	modes []string
-	notes map[string]string
+	parts map[string]esf.Part
+	procs *esf.Poller // set when process polling runs; used to name socket owners
+	users *userCache
 }
 
-func (s *darwinSensor) note(part, why string) {
+// addPart registers a source under its name with its mode.
+func (s *darwinSensor) addPart(name, mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.notes == nil {
-		s.notes = map[string]string{}
+	if s.parts == nil {
+		s.parts = map[string]esf.Part{}
 	}
-	if why == "" {
-		delete(s.notes, part)
-	} else {
-		s.notes[part] = why
+	s.parts[name] = esf.Part{Name: name, Mode: mode}
+}
+
+// note sets (or, with why == "", clears) the problem of a source.
+func (s *darwinSensor) note(name, why string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.parts == nil {
+		s.parts = map[string]esf.Part{}
 	}
+	p := s.parts[name]
+	p.Name, p.Problem = name, why
+	s.parts[name] = p
 }
 
 func (s *darwinSensor) wantsAny(ts ...events.Type) bool {
@@ -72,13 +84,24 @@ func (s *darwinSensor) allow() bool {
 	return b == nil || b.Allow()
 }
 
+func (s *darwinSensor) userNames() *userCache {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.users == nil {
+		s.users = &userCache{names: map[int64]string{}}
+	}
+	return s.users
+}
+
 // Run starts the wanted sources and blocks until ctx ends.
 func (s *darwinSensor) Run(ctx context.Context, emit Emitter) error {
 	var wg sync.WaitGroup
 	if s.wantsAny(events.ProcessStart, events.ProcessExit) {
-		ps := newDarwinProcs(s, esf.NewSystemPoller(), emit)
+		poller := esf.NewSystemPoller()
+		ps := newDarwinProcs(s, poller, emit)
+		s.addPart("process", "sysctl-poll")
 		s.mu.Lock()
-		s.modes = append(s.modes, "sysctl-poll")
+		s.procs = poller
 		s.mu.Unlock()
 		release := etw.Processes.AddPublisher()
 		defer release()
@@ -88,45 +111,66 @@ func (s *darwinSensor) Run(ctx context.Context, emit Emitter) error {
 	if s.wantsAny(events.FileCreate, events.FileModify, events.FileDelete, events.FileRename) {
 		if paths := cleanPaths(s.cfg.FIM.Paths); len(paths) > 0 {
 			fs := newDarwinFiles(s, paths, emit)
-			s.mu.Lock()
-			s.modes = append(s.modes, "kqueue")
-			s.mu.Unlock()
+			s.addPart("files", "kqueue")
 			wg.Add(1)
 			go func() { defer wg.Done(); fs.run(ctx) }()
 		}
 	}
-	var missing []string
-	for _, t := range []events.Type{events.NetConnect, events.NetListen, events.DNSQuery, events.ImageLoad, events.Logon, events.Logoff} {
-		if s.cfg.Wants(t) {
-			missing = append(missing, string(t))
-		}
+	if s.wantsAny(events.NetConnect, events.NetListen) {
+		s.addPart("network", "pcblist")
+		ns := &darwinNet{s: s, emit: emit, read: esf.ReadSockets,
+			every: networkInterval(time.Duration(s.cfg.PollIntervalSeconds) * time.Second)}
+		wg.Add(1)
+		go func() { defer wg.Done(); ns.run(ctx) }()
 	}
-	if len(missing) > 0 {
-		s.note("unsupported", "not collected on macOS without Endpoint Security: "+strings.Join(missing, ", "))
+	if s.wantsAny(events.Logon, events.Logoff) {
+		s.addPart("logon", "utmpx")
+		ls := &darwinLogon{s: s, emit: emit, path: esf.UtmpxPath,
+			every: logonInterval(time.Duration(s.cfg.PollIntervalSeconds) * time.Second)}
+		wg.Add(1)
+		go func() { defer wg.Done(); ls.run(ctx) }()
 	}
 	<-ctx.Done()
 	wg.Wait()
 	return nil
 }
 
-// Status is always Degraded on macOS: process events come from polling.
+// Status is Degraded only for what is missing: a wanted event type no
+// user-mode source can provide, or a source that is failing.
 func (s *darwinSensor) Status() SensorStatus {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	parts := []string{"user-mode polling (no Endpoint Security entitlement): processes that start and exit between polls are missed"}
-	keys := make([]string, 0, len(s.notes))
-	for k := range s.notes {
-		keys = append(keys, k)
+	parts := make([]esf.Part, 0, len(s.parts))
+	for _, p := range s.parts {
+		parts = append(parts, p)
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		parts = append(parts, s.notes[k])
+	s.mu.Unlock()
+	mode, degraded, detail := esf.Summarize(parts, func(t string) bool { return s.cfg.Wants(events.Type(t)) })
+	return SensorStatus{Mode: mode, Degraded: degraded, Detail: detail}
+}
+
+// networkInterval: a socket-table read costs one sysctl of ~600 bytes per
+// socket, so it runs no faster than every 5 s. TCP sockets stay listed in
+// TIME_WAIT for about 30 s after close, so short connections are still seen.
+func networkInterval(poll time.Duration) time.Duration {
+	switch {
+	case poll < 5*time.Second:
+		return 5 * time.Second
+	case poll > time.Minute:
+		return time.Minute
 	}
-	mode := strings.Join(s.modes, "+")
-	if mode == "" {
-		mode = "idle"
+	return poll
+}
+
+// logonInterval: utmpx is checked with one stat per tick and read only when
+// it changed, so 2 s is cheap.
+func logonInterval(poll time.Duration) time.Duration {
+	switch {
+	case poll < 2*time.Second:
+		return 2 * time.Second
+	case poll > time.Minute:
+		return time.Minute
 	}
-	return SensorStatus{Mode: mode, Degraded: true, Detail: strings.Join(parts, "; ")}
+	return poll
 }
 
 // cleanPaths keeps absolute POSIX paths (a shared policy may carry Windows
@@ -156,7 +200,7 @@ func newDarwinProcs(s *darwinSensor, p *esf.Poller, emit Emitter) *darwinProcs {
 	return &darwinProcs{
 		s: s, poll: p, emit: emit,
 		hashes: NewHashCache(4096, 64<<20),
-		users:  &userCache{names: map[int64]string{}},
+		users:  s.userNames(),
 		every:  esf.PollInterval(time.Duration(s.cfg.PollIntervalSeconds) * time.Second),
 	}
 }
@@ -356,4 +400,135 @@ func fileEvent(c esf.Change, hash func(string) string) events.Event {
 		ev.Raw["directory"] = true
 	}
 	return ev
+}
+
+// ---- network ----
+
+type darwinNet struct {
+	s     *darwinSensor
+	emit  Emitter
+	read  func(proto string) ([]esf.Socket, error)
+	every time.Duration
+	track esf.NetTracker
+}
+
+func (n *darwinNet) run(ctx context.Context) {
+	n.poll() // first pass reports what is already open, as on Linux
+	t := time.NewTicker(n.every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if n.s.allow() {
+			n.poll()
+		}
+	}
+}
+
+func (n *darwinNet) poll() {
+	tcp, err := n.read("tcp")
+	if err != nil {
+		n.s.note("network", err.Error())
+		return
+	}
+	udp, err := n.read("udp")
+	if err != nil {
+		n.s.note("network", err.Error())
+		return
+	}
+	n.s.note("network", "")
+	obs := n.track.Update(tcp, udp)
+	if len(obs) == 0 {
+		return
+	}
+	n.s.mu.Lock()
+	procs := n.s.procs
+	n.s.mu.Unlock()
+	users := n.s.userNames()
+	cache := map[int64]*esf.ProcInfo{}
+	now := time.Now()
+	for _, o := range obs {
+		var proc *esf.ProcInfo
+		if o.PID > 0 {
+			p, seen := cache[o.PID]
+			if !seen {
+				if procs != nil {
+					if info, ok := procs.Lookup(o.PID); ok {
+						p = &info
+					}
+				}
+				if p == nil && n.s.allow() {
+					if info, err := esf.ReadProc(o.PID); err == nil {
+						p = &info
+					}
+				}
+				cache[o.PID] = p
+			}
+			proc = p
+		}
+		n.emit(esf.NetEvent(o, proc, users.name(o.UID), now))
+	}
+}
+
+// ---- logon / logoff ----
+
+type darwinLogon struct {
+	s     *darwinSensor
+	emit  Emitter
+	path  string
+	every time.Duration
+	track esf.LogonTracker
+
+	lastMod  time.Time
+	lastSize int64
+	primed   bool
+}
+
+func (l *darwinLogon) run(ctx context.Context) {
+	l.poll() // baseline: open sessions are not reported as new logons
+	t := time.NewTicker(l.every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if l.s.allow() {
+			l.poll()
+		}
+	}
+}
+
+func (l *darwinLogon) poll() {
+	st, err := os.Stat(l.path)
+	if err != nil {
+		l.s.note("logon", "utmpx: "+err.Error())
+		return
+	}
+	if l.primed && st.ModTime().Equal(l.lastMod) && st.Size() == l.lastSize {
+		return
+	}
+	if st.Size() > 64<<20 {
+		l.s.note("logon", "utmpx: file larger than 64 MiB, not read")
+		return
+	}
+	b, err := os.ReadFile(l.path)
+	if err != nil {
+		l.s.note("logon", "utmpx: "+err.Error())
+		return
+	}
+	recs, err := esf.ParseUtmpx(b)
+	if err != nil {
+		l.s.note("logon", err.Error())
+		return
+	}
+	l.s.note("logon", "")
+	l.lastMod, l.lastSize, l.primed = st.ModTime(), st.Size(), true
+	for _, c := range l.track.Update(recs, time.Now()) {
+		l.emit(esf.LogonEvent(c))
+	}
 }
