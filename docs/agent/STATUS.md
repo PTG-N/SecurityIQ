@@ -13,7 +13,7 @@ macOS machine yet.
 | --- | --- | --- | --- |
 | Contracts: module, events, commands, proto, wire format | core | Done | Unit and drift tests |
 | Runtime, governor, replay store, signed policy | core | Done | Unit tests |
-| Control-plane client, enrolment (CSR, mTLS), session, uploads, signed artefacts | core | Done | E2E test over real mTLS against a fake control plane |
+| Control-plane client, enrolment (CSR, mTLS), session, uploads, signed artefacts, artefact upload (chunked, resumable) | core | Done | E2E test over real mTLS against a fake control plane |
 | Device key sealed with DPAPI on Windows | core | Done | Compiles; Windows test runs in CI only |
 | `posture` module (existing sweep + rules, drift events; reports over mTLS) | core | Done | Unit tests; devcp E2E over real mTLS |
 | `telemetry` + `respond`, Linux | linux | Done | **Run for real** on Linux 6.18: netlink process events, /proc network, inotify FIM, kill, nftables isolation in a private namespace. 60 s soak: 0.83% of machine CPU, 22 MiB RSS |
@@ -68,9 +68,13 @@ Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to
   boot and the agent service starting; the release lane's systemd unit
   should start early, not after `network-online.target`.
 - `collect` (merged 9 Dec 2026) keeps artefact bundles on the device and
-  returns a summary: there is no upload route yet
-  (`proposals/collect-artefact-upload.md`). It also cannot check the query
-  catalogue's signature itself (`proposals/collect-policy-and-catalogue.md`).
+  returns a summary. The upload route now exists on the agent side (core
+  round 5: `module.ArtefactUploads`, WIRE.md "Artefact upload", devcp
+  routes and `devcp uploads` / `upload get`, E2E-tested with a 10 MB
+  resumed upload); the collect module calls it once the collect lane's
+  change is merged, and the control-plane endpoint is the control-plane
+  lane's. Open points: `proposals/core-upload-retry-and-status.md`.
+  `collect` also cannot check the query catalogue's signature itself (`proposals/collect-policy-and-catalogue.md`).
   Its Windows and macOS collectors have not run yet.
 - Software packages are streamed to disk and verified against the signed
   manifest's SHA-256 and size; cap configurable, default 2 GB (fixed, core

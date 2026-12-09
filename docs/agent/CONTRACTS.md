@@ -26,6 +26,30 @@ observes `file_create`, `file_modify`, `file_rename`, `file_delete` and
 `fim_change` for on-access scanning and ransomware heuristics. Observers
 never see their own events; a panicking observer is marked failed.
 
+## Optional Runtime capabilities
+
+A module type-asserts its `module.Runtime` for these; each fails closed
+(returns an error) when the agent has no backing service.
+
+| Interface | Method | Used by | Backed by |
+| --- | --- | --- | --- |
+| `module.SoftwarePackages` | `FetchSoftwarePackage(ctx, softwareId)` | `software` | `agentrt.Host.Packages` → signed manifest + streamed package (WIRE.md "Software packages") |
+| `module.ArtefactUploads` | `UploadArtefact(ctx, commandID, r io.ReaderAt, size, sha256) (ref, error)` | `collect` | `agentrt.Host.Uploads` → chunked upload (WIRE.md "Artefact upload") |
+
+`UploadArtefact` hashes `r` once and refuses a size or SHA-256 mismatch
+before sending anything; it then sends 4 MiB chunks from the server's
+`next`, retrying 5xx and network errors with backoff, never 4xx; a 409 is a
+hard failure (`agent.ErrUploadConflict`). One upload per command id at a
+time; it waits until the command's results have reached the server. Memory
+use is one chunk whatever the size.
+
+## Agent configuration keys
+
+| Key (`config.json`) | Default | Meaning |
+| --- | --- | --- |
+| `max_software_package_bytes` | 2 GB | Largest `INSTALL_SOFTWARE` package (streamed to disk) |
+| `max_artefact_upload_bytes` | 200 MiB | Largest artefact bundle `UploadArtefact` accepts; larger is refused before sending |
+
 ## Event types
 
 | Type | Required payload | Typical module |

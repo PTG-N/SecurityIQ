@@ -180,3 +180,24 @@ func TestCompleteCommandStampsAndForwards(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestUploadArtefactFailsClosedAndForwards(t *testing.T) {
+	h := host(t, 10)
+	rt := h.ForModule(named("collect"))
+	up, ok := rt.(module.ArtefactUploads)
+	if !ok {
+		t.Fatal("runtime does not offer module.ArtefactUploads")
+	}
+	if _, err := up.UploadArtefact(context.Background(), "c1", nil, 1, ""); err == nil {
+		t.Fatal("upload succeeded with no Host.Uploads")
+	}
+	var got string
+	h.Uploads = func(_ context.Context, id string, _ io.ReaderAt, size int64, sum string) (string, error) {
+		got = id + "/" + strconv.FormatInt(size, 10) + "/" + sum
+		return "ref", nil
+	}
+	ref, err := up.UploadArtefact(context.Background(), "c1", nil, 7, "ab")
+	if err != nil || ref != "ref" || got != "c1/7/ab" {
+		t.Fatalf("ref %q err %v got %q", ref, err, got)
+	}
+}

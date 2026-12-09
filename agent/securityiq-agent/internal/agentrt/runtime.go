@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -73,6 +74,10 @@ type Host struct {
 	// Packages, when set, fetches and verifies a signed software package
 	// (decision 4). Unset means modules are refused.
 	Packages func(ctx context.Context, softwareID string) (module.SoftwarePackage, error)
+	// Uploads, when set, uploads a collected artefact bundle bound to its
+	// COLLECT_ARTEFACT command (WIRE.md "Artefact upload"). Unset means
+	// modules are refused.
+	Uploads func(ctx context.Context, commandID string, r io.ReaderAt, size int64, sha256 string) (string, error)
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -102,7 +107,17 @@ type moduleRuntime struct {
 var (
 	_ module.Runtime          = (*moduleRuntime)(nil)
 	_ module.SoftwarePackages = (*moduleRuntime)(nil)
+	_ module.ArtefactUploads  = (*moduleRuntime)(nil)
 )
+
+// UploadArtefact implements module.ArtefactUploads; it fails closed when the
+// agent has no upload route.
+func (r *moduleRuntime) UploadArtefact(ctx context.Context, commandID string, rd io.ReaderAt, size int64, sha256 string) (string, error) {
+	if r.host.Uploads == nil {
+		return "", errors.New("artefact upload is not available on this agent")
+	}
+	return r.host.Uploads(ctx, commandID, rd, size, sha256)
+}
 
 // FetchSoftwarePackage implements module.SoftwarePackages; it fails closed
 // when the agent has no package source.

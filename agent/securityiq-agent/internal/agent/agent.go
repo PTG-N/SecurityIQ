@@ -53,6 +53,9 @@ type Config struct {
 	// MaxPackageBytes caps a software package; default 2 GB
 	// (DefaultMaxPackageBytes). A manifest naming a larger size is refused.
 	MaxPackageBytes int64
+	// MaxUploadBytes caps one artefact upload; default 200 MiB
+	// (DefaultMaxUploadBytes). A larger artefact is refused before sending.
+	MaxUploadBytes int64
 }
 
 // Agent is one running agent.
@@ -65,13 +68,17 @@ type Agent struct {
 	registry *module.Registry
 	swMu     sync.Mutex // one software package download at a time
 	host     *agentrt.Host
+	uploads  *uploader
 	replay   *agentrt.ReplayStore
 	policies *policy.Store
 	spool    *spool.Spool
 	verifier *command.Verifier
 
-	mu          sync.Mutex
-	results     []controlplane.CommandResult
+	mu      sync.Mutex
+	results []controlplane.CommandResult
+	// undelivered counts results per command id not yet acknowledged by a
+	// successful session poll (an artefact upload waits for them).
+	undelivered map[string]int
 	policyAck   *controlplane.PolicyAck
 	updates     []controlplane.UpdateStatus
 	sendHello   bool
@@ -105,6 +112,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if cfg.MaxPackageBytes <= 0 {
 		cfg.MaxPackageBytes = DefaultMaxPackageBytes
+	}
+	if cfg.MaxUploadBytes <= 0 {
+		cfg.MaxUploadBytes = DefaultMaxUploadBytes
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -163,6 +173,9 @@ func New(cfg Config) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.uploads = newUploader(a.client, cfg.MaxUploadBytes)
+	a.uploads.beforeSend = a.awaitResults
+	a.host.Uploads = a.uploadArtefact
 	return a, nil
 }
 
@@ -327,6 +340,7 @@ func (a *Agent) sessionLoop(ctx context.Context) {
 			continue
 		}
 		backoff.reset()
+		a.markDelivered(sent.results)
 		if a.cfg.OnSessionOK != nil {
 			a.cfg.OnSessionOK()
 		}
@@ -449,7 +463,31 @@ func (a *Agent) handleCommand(ctx context.Context, c command.Command) {
 func (a *Agent) addResult(r command.Result) {
 	a.mu.Lock()
 	a.results = append(a.results, controlplane.FromResult(r))
+	if a.undelivered == nil {
+		a.undelivered = map[string]int{}
+	}
+	a.undelivered[r.CommandID]++
 	a.mu.Unlock()
+}
+
+// markDelivered records that a session poll carrying these results succeeded.
+func (a *Agent) markDelivered(rs []controlplane.CommandResult) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range rs {
+		if a.undelivered[r.CommandID] <= 1 {
+			delete(a.undelivered, r.CommandID)
+		} else {
+			a.undelivered[r.CommandID]--
+		}
+	}
+}
+
+// resultsPending reports whether a result for id is still undelivered.
+func (a *Agent) resultsPending(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.undelivered[id] > 0
 }
 
 func (a *Agent) handlePolicy(d policy.Document) {

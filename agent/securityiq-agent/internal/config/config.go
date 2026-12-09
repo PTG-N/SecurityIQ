@@ -38,6 +38,9 @@ type Config struct {
 	// MaxSoftwarePackageBytes caps one INSTALL_SOFTWARE package. Packages
 	// are streamed to disk, so this bounds disk use, not memory. 0 = 2 GB.
 	MaxSoftwarePackageBytes int64 `json:"max_software_package_bytes"`
+	// MaxArtefactUploadBytes caps one COLLECT_ARTEFACT bundle upload; a
+	// larger bundle is refused before anything is sent. 0 = 200 MiB.
+	MaxArtefactUploadBytes int64 `json:"max_artefact_upload_bytes"`
 
 	// InsecureSkipVerify is a development affordance only. Production pins the
 	// SecurityIQ CA and refuses to run when validation fails.
@@ -56,7 +59,8 @@ func Default() Config {
 		SlowInterval:            1 * time.Hour,
 		MaxSpoolBytes:           500 << 20, // 500 MB
 		MaxBatchEvents:          200,
-		MaxSoftwarePackageBytes: 2 << 30, // 2 GB
+		MaxSoftwarePackageBytes: 2 << 30,   // 2 GB
+		MaxArtefactUploadBytes:  200 << 20, // 200 MiB
 		InsecureSkipVerify:      os.Getenv("SECURITYIQ_INSECURE") == "1",
 	}
 }
