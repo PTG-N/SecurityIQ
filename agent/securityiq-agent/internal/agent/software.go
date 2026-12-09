@@ -24,8 +24,11 @@ import (
 //   - ARTIFACT_KIND_SOFTWARE_MANIFEST: the manifest JSON, signed by the
 //     command key over ManifestSigningBytes (domain-separated, so a manifest
 //     signature can never be replayed as another artefact's).
-//   - ARTIFACT_KIND_SOFTWARE_PACKAGE: the package bytes, signed like every
-//     artefact, and also checked against the manifest's SHA-256 and size.
+//   - ARTIFACT_KIND_SOFTWARE_PACKAGE: the package bytes, streamed to disk
+//     and accepted only if they match the signed manifest's SHA-256 and
+//     size. The manifest signature binds the hash, so the package needs no
+//     signature of its own (it may be several GB; Ed25519 cannot be
+//     verified without the whole message in memory).
 //
 // No URL, path or command line from the server is ever used; the file name
 // on disk is derived from the catalogue id and the closed format set.
@@ -70,7 +73,7 @@ func (a *Agent) fetchSoftwarePackage(ctx context.Context, id string) (module.Sof
 	if err != nil {
 		return none, fmt.Errorf("manifest download: %w", err)
 	}
-	man, err := checkManifest(key, id, runtime.GOOS, runtime.GOARCH, body, sig)
+	man, err := checkManifest(key, id, runtime.GOOS, runtime.GOARCH, body, sig, a.cfg.MaxPackageBytes)
 	if err != nil {
 		return none, err
 	}
@@ -80,37 +83,66 @@ func (a *Agent) fetchSoftwarePackage(ctx context.Context, id string) (module.Sof
 	if fileMatches(path, man) {
 		return module.SoftwarePackage{Manifest: man, Path: path}, nil
 	}
-	data, psig, err := a.client.FetchArtifact(ctx, kindSoftware, id, runtime.GOOS, runtime.GOARCH, artifactLimits[kindSoftware])
-	if err != nil {
-		return none, fmt.Errorf("package download: %w", err)
-	}
-	if int64(len(data)) != man.Size {
-		return none, errors.New("package size does not match the manifest")
-	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != man.SHA256 {
-		return none, errors.New("package SHA-256 does not match the manifest")
-	}
-	if !key.Verify(data, psig) {
-		return none, errors.New("package signature does not verify")
-	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return none, err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return none, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := a.downloadPackage(ctx, id, dir, path, man); err != nil {
 		return none, err
 	}
 	return module.SoftwarePackage{Manifest: man, Path: path}, nil
 }
 
+// downloadPackage streams the package bytes into a 0600 temporary file in
+// dir while hashing them, and renames it to path only when size and SHA-256
+// match the verified manifest. Memory use does not depend on the package
+// size. The manifest signature binds the hash, so the package's own raw
+// signature is not needed and not checked (WIRE.md "Software packages").
+func (a *Agent) downloadPackage(ctx context.Context, id, dir, path string, man module.SoftwareManifest) (err error) {
+	f, err := os.CreateTemp(dir, ".package-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() {
+		if f != nil {
+			f.Close()
+		}
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err = f.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+		return err
+	}
+	h := sha256.New()
+	// At most man.Size bytes are written: a longer body fails at once.
+	n, _, err := a.client.FetchArtifactTo(ctx, kindSoftware, id, runtime.GOOS, runtime.GOARCH, io.MultiWriter(f, h), man.Size)
+	if err != nil {
+		return fmt.Errorf("package download: %w", err)
+	}
+	if n != man.Size {
+		return errors.New("package size does not match the manifest")
+	}
+	if hex.EncodeToString(h.Sum(nil)) != man.SHA256 {
+		return errors.New("package SHA-256 does not match the manifest")
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	err = f.Close()
+	f = nil
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return nil
+}
+
 // checkManifest verifies the manifest signature and that it describes the
 // requested id on this platform with sane fields.
-func checkManifest(key sigkey.PublicKey, id, goos, goarch string, body, sig []byte) (module.SoftwareManifest, error) {
+func checkManifest(key sigkey.PublicKey, id, goos, goarch string, body, sig []byte, maxSize int64) (module.SoftwareManifest, error) {
 	var man module.SoftwareManifest
 	if !key.Verify(ManifestSigningBytes(body), sig) {
 		return man, errors.New("manifest signature does not verify")
@@ -129,8 +161,8 @@ func checkManifest(key sigkey.PublicKey, id, goos, goarch string, body, sig []by
 		return man, fmt.Errorf("unknown package format %q", man.Format)
 	case !hexSHA256Re.MatchString(man.SHA256):
 		return man, errors.New("manifest SHA-256 is not 64 lower-case hex digits")
-	case man.Size <= 0 || man.Size > artifactLimits[kindSoftware]:
-		return man, errors.New("manifest size is outside the package limit")
+	case man.Size <= 0 || man.Size > maxSize:
+		return man, fmt.Errorf("manifest size %d is outside the package limit of %d bytes", man.Size, maxSize)
 	}
 	return man, nil
 }

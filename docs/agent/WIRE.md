@@ -34,7 +34,7 @@ A request failing either check gets `401` with no detail beyond a request id.
 | `POST renew` | `RenewRequest` | `RenewResponse` | Renew when less than 30% of the certificate lifetime remains. |
 | `POST session` | `SessionRequest` | `SessionResponse` | Long poll, see below. |
 | `POST events` | `EventBatch` | `UploadAck` | Up to 1,000 events or 5 MB per batch. Validates every event against the closed type list; invalid events are counted in `rejected`, never stored. |
-| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 command-key signature (Ed25519, or ES256 r||s; see "Signing keys") over the bytes. The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are placed at `<state>/artifacts/<KIND>/current` for their module; agent binaries are staged for the service wrapper (release lane). |
+| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 command-key signature (Ed25519, or ES256 r||s; see "Signing keys") over the bytes (software packages, kind 6, are bound by their signed manifest instead; see "Software packages"). The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are placed at `<state>/artifacts/<KIND>/current` for their module; agent binaries are staged for the service wrapper (release lane). |
 
 ### Session long poll
 
@@ -191,13 +191,43 @@ artefacts on demand, with `GET artifacts/{kind}/{softwareId}?platform=&arch=`:
 
 | Kind | Body | Signature (`X-SecurityIQ-Artifact-Signature`) |
 | --- | --- | --- |
-| `ARTIFACT_KIND_SOFTWARE_MANIFEST` (7) | Manifest JSON, at most 64 KB: `id, platform, arch, format (msi\|msix\|pkg\|deb\|rpm), sha256, size, product{name,version,publisher}, uninstall{msi_product_code}` | Command key over `"31:securityiq-software-manifest-v1\n" + len(body) + ":" + body + "\n"` (golden: body `{"id":"x"}` → `31:securityiq-software-manifest-v1\n10:{"id":"x"}\n`) |
-| `ARTIFACT_KIND_SOFTWARE_PACKAGE` (6) | Package bytes, at most 100 MB | Command key over the raw bytes, like every artefact |
+| `ARTIFACT_KIND_SOFTWARE_MANIFEST` (7) | Manifest JSON, at most 64 KB: `id, platform, arch, format (msi\|msix\|pkg\|deb\|rpm), sha256, size, product{name,version,publisher}, uninstall{msi_product_code}` | **Required.** Command key over `"31:securityiq-software-manifest-v1\n" + len(body) + ":" + body + "\n"` (golden: body `{"id":"x"}` → `31:securityiq-software-manifest-v1\n10:{"id":"x"}\n`) |
+| `ARTIFACT_KIND_SOFTWARE_PACKAGE` (6) | Package bytes, streamed; at most the agent's configured cap (`max_software_package_bytes`, default **2 GB**) and exactly the manifest's `size` | **Not required, not checked** (see below). A server may still send one; the agent ignores it, but a header that is not valid base64 is refused. |
 
-The agent refuses the package unless the manifest verifies, names the
-requested id, this platform and architecture, a known format, and its
-SHA-256 and size match the bytes. MSI manifests need a product code so the
-package can be removed later. The verified file is kept at
-`<state>/artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/<id>/package.<format>` (0600)
-and reused while its hash still matches. Kind 6 is never sent in an
-`UpdateNotice`; the agent refuses one.
+The agent refuses the package unless the manifest signature verifies and
+the manifest names the requested id, this platform and architecture, a
+known format, a size within the cap, and a 64-hex SHA-256. MSI manifests
+need a product code so the package can be removed later.
+
+### Streamed download and verification (core round 4, 9 Dec 2026)
+
+The package is never held in memory. `controlplane.Client.FetchArtifactTo`
+streams the body through SHA-256 into a 0600 temporary file in the target
+directory, writing at most the manifest's `size` (a longer body fails at
+once). The file is renamed to
+`<state>/artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/<id>/package.<format>`
+only when the byte count equals `size` and the digest equals `sha256`;
+otherwise it is deleted. A download with no progress for 2 minutes is
+abandoned. The verified file is reused while its hash still matches. Agent
+memory stays flat (`TestSoftwarePackageStreamsWithFlatMemory`: a 50 MB
+package grows the heap by a few MB).
+
+Why the package needs no signature of its own:
+
+- The command key signs the manifest, domain-separated, and the manifest
+  carries `sha256` and `size`. SHA-256 is collision and second-preimage
+  resistant, so bytes that hash to the signed digest are the bytes the
+  signer approved. Manifest signature + streamed hash match is the same
+  integrity guarantee as a signature over the bytes.
+- A raw signature over the package could not be checked while streaming:
+  Ed25519 (RFC 8032, pure) hashes the whole message twice, so the standard
+  library needs it in memory; ES256 could be verified over a streamed
+  SHA-256 digest, but supporting only one key type would split the fleet.
+  Keeping it "for small packages only" would add a second path with no
+  extra assurance, so it is dropped for kind 6 for every size.
+- Every other artefact kind (rule bundles, YARA sets, catalogues, agent
+  binaries) keeps its raw-bytes signature and its in-memory limit.
+
+Kind 6 is never sent in an `UpdateNotice`; the agent refuses one.
+Server-side changes (stream from the store, no package signing, 2 GB cap):
+`docs/agent/proposals/core-streamed-packages.md`.

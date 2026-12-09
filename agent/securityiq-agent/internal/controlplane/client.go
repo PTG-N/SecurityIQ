@@ -247,10 +247,42 @@ func (c *Client) doPath(ctx context.Context, method, path string, body, out inte
 	return json.Unmarshal(data, out)
 }
 
-// FetchArtifact downloads a signed artefact and returns its bytes and the
-// Ed25519 signature from X-SecurityIQ-Artifact-Signature. The caller verifies.
+// FetchArtifact downloads a signed artefact into memory and returns its
+// bytes and the signature from X-SecurityIQ-Artifact-Signature. The caller
+// verifies. For small artefacts only; packages use FetchArtifactTo.
 func (c *Client) FetchArtifact(ctx context.Context, kind, version, platform, arch string, maxBytes int64) ([]byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	var buf bytes.Buffer
+	_, sig, err := c.FetchArtifactTo(ctx, kind, version, platform, arch, &buf, maxBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(sig) == 0 {
+		return nil, nil, errors.New("artifact carries no valid signature header")
+	}
+	return buf.Bytes(), sig, nil
+}
+
+// ArtifactIdleTimeout aborts a download that makes no progress for this
+// long. A whole-download deadline would cut off large packages on slow
+// links, so FetchArtifactTo bounds stalls instead; the caller's ctx bounds
+// the total.
+var ArtifactIdleTimeout = 2 * time.Minute
+
+// FetchArtifactTo streams an artefact into w without holding it in memory.
+// It writes at most maxBytes and fails, having written no more than that,
+// if the body is longer. It returns the number of bytes written and the
+// decoded X-SecurityIQ-Artifact-Signature header, or nil when the header is
+// absent (whether a signature is required is the caller's decision: a
+// software package is bound by its signed manifest instead, WIRE.md
+// "Software packages"). A malformed header is an error. The caller verifies
+// everything and discards w's contents on any error.
+func (c *Client) FetchArtifactTo(ctx context.Context, kind, version, platform, arch string, w io.Writer, maxBytes int64) (int64, []byte, error) {
+	if maxBytes <= 0 {
+		return 0, nil, errors.New("artifact size limit must be positive")
+	}
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c.mu.Lock()
 	base := strings.TrimRight(c.opts.BaseURL, "/") + apiPrefix
@@ -260,32 +292,76 @@ func (c *Client) FetchArtifact(ctx context.Context, kind, version, platform, arc
 		"?platform=" + url.QueryEscape(platform) + "&arch=" + url.QueryEscape(arch)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 	if err != nil {
-		return nil, nil, err
+		return 0, nil, err
 	}
 	signed := apiPrefix + path
 	req.Header.Set("User-Agent", "securityiq-agent")
 	req.Header.Set("X-SecurityIQ-Device", c.opts.DeviceID)
 	req.Header.Set("X-SecurityIQ-PublicKey", hex.EncodeToString(c.opts.Key.Public()))
 	req.Header.Set("X-SecurityIQ-Signature", hex.EncodeToString(c.opts.Key.Sign([]byte(signed))))
+
+	idle := time.AfterFunc(ArtifactIdleTimeout, cancel)
+	defer idle.Stop()
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return 0, nil, fmt.Errorf("%w (%d)", ErrUnauthorized, resp.StatusCode)
+	}
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, nil, &HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
+		return 0, nil, &HTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	var sig []byte
+	if h := resp.Header.Get("X-SecurityIQ-Artifact-Signature"); h != "" {
+		if sig, err = base64.StdEncoding.DecodeString(h); err != nil || len(sig) == 0 {
+			return 0, nil, errors.New("artifact signature header is not valid base64")
+		}
+	}
+	if resp.ContentLength > maxBytes {
+		return 0, nil, fmt.Errorf("artifact exceeds %d bytes", maxBytes)
+	}
+	body := &idleReader{r: resp.Body, t: idle, d: ArtifactIdleTimeout}
+	n, err := io.Copy(w, io.LimitReader(body, maxBytes))
 	if err != nil {
-		return nil, nil, err
+		if ctx.Err() != nil && body.stalled() {
+			return n, nil, fmt.Errorf("artifact download stalled for %s", ArtifactIdleTimeout)
+		}
+		return n, nil, err
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, nil, fmt.Errorf("artifact exceeds %d bytes", maxBytes)
+	// One more byte would mean the body is longer than allowed.
+	var one [1]byte
+	if m, _ := io.ReadFull(body, one[:]); m > 0 {
+		return n, nil, fmt.Errorf("artifact exceeds %d bytes", maxBytes)
 	}
-	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get("X-SecurityIQ-Artifact-Signature"))
-	if err != nil || len(sig) == 0 {
-		return nil, nil, errors.New("artifact carries no valid signature header")
+	return n, sig, nil
+}
+
+// idleReader pushes the idle deadline forward on every read that makes
+// progress.
+type idleReader struct {
+	r    io.Reader
+	t    *time.Timer
+	d    time.Duration
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (r *idleReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.t.Reset(r.d)
+		r.mu.Lock()
+		r.last = time.Now()
+		r.mu.Unlock()
 	}
-	return data, sig, nil
+	return n, err
+}
+
+func (r *idleReader) stalled() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last.IsZero() || time.Since(r.last) >= r.d
 }

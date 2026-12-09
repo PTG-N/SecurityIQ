@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -692,7 +693,38 @@ const (
 	kindManifest = "ARTIFACT_KIND_SOFTWARE_MANIFEST"
 	kindPackage  = "ARTIFACT_KIND_SOFTWARE_PACKAGE"
 	maxArtifact  = 200 << 20
+	// maxPackageFile matches the agent's default package cap (2 GB).
+	maxPackageFile = agent.DefaultMaxPackageBytes
 )
+
+// servePackage streams a software package from disk. It carries no
+// signature of its own: the agent accepts the bytes only when their size and
+// SHA-256 match the signed manifest (WIRE.md "Software packages"), so devcp
+// never reads the whole package into memory.
+func (s *server) servePackage(w http.ResponseWriter, r *http.Request, d *device, version string) {
+	path := filepath.Join(s.opts.Dir, "artifacts", kindPackage, version)
+	f, err := os.Open(path)
+	if err != nil {
+		s.say("ARTIFACT %s asked for %s/%s: not found in %s", d.DeviceID, kindPackage, version, filepath.Join(s.opts.Dir, "artifacts"))
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxPackageFile {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	n, err := io.Copy(w, f)
+	if err != nil {
+		s.say("ARTIFACT %s %s/%s: stopped after %d of %d bytes: %v", d.DeviceID, kindPackage, version, n, st.Size(), err)
+		return
+	}
+	s.say("ARTIFACT %s fetched %s/%s (%d bytes streamed, platform=%s arch=%s)", d.DeviceID, kindPackage, version, n,
+		r.URL.Query().Get("platform"), r.URL.Query().Get("arch"))
+}
 
 // handleArtifact serves <dir>/artifacts/<KIND>/<version>, signed on the fly
 // with the command key (software manifests with their own domain).
@@ -719,6 +751,10 @@ func (s *server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, version := parts[0], parts[1]
+	if kind == kindPackage {
+		s.servePackage(w, r, d, version)
+		return
+	}
 	data, err := readLimited(filepath.Join(s.opts.Dir, "artifacts", kind, version), maxArtifact)
 	if err != nil {
 		s.say("ARTIFACT %s asked for %s/%s: not found in %s", d.DeviceID, kind, version, filepath.Join(s.opts.Dir, "artifacts"))
@@ -754,13 +790,27 @@ func readLimited(path string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, limit))
 }
 
-func sha256File(path string) ([]byte, int64, error) {
-	data, err := readLimited(path, maxArtifact)
+// sha256File hashes a file of at most limit bytes without reading it into
+// memory.
+func sha256File(path string, limit int64) ([]byte, int64, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
 	}
-	sum := sha256.Sum256(data)
-	return sum[:], int64(len(data)), nil
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > limit {
+		return nil, 0, errors.New("not a regular file within the size limit")
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	if n > limit {
+		return nil, 0, errors.New("file grew past the size limit")
+	}
+	return h.Sum(nil), n, nil
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────

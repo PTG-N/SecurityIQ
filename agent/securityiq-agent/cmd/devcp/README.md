@@ -248,6 +248,9 @@ Apps (or in Control Panel > Programs and Features).
 **Pass:** `ACCEPTED`, then `SUCCEEDED`, and the program is gone.
 
 The software id must be lower-case letters, digits, `.`, `_` or `-`.
+Packages up to 2 GB are accepted. devcp and the agent stream them to disk
+(the agent checks the size and SHA-256 against the signed manifest), so a
+large MSI does not use more memory than a small one.
 
 ### d) Patch install (accepted, then final)
 

@@ -75,13 +75,14 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 	mods = append(mods, laneModules()...)
 
 	a, err := agent.New(agent.Config{
-		ServerURL:      cfg.ServerURL,
-		StateDir:       cfg.StateDir,
-		EnrolmentToken: cfg.EnrolmentSecret,
-		RootCAs:        roots,
-		Insecure:       cfg.InsecureSkipVerify,
-		Modules:        mods,
-		OnSessionOK:    healthWriter(cfg.StateDir),
+		ServerURL:       cfg.ServerURL,
+		StateDir:        cfg.StateDir,
+		EnrolmentToken:  cfg.EnrolmentSecret,
+		RootCAs:         roots,
+		Insecure:        cfg.InsecureSkipVerify,
+		Modules:         mods,
+		OnSessionOK:     healthWriter(cfg.StateDir),
+		MaxPackageBytes: cfg.MaxSoftwarePackageBytes,
 	})
 	if err != nil {
 		return err

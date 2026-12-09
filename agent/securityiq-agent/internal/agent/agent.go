@@ -50,6 +50,9 @@ type Config struct {
 	MaxBackoff      time.Duration // default 5 min
 	CommandWorkers  int           // default 4
 	CommandDeadline time.Duration // default 5 min
+	// MaxPackageBytes caps a software package; default 2 GB
+	// (DefaultMaxPackageBytes). A manifest naming a larger size is refused.
+	MaxPackageBytes int64
 }
 
 // Agent is one running agent.
@@ -99,6 +102,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if cfg.CommandDeadline <= 0 {
 		cfg.CommandDeadline = 5 * time.Minute
+	}
+	if cfg.MaxPackageBytes <= 0 {
+		cfg.MaxPackageBytes = DefaultMaxPackageBytes
 	}
 	logger := cfg.Logger
 	if logger == nil {
