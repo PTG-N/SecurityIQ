@@ -14,6 +14,7 @@ import { AgentCommandService, toWireCommand } from './agent-command.service';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentPolicyService } from './agent-policy.service';
+import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
 /**
@@ -39,7 +40,37 @@ export class AgentControlAdminController {
     private readonly audit: AuditService,
     @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
     @Optional() private readonly uploads?: AgentArtefactUploadService,
+    @Optional() private readonly settings?: AgentTenantSettingsService,
   ) {}
+
+  // ── Per-tenant limits (agent_tenant_settings) ───────────────────────────
+
+  /**
+   * The tenant's agent-control limits: its own values (null = server value),
+   * the server-wide caps, and what is in force (the lower of the two).
+   */
+  @Get('tenant-settings')
+  @Requires('endpoint:read')
+  @ApiOperation({ summary: 'Per-tenant agent limits: artefact upload size, software package size, upload retention' })
+  async getTenantSettings(@CurrentUser() p: Principal) {
+    if (!this.settings) throw new ServiceUnavailableException('Tenant settings are not available.');
+    return this.settings.view(this.ctx.manager, p.tenantId);
+  }
+
+  /**
+   * Lower one or more limits for this tenant: `max_artefact_upload_bytes`,
+   * `max_software_package_bytes`, `upload_retention_days` (positive
+   * integers; null restores the server value). A value above the server cap
+   * is refused (400): a tenant can lower limits, never raise them. Audited
+   * (`agent.tenant_settings_updated`) with the before and after values.
+   */
+  @Post('tenant-settings')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Lower per-tenant agent limits (never above the server caps); audited' })
+  async setTenantSettings(@CurrentUser() p: Principal, @Body() body: Record<string, unknown>) {
+    if (!this.settings) throw new ServiceUnavailableException('Tenant settings are not available.');
+    return this.settings.update(this.ctx.manager, p.tenantId, p.userId, body);
+  }
 
   /**
    * Decision 9. Body: `kind` ('single_use' default | 'reusable'), `label`,
@@ -193,15 +224,21 @@ export class AgentControlAdminController {
     const lengthHeader = req?.headers?.['content-length'];
     const declaredLength = lengthHeader === undefined ? undefined : Number(lengthHeader);
     if (declaredLength !== undefined && !Number.isSafeInteger(declaredLength)) throw new BadRequestException('Invalid Content-Length.');
+    // The uploader tenant's max_software_package_bytes may lower the cap.
+    const maxBytes = this.settings ? (await this.settings.limits(this.ctx.manager, p.tenantId)).softwarePackageMaxBytes : undefined;
     let published;
     try {
       published = await this.artifacts.publishSoftwarePackage({
         softwareId: String(softwareId ?? ''), platform: String(platform ?? ''), arch: arch || 'any', format: String(format ?? ''),
         product: { name: String(productName ?? ''), version: productVersion || undefined, publisher: productPublisher || undefined },
-        msiProductCode: msiProductCode || undefined, body: req, declaredLength,
+        msiProductCode: msiProductCode || undefined, body: req, declaredLength, maxBytes,
       });
     } catch (err) {
-      if (err instanceof PublishError) throw publishHttpError(err);
+      if (err instanceof PublishError) {
+        const cause = (err as { cause?: unknown }).cause;
+        if (cause) this.logger.warn(`software package ${softwareId} upload by ${p.userId} failed: ${(cause as Error)?.message ?? cause}`);
+        throw publishHttpError(err);
+      }
       throw err;
     }
     const m = published.manifest;

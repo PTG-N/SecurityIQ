@@ -80,16 +80,20 @@ export async function prepareSoftwarePackage(
 /**
  * Issue-time check for INSTALL_SOFTWARE: for this platform and at least one
  * architecture, a valid manifest and a package of the manifest's size (stat
- * only; the SHA-256 is checked when the package is served).
+ * only; the SHA-256 is checked when the package is served), no larger
+ * than `maxSize` when given.
  */
-export async function softwarePackageAvailable(store: ArtifactSource, softwareId: string, platform: string): Promise<boolean> {
+export async function softwarePackageAvailable(
+  store: ArtifactSource, softwareId: string, platform: string, maxSize?: number,
+): Promise<boolean> {
   for (const arch of ['amd64', 'arm64']) {
     const ref = parseArtifactRef(SOFTWARE_PACKAGE_KIND, softwareId, platform, arch);
     if (!ref) return false;
     const m = await manifestFor(store, ref);
     if ('refused' in m) continue;
     const st = await store.stat(ref);
-    if (st && st.size === m.manifest.size) return true;
+    // maxSize: the device tenant's max_software_package_bytes, if lower.
+    if (st && st.size === m.manifest.size && (maxSize === undefined || st.size <= maxSize)) return true;
   }
   return false;
 }

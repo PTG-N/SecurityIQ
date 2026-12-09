@@ -27,6 +27,7 @@ import * as T from '../wire/enrolment-tokens';
 import { EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from '../wire/approval-sql';
 import { NO_FINAL_RESULT_DETAIL, acceptedDeadline, failOverdueAcceptedSql } from '../wire/queue';
 import * as U from '../wire/artefact-upload-sql';
+import * as TS from '../wire/tenant-settings';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
 
 const URL = process.env.PGURL ?? '';
@@ -233,11 +234,11 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
     [artA, artB as string].includes(won[0]) && won[1] === 'complete' && won[2] === String(30 * 86400) && won[3] === `fs:${tenant}/${won[0]}`, won.join('|'));
   check('complete: REJECT_UPLOAD_SQL no longer applies to a complete upload',
     psql(asApp(tenant, sub(U.REJECT_UPLOAD_SQL, [tenant, uploadId, 'late']) + ';')) === '');
-  const dl = psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0]]) + ';'));
+  const dl = psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';'));
   check('download: DOWNLOADABLE_ARTEFACT_SQL finds it in its tenant', dl.startsWith(uploadId));
   check('download: not from another tenant (RLS + tenant filter)', psql(asApp('99999999-9999-4999-8999-999999999999',
-    sub(U.DOWNLOADABLE_ARTEFACT_SQL, ['99999999-9999-4999-8999-999999999999', won[0]]) + ';')) === '' &&
-    psql(asApp('99999999-9999-4999-8999-999999999999', sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0]]) + ';')) === '');
+    sub(U.DOWNLOADABLE_ARTEFACT_SQL, ['99999999-9999-4999-8999-999999999999', won[0], 30]) + ';')) === '' &&
+    psql(asApp('99999999-9999-4999-8999-999999999999', sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';')) === '');
 
   // Sweeps: an incomplete upload older than 24 h, a rejected one, a fresh one, and the complete one past retention.
   const mkUpload = (state: 'receiving' | 'rejected', age: string) => {
@@ -259,15 +260,41 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
     psql(`SELECT state, deleted_at IS NOT NULL FROM agent_artefact_upload WHERE command_id = '${rejectedOld}'`) === 'rejected|t' &&
     psql(`SELECT state, deleted_at IS NULL FROM agent_artefact_upload WHERE command_id = '${fresh}'`) === 'receiving|t', sweptIncomplete);
   check('sweep: running it again finds nothing', psql(asApp(tenant, sub(U.SWEEP_INCOMPLETE_SQL, [tenant, INCOMPLETE_UPLOAD_TTL_HOURS]) + ';')) === '');
-  check('sweep: nothing expired before retention', psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant]) + ';')) === '');
+  check('sweep: nothing expired before retention', psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant, 30]) + ';')) === '');
+  // Tenant retention shortened after the bundle was stored (agent_tenant_settings):
+  // stored 5 days ago, recorded expiry still 25 days ahead.
+  psql(`UPDATE agent_artefact_upload SET stored_at = now() - interval '5 days', expires_at = now() + interval '25 days' WHERE id = '${uploadId}'`);
+  check('tenant retention: downloadable under 30 days, not under a 3-day tenant retention',
+    psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';')).startsWith(uploadId) &&
+    psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 3]) + ';')) === '');
+  check('tenant retention: the 30-day sweep keeps it', psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant, 30]) + ';')) === '');
   psql(`UPDATE agent_artefact_upload SET stored_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE id = '${uploadId}'`);
-  const sweptExpired = psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant]) + ';'));
+  const sweptExpired = psql(asApp(tenant, sub(U.SWEEP_EXPIRED_SQL, [tenant, 30]) + ';'));
   check('sweep: the complete bundle past retention → expired, returning its storage key',
     sweptExpired.startsWith(uploadId) && sweptExpired.endsWith(`fs:${tenant}/${won[0]}`) &&
     psql(`SELECT state, deleted_at IS NOT NULL FROM agent_artefact_upload WHERE id = '${uploadId}'`) === 'expired|t', sweptExpired);
-  check('download: an expired artefact is no longer downloadable', psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0]]) + ';')) === '');
+  check('download: an expired artefact is no longer downloadable', psql(asApp(tenant, sub(U.DOWNLOADABLE_ARTEFACT_SQL, [tenant, won[0], 30]) + ';')) === '');
   check('sweep: other tenants untouched (RLS)', psql(asApp('99999999-9999-4999-8999-999999999999',
     sub(U.SWEEP_INCOMPLETE_SQL, ['99999999-9999-4999-8999-999999999999', 0]) + ';')) === '');
+
+  // agent_tenant_settings (migration 1735920000000): SQL in wire/tenant-settings.ts.
+  const other = '99999999-9999-4999-8999-999999999999';
+  const upsertTs = (t: string, vals: unknown[]) => psql(asApp(t, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [t, ...vals]) + ';'));
+  const set1 = upsertTs(tenant, [10 * 1024 * 1024, null, 7, 'admin']);
+  check('tenant settings: UPSERT as securityiq_app under forced RLS', set1.startsWith(`${tenant}|10485760||7|admin`), set1);
+  const set2 = psql(asApp(tenant, `${sub(TS.LOCK_TENANT_SETTINGS_SQL, [tenant])} \\g /dev/null\n${sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, null, 1048576, 3, 'admin2'])};`));
+  check('tenant settings: a second UPSERT (after the row lock) replaces the values', set2.startsWith(`${tenant}||1048576|3|admin2`), set2);
+  const tsRow = TS.toTenantSettings(Object.fromEntries(['tenant_id', 'max_artefact_upload_bytes', 'max_software_package_bytes', 'upload_retention_days', 'updated_by']
+    .map((k, i) => [k, psql(asApp(tenant, sub(TS.TENANT_SETTINGS_SQL, [tenant]) + ';')).split('|')[i] || null])));
+  check('tenant settings: effective limits only lower the server caps', JSON.stringify(TS.effectiveLimits(
+    { artefactUploadMaxBytes: 200 * 1024 * 1024, softwarePackageMaxBytes: 1024, artefactRetentionDays: 30 }, tsRow)) ===
+    JSON.stringify({ artefactUploadMaxBytes: 200 * 1024 * 1024, softwarePackageMaxBytes: 1024, artefactRetentionDays: 3 }));
+  check('tenant settings: invisible to another tenant (RLS)', psql(asApp(other, sub(TS.TENANT_SETTINGS_SQL, [tenant]) + ';')) === '');
+  mustFail('tenant settings: cannot write another tenant\'s row (RLS WITH CHECK)', asApp(other, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, 1, 1, 1, 'x']) + ';'),
+    /row-level security|violates/);
+  mustFail('tenant settings: CHECK refuses 0 bytes', asApp(tenant, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, 0, null, null, 'x']) + ';'), /agent_tenant_settings_upload_ck/);
+  mustFail('tenant settings: CHECK refuses retention over 3650 days', asApp(tenant, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, null, null, 4000, 'x']) + ';'), /agent_tenant_settings_retention_ck/);
+  mustFail('tenant settings: no DELETE for securityiq_app', asApp(tenant, `DELETE FROM agent_tenant_settings WHERE tenant_id = '${tenant}';`), /permission denied/);
 
   console.log(failures ? `\n${failures} FAILED` : '\nall Postgres checks passed');
   process.exit(failures ? 1 : 0);

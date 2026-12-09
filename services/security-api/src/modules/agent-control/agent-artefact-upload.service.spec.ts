@@ -95,15 +95,16 @@ describe('AgentArtefactUploadService', () => {
   const bundle = Buffer.from('a small collected bundle');
   const hdr = { 'x-securityiq-upload-total-size': String(bundle.length), 'x-securityiq-upload-sha256': sha(bundle), 'x-securityiq-chunk-sha256': sha(bundle) };
 
-  function build(env: Record<string, string> = {}) {
+  function build(env: Record<string, string> = {}, limits?: { artefactUploadMaxBytes: number; artefactRetentionDays: number }) {
     const db = fakeDb();
     db.commands.set(CMD, { id: CMD, device_id: DEV, type: 'COLLECT_ARTEFACT', status: 'accepted', issued_at: new Date(),
       expires_at: new Date(Date.now() + 300_000), final_deadline_at: new Date(Date.now() + 7_200_000), result: null, response_action_id: null });
     const config = loadAgentControlConfig({ AGENT_ARTEFACT_UPLOAD_DIR: dir, ...env });
     const store = new FilesystemArtefactUploadStore(config.artefactUploadDir);
     const audit = { append: jest.fn(async () => ({})) };
-    const service = new AgentArtefactUploadService(db.ds as any, config, store, audit as any);
-    return { db, store, audit, service, config };
+    const settings = limits ? { limits: jest.fn(async () => ({ softwarePackageMaxBytes: 1, ...limits })) } : undefined;
+    const service = new AgentArtefactUploadService(db.ds as any, config, store, audit as any, settings as any);
+    return { db, store, audit, service, config, settings };
   }
 
   it('config: 200 MiB cap, 30-day retention, upload dir; the cap is a server-wide value', () => {
@@ -215,5 +216,37 @@ describe('AgentArtefactUploadService', () => {
     await expect(controller.uploadChunk(device, CMD, '0', { headers: { 'content-type': 'application/octet-stream' }, rawBody: raw }))
       .resolves.toEqual({ received: 0, next: 1 });
     expect(chunk).toHaveBeenCalledWith(device, CMD, '0', { 'content-type': 'application/octet-stream' }, raw);
+  });
+
+  // ── Per-tenant limits (round 7) ─────────────────────────────────────────
+
+  it('the tenant\'s lower upload cap applies to chunks (413) and its retention to complete', async () => {
+    const { service, db, settings } = build({}, { artefactUploadMaxBytes: bundle.length - 1, artefactRetentionDays: 3 });
+    await expect(service.chunk(device, CMD, '0', hdr, bundle)).rejects.toMatchObject({ status: 413 });
+    expect(settings!.limits).toHaveBeenCalledWith(db.manager, TENANT);
+    const ok = build({}, { artefactUploadMaxBytes: 1024, artefactRetentionDays: 3 });
+    await ok.service.chunk(device, CMD, '0', hdr, bundle);
+    await ok.service.complete(device, CMD, { chunks: 1, size: bundle.length, sha256: sha(bundle), format: ARTEFACT_BUNDLE_FORMAT });
+    const row = ok.db.uploads.get(CMD);
+    expect(Math.round((row.expires_at.getTime() - row.stored_at.getTime()) / 86_400_000)).toBe(3);
+  });
+
+  it('a cap lowered between the chunks and complete rejects the upload instead of failing in storage', async () => {
+    const limits = { artefactUploadMaxBytes: 1024, artefactRetentionDays: 30 };
+    const { service, db } = build({}, limits);
+    await service.chunk(device, CMD, '0', hdr, bundle);
+    limits.artefactUploadMaxBytes = 4;
+    await expect(service.complete(device, CMD, { chunks: 1, size: bundle.length, sha256: sha(bundle), format: ARTEFACT_BUNDLE_FORMAT }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(db.uploads.get(CMD).state).toBe('rejected');
+  });
+
+  it('sweep and download pass the tenant\'s retention in force to the SQL', async () => {
+    const { service, db } = build({}, { artefactUploadMaxBytes: 1024, artefactRetentionDays: 2 });
+    await service.sweepTenant(db.manager as any, TENANT);
+    const sweep = db.calls.indexOf(SQL.SWEEP_EXPIRED_SQL);
+    expect(sweep).toBeGreaterThan(-1);
+    expect(SQL.SWEEP_EXPIRED_SQL).toMatch(/stored_at <= now\(\) - make_interval\(days => \$2::int\)/);
+    expect(SQL.DOWNLOADABLE_ARTEFACT_SQL).toMatch(/stored_at > now\(\) - make_interval\(days => \$3::int\)/);
   });
 });

@@ -13,6 +13,7 @@ import type { DispatchContext, DispatchResult } from '../response/dispatcher.ser
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentWakeupService } from './agent-wakeup.service';
 import { ArtifactStore, softwarePackageAvailable } from './artifacts/artifact-store';
+import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
 import { EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from './wire/approval-sql';
@@ -81,6 +82,7 @@ export class AgentCommandService {
     private readonly wakeup: AgentWakeupService,
     private readonly ctx: TenantContext,
     @Optional() private readonly artifacts?: ArtifactStore,
+    @Optional() private readonly settings?: AgentTenantSettingsService,
   ) {}
 
   /**
@@ -136,7 +138,9 @@ export class AgentCommandService {
       // The package is two signed artefacts (manifest + bytes, version =
       // softwareId). Refuse a command the agent could only fail: no store, no
       // valid manifest for the platform, or no package matching it.
-      if (!this.artifacts || !(await softwarePackageAvailable(this.artifacts, params.softwareId, agent.platform))) {
+      // The tenant may cap package size below the server's (agent_tenant_settings).
+      const maxSize = this.settings ? (await this.settings.limits(manager, tenantId)).softwarePackageMaxBytes : undefined;
+      if (!this.artifacts || !(await softwarePackageAvailable(this.artifacts, params.softwareId, agent.platform, maxSize))) {
         throw new CommandRefusedError(`No approved software package '${params.softwareId}' is available for ${agent.platform}.`);
       }
     }

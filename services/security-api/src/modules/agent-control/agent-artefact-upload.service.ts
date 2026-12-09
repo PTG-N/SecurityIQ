@@ -1,4 +1,4 @@
-import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
@@ -10,6 +10,7 @@ import {
   ArtefactUploadRepo, UploadHooks, UploadOptions, UploadOutcome, UploadRow, completeUpload, newHooks, receiveChunk, uploadStatus,
 } from './artifacts/artefact-upload-flow';
 import { ArtefactUploadStore, OpenedBundle } from './artifacts/artefact-upload-store';
+import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { INCOMPLETE_UPLOAD_TTL_HOURS, UploadCommand, UploadState } from './wire/artefact-upload';
 import {
   CLAIM_UPLOAD_SQL, COMPLETE_UPLOAD_SQL, DEVICE_UPLOADS_SQL, DOWNLOADABLE_ARTEFACT_SQL, LOCK_UPLOAD_FOR_COMMAND_SQL,
@@ -91,10 +92,17 @@ export class AgentArtefactUploadService {
     @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
     private readonly store: ArtefactUploadStore,
     private readonly audit: AuditService,
+    @Optional() private readonly settings?: AgentTenantSettingsService,
   ) {}
 
-  private get options(): UploadOptions {
-    return { maxBytes: this.config.artefactUploadMaxBytes, retentionDays: this.config.artefactRetentionDays };
+  /**
+   * The tenant's upload cap and retention: the server values, lowered by the
+   * tenant's agent_tenant_settings (read in the same tenant transaction).
+   */
+  private async options(manager: EntityManager, tenantId: string): Promise<UploadOptions> {
+    if (!this.settings) return { maxBytes: this.config.artefactUploadMaxBytes, retentionDays: this.config.artefactRetentionDays };
+    const l = await this.settings.limits(manager, tenantId);
+    return { maxBytes: l.artefactUploadMaxBytes, retentionDays: l.artefactRetentionDays };
   }
 
   /**
@@ -103,12 +111,15 @@ export class AgentArtefactUploadService {
    * the HTTP error after commit; post-commit / post-rollback storage work
    * runs from the hooks.
    */
-  private async run<T>(device: AgentDeviceContext, op: (repo: ArtefactUploadRepo, hooks: UploadHooks) => Promise<UploadOutcome<T>>): Promise<T> {
+  private async run<T>(
+    device: AgentDeviceContext,
+    op: (repo: ArtefactUploadRepo, hooks: UploadHooks, opts: UploadOptions) => Promise<UploadOutcome<T>>,
+  ): Promise<T> {
     const hooks = newHooks();
     let outcome: UploadOutcome<T>;
     try {
-      outcome = await withTenant(this.dataSource, device.tenantId, (m) =>
-        op(sqlUploadRepo(m, this.audit, device.tenantId, `device:${device.deviceId}`), hooks));
+      outcome = await withTenant(this.dataSource, device.tenantId, async (m) =>
+        op(sqlUploadRepo(m, this.audit, device.tenantId, `device:${device.deviceId}`), hooks, await this.options(m, device.tenantId)));
     } catch (err) {
       for (const h of hooks.afterRollback) await h().catch((e) => this.logger.warn(`cleanup after rollback failed: ${e}`));
       throw err;
@@ -122,7 +133,7 @@ export class AgentArtefactUploadService {
   }
 
   chunk(device: AgentDeviceContext, commandId: string, index: string, headers: Record<string, unknown>, body: Buffer) {
-    return this.run(device, (repo) => receiveChunk(repo, this.store, device, { commandId, index, headers, body }, this.options));
+    return this.run(device, (repo, _hooks, opts) => receiveChunk(repo, this.store, device, { commandId, index, headers, body }, opts));
   }
 
   status(device: AgentDeviceContext, commandId: string) {
@@ -130,7 +141,7 @@ export class AgentArtefactUploadService {
   }
 
   complete(device: AgentDeviceContext, commandId: string, body: unknown) {
-    return this.run(device, (repo, hooks) => completeUpload(repo, this.store, device, commandId, body, this.options, hooks));
+    return this.run(device, (repo, hooks, opts) => completeUpload(repo, this.store, device, commandId, body, opts, hooks));
   }
 
   // ── Operators ──────────────────────────────────────────────────────────
@@ -143,7 +154,8 @@ export class AgentArtefactUploadService {
   async openForDownload(manager: EntityManager, tenantId: string, actor: string, artefactId: string):
     Promise<{ row: UploadRow; opened: OpenedBundle } | null> {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(artefactId)) return null;
-    const rows = await manager.query(DOWNLOADABLE_ARTEFACT_SQL, [tenantId, artefactId]);
+    const { retentionDays } = await this.options(manager, tenantId);
+    const rows = await manager.query(DOWNLOADABLE_ARTEFACT_SQL, [tenantId, artefactId, retentionDays]);
     if (!rows?.[0]) return null;
     const row = toUploadRow(rows[0]);
     const opened = row.storageKey ? await this.store.openBundle(tenantId, row.storageKey) : null;
@@ -182,7 +194,8 @@ export class AgentArtefactUploadService {
   /**
    * One tenant: incomplete uploads older than 24 hours lose their chunks
    * (state abandoned), and complete bundles past retention are deleted
-   * (state expired). Storage is deleted before the transaction commits, so
+   * (state expired; the tenant's current retention applies, so shortening it
+   * takes effect at the next sweep). Storage is deleted before the transaction commits, so
    * a storage failure rolls the row back and the next sweep retries.
    */
   async sweepTenant(manager: EntityManager, tenantId: string): Promise<{ abandoned: number; expired: number }> {
@@ -196,7 +209,7 @@ export class AgentArtefactUploadService {
       });
     }
     const expired = returningRows<{ id: string; command_id: string; device_id: string; artefact_id: string; storage_key: string }>(
-      await manager.query(SWEEP_EXPIRED_SQL, [tenantId]));
+      await manager.query(SWEEP_EXPIRED_SQL, [tenantId, (await this.options(manager, tenantId)).retentionDays]));
     for (const r of expired) {
       await this.store.deleteBundle(tenantId, r.storage_key);
       await this.audit.append(manager, {
