@@ -36,8 +36,18 @@ Global security lead must countersign them before production. Agent side of all 
 - software: packages are fetched on demand from a signed manifest (WIRE.md,
   "Software packages").
 
-The server side (fleet tokens, Key Vault ES256, accepted status, manifests)
-is in progress. Still to verify on a real VM:
+Server side merged too:
+
+- fleet enrolment tokens with expiry, a device cap and revocation
+- Key Vault ES256 signing
+- the accepted status with a 24-hour deadline
+- signed software manifests
+
+Software, patch and collection commands stay refused until the response
+layer adds them to its action catalogue
+(`proposals/control-plane-gated-operations.md`).
+
+Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to verify on a real VM:
 
 - Windows: fixed-drive canary folders, msiexec install and uninstall, and
   blocked-process kills.

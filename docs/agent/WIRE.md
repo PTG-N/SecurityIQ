@@ -34,7 +34,7 @@ A request failing either check gets `401` with no detail beyond a request id.
 | `POST renew` | `RenewRequest` | `RenewResponse` | Renew when less than 30% of the certificate lifetime remains. |
 | `POST session` | `SessionRequest` | `SessionResponse` | Long poll, see below. |
 | `POST events` | `EventBatch` | `UploadAck` | Up to 1,000 events or 5 MB per batch. Validates every event against the closed type list; invalid events are counted in `rejected`, never stored. |
-| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 Ed25519 over the bytes by the command key. The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are placed at `<state>/artifacts/<KIND>/current` for their module; agent binaries are staged for the service wrapper (release lane). |
+| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 command-key signature (Ed25519, or ES256 r||s; see "Signing keys") over the bytes. The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are placed at `<state>/artifacts/<KIND>/current` for their module; agent binaries are staged for the service wrapper (release lane). |
 
 ### Session long poll
 
@@ -78,7 +78,7 @@ command open until the final result or a per-type deadline (24 hours for
 
 ## Command signature
 
-The server signs every `Command` with the tenant's command key (Ed25519). The
+The server signs every `Command` with the tenant's command key (Ed25519, or ES256 from the Key Vault HSM; decision 8). The
 signed bytes are **not JSON**. They are a sequence of fields, each written as
 `<decimal byte length>:<bytes>\n` (length in UTF-8 bytes), in this order:
 
@@ -130,7 +130,7 @@ Server rules before issuing a command:
 
 ## Policy signature
 
-`Policy.signature` is Ed25519 by the command key over the same
+`Policy.signature` is a command-key signature (Ed25519 or ES256) over the same
 length-prefixed encoding: `securityiq-policy-v1`, `version`, the number of
 sections, then for each section sorted by name: the name, then its raw JSON
 bytes exactly as sent (base64-decoded).
@@ -141,7 +141,7 @@ bytes exactly as sent (base64-decoded).
 | --- | --- | --- |
 | Device key (Ed25519) | Agent, in TPM / Secure Enclave / OS keystore | Request signatures; CSR |
 | Device CA | Control plane, per tenant, in a KMS/HSM | Issues client certificates |
-| Command key (Ed25519) | Control plane, per tenant, in a KMS/HSM | Signs commands, policy and artefacts |
+| Command key (ES256 P-256 in production; Ed25519 accepted) | Control plane, per tenant, in a KMS/HSM | Signs commands, policy and artefacts |
 
 The command key never leaves the KMS in production. Development may use a
 key file referenced by `AGENT_COMMAND_KEY_FILE`, refused when
