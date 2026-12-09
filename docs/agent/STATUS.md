@@ -38,6 +38,8 @@ progress (round 3).
   isolation needs WFP filters.
 - Isolation does not survive a reboot on Linux; re-apply at start-up is proposed.
 - `RUN_APPROVED_QUERY` and `COLLECT_ARTEFACT` have no owning module.
+- Software packages are capped at 100 MB because artefacts are verified in
+  memory; larger packages need streamed download and verification.
 
 ## Next lanes
 

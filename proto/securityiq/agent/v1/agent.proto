@@ -162,6 +162,8 @@ enum CommandType {
   SCAN_PATH = 12;
   INSTALL_PATCHES = 13;
   REFRESH_POLICY = 14;
+  INSTALL_SOFTWARE = 15;
+  UNINSTALL_SOFTWARE = 16;
 }
 
 message Command {
@@ -221,6 +223,7 @@ enum ArtifactKind {
   ARTIFACT_KIND_YARA_SET = 3;
   ARTIFACT_KIND_PATCH_CATALOGUE = 4;
   ARTIFACT_KIND_QUERY_CATALOGUE = 5;
+  ARTIFACT_KIND_SOFTWARE_PACKAGE = 6; // version = softwareId; signed like every artefact
 }
 
 message UpdateNotice {

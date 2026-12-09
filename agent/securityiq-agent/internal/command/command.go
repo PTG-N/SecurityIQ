@@ -54,6 +54,10 @@ const (
 	ScanPath         Type = "SCAN_PATH"
 	InstallPatches   Type = "INSTALL_PATCHES" // patch ids from the approved catalogue
 	RefreshPolicy    Type = "REFRESH_POLICY"
+
+	// Software from the approved, signed package catalogue (decision 4).
+	InstallSoftware   Type = "INSTALL_SOFTWARE"
+	UninstallSoftware Type = "UNINSTALL_SOFTWARE"
 )
 
 // ParamKind constrains a parameter value.
@@ -110,6 +114,11 @@ var catalogue = map[Type]Spec{
 	ScanPath:         {Type: ScanPath, Params: []Param{{"path", KindPath, true}}},
 	InstallPatches:   {Type: InstallPatches, NeedsApproval: true, Params: []Param{{"patchIds", KindIDList, true}}},
 	RefreshPolicy:    {Type: RefreshPolicy},
+
+	// softwareId is a catalogue id; the package itself is a signed artefact.
+	// No installer path, URL or command line is ever sent (rule 1).
+	InstallSoftware:   {Type: InstallSoftware, NeedsApproval: true, Params: []Param{{"softwareId", KindCatalogID, true}}},
+	UninstallSoftware: {Type: UninstallSoftware, NeedsApproval: true, Params: []Param{{"softwareId", KindCatalogID, true}}},
 }
 
 // Lookup returns the spec for t.

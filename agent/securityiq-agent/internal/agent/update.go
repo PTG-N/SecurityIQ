@@ -23,6 +23,7 @@ const (
 	kindYaraSet        = "ARTIFACT_KIND_YARA_SET"
 	kindPatchCatalogue = "ARTIFACT_KIND_PATCH_CATALOGUE"
 	kindQueryCatalogue = "ARTIFACT_KIND_QUERY_CATALOGUE"
+	kindSoftware       = "ARTIFACT_KIND_SOFTWARE_PACKAGE"
 )
 
 var artifactLimits = map[string]int64{
@@ -31,6 +32,9 @@ var artifactLimits = map[string]int64{
 	kindYaraSet:        50 << 20,
 	kindPatchCatalogue: 20 << 20,
 	kindQueryCatalogue: 5 << 20,
+	// Held in memory while verified, so capped well under the 150 MB budget;
+	// larger packages need streamed download and verification (known gap).
+	kindSoftware: 100 << 20,
 }
 
 var versionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)

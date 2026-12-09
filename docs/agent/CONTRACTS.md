@@ -14,7 +14,7 @@ code wins and this file is the bug.
 | `respond` | windows / linux / macos | Kill, block, quarantine, isolate, and their reversals | `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `UNBLOCK_PROCESS`, `QUARANTINE_FILE`, `RESTORE_FILE`, `BLOCK_HASH`, `UNBLOCK_HASH`, `ISOLATE_ENDPOINT`, `RELEASE_ISOLATION` |
 | `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries | `SCAN_PATH` |
 | `patch` | patch | OS and third-party patching with maintenance windows | `INSTALL_PATCHES` |
-| `software` | patch | Approved software install and uninstall | (needs catalogue entries) |
+| `software` | patch | Approved software install and uninstall from the signed package catalogue | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` |
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
