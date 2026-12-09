@@ -42,7 +42,8 @@ import { AgentControlModule } from './agent-control.module';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AgentPolicyService } from './agent-policy.service';
 import { bindTenant } from './agent-tenancy';
-import { commandSigningBytes, policySigningBytes } from './wire/canonical';
+import { artifactSigningBytes, commandSigningBytes, policySigningBytes } from './wire/canonical';
+import { RECORD_SOFTWARE_SQL } from './wire/software-registry-sql';
 import { deviceIdFromPublicKey, rawPublicKey, signEd25519, verifyEd25519 } from './wire/ed25519';
 import { manifestSigningBytes } from './wire/software-manifest';
 import { buildCsr, buildSelfSignedCa } from './wire/x509';
@@ -319,7 +320,10 @@ describeDb('agent-control e2e (Postgres)', () => {
       .set('X-Client-Cert-Sha256', certFingerprint)
       .buffer(true).parse((res: any, cb: any) => { const c: Buffer[] = []; res.on('data', (d: Buffer) => c.push(d)); res.on('end', () => cb(null, Buffer.concat(c))); })
       .expect(200);
-    expect(verifyEd25519(commandKey, art.body, Buffer.from(art.headers['x-securityiq-artifact-signature'], 'base64'))).toBe(true);
+    // SR-07: signed over the domain-separated artefact signing bytes, never raw.
+    const artSig = Buffer.from(art.headers['x-securityiq-artifact-signature'], 'base64');
+    expect(verifyEd25519(commandKey, artifactSigningBytes({ kind: 'ARTIFACT_KIND_RULE_BUNDLE', version: '2', platform: 'linux', arch: 'amd64', body: art.body }), artSig)).toBe(true);
+    expect(verifyEd25519(commandKey, art.body, artSig)).toBe(false);
     await request(http).get(uri.replace('amd64', 'arm64'))
       .set('X-SecurityIQ-Device', deviceId).set('X-SecurityIQ-PublicKey', devicePub.toString('hex'))
       .set('X-SecurityIQ-Signature', signEd25519(device, Buffer.from(uri)).toString('hex'))
@@ -335,6 +339,10 @@ describeDb('agent-control e2e (Postgres)', () => {
       .set('X-SecurityIQ-Signature', signEd25519(device, Buffer.from(u)).toString('hex'))
       .set('X-Client-Cert-Sha256', certFingerprint)
       .buffer(true).parse(binary);
+    // SR-08: not published by this tenant yet → invisible; recorded → served.
+    await getSigned(`${API}/artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/e2e-tool?platform=linux&arch=amd64`).expect(404);
+    await inTenant((m) => m.query(RECORD_SOFTWARE_SQL, [tenantId, 'e2e-tool', 'linux', 'any', 'deb',
+      createHash('sha256').update(E2E_PACKAGE).digest('hex'), E2E_PACKAGE.length, '{"name":"E2E Tool"}', null, 'e2e-operator']));
     const pkgRes = await getSigned(`${API}/artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/e2e-tool?platform=linux&arch=amd64`).expect(200);
     expect(pkgRes.headers['content-length']).toBe(String(E2E_PACKAGE.length));
     expect(pkgRes.headers['x-securityiq-artifact-signature']).toBeUndefined();
