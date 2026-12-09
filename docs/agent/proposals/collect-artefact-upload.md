@@ -4,6 +4,40 @@
 WIRE.md, `internal/controlplane`, Runtime), control-plane lane (endpoint,
 storage)
 
+## Status
+
+**Accepted and implemented on the module side (collect lane, round 2,
+9 Dec 2026).** The core lane fixed the contract in `docs/agent/WIRE.md`
+("Artefact upload") and `internal/module/upload.go`
+(`module.ArtefactUploads`, an optional Runtime capability). The runtime
+implementation is the core lane's; until it lands, the module behaves as
+before (bundle kept on the device, `upload: "unavailable"`).
+
+What the `collect` module does (`internal/modules/collect/upload.go`):
+
+- Writes the bundle, records it in `<state>/uploads.json` (bundle file →
+  command id, size, SHA-256, deadline, state, attempts, ref), then completes
+  the command with the summary. The summary's `upload` field is `"pending"`
+  when the Runtime has the capability, `"unavailable"` when it does not, and
+  `"skipped: the collection failed"` for a failed collection (the server
+  only accepts uploads for `accepted`/`succeeded` commands).
+- One uploader goroutine, tied to the module's lifecycle context, uploads
+  one bundle at a time: at start-up (resume), when a bundle is queued, and
+  on a retry tick with exponential backoff (30 s doubling to 15 min). Each
+  attempt re-checks the file's size and SHA-256 against the record, checks
+  `rt.Budget()`, and is bounded by the upload deadline.
+- On success it records the `artefact_ref`, deletes the local bundle, drops
+  the entry and logs the ref. No event is emitted: no event type fits
+  (`response_action` belongs to `respond`).
+- On failure the bundle stays (still subject to `bundle_keep` and
+  `bundle_total_mb` pruning) and is retried until `issued_at` + 2 h (the
+  server's `COLLECT_ARTEFACT` deadline) + 15 min (upload grace). After
+  that the bundle is deleted and the entry dropped.
+- Entries in `uploads.json` must name a plain `*.json` file in the bundle
+  directory; anything else is ignored.
+
+The rest of this document is the original proposal, kept for reference.
+
 ## Problem
 
 `COLLECT_ARTEFACT` is approved through the decision gates and the server

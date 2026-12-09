@@ -191,7 +191,9 @@ func pruneBundles(dir string, keep int, totalBytes int64) error {
 
 // summary is the completion Output for an artefact: counts, size, hash and
 // a capped excerpt, small enough for the control plane's 64 KiB limit.
-func summary(b *Bundle, path string, size int64, sum string) map[string]interface{} {
+// upload is "pending" when the bundle will be uploaded after the result is
+// sent, "unavailable" when the Runtime cannot upload.
+func summary(b *Bundle, path string, size int64, sum, upload string) map[string]interface{} {
 	secs := make([]interface{}, 0, len(b.Sections))
 	var excerpt []Row
 	excerptFrom := ""
@@ -215,7 +217,7 @@ func summary(b *Bundle, path string, size int64, sum string) map[string]interfac
 		"sections":     secs,
 		"stored":       "device",
 		"device_path":  path,
-		"upload":       "pending: no artefact upload contract yet (docs/agent/proposals/collect-artefact-upload.md)",
+		"upload":       upload,
 		"collected_at": b.FinishedAt.Format(time.RFC3339),
 	}
 	if excerpt != nil {
