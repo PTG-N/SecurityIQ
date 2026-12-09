@@ -80,15 +80,19 @@ func TestDecodeProcEvents(t *testing.T) {
 	dg = append(dg, cnDatagram(procEventExec, 100, 100)...)
 	dg = append(dg, cnDatagram(procEventFork, 1, 1, 101, 101)...)
 	dg = append(dg, cnDatagram(procEventExit, 100, 100, 9, 17, 1, 1)...)
+	dg = append(dg, cnDatagram(procEventFork, 101, 101, 102, 101)...) // new thread: ignored
 	got := decodeProcEvents(dg, nil)
-	if len(got) != 2 {
+	if len(got) != 3 {
 		t.Fatalf("got %d events: %+v", len(got), got)
 	}
 	if got[0].Kind != ProcExec || got[0].TGID != 100 {
 		t.Errorf("exec: %+v", got[0])
 	}
-	if got[1].Kind != ProcExit || got[1].PID != 100 || got[1].ExitCode != 9 {
-		t.Errorf("exit: %+v", got[1])
+	if got[1].Kind != ProcFork || got[1].TGID != 101 || got[1].ParentTGID != 1 {
+		t.Errorf("fork: %+v", got[1])
+	}
+	if got[2].Kind != ProcExit || got[2].PID != 100 || got[2].ExitCode != 9 {
+		t.Errorf("exit: %+v", got[2])
 	}
 	// Truncated and garbage input must not panic.
 	for i := range dg {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/securityiq/agent/internal/events"
@@ -27,6 +28,10 @@ type Socket struct {
 	State  uint8
 	UID    int64
 	Inode  uint64
+
+	// From inet_diag only: the kernel's socket id, for SOCK_DESTROY.
+	family uint8
+	diagID [48]byte
 }
 
 const (
@@ -126,17 +131,22 @@ func ReadSockets() ([]Socket, error) {
 }
 
 // socketOwners maps socket inodes to pids by walking /proc/<pid>/fd. Only
-// inodes in want are resolved; the walk stops once all are found.
-func socketOwners(want map[uint64]bool) map[uint64]int64 {
-	out := map[uint64]int64{}
+// inodes in want are resolved; the walk stops once all are found, or when
+// allow (checked every 32 processes) says the budget is spent. complete is
+// false when the walk stopped early.
+func socketOwners(want map[uint64]bool, allow func() bool) (out map[uint64]int64, complete bool) {
+	out = map[uint64]int64{}
 	if len(want) == 0 {
-		return out
+		return out, true
 	}
 	pids, err := ListPIDs()
 	if err != nil {
-		return out
+		return out, false
 	}
-	for _, pid := range pids {
+	for i, pid := range pids {
+		if allow != nil && i > 0 && i%32 == 0 && !allow() {
+			return out, false
+		}
 		dir := procPath(pid, "fd")
 		d, err := os.Open(dir)
 		if err != nil {
@@ -154,13 +164,13 @@ func socketOwners(want map[uint64]bool) map[uint64]int64 {
 				if _, done := out[ino]; !done {
 					out[ino] = pid
 					if len(out) == len(want) {
-						return out
+						return out, true
 					}
 				}
 			}
 		}
 	}
-	return out
+	return out, true
 }
 
 // NetworkConfig tunes the network sensor.
@@ -168,6 +178,8 @@ type NetworkConfig struct {
 	PollInterval time.Duration // default 10s
 	// IncludeLoopback reports connections between loopback addresses.
 	IncludeLoopback bool
+	// ProcNetOnly skips NETLINK_SOCK_DIAG (tests, locked-down hosts).
+	ProcNetOnly bool
 }
 
 // NetworkSensor reports new listening sockets and new established
@@ -177,12 +189,18 @@ type NetworkSensor struct {
 	em   *emitter
 	st   status
 	seen map[sockKey]bool
+	// unowned holds flows seen with inode 0: an accepted connection still
+	// in the listen queue has no file yet. They are reported once they get
+	// one, or on their second sighting.
+	unowned map[sockKey]bool
+
+	mu     sync.Mutex
+	source string // sourceSockDiag or sourceProcNet, after the first poll
 }
 
 type sockKey struct {
 	proto         string
 	local, remote netip.AddrPort
-	inode         uint64
 }
 
 // NewNetworkSensor builds a network sensor.
@@ -190,16 +208,48 @@ func NewNetworkSensor(sink Sink, moduleName string, cfg NetworkConfig) *NetworkS
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 10 * time.Second
 	}
-	return &NetworkSensor{cfg: cfg, em: newEmitter(sink, moduleName), seen: map[sockKey]bool{}}
+	return &NetworkSensor{cfg: cfg, em: newEmitter(sink, moduleName), seen: map[sockKey]bool{}, unowned: map[sockKey]bool{}}
 }
 
 // Health reports the sensor's state.
 func (s *NetworkSensor) Health() module.Health { return s.st.get() }
 
+// Source is "sock_diag" or "proc_net" (the last poll's main source).
+func (s *NetworkSensor) Source() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.source
+}
+
+// snapshot reads every socket table, preferring inet_diag.
+func (s *NetworkSensor) snapshot() ([]Socket, error) {
+	if s.cfg.ProcNetOnly {
+		s.setSource(sourceProcNet, "polling /proc/net by configuration every "+s.cfg.PollInterval.String())
+		return ReadSockets()
+	}
+	socks, fallbacks, err := ReadSocketsDiag()
+	switch {
+	case len(fallbacks) == 0:
+		s.setSource(sourceSockDiag, "NETLINK_SOCK_DIAG snapshot every "+s.cfg.PollInterval.String())
+	case len(fallbacks) == 4:
+		s.setSource(sourceProcNet, "NETLINK_SOCK_DIAG unavailable; polling /proc/net every "+s.cfg.PollInterval.String())
+	default:
+		s.setSource(sourceSockDiag, "NETLINK_SOCK_DIAG snapshot every "+s.cfg.PollInterval.String()+
+			"; /proc/net for "+strings.Join(fallbacks, ", "))
+	}
+	return socks, err
+}
+
+func (s *NetworkSensor) setSource(src, detail string) {
+	s.mu.Lock()
+	s.source = src
+	s.mu.Unlock()
+	s.st.set(module.Healthy, detail)
+}
+
 // Run blocks until ctx is cancelled. The first pass reports what is already
 // open, so the server sees the starting state.
 func (s *NetworkSensor) Run(ctx context.Context) error {
-	s.st.set(module.Healthy, "polling /proc/net every "+s.cfg.PollInterval.String())
 	s.Poll()
 	t := time.NewTicker(s.cfg.PollInterval)
 	defer t.Stop()
@@ -217,9 +267,9 @@ func (s *NetworkSensor) Run(ctx context.Context) error {
 
 // Poll does one pass; exported for tests and on-demand refresh.
 func (s *NetworkSensor) Poll() {
-	socks, err := ReadSockets()
+	socks, err := s.snapshot()
 	if err != nil && len(socks) == 0 {
-		s.st.set(module.Failed, "read /proc/net: "+err.Error())
+		s.st.set(module.Failed, "read sockets: "+err.Error())
 		return
 	}
 	listenPorts := map[string]bool{}
@@ -229,17 +279,25 @@ func (s *NetworkSensor) Poll() {
 		}
 	}
 	current := make(map[sockKey]bool, len(socks))
+	unowned := map[sockKey]bool{}
 	var fresh []Socket
 	for _, sk := range socks {
 		if !s.interesting(sk) {
 			continue
 		}
-		k := sockKey{sk.Proto, sk.Local, sk.Remote, sk.Inode}
-		current[k] = true
-		if !s.seen[k] {
-			fresh = append(fresh, sk)
+		k := sockKey{sk.Proto, sk.Local, sk.Remote}
+		if s.seen[k] {
+			current[k] = true
+			continue
 		}
+		if sk.Inode == 0 && !s.unowned[k] {
+			unowned[k] = true
+			continue
+		}
+		current[k] = true
+		fresh = append(fresh, sk)
 	}
+	s.unowned = unowned
 	s.seen = current
 	if len(fresh) == 0 {
 		return
@@ -250,7 +308,7 @@ func (s *NetworkSensor) Poll() {
 			want[sk.Inode] = true
 		}
 	}
-	owners := socketOwners(want)
+	owners, complete := socketOwners(want, s.em.allow)
 	infos := map[int64]ProcInfo{}
 	for _, sk := range fresh {
 		ev := s.em.base(events.NetConnect, events.SevInfo)
@@ -271,7 +329,7 @@ func (s *NetworkSensor) Poll() {
 			}
 		}
 		ev.Network = n
-		raw := map[string]interface{}{"sensor": "proc_net", "state": strconv.FormatUint(uint64(sk.State), 16), "inode": sk.Inode}
+		raw := map[string]interface{}{"sensor": s.Source(), "state": strconv.FormatUint(uint64(sk.State), 16), "inode": sk.Inode}
 		if pid, ok := owners[sk.Inode]; ok {
 			info, cached := infos[pid]
 			if !cached {
@@ -279,13 +337,12 @@ func (s *NetworkSensor) Poll() {
 				infos[pid] = info
 			}
 			ev.Process = &events.Process{PID: pid, PPID: info.PPID, Name: info.Name, Path: info.Exe, CmdLine: info.CmdLine}
+		} else if !complete {
+			raw["owner_skipped"] = "over budget"
 		}
 		ev.User = passwd.Name(sk.UID)
 		ev.Raw = raw
 		s.em.emit(ev)
-	}
-	if s.st.get().State == module.Failed {
-		s.st.set(module.Healthy, "polling /proc/net every "+s.cfg.PollInterval.String())
 	}
 }
 

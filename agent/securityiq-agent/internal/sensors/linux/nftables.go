@@ -18,41 +18,53 @@ const maxIsolationAllow = 1024
 // isolation table. Loaded with `nft -f`, the whole file is one transaction:
 // either every rule is in place or none is.
 //
-// What stays reachable:
+// What stays reachable, IPv4 and IPv6 alike (the table is "inet"):
 //   - loopback;
 //   - every address in allow, both directions (control plane, IR hosts);
-//   - DNS (udp/tcp 53) out, and its replies in;
+//   - DNS (udp/tcp 53) to the host's configured resolvers only, and their
+//     replies; with no resolvers, DNS reaches the allow list only. Never
+//     "port 53 to anywhere", which would leave a DNS or TCP/53 tunnel open;
 //   - DHCPv4 and DHCPv6, so the lease is not lost while isolated;
 //   - ICMPv6 neighbour discovery, without which IPv6 to allowed hosts fails.
 //
-// Deliberately NOT allowed: "ct state established" for everything. A blanket
-// established rule would keep an attacker's existing C2 session alive through
-// isolation. Established traffic is accepted only when it belongs to one of
-// the flows above.
+// Connections that were open before isolation: there is deliberately no
+// blanket "ct state established accept", which would keep an attacker's C2
+// session alive. Every packet of every other flow, old or new, is dropped,
+// whatever its conntrack state, because every accept rule names an allowed
+// address. Firewall.Isolate then closes the local end of those TCP
+// connections (SOCK_DESTROY) so programs fail at once. The conntrack entries
+// are left to time out: nft cannot flush them, and they no longer let
+// anything through. (A "reject with tcp reset" in the output chain does not
+// help: the generated reset is not delivered to the local socket.)
 //
 // The table's chains run at priority -10, ahead of the usual filter tables,
 // with policy drop. Other tables can still drop more; nothing can widen what
 // this table drops, because a packet dropped in any base chain is gone.
-func IsolationRuleset(allow []netip.Prefix) (string, error) {
+func IsolationRuleset(allow []netip.Prefix, resolvers []netip.Addr) (string, error) {
 	v4, v6, err := splitAllow(allow)
 	if err != nil {
 		return "", err
 	}
+	d4, d6 := splitResolvers(resolvers)
 	var b strings.Builder
 	// Declaring then deleting makes the script idempotent: it works whether
 	// or not the table exists, and replaces any previous version wholesale.
 	fmt.Fprintf(&b, "table inet %s\n", IsolationTable)
 	fmt.Fprintf(&b, "delete table inet %s\n", IsolationTable)
 	fmt.Fprintf(&b, "table inet %s {\n", IsolationTable)
-	writeSet(&b, "allow_v4", "ipv4_addr", v4)
-	writeSet(&b, "allow_v6", "ipv6_addr", v6)
+	writeSet(&b, "allow_v4", "ipv4_addr", true, v4)
+	writeSet(&b, "allow_v6", "ipv6_addr", true, v6)
+	writeSet(&b, "dns_v4", "ipv4_addr", false, d4)
+	writeSet(&b, "dns_v6", "ipv6_addr", false, d6)
 	b.WriteString(`	chain input {
 		type filter hook input priority -10; policy drop;
 		iif "lo" accept
 		ip saddr @allow_v4 accept
 		ip6 saddr @allow_v6 accept
-		udp sport 53 ct state established accept
-		tcp sport 53 ct state established accept
+		ip saddr @dns_v4 udp sport 53 ct state established accept
+		ip saddr @dns_v4 tcp sport 53 ct state established accept
+		ip6 saddr @dns_v6 udp sport 53 ct state established accept
+		ip6 saddr @dns_v6 tcp sport 53 ct state established accept
 		udp sport 67 udp dport 68 accept
 		udp sport 547 udp dport 546 accept
 		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-redirect } accept
@@ -62,8 +74,10 @@ func IsolationRuleset(allow []netip.Prefix) (string, error) {
 		oif "lo" accept
 		ip daddr @allow_v4 accept
 		ip6 daddr @allow_v6 accept
-		udp dport 53 accept
-		tcp dport 53 accept
+		ip daddr @dns_v4 udp dport 53 accept
+		ip daddr @dns_v4 tcp dport 53 accept
+		ip6 daddr @dns_v6 udp dport 53 accept
+		ip6 daddr @dns_v6 tcp dport 53 accept
 		udp sport 68 udp dport 67 accept
 		udp sport 546 udp dport 547 accept
 		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
@@ -76,14 +90,59 @@ func IsolationRuleset(allow []netip.Prefix) (string, error) {
 	return b.String(), nil
 }
 
+// splitResolvers keeps unicast, non-loopback resolver addresses (loopback
+// is allowed anyway), de-duplicated and sorted, at most 16 per family.
+func splitResolvers(rs []netip.Addr) (v4, v6 []string) {
+	seen := map[netip.Addr]bool{}
+	var a4, a6 []netip.Addr
+	for _, a := range rs {
+		a = a.Unmap().WithZone("")
+		if !a.IsValid() || a.IsLoopback() || a.IsUnspecified() || a.IsMulticast() || seen[a] {
+			continue
+		}
+		seen[a] = true
+		if a.Is4() && len(a4) < 16 {
+			a4 = append(a4, a)
+		} else if a.Is6() && len(a6) < 16 {
+			a6 = append(a6, a)
+		}
+	}
+	sort.Slice(a4, func(i, j int) bool { return a4[i].Less(a4[j]) })
+	sort.Slice(a6, func(i, j int) bool { return a6[i].Less(a6[j]) })
+	for _, a := range a4 {
+		v4 = append(v4, a.String())
+	}
+	for _, a := range a6 {
+		v6 = append(v6, a.String())
+	}
+	return v4, v6
+}
+
+// ParseResolvConf returns the nameserver addresses in a resolv.conf.
+func ParseResolvConf(content string) []netip.Addr {
+	var out []netip.Addr
+	for _, line := range strings.Split(content, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[0] == "nameserver" {
+			if a, err := netip.ParseAddr(f[1]); err == nil {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
 // ReleaseRuleset removes the isolation table and nothing else. It succeeds
 // whether or not the table exists.
 func ReleaseRuleset() string {
 	return fmt.Sprintf("table inet %s\ndelete table inet %s\n", IsolationTable, IsolationTable)
 }
 
-func writeSet(b *strings.Builder, name, typ string, elems []string) {
-	fmt.Fprintf(b, "\tset %s {\n\t\ttype %s\n\t\tflags interval\n", name, typ)
+func writeSet(b *strings.Builder, name, typ string, interval bool, elems []string) {
+	fmt.Fprintf(b, "\tset %s {\n\t\ttype %s\n", name, typ)
+	if interval {
+		b.WriteString("\t\tflags interval\n")
+	}
 	if len(elems) > 0 {
 		fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(elems, ", "))
 	}

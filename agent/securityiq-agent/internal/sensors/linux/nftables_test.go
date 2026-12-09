@@ -15,7 +15,7 @@ func TestIsolationRulesetContents(t *testing.T) {
 		netip.MustParsePrefix("::ffff:198.51.100.1/128"),
 		netip.MustParsePrefix("2001:db8::/32"),
 	}
-	rs, err := IsolationRuleset(allow)
+	rs, err := IsolationRuleset(allow, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,8 @@ func TestIsolationRulesetContents(t *testing.T) {
 		"elements = { 2001:db8::/32 }",
 		`iif "lo" accept`, `oif "lo" accept`,
 		"ip daddr @allow_v4 accept", "ip6 saddr @allow_v6 accept",
-		"udp dport 53 accept", "udp sport 53 ct state established accept",
+		"ip daddr @dns_v4 udp dport 53 accept", "ip saddr @dns_v4 udp sport 53 ct state established accept",
+		"ip6 daddr @dns_v6 tcp dport 53 accept",
 		"udp sport 68 udp dport 67 accept", "udp sport 546 udp dport 547 accept",
 		"hook input priority -10; policy drop;", "hook output priority -10; policy drop;",
 		"hook forward priority -10; policy drop;",
@@ -46,11 +47,11 @@ func TestIsolationRulesetContents(t *testing.T) {
 }
 
 func TestIsolationRulesetEmptyV6SetHasNoElements(t *testing.T) {
-	rs, err := IsolationRuleset([]netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")})
+	rs, err := IsolationRuleset([]netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(rs, "elements = {  }") || strings.Count(rs, "elements") != 1 {
+	if strings.Contains(rs, "elements = {  }") || strings.Count(rs, "elements") != 1 { // only allow_v4
 		t.Fatalf("bad empty set:\n%s", rs)
 	}
 }
@@ -64,7 +65,7 @@ func TestIsolationRulesetFailsClosed(t *testing.T) {
 		"invalid":   {{}},
 	}
 	for name, allow := range cases {
-		if rs, err := IsolationRuleset(allow); err == nil {
+		if rs, err := IsolationRuleset(allow, nil); err == nil {
 			t.Errorf("%s: accepted:\n%s", name, rs)
 		}
 	}
@@ -77,5 +78,108 @@ func TestReleaseRulesetTouchesOnlyOurTable(t *testing.T) {
 	}
 	if strings.Contains(rs, "flush ruleset") {
 		t.Fatal("release must never flush the whole ruleset")
+	}
+}
+
+// goldenIsolation is the exact script for one v4 host, one v6 prefix and
+// the resolvers 10.0.0.2 and 2001:db8::53. Any change to it must be
+// deliberate: update the golden text and say why in the commit.
+const goldenIsolation = `table inet securityiq_isolation
+delete table inet securityiq_isolation
+table inet securityiq_isolation {
+	set allow_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 192.0.2.10 }
+	}
+	set allow_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { 2001:db8:1::/48 }
+	}
+	set dns_v4 {
+		type ipv4_addr
+		elements = { 10.0.0.2 }
+	}
+	set dns_v6 {
+		type ipv6_addr
+		elements = { 2001:db8::53 }
+	}
+	chain input {
+		type filter hook input priority -10; policy drop;
+		iif "lo" accept
+		ip saddr @allow_v4 accept
+		ip6 saddr @allow_v6 accept
+		ip saddr @dns_v4 udp sport 53 ct state established accept
+		ip saddr @dns_v4 tcp sport 53 ct state established accept
+		ip6 saddr @dns_v6 udp sport 53 ct state established accept
+		ip6 saddr @dns_v6 tcp sport 53 ct state established accept
+		udp sport 67 udp dport 68 accept
+		udp sport 547 udp dport 546 accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-redirect } accept
+	}
+	chain output {
+		type filter hook output priority -10; policy drop;
+		oif "lo" accept
+		ip daddr @allow_v4 accept
+		ip6 daddr @allow_v6 accept
+		ip daddr @dns_v4 udp dport 53 accept
+		ip daddr @dns_v4 tcp dport 53 accept
+		ip6 daddr @dns_v6 udp dport 53 accept
+		ip6 daddr @dns_v6 tcp dport 53 accept
+		udp sport 68 udp dport 67 accept
+		udp sport 546 udp dport 547 accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
+	}
+	chain forward {
+		type filter hook forward priority -10; policy drop;
+	}
+}
+`
+
+func TestIsolationRulesetGolden(t *testing.T) {
+	rs, err := IsolationRuleset(
+		[]netip.Prefix{netip.MustParsePrefix("192.0.2.10/32"), netip.MustParsePrefix("2001:db8:1::/48")},
+		[]netip.Addr{
+			netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("127.0.0.53"), // stub: loopback, dropped
+			netip.MustParseAddr("2001:db8::53"), netip.MustParseAddr("10.0.0.2"), // duplicate
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs != goldenIsolation {
+		t.Fatalf("ruleset differs from golden:\n%s", rs)
+	}
+}
+
+// With no usable resolvers, DNS sets are empty: port 53 reaches only the
+// allow list (and loopback), never any address.
+func TestIsolationRulesetNoResolversNoOpenDNS(t *testing.T) {
+	rs, err := IsolationRuleset([]netip.Prefix{netip.MustParsePrefix("192.0.2.10/32")},
+		[]netip.Addr{netip.MustParseAddr("127.0.0.53"), netip.MustParseAddr("::1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(rs, "\n") {
+		l := strings.TrimSpace(line)
+		if strings.Contains(l, "dport 53") && !strings.Contains(l, "@dns_v") {
+			t.Errorf("port 53 open beyond the resolver sets: %q", l)
+		}
+	}
+	if strings.Count(rs, "elements") != 1 {
+		t.Errorf("resolver sets not empty:\n%s", rs)
+	}
+}
+
+func TestParseResolvConf(t *testing.T) {
+	got := ParseResolvConf("# generated\nnameserver 127.0.0.53\nnameserver 10.0.0.2 # main\nnameserver   2001:db8::53\nnameserver bogus\nsearch corp.example\noptions edns0\n")
+	want := []string{"127.0.0.53", "10.0.0.2", "2001:db8::53"}
+	if len(got) != len(want) {
+		t.Fatalf("%v", got)
+	}
+	for i := range want {
+		if got[i].String() != want[i] {
+			t.Errorf("%d: %v", i, got[i])
+		}
 	}
 }

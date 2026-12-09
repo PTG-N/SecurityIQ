@@ -58,7 +58,7 @@ func TestLinuxSensorRegisteredAndStreams(t *testing.T) {
 	}
 	dir := t.TempDir()
 	cfg := DefaultConfig()
-	cfg.EventTypes = append(cfg.EventTypes, events.FileModify, events.NetListen, events.Logon, events.Logoff)
+	cfg.EventTypes = append(cfg.EventTypes, events.FileModify, events.NetListen, events.NetConnect, events.DNSQuery, events.Logon, events.Logoff)
 	cfg.FIM.Paths = []string{dir, `C:\Windows\System32\drivers\etc`} // shared policy: Windows path ignored
 	rt := &moduletest.Runtime{Dir: t.TempDir()}
 	s, err := platformSensor(rt, cfg)
@@ -114,7 +114,7 @@ func TestLinuxSensorRegisteredAndStreams(t *testing.T) {
 	eventually(t, "file_create", c, func(e events.Event) bool { return e.Type == events.FileCreate && e.File.Path == f })
 
 	st := s.Status()
-	if !strings.Contains(st.Mode, "proc") || !strings.Contains(st.Mode, "inotify") {
+	if !strings.Contains(st.Mode, "netlink-proc") || !strings.Contains(st.Mode, "inotify") || !strings.Contains(st.Mode, "sock-diag") {
 		t.Errorf("status %+v", st)
 	}
 	t.Logf("status: %+v", st)
@@ -138,7 +138,9 @@ func TestLinuxSensorSkipsUnwantedSources(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	st := s.Status()
 	cancel()
-	if st.Mode != "wtmp" {
-		t.Fatalf("mode %q, want only wtmp", st.Mode)
+	for _, other := range []string{"proc", "sock-diag", "inotify", "resolved"} {
+		if strings.Contains(st.Mode, other) {
+			t.Fatalf("mode %q: %s started for a logon-only policy", st.Mode, other)
+		}
 	}
 }

@@ -44,9 +44,15 @@ type ProcessSensor struct {
 	st     status
 	self   int64
 
-	mu   sync.Mutex
-	live map[int64]ProcInfo
-	mode string
+	mu      sync.Mutex
+	live    map[int64]ProcInfo
+	mode    string
+	losses  uint64    // ENOBUFS resyncs
+	lostAt  time.Time // last ENOBUFS
+	foreign uint64    // connector datagrams not from the kernel
+
+	readErr   string
+	readErrAt time.Time
 }
 
 // NewProcessSensor builds a sensor that emits into sink.
@@ -79,8 +85,37 @@ func (s *ProcessSensor) setMode(m string) {
 	s.mu.Unlock()
 }
 
-// Health reports the sensor's state.
-func (s *ProcessSensor) Health() module.Health { return s.st.get() }
+// Health reports the sensor's state. A loss of events or a read error
+// degrades the sensor for lossWindow; after that it is healthy again, with
+// the loss count kept in the detail. Datagrams forged by a local process
+// keep it degraded: someone is trying to feed us fake process events.
+func (s *ProcessSensor) Health() module.Health {
+	s.mu.Lock()
+	mode, losses, lostAt, foreign, readErr, readErrAt := s.mode, s.losses, s.lostAt, s.foreign, s.readErr, s.readErrAt
+	s.mu.Unlock()
+	if mode != "netlink" {
+		return s.st.get()
+	}
+	detail := "netlink proc connector"
+	if losses > 0 {
+		detail += ", " + strconv.FormatUint(losses, 10) + " resync(s) after ENOBUFS"
+	}
+	if foreign > 0 {
+		detail += ", " + strconv.FormatUint(foreign, 10) + " non-kernel datagram(s) dropped"
+	}
+	switch {
+	case readErr != "" && time.Since(readErrAt) < lossWindow:
+		s.st.set(module.Degraded, "netlink read: "+readErr)
+	case losses > 0 && time.Since(lostAt) < lossWindow:
+		s.st.set(module.Degraded, "kernel dropped process events (ENOBUFS, "+strconv.FormatUint(losses, 10)+
+			" times); resynchronised from /proc, processes that started and ended in the gap are missed")
+	case foreign > 0:
+		s.st.set(module.Degraded, detail)
+	default:
+		s.st.set(module.Healthy, detail)
+	}
+	return s.st.get()
+}
 
 // Run blocks until ctx is cancelled.
 func (s *ProcessSensor) Run(ctx context.Context) error {
@@ -101,29 +136,72 @@ func (s *ProcessSensor) Run(ctx context.Context) error {
 	return s.runPoll(ctx)
 }
 
+// netlinkItem is one decoded connector event, enriched by the reader as
+// soon as it arrived so that short-lived processes are still readable.
+type netlinkItem struct {
+	ev   ProcEvent
+	info ProcInfo
+	err  error // ReadProc error for exec items
+}
+
+// errExited marks a process that had already exited (a zombie) when its
+// exec was read: name and parent are known, path and command line are not.
+var errExited = errors.New("process exited before /proc could be read")
+
+// lossWindow is how long one ENOBUFS keeps the sensor reported as degraded.
+const lossWindow = 5 * time.Minute
+
+// maxForkParents bounds the child → parent table used for processes that
+// exit before /proc can be read.
+const maxForkParents = 16384
+
+// runNetlink splits the work in two: a reader that drains the socket as
+// fast as it can and reads /proc/<pid> the moment an exec arrives (the
+// process may be gone a millisecond later), and this goroutine, which
+// hashes, enriches and emits. Draining fast keeps the kernel's buffer from
+// overflowing during exec storms; if it overflows anyway (ENOBUFS) the
+// sensor rescans /proc so its process table is right again.
 func (s *ProcessSensor) runNetlink(ctx context.Context, pc *procConnector) error {
-	done := make(chan struct{})
+	q := make(chan netlinkItem, 4096)
+	readErr := make(chan error, 1)
 	go func() {
-		select {
-		case <-ctx.Done():
-		case <-done:
-		}
+		defer close(q)
+		readErr <- s.readNetlink(ctx, pc, q)
+	}()
+	go func() {
+		<-ctx.Done()
 		pc.Close()
 	}()
-	defer close(done)
+	for it := range q {
+		switch it.ev.Kind {
+		case ProcExec:
+			s.onExecInfo(it.ev.TGID, it.info, it.err)
+		case ProcExit:
+			s.onExit(it.ev.TGID, &it.ev)
+		case ProcLost:
+			s.noteLoss()
+			s.snapshot(true)
+		}
+	}
+	return <-readErr
+}
+
+// readNetlink is the reader half of runNetlink. It owns the fork table.
+func (s *ProcessSensor) readNetlink(ctx context.Context, pc *procConnector, q chan<- netlinkItem) error {
 	buf := make([]byte, 64<<10)
+	parents := map[int64]int64{}
 	var evs []ProcEvent
+	var foreign uint64
 	for {
 		var err error
 		evs, err = pc.Read(buf, evs[:0])
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, os.ErrClosed) {
 				return nil
 			}
-			if errors.Is(err, os.ErrClosed) {
-				return nil
-			}
-			s.st.set(module.Degraded, "netlink read: "+err.Error())
+			s.mu.Lock()
+			s.readErr, s.readErrAt = err.Error(), time.Now()
+			s.mu.Unlock()
 			// Do not spin on a persistent error.
 			select {
 			case <-ctx.Done():
@@ -132,20 +210,60 @@ func (s *ProcessSensor) runNetlink(ctx context.Context, pc *procConnector) error
 			}
 			continue
 		}
+		if f := pc.Foreign(); f != foreign {
+			foreign = f
+			s.mu.Lock()
+			s.foreign = f
+			s.mu.Unlock()
+		}
 		for _, ev := range evs {
+			it := netlinkItem{ev: ev}
 			switch ev.Kind {
-			case ProcExec:
-				s.onExec(ev.TGID)
-			case ProcExit:
-				if ev.PID == ev.TGID { // thread exits are not process exits
-					s.onExit(ev.TGID, &ev)
+			case ProcFork:
+				if len(parents) >= maxForkParents {
+					clear(parents)
 				}
-			case ProcLost:
-				s.st.set(module.Degraded, "kernel dropped process events (ENOBUFS); resynchronised from /proc")
-				s.snapshot(true)
+				parents[ev.TGID] = ev.ParentTGID
+				continue
+			case ProcExec:
+				it.info, it.err = ReadProc(ev.TGID)
+				switch {
+				case it.err != nil:
+					// Gone already: keep what the connector told us.
+					it.info = ProcInfo{PID: ev.TGID, PPID: parents[ev.TGID], UID: -1}
+				case it.info.Exe == "" && !it.info.KernelThread():
+					// A zombie: stat is still there, exe and cmdline are not.
+					it.err = errExited
+				}
+				delete(parents, ev.TGID)
+			case ProcExit:
+				if ev.PID != ev.TGID { // thread exits are not process exits
+					continue
+				}
+				delete(parents, ev.TGID)
+			}
+			select {
+			case q <- it:
+			case <-ctx.Done():
+				return nil
 			}
 		}
 	}
+}
+
+// noteLoss records an ENOBUFS; Health reports it for lossWindow.
+func (s *ProcessSensor) noteLoss() {
+	s.mu.Lock()
+	s.losses++
+	s.lostAt = time.Now()
+	s.mu.Unlock()
+}
+
+// Losses is the number of ENOBUFS resynchronisations since Run started.
+func (s *ProcessSensor) Losses() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.losses
 }
 
 func (s *ProcessSensor) runPoll(ctx context.Context) error {
@@ -233,10 +351,16 @@ func (s *ProcessSensor) lookup(pid int64) (ProcInfo, bool) {
 
 func (s *ProcessSensor) onExec(pid int64) {
 	info, err := ReadProc(pid)
-	partial := err != nil
-	if partial {
+	if err != nil {
 		info = ProcInfo{PID: pid, UID: -1}
 	}
+	s.onExecInfo(pid, info, err)
+}
+
+// onExecInfo reports a process whose /proc entry was read (or failed to be
+// read, readErr) when its exec was seen.
+func (s *ProcessSensor) onExecInfo(pid int64, info ProcInfo, readErr error) {
+	partial := readErr != nil
 	if info.KernelThread() {
 		return
 	}
@@ -263,7 +387,7 @@ func (s *ProcessSensor) onExec(pid int64) {
 		p.ParentName, p.ParentPath = parent.Name, parent.Exe
 	}
 	raw := map[string]interface{}{"sensor": s.Mode(), "uid": info.UID}
-	if s.cfg.HashExecutables && info.Exe != "" && pid != s.self {
+	if s.cfg.HashExecutables && info.Exe != "" && pid != s.self && !partial {
 		if s.em.allow() {
 			// Hash through /proc/<pid>/exe: it is the exact inode that was
 			// executed, even if the path has since been replaced.
