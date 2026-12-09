@@ -158,6 +158,7 @@ func New(cfg Config) (*Agent, error) {
 	a.host.Notify = a.registry.Notify
 	a.host.Complete = a.addResult
 	a.host.Packages = a.fetchSoftwarePackage
+	a.host.Artefacts = a.readVerifiedArtefact
 	if err := a.registry.Register(&controlModule{a: a}); err != nil {
 		return nil, err
 	}
