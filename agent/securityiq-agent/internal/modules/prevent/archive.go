@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -294,7 +293,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 	switch inner {
 	case "gzip", "tar":
 		// Hash the member's own bytes while the nested reader consumes them.
-		h := sha256.New()
+		h := s.e.Hashes.newDigester()
 		tee := io.TeeReader(br, h)
 		if err := s.container(inner, nil, tee, 0, name+"!", depth+1); err != nil {
 			return err
@@ -303,9 +302,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 		if s.halt {
 			return errArchStop
 		}
-		var sum [32]byte
-		copy(sum[:], h.Sum(nil))
-		s.judgeMember(name, sum, nil, 0, true)
+		s.judgeMember(name, h.sum(), nil, 0, true)
 		return nil
 	}
 	// A leaf member, or a zip we may expand from memory.
@@ -313,7 +310,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 	if inner == "zip" && limit < nestedZipCap {
 		limit = nestedZipCap
 	}
-	h := sha256.New()
+	h := s.e.Hashes.newDigester()
 	buf := s.sb.member[:0]
 	var total int64
 	chunk := s.sb.memberChunk()
@@ -347,8 +344,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 			return nil
 		}
 	}
-	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
+	sum := h.sum()
 	if inner == "zip" && total <= int64(len(buf)) {
 		// Expand the nested zip from a private copy: buf is reused below.
 		z := append([]byte(nil), buf...)
@@ -369,18 +365,18 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 }
 
 // judgeMember applies hashes (and rules unless hashOnly) to one member.
-func (s *archScan) judgeMember(name string, sum [32]byte, content []byte, size int64, hashOnly bool) {
+func (s *archScan) judgeMember(name string, sum digests, content []byte, size int64, hashOnly bool) {
 	r := FileResult{Path: s.outer + "!" + name, Size: size}
 	if hashOnly {
-		if allowed, b := s.e.Hashes.Lookup(sum); !allowed && b != nil {
+		if allowed, b := s.e.Hashes.LookupDigests(sum); !allowed && b != nil {
 			r.Findings = append(r.Findings, blockFinding(b))
 		}
 	} else {
-		s.e.collect(&r, sum, content, nil)
+		s.e.collect(&r, sum, content, nil, true)
 	}
 	for _, f := range r.Findings {
 		f.Member = name
-		f.MemberSHA256 = hex.EncodeToString(sum[:])
+		f.MemberSHA256 = hex.EncodeToString(sum.sha256[:])
 		s.findings = append(s.findings, f)
 	}
 }

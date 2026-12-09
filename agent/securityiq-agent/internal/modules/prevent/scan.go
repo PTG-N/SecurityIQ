@@ -3,7 +3,6 @@ package prevent
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -43,6 +42,7 @@ type Finding struct {
 	// Member is set when the finding is inside an archive: the path of the
 	// member, nested levels separated by '!'.
 	Member       string `json:"member,omitempty"`
+	HashAlgo     string `json:"hash_algo,omitempty"` // hash findings: sha256, sha1 or md5
 	MemberSHA256 string `json:"member_sha256,omitempty"`
 }
 
@@ -58,6 +58,10 @@ type FileResult struct {
 	ContentTruncated bool         `json:"content_truncated,omitempty"`
 	Reason           string       `json:"reason,omitempty"` // why skipped or errored
 	Archive          *ArchiveInfo `json:"archive,omitempty"`
+	SHA1             string       `json:"sha1,omitempty"` // only while a hash set uses SHA-1
+	MD5              string       `json:"md5,omitempty"`  // only while a hash set uses MD5
+	// Suppressed counts findings dropped by ignore_rules.
+	Suppressed int `json:"suppressed,omitempty"`
 	// Cached: the verdict came from the scan cache (file unchanged since a
 	// clean scan with the same engine).
 	Cached bool `json:"cached,omitempty"`
@@ -69,6 +73,11 @@ type Engine struct {
 	Rules    *RuleSet
 	Hashes   *HashSet
 	Versions []string // artefact versions, for reporting
+	// AllowPaths are policy allow-list paths (globs or prefixes, matched
+	// like exclusions). Files there are hashed and still flagged by a
+	// block-listed hash, but rules, heuristics and archive expansion are
+	// skipped.
+	AllowPaths []string
 }
 
 // Limits bound one scan. Zero values are replaced by DefaultLimits.
@@ -224,7 +233,7 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 		sb.chunk = make([]byte, 256<<10)
 	}
 	sb.content = sb.content[:0]
-	h := sha256.New()
+	h := e.Hashes.newDigester()
 	var total int64
 	for {
 		n, rerr := f.Read(sb.chunk)
@@ -255,9 +264,16 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 		}
 	}
 	res.Size = total
-	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
-	if e.collect(&res, sum, sb.content, f) {
+	pathAllowed := len(e.AllowPaths) > 0 && excluded(path, e.AllowPaths)
+	if e.collect(&res, h.sum(), sb.content, f, !pathAllowed) {
+		return res
+	}
+	if pathAllowed {
+		if len(res.Findings) == 0 {
+			res.Verdict, res.Reason = VerdictAllowed, "path allow-listed"
+			return res
+		}
+		e.finalize(&res) // a block-listed hash still counts
 		return res
 	}
 	if !lim.Archive.Disabled {
@@ -269,23 +285,22 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 			e.scanArchive(&res, af, ra, res.Size, lim, sb)
 		}
 	}
-	finalize(&res)
+	e.finalize(&res)
 	return res
 }
 
 // ScanBytes inspects an in-memory buffer as if it were a file of that size.
 func (e *Engine) ScanBytes(name string, data []byte) FileResult {
-	sum := sha256.Sum256(data)
 	res := FileResult{Path: name, Size: int64(len(data))}
-	e.judge(&res, sum, data, nil)
+	e.judge(&res, digestBytes(e.Hashes, data), data, nil)
 	return res
 }
 
-func (e *Engine) judge(res *FileResult, sum [32]byte, content []byte, ra io.ReaderAt) {
-	if e.collect(res, sum, content, ra) {
+func (e *Engine) judge(res *FileResult, d digests, content []byte, ra io.ReaderAt) {
+	if e.collect(res, d, content, ra, true) {
 		return
 	}
-	finalize(res)
+	e.finalize(res)
 }
 
 func blockFinding(b *blockInfo) Finding {
@@ -293,14 +308,21 @@ func blockFinding(b *blockInfo) Finding {
 	if name == "" {
 		name = "blocklisted hash"
 	}
-	return Finding{Source: "hash", Rule: b.source, Description: name, Severity: b.severity}
+	return Finding{Source: "hash", Rule: b.source, Description: name, Severity: b.severity, HashAlgo: b.algo}
 }
 
-// collect adds hash and rule findings for one file or member. It returns
-// true (and sets the verdict) when the content is allow-listed.
-func (e *Engine) collect(res *FileResult, sum [32]byte, content []byte, ra io.ReaderAt) bool {
-	res.SHA256 = hex.EncodeToString(sum[:])
-	allowed, blocked := e.Hashes.Lookup(sum)
+// collect adds hash and (when rules is true) rule findings for one file or
+// member. It returns true, with the verdict set, when the content is
+// allow-listed by hash.
+func (e *Engine) collect(res *FileResult, d digests, content []byte, ra io.ReaderAt, rules bool) bool {
+	res.SHA256 = hex.EncodeToString(d.sha256[:])
+	if d.hasSHA1 {
+		res.SHA1 = hex.EncodeToString(d.sha1[:])
+	}
+	if d.hasMD5 {
+		res.MD5 = hex.EncodeToString(d.md5[:])
+	}
+	allowed, blocked := e.Hashes.LookupDigests(d)
 	if allowed {
 		res.Verdict = VerdictAllowed
 		return true
@@ -308,7 +330,7 @@ func (e *Engine) collect(res *FileResult, sum [32]byte, content []byte, ra io.Re
 	if blocked != nil {
 		res.Findings = append(res.Findings, blockFinding(blocked))
 	}
-	if e.Rules != nil {
+	if rules && e.Rules != nil {
 		for _, m := range e.Rules.ScanAt(content, res.Size, ra) {
 			res.Findings = append(res.Findings, Finding{Source: "yara", Rule: m.Rule.Name,
 				Description: m.Rule.Description, Severity: m.Rule.Severity,
@@ -318,8 +340,18 @@ func (e *Engine) collect(res *FileResult, sum [32]byte, content []byte, ra io.Re
 	return false
 }
 
-// finalize derives the verdict and severity from the findings.
-func finalize(res *FileResult) {
+// finalize drops ignored rules and derives the verdict and severity from
+// the remaining findings.
+func (e *Engine) finalize(res *FileResult) {
+	kept := res.Findings[:0]
+	for _, f := range res.Findings {
+		if f.Source != "hash" && e.Hashes.ignored(f.Rule) {
+			res.Suppressed++
+			continue
+		}
+		kept = append(kept, f)
+	}
+	res.Findings = kept
 	res.Verdict = VerdictClean
 	res.Severity = ""
 	for _, f := range res.Findings {

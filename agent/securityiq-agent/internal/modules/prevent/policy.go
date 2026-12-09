@@ -2,12 +2,13 @@ package prevent
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/securityiq/agent/internal/sigkey"
 )
 
 // Duration is a time.Duration written in JSON as a Go duration string
@@ -47,7 +48,7 @@ type Policy struct {
 	OnAccess          OnAccessPolicy  `json:"on_access"`
 	Canaries          CanaryPolicy    `json:"canaries"`
 	MassModification  MassModPolicy   `json:"mass_modification"`
-	keys              []ed25519.PublicKey
+	keys              []sigkey.PublicKey
 }
 
 // LimitsPolicy bounds every scan.
@@ -163,7 +164,7 @@ func (p *Policy) validate() error {
 		return fmt.Errorf("at most %d signing_public_keys", maxPolicyKeys)
 	}
 	for i, k := range p.SigningPublicKeys {
-		pk, err := ParsePublicKey(k)
+		pk, err := ParseSigningKey(k)
 		if err != nil {
 			return fmt.Errorf("signing_public_keys[%d]: %v", i, err)
 		}
