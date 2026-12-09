@@ -172,7 +172,9 @@ func TestArtefactUploadAgainstDevcp(t *testing.T) {
 	if o.err != nil || !strings.HasPrefix(o.ref, "devcp-artefact-") {
 		t.Fatalf("upload: ref %q err %v\n%s", o.ref, o.err, console.String())
 	}
-	if !strings.Contains(o.conflictErr, "409") {
+	// Refused before any byte is sent: GET status reports the bundle the
+	// server holds (WIRE.md "Artefact upload", retries).
+	if !strings.Contains(o.conflictErr, "different bundle") {
 		t.Fatalf("second bundle for the same command: %s", o.conflictErr)
 	}
 	// 10 MB = 3 chunks; chunk 1 failed once with 500 and the agent resumed
