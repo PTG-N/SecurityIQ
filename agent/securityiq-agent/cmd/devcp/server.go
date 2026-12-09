@@ -173,7 +173,7 @@ func newServer(o serveOptions) (*server, error) {
 	mux.HandleFunc(apiPrefix+"events", s.authed(s.handleEvents))
 	mux.HandleFunc(apiPrefix+"artifacts/", s.handleArtifact)
 	mux.HandleFunc(apiPrefix+"artefact-uploads/", s.handleUpload)
-	// v1 posture path, reached over the same mTLS client (WIRE.md).
+	// Posture reports on the authenticated agent-control route (SR-01).
 	mux.HandleFunc(controlplane.PostureReportPath, s.authed(s.handlePostureReport))
 
 	if s.agentLn, err = net.Listen("tcp", o.Addr); err != nil {

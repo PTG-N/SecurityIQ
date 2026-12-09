@@ -150,3 +150,10 @@ func TestNoSkipVerifyInReleaseBuild(t *testing.T) {
 		t.Error("no devtls file found; the scan is not looking at the right tree")
 	}
 }
+
+// SR-01: posture reports use the authenticated agent-control route.
+func TestPostureRouteIsAgentControl(t *testing.T) {
+	if PostureReportPath != "/api/v1/agent-control/posture" {
+		t.Fatalf("PostureReportPath = %q", PostureReportPath)
+	}
+}

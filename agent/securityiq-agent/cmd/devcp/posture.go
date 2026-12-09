@@ -16,9 +16,10 @@ import (
 	"github.com/securityiq/agent/internal/rules"
 )
 
-// Posture reports: the agent's posture module sends full reports to the v1
-// path POST /api/v1/agent/report over the same mTLS client as every other
-// call (docs/agent/WIRE.md "Posture reports"). devcp keeps the latest
+// Posture reports: the agent's posture module sends full reports to
+// POST /api/v1/agent-control/posture over the same mTLS client as every
+// other call (docs/agent/WIRE.md "Posture reports"); the device in the body
+// must be the authenticated one. devcp keeps the latest
 // summary per device in devices.json and every report in posture.jsonl.
 
 // maxFailing bounds the failing rules kept per device for display.

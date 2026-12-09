@@ -50,7 +50,7 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 		return err
 	}
 
-	// Full posture reports keep going to the v1 report endpoint through the
+	// Full posture reports go to POST /api/v1/agent-control/posture through the
 	// supervisor spool, so server-side compliance scoring is unchanged, but
 	// over the agent's mTLS client (set below), never the v1 transport.
 	sup, err := supervisor.New(cfg)
