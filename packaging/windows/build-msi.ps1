@@ -37,7 +37,7 @@ $wixArgs = @(
   '-d', "InstallPs1=$(Join-Path $Root 'scripts\install-agent.ps1')",
   '-d', "Rules=$(Join-Path $Root 'agent\securityiq-agent\rules\baseline.json')",
   '-o', $Out,
-  (Join-Path $Root 'packaging\windows\securityiq-agent.wxs')
+  (Join-Path $Root 'packaging\windows\agent.wxs')
 )
 & $wix.Source @wixArgs
 if ($LASTEXITCODE -ne 0) { throw "wix build failed with exit code $LASTEXITCODE" }
