@@ -44,7 +44,9 @@ type (
 const (
 	installsFile   = "installed_software.json"
 	installTimeout = time.Hour
-	maxPackageSize = 100 << 20 // matches the agent's artefact cap
+	// Backstop only: the agent enforces the configured cap
+	// (max_software_package_bytes, default 2 GB) before a package reaches us.
+	maxPackageSize = 4 << 30
 )
 
 var (

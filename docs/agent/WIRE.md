@@ -232,3 +232,45 @@ Why the package needs no signature of its own:
 Kind 6 is never sent in an `UpdateNotice`; the agent refuses one.
 Server-side changes (stream from the store, no package signing, 2 GB cap):
 `docs/agent/proposals/core-streamed-packages.md`.
+
+## Artefact upload (COLLECT_ARTEFACT)
+
+A collected bundle is uploaded in chunks, bound to the command that produced
+it. Every request carries the usual mTLS certificate and request signature;
+for chunks the signature covers the raw chunk bytes.
+
+```
+POST artefact-uploads/{command_id}/chunks/{index}      (index from 0)
+Content-Type: application/octet-stream
+X-SecurityIQ-Upload-Total-Size: <bytes of the whole bundle>
+X-SecurityIQ-Upload-Sha256:     <hex SHA-256 of the whole bundle>
+X-SecurityIQ-Chunk-Sha256:      <hex SHA-256 of this chunk>
+body: the chunk; every chunk except the last is exactly 4 MiB
+→ 200 {"received": index, "next": index+1}
+   (an identical chunk sent again also gets 200; retries are idempotent)
+→ 409 if that chunk index already holds different bytes
+
+GET artefact-uploads/{command_id}
+→ 200 {"next": <first chunk the server does not hold>} or 404 if none yet
+
+POST artefact-uploads/{command_id}/complete
+body {"chunks": n, "size": bytes, "sha256": "<hex>", "format": "securityiq.collect.bundle/v1"}
+→ 200 {"artefact_ref": "<server id>"}
+```
+
+Server checks:
+
+- The command belongs to the calling device and tenant, is a
+  `COLLECT_ARTEFACT`, and is `accepted` or `succeeded`.
+- There is one upload per command.
+- The total size is at most 200 MiB by default, and a tenant can set it
+  lower.
+- There are at most ceil(size / 4 MiB) chunks.
+- On `complete`, the size and SHA-256 must match the headers and the
+  `sha256` in the command's final result output, when that has arrived.
+- Chunks are accepted until the command's deadline plus 15 minutes.
+  Incomplete uploads are deleted after 24 hours.
+
+The agent completes the command with its summary first, then uploads. It
+resumes from `next` after a failure, and deletes the local bundle only once
+it has an `artefact_ref`.
