@@ -36,6 +36,10 @@ const (
 	// ProcLost means the kernel dropped messages (ENOBUFS); the caller should
 	// rescan /proc to resynchronise.
 	ProcLost
+	// ProcFork is a new process (not a new thread): PID/TGID are the child,
+	// ParentTGID the parent. It lets a short-lived child that is gone before
+	// /proc can be read still carry its parent.
+	ProcFork
 )
 
 // ProcEvent is one decoded connector message.
@@ -45,11 +49,20 @@ type ProcEvent struct {
 	TGID       int64 // process id
 	ExitCode   uint32
 	ExitSignal uint32
+	ParentTGID int64 // ProcFork only
 }
+
+// procConnRcvBuf is the requested receive buffer; tests shrink it to
+// provoke ENOBUFS. The kernel caps it at net.core.rmem_max.
+var procConnRcvBuf = 4 << 20
 
 // procConnector is an open, subscribed proc connector socket.
 type procConnector struct {
-	f *os.File
+	f  *os.File
+	rc syscall.RawConn
+	// foreign counts datagrams not sent by the kernel (nl_pid != 0). They
+	// are dropped: only the kernel may describe processes to us.
+	foreign uint64
 }
 
 // openProcConnector subscribes to process events. It needs CAP_NET_ADMIN and
@@ -61,7 +74,7 @@ func openProcConnector() (*procConnector, error) {
 		return nil, fmt.Errorf("netlink socket: %w", err)
 	}
 	// A larger receive buffer rides out exec storms (package builds, CI).
-	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 4<<20)
+	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, procConnRcvBuf)
 	sa := &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK, Groups: cnIdxProc}
 	if err := syscall.Bind(fd, sa); err != nil {
 		syscall.Close(fd)
@@ -73,7 +86,13 @@ func openProcConnector() (*procConnector, error) {
 	}
 	// os.NewFile registers a non-blocking fd with the runtime poller, so a
 	// blocked Read returns as soon as Close is called.
-	return &procConnector{f: os.NewFile(uintptr(fd), "proc-connector")}, nil
+	f := os.NewFile(uintptr(fd), "proc-connector")
+	rc, err := f.SyscallConn()
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("netlink raw conn: %w", err)
+	}
+	return &procConnector{f: f, rc: rc}, nil
 }
 
 func subscribeMsg(op uint32) []byte {
@@ -92,16 +111,48 @@ func subscribeMsg(op uint32) []byte {
 	return b
 }
 
-// Read blocks for the next datagram and decodes every event in it.
+// Read blocks for the next datagram and decodes every event in it. A
+// datagram from anyone but the kernel is dropped and counted. ENOBUFS (the
+// kernel dropped messages because our receive buffer was full) becomes a
+// ProcLost event so the caller resynchronises from /proc.
 func (p *procConnector) Read(buf []byte, out []ProcEvent) ([]ProcEvent, error) {
-	n, err := p.f.Read(buf)
-	if err != nil {
-		if errors.Is(err, syscall.ENOBUFS) {
-			return append(out, ProcEvent{Kind: ProcLost}), nil
+	for {
+		var (
+			n    int
+			from syscall.Sockaddr
+			rerr error
+		)
+		err := p.rc.Read(func(fd uintptr) bool {
+			n, from, rerr = syscall.Recvfrom(int(fd), buf, 0)
+			return rerr != syscall.EAGAIN && rerr != syscall.EWOULDBLOCK
+		})
+		if err == nil {
+			err = rerr
 		}
-		return out, err
+		if err != nil {
+			if errors.Is(err, syscall.ENOBUFS) {
+				return append(out, ProcEvent{Kind: ProcLost}), nil
+			}
+			if errors.Is(err, syscall.EINTR) {
+				continue
+			}
+			return out, err
+		}
+		if !fromKernel(from) {
+			p.foreign++
+			continue
+		}
+		return decodeProcEvents(buf[:n], out), nil
 	}
-	return decodeProcEvents(buf[:n], out), nil
+}
+
+// Foreign is the number of datagrams dropped because the kernel did not
+// send them. Only the reading goroutine may call it.
+func (p *procConnector) Foreign() uint64 { return p.foreign }
+
+func fromKernel(sa syscall.Sockaddr) bool {
+	nl, ok := sa.(*syscall.SockaddrNetlink)
+	return ok && nl.Pid == 0
 }
 
 func (p *procConnector) Close() error {
@@ -132,6 +183,15 @@ func decodeProcEvents(b []byte, out []ProcEvent) []ProcEvent {
 				if len(data) >= 8 {
 					out = append(out, ProcEvent{Kind: ProcExec,
 						PID: int64(int32(ne.Uint32(data[0:]))), TGID: int64(int32(ne.Uint32(data[4:])))})
+				}
+			case procEventFork:
+				// parent_pid, parent_tgid, child_pid, child_tgid
+				if len(data) >= 16 {
+					child, childTGID := int64(int32(ne.Uint32(data[8:]))), int64(int32(ne.Uint32(data[12:])))
+					if child == childTGID { // a new thread is not a new process
+						out = append(out, ProcEvent{Kind: ProcFork, PID: child, TGID: childTGID,
+							ParentTGID: int64(int32(ne.Uint32(data[4:])))})
+					}
 				}
 			case procEventExit:
 				if len(data) >= 16 {
