@@ -1,96 +1,111 @@
 <#
 .SYNOPSIS
-  GPO Computer Startup Script wrapper — installs the native SecurityIQ agent
-  AND enrols the Wazuh agent, in one pass.
+  GPO Computer Startup Script: installs and enrols the SecurityIQ agent
+  (MSI when staged, raw binary otherwise). Optionally still installs the
+  Wazuh agent during the migration (-IncludeWazuh).
 
 .DESCRIPTION
-  One endpoint, one change window: this bundles both installs rather than
-  running two separate GPO pushes against the same machines. Wazuh's MSI does
-  install + enrol in a single step (its WAZUH_* properties are read by the
-  installer itself, which then talks to WAZUH_REGISTRATION_SERVER:1515
-  directly) — unlike the native agent, there is no separate enrol call.
+  GPO startup scripts run as SYSTEM on every boot. This wrapper is a no-op
+  once the agent is enrolled and its service is running, so repeated boots
+  cost one service query.
 
-  install-agent.ps1 itself is not idempotent — safe to run twice, but not
-  designed to skip work on a re-run. GPO startup scripts execute on EVERY
-  boot, so this wrapper adds the marker-file check that makes repeated runs
-  a no-op after the first successful install. The Wazuh MSI is naturally
-  idempotent (msiexec no-ops a repeat install of the same product), but it is
-  still gated behind the same marker to avoid a wasted install attempt and a
-  needless service restart on every boot.
+  Enrolment tokens are SINGLE USE (agent-control burns them on success), so
+  one shared file cannot enrol a fleet. Stage one token per computer:
+
+    \\corp.local\SYSVOL\corp.local\scripts\securityiq\tokens\<COMPUTERNAME>.token
+
+  issued from the console (POST /api/v1/agent-control/admin/enrolment-tokens).
+  Give each file an NTFS ACL of "<COMPUTERNAME>$" + "Domain Admins" read only,
+  never "Authenticated Users" (SYSVOL's default). enrol.secret is still read
+  as a fallback for one-off installs. Multi-use fleet tokens are proposed in
+  docs/agent/proposals/release-fleet-enrolment-tokens.md.
+
+  The token is handed to the installer as a FILE PATH (MSI) or in-process
+  (install-agent.ps1); it never appears on a command line.
 
 .NOTES
-  Deploy from:  \\corp.local\SYSVOL\corp.local\scripts\securityiq\
-    Also stage here: wazuh-agent.msi (from the Wazuh release the manager runs)
-                      wazuh.secret (the Wazuh registration password — see the
-                      NTFS ACL note below; a DIFFERENT secret from enrol.secret)
-  Wire up in:   gpmc.msc -> [GPO] -> Computer Configuration -> Policies ->
-                Windows Settings -> Scripts -> Startup -> PowerShell Scripts
+  Stage in \\corp.local\SYSVOL\corp.local\scripts\securityiq\ :
+    securityiq-agent-<ver>-x64.msi   (preferred; from the agent-release workflow)
+      or securityiq-agent-windows-amd64.exe + install-agent.ps1 + apply-update.ps1 + baseline.json
+    tokens\<COMPUTERNAME>.token      (see above)
+    wazuh-agent.msi + wazuh.secret   (only with -IncludeWazuh)
   Script Parameters field:
-    -Server https://securityiq.corp.example -WazuhManager wazuh-manager.internal -WazuhGroup pilot
+    -Server https://securityiq.corp.example
+    -Server https://securityiq.corp.example -IncludeWazuh -WazuhManager wazuh-manager.internal -WazuhGroup pilot
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Server,
-  [Parameter(Mandatory = $true)][string]$WazuhManager,
+  [switch]$IncludeWazuh,
+  [string]$WazuhManager,
   [string]$WazuhGroup = 'default'
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptRoot   = Split-Path -Parent $MyInvocation.MyCommand.Path
-$InstallMarker = "$env:ProgramData\SecurityIQ\.gpo-installed"
-$LogFile      = "$env:ProgramData\SecurityIQ\gpo-deploy.log"
+$ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$StateDir   = Join-Path $env:ProgramData 'SecurityIQ'
+$LogFile    = Join-Path $StateDir 'gpo-deploy.log'
+$Creds      = Join-Path $StateDir 'controlplane.json'
 
-New-Item -ItemType Directory -Force -Path (Split-Path $LogFile) | Out-Null
+New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 Start-Transcript -Path $LogFile -Append | Out-Null
+try {
+  $svc = Get-Service -Name 'SecurityIQAgent' -ErrorAction SilentlyContinue
+  $agentDone = ($svc -and $svc.Status -eq 'Running' -and (Test-Path -LiteralPath $Creds))
+  $wazuhDone = $true
+  if ($IncludeWazuh) {
+    $w = Get-Service -Name 'WazuhSvc' -ErrorAction SilentlyContinue
+    $wazuhDone = ($w -and $w.Status -eq 'Running')
+  }
+  if ($agentDone -and $wazuhDone) {
+    Write-Host 'SecurityIQ agent already installed, enrolled and running; nothing to do.'
+    exit 0
+  }
 
-if (Test-Path $InstallMarker) {
-  Write-Host "SecurityIQ agent already installed by this GPO script — skipping."
+  if (-not $agentDone) {
+    $tokenFile = Join-Path $ScriptRoot "tokens\$($env:COMPUTERNAME).token"
+    if (-not (Test-Path -LiteralPath $tokenFile)) { $tokenFile = Join-Path $ScriptRoot 'enrol.secret' }
+    if (-not (Test-Path -LiteralPath $Creds) -and -not (Test-Path -LiteralPath $tokenFile)) {
+      throw "No enrolment token for $($env:COMPUTERNAME): stage tokens\$($env:COMPUTERNAME).token (see the ACL note above)."
+    }
+
+    $msi = Get-ChildItem -LiteralPath $ScriptRoot -Filter 'securityiq-agent-*-x64.msi' -ErrorAction SilentlyContinue |
+           Sort-Object Name | Select-Object -Last 1
+    if ($msi) {
+      Write-Host "Installing $($msi.Name)..."
+      $msiLog = Join-Path $StateDir 'msi-install.log'
+      $msiArgs = "/i `"$($msi.FullName)`" /qn /norestart /l*v `"$msiLog`" SERVER_URL=`"$Server`" ENROLMENT_TOKEN_FILE=`"$tokenFile`""
+      $proc = Start-Process -FilePath msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
+      if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+        throw "SecurityIQ MSI exited $($proc.ExitCode); see $msiLog"
+      }
+    } else {
+      Write-Host 'No MSI staged; installing from the raw binary with install-agent.ps1...'
+      & (Join-Path $ScriptRoot 'install-agent.ps1') -Server $Server -TokenFile $tokenFile `
+        -Binary (Join-Path $ScriptRoot 'securityiq-agent-windows-amd64.exe')
+    }
+  }
+
+  if ($IncludeWazuh -and -not $wazuhDone) {
+    # Migration only: remove once the SecurityIQ agent has replaced Wazuh on
+    # this OU. Same ACL rule for wazuh.secret as for the token files.
+    if (-not $WazuhManager) { throw '-IncludeWazuh needs -WazuhManager.' }
+    $WazuhTokenPath = Join-Path $ScriptRoot 'wazuh.secret'
+    $WazuhMsi = Join-Path $ScriptRoot 'wazuh-agent.msi'
+    if (-not (Test-Path -LiteralPath $WazuhTokenPath)) { throw "Wazuh registration password not found at $WazuhTokenPath." }
+    if (-not (Test-Path -LiteralPath $WazuhMsi)) { throw "wazuh-agent.msi not found at $WazuhMsi." }
+    $WazuhPassword = (Get-Content -Raw -LiteralPath $WazuhTokenPath).Trim()
+    $msiArgs = @(
+      '/i', "`"$WazuhMsi`"", '/q',
+      "WAZUH_MANAGER=`"$WazuhManager`"",
+      "WAZUH_REGISTRATION_SERVER=`"$WazuhManager`"",
+      "WAZUH_AGENT_GROUP=`"$WazuhGroup`"",
+      "WAZUH_REGISTRATION_PASSWORD=`"$WazuhPassword`""
+    )
+    $proc = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "wazuh-agent.msi exited $($proc.ExitCode)." }
+    Start-Service -Name WazuhSvc
+  }
+  Write-Host 'Done.'
+} finally {
   Stop-Transcript | Out-Null
-  exit 0
 }
-
-# ── The shared enrolment secret ──────────────────────────────────────────────
-# This is ONE secret per tenant, not per-device — that is the real current
-# state of SecurityIQ's enrolment (see IngestService.enrol()), not a
-# simplification made for this script. Restrict NTFS permissions on this file
-# to "Domain Computers" + "Domain Admins" READ ONLY — remove "Authenticated
-# Users", which is SYSVOL's default and would let any domain user read it.
-$TokenPath = "$ScriptRoot\enrol.secret"
-if (-not (Test-Path $TokenPath)) {
-  throw "Enrolment secret not found at $TokenPath — see the NTFS ACL note above before staging it here."
-}
-$Token = (Get-Content -Raw $TokenPath).Trim()
-
-$Binary    = "$ScriptRoot\securityiq-agent-windows-amd64.exe"
-$Installer = "$ScriptRoot\install-agent.ps1"
-
-& $Installer -Server $Server -Token $Token -Binary $Binary
-
-# ── Wazuh agent — a separate secret from the SecurityIQ enrolment token above.
-# Same NTFS ACL requirement: "Domain Computers" + "Domain Admins" READ ONLY.
-$WazuhTokenPath = "$ScriptRoot\wazuh.secret"
-if (-not (Test-Path $WazuhTokenPath)) {
-  throw "Wazuh registration password not found at $WazuhTokenPath."
-}
-$WazuhPassword = (Get-Content -Raw $WazuhTokenPath).Trim()
-$WazuhMsi = "$ScriptRoot\wazuh-agent.msi"
-if (-not (Test-Path $WazuhMsi)) {
-  throw "wazuh-agent.msi not found at $WazuhMsi — stage the release the manager runs."
-}
-
-Write-Host "Installing and enrolling the Wazuh agent..."
-$msiArgs = @(
-  '/i', "`"$WazuhMsi`"", '/q',
-  "WAZUH_MANAGER=`"$WazuhManager`"",
-  "WAZUH_REGISTRATION_SERVER=`"$WazuhManager`"",
-  "WAZUH_AGENT_GROUP=`"$WazuhGroup`"",
-  "WAZUH_REGISTRATION_PASSWORD=`"$WazuhPassword`""
-)
-$proc = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
-if ($proc.ExitCode -ne 0) {
-  throw "wazuh-agent.msi exited $($proc.ExitCode) — the SecurityIQ agent above installed regardless; investigate Wazuh separately."
-}
-Start-Service -Name WazuhSvc
-
-New-Item -ItemType File -Path $InstallMarker -Force | Out-Null
-Write-Host "SecurityIQ agent + Wazuh agent installed; marker written to $InstallMarker"
-Stop-Transcript | Out-Null

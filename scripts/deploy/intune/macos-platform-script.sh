@@ -1,50 +1,59 @@
 #!/bin/bash
 # Intune macOS Platform Script (Devices > Scripts and remediations > Platform
-# scripts). Runs as root at check-in — satisfies install-agent.sh's sudo
-# requirement without a separate elevation step.
+# scripts). Runs as root at check-in.
 #
-# IMPORTANT: fleet distribution needs the notarized binary — see
-# AGENT-DEPLOYMENT.md's warning that ad-hoc signing (the build script's
-# default) gets every Mac to quarantine the download. Build with
-# APPLE_SIGNING_IDENTITY set before this script is ever assigned to a group.
+# Downloads the signed, notarised securityiq-agent.pkg from your internal
+# distribution point, checks its SHA-256 and its Developer ID Installer team,
+# installs it, then enrols with securityiq-enrol. Intune platform scripts take
+# no parameters, so the values below are filled in at upload time (never
+# committed). The token stays in this script's variables and reaches the agent
+# only in the environment of securityiq-enrol.
 #
-# Intune platform scripts don't accept parameters — the token below IS this
-# script, visible to anyone with Intune script-read permission. Same shared-
-# secret caveat as the other two platforms; not worse, not better.
+# Enrolment tokens are SINGLE USE: one script assignment enrols one Mac until
+# multi-use fleet tokens exist (docs/agent/proposals/release-fleet-enrolment-tokens.md).
 
 set -euo pipefail
 
-MARKER="/usr/local/var/securityiq/.intune-installed"
-if [ -f "$MARKER" ]; then
-  echo "SecurityIQ agent + Wazuh agent already installed."
+SERVER="https://securityiq.corp.example"
+TOKEN="__ENROLMENT_TOKEN__"                 # replaced at upload time
+PKG_URL="https://cdn.corp.example/securityiq/securityiq-agent.pkg"
+PKG_SHA256="__PKG_SHA256__"                 # from SHA256SUMS of the release
+APPLE_TEAM_ID="__APPLE_TEAM_ID__"           # Developer ID team that signs the pkg
+
+# Migration period only: leave WAZUH_PKG_URL empty once the SecurityIQ agent
+# has replaced Wazuh on the assigned group.
+WAZUH_PKG_URL=""
+WAZUH_MANAGER="wazuh-manager.internal"
+WAZUH_GROUP="pilot"
+WAZUH_PASSWORD="__WAZUH_REGISTRATION_PASSWORD__"   # a SEPARATE secret from TOKEN
+
+if [ -s /usr/local/var/securityiq/controlplane.json ] && \
+   launchctl print system/com.securityiq.agent >/dev/null 2>&1 && \
+   { [ -z "$WAZUH_PKG_URL" ] || [ -x /Library/Ossec/bin/wazuh-control ]; }; then
+  echo "SecurityIQ agent already installed and enrolled."
   exit 0
 fi
 
-SERVER="https://securityiq.corp.example"
-TOKEN="__ENROLMENT_TOKEN__"        # replaced at upload time, not committed as-is
-WAZUH_MANAGER="wazuh-manager.internal"
-WAZUH_GROUP="pilot"
-WAZUH_PASSWORD="__WAZUH_REGISTRATION_PASSWORD__"   # replaced at upload time — a SEPARATE secret from TOKEN above
-BINARY_URL="https://cdn.corp.example/securityiq/securityiq-agent-darwin-arm64"
-INSTALLER_URL="https://cdn.corp.example/securityiq/install-agent.sh"
-WAZUH_PKG_URL="https://cdn.corp.example/securityiq/wazuh-agent.pkg"
-
 TMP="$(mktemp -d)"
-curl -fsSL "$BINARY_URL" -o "$TMP/securityiq-agent-darwin-arm64"
-curl -fsSL "$INSTALLER_URL" -o "$TMP/install-agent.sh"
-chmod +x "$TMP/install-agent.sh"
+trap 'rm -rf "$TMP"' EXIT
+curl -fsSL "$PKG_URL" -o "$TMP/securityiq-agent.pkg"
+echo "$PKG_SHA256  $TMP/securityiq-agent.pkg" | shasum -a 256 -c -
+pkgutil --check-signature "$TMP/securityiq-agent.pkg" | grep -q "($APPLE_TEAM_ID)" || {
+  echo "ERROR: package is not signed by team $APPLE_TEAM_ID" >&2; exit 1; }
+installer -pkg "$TMP/securityiq-agent.pkg" -target /
 
-"$TMP/install-agent.sh" --server "$SERVER" --token "$TOKEN" --binary "$TMP/securityiq-agent-darwin-arm64"
+if [ -s /usr/local/var/securityiq/controlplane.json ]; then
+  /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER"
+else
+  SECURITYIQ_ENROLMENT_SECRET="$TOKEN" /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER"
+fi
+TOKEN=""
 
-# ── Wazuh agent — the macOS pkg reads its config from /tmp/wazuh_envs rather
-# than MSI properties (that's the Windows mechanism); same install-and-enrol-
-# in-one-step behaviour otherwise.
-echo "WAZUH_MANAGER='${WAZUH_MANAGER}' WAZUH_AGENT_GROUP='${WAZUH_GROUP}' WAZUH_REGISTRATION_PASSWORD='${WAZUH_PASSWORD}'" > /tmp/wazuh_envs
-curl -fsSL "$WAZUH_PKG_URL" -o "$TMP/wazuh-agent.pkg"
-installer -pkg "$TMP/wazuh-agent.pkg" -target /
-rm -f /tmp/wazuh_envs
-/Library/Ossec/bin/wazuh-control start
-
-mkdir -p "$(dirname "$MARKER")"
-touch "$MARKER"
-rm -rf "$TMP"
+if [ -n "$WAZUH_PKG_URL" ] && [ ! -x /Library/Ossec/bin/wazuh-control ]; then
+  # The Wazuh pkg reads /tmp/wazuh_envs during its own install.
+  ( umask 077; echo "WAZUH_MANAGER='${WAZUH_MANAGER}' WAZUH_AGENT_GROUP='${WAZUH_GROUP}' WAZUH_REGISTRATION_PASSWORD='${WAZUH_PASSWORD}'" > /tmp/wazuh_envs )
+  curl -fsSL "$WAZUH_PKG_URL" -o "$TMP/wazuh-agent.pkg"
+  installer -pkg "$TMP/wazuh-agent.pkg" -target /
+  rm -f /tmp/wazuh_envs
+  /Library/Ossec/bin/wazuh-control start
+fi
