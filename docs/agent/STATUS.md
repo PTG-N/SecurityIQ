@@ -17,7 +17,7 @@ macOS machine yet.
 | Device key sealed with DPAPI on Windows | core | Done | Compiles; Windows test runs in CI only |
 | `posture` module (existing sweep + rules, drift events) | core | Done | Unit tests |
 | `telemetry` + `respond`, Linux | linux | Done | **Run for real** on Linux 6.18: netlink process events, /proc network, inotify FIM, kill, nftables isolation in a private namespace. 60 s soak: 0.83% of machine CPU, 22 MiB RSS |
-| `telemetry` + `respond`, Windows | windows | Round 2 in progress | First run on a real Windows 11 PC (9 Dec): 12 of 19 packages passed; core and prevent failures fixed; respond block-list enforcement and the live sensor test being fixed |
+| `telemetry` + `respond`, Windows | windows | Verified on a real machine (except isolation) | 9 Dec, Windows Server 2025 build 26100: all 19 packages pass non-elevated. Elevated: ETW process start with parent and SHA-256; file create, modify, rename (old and new path), delete; registry set with full key path; sessions and listening sockets; block-list enforcement in 2.3 s; quarantine DACL; WFP engine read-only. `collect` correct, including BitLocker-absent and patch dates. Isolation (WFP) still needs a disposable VM; CPU and memory over a soak not yet measured on Windows |
 | `telemetry` + `respond`, macOS | macos | Not started | Waits on Apple Endpoint Security entitlement |
 | `prevent` (hash sets, YARA subset, ransomware) + `inventory` | prevent | Done | Unit tests; 151–545 MB/s scan throughput |
 | `patch` + `software` | patch | Done | Fixture tests; apt read-only check on Linux. Windows Update and macOS need VMs |
