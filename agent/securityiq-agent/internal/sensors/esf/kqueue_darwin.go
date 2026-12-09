@@ -248,11 +248,9 @@ func (w *FileWatcher) handle(fd int, ff uint32) {
 	if !wt.dir {
 		switch {
 		case gone:
-			kind := Deleted
-			if ff&syscall.NOTE_RENAME != 0 {
-				kind = Renamed // new name unknown: the parent is not watched
-			}
-			w.on(Change{Kind: kind, Path: wt.path, OldPath: oldPathIf(kind, wt.path)})
+			// A rename moves the file away under a name we cannot learn
+			// (its parent is not watched): for this path it is gone.
+			w.on(Change{Kind: Deleted, Path: wt.path})
 			w.remove(wt)
 		case ff&(syscall.NOTE_WRITE|syscall.NOTE_EXTEND) != 0:
 			if fi, err := os.Lstat(wt.path); err == nil {
@@ -270,13 +268,6 @@ func (w *FileWatcher) handle(fd int, ff uint32) {
 	if ff&syscall.NOTE_WRITE != 0 {
 		w.rescan(wt)
 	}
-}
-
-func oldPathIf(k ChangeKind, p string) string {
-	if k == Renamed {
-		return p
-	}
-	return ""
 }
 
 func (w *FileWatcher) rescan(wt *watch) {
