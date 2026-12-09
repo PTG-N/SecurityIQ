@@ -4,6 +4,7 @@ package collect
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -63,23 +64,21 @@ func winSystemInfo() ([]Row, error) {
 }
 
 func winDiskEncryption() ([]Row, error) {
-	var res []struct {
-		MountPoint       string `json:"MountPoint"`
-		ProtectionStatus int    `json:"ProtectionStatus"`
-		VolumeStatus     string `json:"VolumeStatus"`
+	// One fixed script: are we elevated, is BitLocker installed, and if both,
+	// the protection status of every volume (WMI, which also works on Server
+	// Core where the BitLocker PowerShell module may be absent).
+	const probe = `$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); ` +
+		`$avail = Test-Path (Join-Path $env:SystemRoot 'System32\manage-bde.exe'); ` +
+		`$vols = @(); if ($avail -and $admin) { try { $vols = @(Get-CimInstance -Namespace root/CIMV2/Security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -ErrorAction Stop | Select-Object DriveLetter,ProtectionStatus) } catch { } }; ` +
+		`[pscustomobject]@{admin=$admin; available=$avail; volumes=$vols}`
+	var res []bitlockerReport
+	if err := ps(probe, &res); err != nil {
+		return nil, err
 	}
-	if err := ps("Get-BitLockerVolume | Select-Object MountPoint,ProtectionStatus,VolumeStatus", &res); err != nil {
-		return nil, ErrUnsupported{Reason: "BitLocker cmdlets unavailable"}
+	if len(res) != 1 {
+		return nil, fmt.Errorf("BitLocker probe returned %d results", len(res))
 	}
-	rows := []Row{}
-	for _, r := range res {
-		on := r.ProtectionStatus == 1
-		rows = append(rows, Row{
-			"mount": r.MountPoint, "type": "BitLocker",
-			"status": onOff(on), "protected": on, "detail": r.VolumeStatus,
-		})
-	}
-	return rows, nil
+	return bitlockerRows(res[0])
 }
 
 func winFirewall() ([]Row, error) {
@@ -146,7 +145,9 @@ func winPatch() ([]Row, error) {
 		HotFixID    string      `json:"HotFixID"`
 		InstalledOn interface{} `json:"InstalledOn"`
 	}
-	if err := ps("Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10 HotFixID,InstalledOn", &res); err != nil {
+	// InstalledOn is formatted in PowerShell: ConvertTo-Json would otherwise
+	// emit a {value, DateTime} object in the machine's locale.
+	if err := ps("Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10 HotFixID,@{n='InstalledOn';e={if ($_.InstalledOn) { $_.InstalledOn.ToString('yyyy-MM-dd') } else { '' }}}", &res); err != nil {
 		return nil, err
 	}
 	rows := []Row{}
