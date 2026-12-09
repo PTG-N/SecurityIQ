@@ -64,4 +64,24 @@ describe('event upload', () => {
     expect(ack.accepted).toBe(1000);
     expect(queries.filter((q) => q.sql.includes('INSERT INTO security_event'))).toHaveLength(2);
   });
+
+  it('stores inventory_change as asset-inventory history in change_event, never as security_event', async () => {
+    const { service, queries } = build();
+    const inv = event(7, {
+      event_type: 'inventory_change', module: 'inventory', severity: 'low', user_name: undefined,
+      raw_event: { table: 'installed_software', change: 'changed', key: 'openssl',
+        before: { name: 'openssl', version: '3.0.1' }, after: { name: 'openssl', version: '3.0.2' }, changed_fields: ['version'] },
+    });
+    const ack = await service.upload(device, {
+      device_id: device.deviceId, schema_version: '2.1.0', agent_version: '1.1.0', events: [inv, event(8)],
+    }, 1000);
+    expect(ack).toMatchObject({ accepted: 2, rejected: 0 });
+    const sec = queries.find((q) => q.sql.includes('INSERT INTO security_event'))!;
+    expect(sec.params).not.toContain('inventory_change');
+    const chg = queries.find((q) => q.sql.includes('INSERT INTO change_event'))!;
+    expect(chg.sql).toMatch(/WHERE NOT EXISTS/);
+    expect(chg.params).toContain('inventory.changed');
+    expect(chg.params).toContain('installed_software:openssl');
+    expect(chg.params).toContain(JSON.stringify({ name: 'openssl', version: '3.0.1' }));
+  });
 });
