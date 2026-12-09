@@ -5,6 +5,7 @@ package telemetry
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,7 +108,65 @@ func TestDarwinModuleLive(t *testing.T) {
 	if !start || !exit || !file {
 		t.Fatalf("start=%v exit=%v file=%v; events=%d invalid=%v", start, exit, file, len(rt.Events()), rt.Invalid())
 	}
-	if h := m.Health(); h.State != "degraded" || !strings.Contains(h.Detail, "polling") {
-		t.Errorf("health %+v: want degraded with the polling note", h)
+	// Everything this policy asks for is collected, so nothing is missing.
+	if h := m.Health(); h.State != "healthy" {
+		t.Errorf("health %+v: want healthy", h)
 	}
+}
+
+// Runs on a Mac: a TCP listener opened by the test process is reported as
+// network_listen with this process as owner; dns_query makes the module
+// degraded and is named.
+func TestDarwinModuleNetworkListen(t *testing.T) {
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
+	m := New()
+	pol, _ := json.Marshal(map[string]interface{}{
+		"enabled":     true,
+		"event_types": []string{"network_listen", "network_connect", "dns_query", "logon", "logoff"},
+	})
+	if err := m.ApplyPolicy(pol); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := m.Start(ctx, rt); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop(context.Background())
+	var found bool
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && !found {
+		time.Sleep(200 * time.Millisecond)
+		for _, e := range rt.Events() {
+			if e.Type == events.NetListen && e.Network.SrcPort == port && e.Network.Protocol == "tcp" {
+				found = e.Process != nil && e.Process.PID == int64(os.Getpid())
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no network_listen for port %d owned by pid %d; events=%d invalid=%v", port, os.Getpid(), len(rt.Events()), rt.Invalid())
+	}
+	h := m.Health()
+	if h.State != "degraded" || !strings.Contains(h.Detail, "dns_query") || strings.Contains(h.Detail, "network:") || strings.Contains(h.Detail, "logon:") {
+		t.Errorf("health %+v: want degraded naming only dns_query", h)
+	}
+}
+
+// Runs on a Mac: the live utmpx parses (signature present).
+func TestDarwinUtmpxParses(t *testing.T) {
+	b, err := os.ReadFile(esf.UtmpxPath)
+	if err != nil {
+		t.Skip(err)
+	}
+	recs, err := esf.ParseUtmpx(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d utmpx records", len(recs))
 }
