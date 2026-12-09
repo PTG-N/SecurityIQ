@@ -58,3 +58,21 @@ It copies `agent/securityiq-agent` to a temporary directory, adds
    `command_public_key`), `sigkey`, `command.Verifier`, `policy.Verify`,
    `crypto/x509` and `Client.SetClientCertificate`** accept them and reject
    tampering, replay and signatures made by another key.
+
+## Postgres (`postgres.ts`)
+
+Needs Node 22+, `psql` and a database already migrated (TypeORM, or CI):
+
+```bash
+PGURL=postgres://<owner>@<host>/<db> node --experimental-strip-types --no-warnings \
+  --import ./services/security-api/src/modules/agent-control/__selfcheck__/register.mjs \
+  services/security-api/src/modules/agent-control/__selfcheck__/postgres.ts
+```
+
+It runs the SAME SQL the services use, as `securityiq_app` under forced RLS:
+decision 9 — 12 concurrent enrolments against `max_devices` 3 consume exactly
+3 (with the row lock, and with the conditional UPDATE alone), single-use
+races, revocation, the 90-day / `use_count` / group CHECKs, the append-only
+`agent_enrolment_token_use`; decision 3 — the `accepted` and 24-hour deadline
+CHECKs, software command types, and the deadline sweep failing exactly the
+overdue accepted command with "no final result before deadline".

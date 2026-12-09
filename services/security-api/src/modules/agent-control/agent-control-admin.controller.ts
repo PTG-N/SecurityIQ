@@ -91,7 +91,8 @@ export class AgentControlAdminController {
     const rows = await this.commands.listForDevice(this.ctx.manager, p.tenantId, deviceId, Number(limit ?? 100) || 100);
     return { items: rows.map((c) => ({ ...toWireCommand(c), status: c.status, result: c.result,
       issued_by: c.issuedBy, delivered_at: c.deliveredAt, delivery_count: c.deliveryCount,
-      finished_at: c.finishedAt, response_action_id: c.responseActionId })) };
+      finished_at: c.finishedAt, accepted_at: c.acceptedAt ?? null, final_deadline_at: c.finalDeadlineAt ?? null,
+      response_action_id: c.responseActionId })) };
   }
 
   @Post('devices/:deviceId/commands')

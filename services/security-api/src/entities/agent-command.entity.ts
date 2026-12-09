@@ -2,7 +2,7 @@ import { Column, Entity, Index } from 'typeorm';
 import { TenantEntity } from './base.entity';
 
 export type AgentCommandStatus =
-  | 'queued' | 'delivered' | 'succeeded' | 'failed' | 'rejected' | 'unsupported' | 'expired';
+  | 'queued' | 'delivered' | 'accepted' | 'succeeded' | 'failed' | 'rejected' | 'unsupported' | 'expired';
 
 /**
  * One signed instruction for one device, from the closed agent catalogue.
@@ -58,4 +58,12 @@ export class AgentCommand extends TenantEntity {
 
   @Column({ name: 'finished_at', type: 'timestamptz', nullable: true })
   finishedAt: Date | null;
+
+  /** Decision 3: when the agent answered `accepted` (work started, outcome later). */
+  @Column({ name: 'accepted_at', type: 'timestamptz', nullable: true })
+  acceptedAt: Date | null;
+
+  /** Decision 3: an accepted command with no final result by then is failed. */
+  @Column({ name: 'final_deadline_at', type: 'timestamptz', nullable: true })
+  finalDeadlineAt: Date | null;
 }

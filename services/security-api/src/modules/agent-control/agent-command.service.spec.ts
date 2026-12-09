@@ -288,4 +288,89 @@ describe('AgentCommandService results and expiry', () => {
     expect(audit.append).toHaveBeenCalledWith(m, expect.objectContaining({ action: 'agent.command_expired' }));
     expect(action.status).toBe('failed');
   });
+
+  describe('accepted (decision 3)', () => {
+    const issuedAt = new Date('2026-12-09T10:00:00Z');
+    const expiresAt = new Date('2026-12-09T10:05:00Z');
+
+    it('moves a long-running command to accepted with a 24 h deadline and keeps the response action executing', async () => {
+      const { service, audit } = build();
+      const action = { id: 'act', tenantId: TENANT, status: 'executing', targetType: 'endpoint', targetId: DEVICE, outcome: {} };
+      const m = fakeManager({ action });
+      m.command = { id, tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_SOFTWARE', status: 'delivered', issuedAt, expiresAt, responseActionId: 'act' };
+      expect(await service.recordResult(m, device, { command_id: id, status: 'COMMAND_STATUS_ACCEPTED', detail: 'msiexec started', module: 'software' })).toBe('applied');
+      expect(m.updated[0].where).toMatchObject({ id, status: 'delivered' });
+      expect(m.updated[0].v).toMatchObject({ status: 'accepted', finalDeadlineAt: new Date('2026-12-10T10:00:00Z') });
+      expect(m.updated[0].v.finishedAt).toBeUndefined();
+      expect(action.status).toBe('executing');
+      expect(audit.append).toHaveBeenCalledWith(m, expect.objectContaining({ action: 'agent.command_accepted' }));
+
+      // The final result with the same command id closes it and settles the action.
+      m.command.status = 'accepted';
+      m.command.result = { status: 'accepted', detail: 'msiexec started' };
+      expect(await service.recordResult(m, device, { command_id: id, status: 'COMMAND_STATUS_SUCCEEDED', detail: 'installed', module: 'software' })).toBe('applied');
+      expect(m.updated[1].where).toMatchObject({ status: 'accepted' });
+      expect(m.updated[1].v).toMatchObject({ status: 'succeeded' });
+      expect(action.status).toBe('completed');
+    });
+
+    it('a non-long-running type keeps its normal expiry as the deadline', async () => {
+      const { service } = build();
+      const m = fakeManager();
+      m.command = { id, tenantId: TENANT, deviceId: DEVICE, type: 'SCAN_PATH', status: 'delivered', issuedAt, expiresAt, responseActionId: null };
+      await service.recordResult(m, device, { command_id: id, status: 'accepted' });
+      expect(m.updated[0].v).toMatchObject({ status: 'accepted', finalDeadlineAt: expiresAt });
+    });
+
+    it('a repeated accepted is ignored and not audited', async () => {
+      const { service, audit } = build();
+      const m = fakeManager();
+      m.command = { id, tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_PATCHES', status: 'accepted', issuedAt, expiresAt, result: { detail: 'x' } };
+      expect(await service.recordResult(m, device, { command_id: id, status: 'COMMAND_STATUS_ACCEPTED', detail: 'y' })).toBe('ignored');
+      expect(m.updated).toHaveLength(0);
+      expect(audit.append).not.toHaveBeenCalled();
+    });
+
+    it('the sweep fails overdue accepted commands with "no final result before deadline" and fails the waiting action', async () => {
+      const { service, audit } = build();
+      const action = { id: 'act', tenantId: TENANT, status: 'executing', targetType: 'endpoint', targetId: DEVICE, outcome: {} };
+      const m = fakeManager({ action });
+      m.expired = [{ id, type: 'INSTALL_PATCHES', device_id: DEVICE, response_action_id: 'act', final_deadline_at: new Date() }];
+      expect(await service.failOverdueAccepted(m, TENANT)).toBe(1);
+      const sql = m.queries.find((q: string) => q.includes("status = 'accepted' AND final_deadline_at <= now()"));
+      expect(sql).toMatch(/SET status = 'failed'/);
+      expect(audit.append).toHaveBeenCalledWith(m, expect.objectContaining({
+        action: 'agent.command_deadline_passed', payload: expect.objectContaining({ detail: 'no final result before deadline' }) }));
+      expect(action.status).toBe('failed');
+      expect((action as any).failureReason).toMatch(/no final result before deadline/);
+    });
+
+    it('a late final result after the deadline is ignored and audited', async () => {
+      const { service, audit } = build();
+      const m = fakeManager();
+      m.command = { id, tenantId: TENANT, deviceId: DEVICE, type: 'INSTALL_PATCHES', status: 'failed', issuedAt, expiresAt,
+        result: { status: 'failed', detail: 'no final result before deadline', deadline: true } };
+      expect(await service.recordResult(m, device, { command_id: id, status: 'COMMAND_STATUS_SUCCEEDED', detail: 'installed late' })).toBe('ignored');
+      expect(m.updated).toHaveLength(0);
+      expect(audit.append).toHaveBeenCalledWith(m, expect.objectContaining({
+        action: 'agent.command_result_ignored',
+        payload: expect.objectContaining({ status: 'failed', reported: 'succeeded', afterDeadline: true }) }));
+    });
+
+    it('an exact duplicate of a stored final result is ignored silently', async () => {
+      const { service, audit } = build();
+      const m = fakeManager();
+      m.command = { id, tenantId: TENANT, deviceId: DEVICE, type: 'ISOLATE_ENDPOINT', status: 'succeeded', result: { status: 'succeeded', detail: 'isolated' } };
+      expect(await service.recordResult(m, device, { command_id: id, status: 'succeeded', detail: 'isolated' })).toBe('ignored');
+      expect(audit.append).not.toHaveBeenCalled();
+    });
+
+    it('a result racing another one (status already moved) is not applied twice', async () => {
+      const { service } = build();
+      const m = fakeManager();
+      m.update = async () => ({ affected: 0 });
+      m.command = { id, tenantId: TENANT, deviceId: DEVICE, type: 'ISOLATE_ENDPOINT', status: 'delivered' };
+      expect(await service.recordResult(m, device, { command_id: id, status: 'succeeded' })).toBe('ignored');
+    });
+  });
 });

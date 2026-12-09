@@ -20,8 +20,10 @@ import {
   isAgentCommandType, toAgentParams, validateAgentParams,
 } from './wire/catalogue';
 import {
-  OPEN_STATUSES, applyResult, commandLifetimeSeconds, isDeliverable, normaliseResultStatus, responseEligibility,
+  NO_FINAL_RESULT_DETAIL, OPEN_STATUSES, failOverdueAcceptedSql, TERMINAL_STATUSES, UNFINISHED_STATUSES, acceptedDeadline, applyResult,
+  commandLifetimeSeconds, isDeliverable, normaliseResultStatus, responseEligibility,
 } from './wire/queue';
+import type { AgentCommandStatus } from './wire/queue';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_DETAIL = 4096;
@@ -251,6 +253,7 @@ export class AgentCommandService {
   /** Take the commands due for this device and mark them delivered. */
   async takeDeliverable(manager: EntityManager, device: AgentDeviceContext, now = new Date()): Promise<AgentCommand[]> {
     await this.expireDue(manager, device.tenantId, device.deviceId);
+    await this.failOverdueAccepted(manager, device.tenantId, device.deviceId);
     const candidates = await manager.createQueryBuilder(AgentCommand, 'c')
       .where('c.tenantId = :tenantId', { tenantId: device.tenantId })
       .andWhere('c.deviceId = :deviceId', { deviceId: device.deviceId })
@@ -306,7 +309,37 @@ export class AgentCommandService {
     return expired.length;
   }
 
-  /** Every minute: expire due commands for every tenant (RLS forces the walk). */
+  /**
+   * Decision 3: an `accepted` command with no final result by its
+   * final_deadline_at (24 h after issue for patch/software, else its normal
+   * expiry) is failed with "no final result before deadline", audited, and a
+   * response action waiting on it is failed too. A final result arriving
+   * later is ignored and audited by recordResult.
+   */
+  async failOverdueAccepted(manager: EntityManager, tenantId: string, deviceId?: string): Promise<number> {
+    const params: unknown[] = deviceId ? [tenantId, NO_FINAL_RESULT_DETAIL, deviceId] : [tenantId, NO_FINAL_RESULT_DETAIL];
+    const failed = returningRows<{ id: string; type: string; device_id: string; response_action_id: string | null; final_deadline_at: Date }>(
+      await manager.query(
+        failOverdueAcceptedSql(!!deviceId),
+        params,
+      ),
+    );
+    for (const row of failed) {
+      await this.audit.append(manager, {
+        tenantId, actor: 'system', action: 'agent.command_deadline_passed',
+        targetType: 'agent_command', targetId: row.id,
+        payload: { deviceId: row.device_id, type: row.type, responseActionId: row.response_action_id,
+          finalDeadlineAt: new Date(row.final_deadline_at).toISOString(), detail: NO_FINAL_RESULT_DETAIL },
+      });
+      if (row.response_action_id) {
+        await this.settleResponseAction(manager, tenantId, row.response_action_id, row.id, 'failed',
+          `${NO_FINAL_RESULT_DETAIL}: the agent accepted the command but never reported its outcome.`);
+      }
+    }
+    return failed.length;
+  }
+
+  /** Every minute: expire due commands and fail overdue accepted ones, for every tenant (RLS forces the walk). */
   @Cron('0 * * * * *')
   async expireAllTenants(): Promise<void> {
     const tenants: Tenant[] = await this.dataSource.manager.find(Tenant);
@@ -315,6 +348,7 @@ export class AgentCommandService {
         await this.dataSource.transaction(async (manager) => {
           await bindTenant(manager, tenant.id);
           await this.expireDue(manager, tenant.id);
+          await this.failOverdueAccepted(manager, tenant.id);
         });
       } catch (err) {
         this.logger.error(`expiry sweep for tenant ${tenant.id} failed: ${err}`);
@@ -337,34 +371,81 @@ export class AgentCommandService {
       return 'ignored';
     }
     const reported = normaliseResultStatus(raw.status);
-    const next = applyResult(command.status, reported);
-    if (!next) return 'ignored';
+    const detail = String(raw.detail ?? '').slice(0, MAX_DETAIL);
+    const module = String(raw.module ?? '').slice(0, 64);
+    const previous = command.status as AgentCommandStatus;
+    const next = applyResult(previous, reported);
+    if (!next) {
+      await this.auditIgnoredResult(manager, device, command, reported, detail, module);
+      return 'ignored';
+    }
 
     const finished = typeof raw.finished_at === 'string' && !Number.isNaN(Date.parse(raw.finished_at))
       ? new Date(raw.finished_at) : new Date();
     let output: unknown = raw.output && typeof raw.output === 'object' ? raw.output : undefined;
     if (output !== undefined && Buffer.byteLength(JSON.stringify(output)) > MAX_OUTPUT_BYTES) output = { truncated: true };
     const result = {
-      status: next,
-      detail: String(raw.detail ?? '').slice(0, MAX_DETAIL),
-      module: String(raw.module ?? '').slice(0, 64),
+      status: next, detail, module,
       finished_at: finished.toISOString(),
       ...(output !== undefined ? { output } : {}),
     };
-    const previous = command.status;
-    await manager.update(AgentCommand, { id, tenantId: device.tenantId }, {
+
+    if (next === 'accepted') {
+      // Decision 3: started, outcome later with the same command id. Not a
+      // finish: no finished_at, and a waiting response action stays executing.
+      const deadline = acceptedDeadline(command.type, new Date(command.issuedAt), new Date(command.expiresAt));
+      const res = await manager.update(AgentCommand, { id, tenantId: device.tenantId, status: previous }, {
+        status: 'accepted', result, acceptedAt: new Date(), finalDeadlineAt: deadline,
+      });
+      if (!res?.affected) return 'ignored'; // another result moved it first
+      await this.audit.append(manager, {
+        tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.command_accepted',
+        targetType: 'agent_command', targetId: id,
+        payload: { type: command.type, previous, detail, module, finalDeadlineAt: deadline.toISOString(),
+          responseActionId: command.responseActionId },
+      });
+      return 'applied';
+    }
+
+    // Conditional on the status read above, so two results racing for one
+    // command cannot both apply.
+    const res = await manager.update(AgentCommand, { id, tenantId: device.tenantId, status: previous }, {
       status: next, result, finishedAt: finished,
     });
+    if (!res?.affected) return 'ignored';
     await this.audit.append(manager, {
       tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.command_result',
       targetType: 'agent_command', targetId: id,
-      payload: { type: command.type, previous, status: next, detail: result.detail, module: result.module,
+      payload: { type: command.type, previous, status: next, detail, module,
         responseActionId: command.responseActionId },
     });
     if (command.responseActionId) {
-      await this.settleResponseAction(manager, device.tenantId, command.responseActionId, id, next, result.detail);
+      await this.settleResponseAction(manager, device.tenantId, command.responseActionId, id, next, detail);
     }
     return 'applied';
+  }
+
+  /**
+   * A result that does not move the command. Exact repeats of the stored
+   * result (at-least-once delivery) are expected and not audited; anything
+   * else for a finished command — above all a late final result after the
+   * deadline sweep failed an accepted command — is audited, never applied.
+   */
+  private async auditIgnoredResult(
+    manager: EntityManager, device: AgentDeviceContext, command: AgentCommand,
+    reported: AgentCommandStatus | null, detail: string, module: string,
+  ): Promise<void> {
+    const status = command.status as AgentCommandStatus;
+    const stored = (command.result ?? {}) as Record<string, unknown>;
+    if (!reported || !TERMINAL_STATUSES.includes(status)) return; // e.g. a repeated `accepted` while running
+    if (reported === status && stored.detail === detail) return; // exact repeat
+    await this.audit.append(manager, {
+      tenantId: device.tenantId, actor: `device:${device.deviceId}`, action: 'agent.command_result_ignored',
+      targetType: 'agent_command', targetId: command.id,
+      payload: { type: command.type, status, reported, detail, module,
+        afterDeadline: stored.deadline === true, responseActionId: command.responseActionId },
+    });
+    this.logger.warn(`ignored late '${reported}' result for ${status} command ${command.id} from ${device.deviceId}`);
   }
 
   /**
@@ -437,8 +518,8 @@ export class AgentCommandService {
     }
   }
 
-  /** For tests and views: is any command still open for this device? */
+  /** For tests and views: how many commands still wait on this device (incl. accepted, running ones)? */
   async openCount(manager: EntityManager, tenantId: string, deviceId: string): Promise<number> {
-    return manager.count(AgentCommand, { where: { tenantId, deviceId, status: In(OPEN_STATUSES) } });
+    return manager.count(AgentCommand, { where: { tenantId, deviceId, status: In(UNFINISHED_STATUSES) } });
   }
 }

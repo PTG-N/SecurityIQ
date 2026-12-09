@@ -385,6 +385,41 @@ describeDb('agent-control e2e (Postgres)', () => {
     expect(afterRevoke.status).toBe(403);
   });
 
+  it('accepted (decision 3): open until the final result or the deadline sweep; a late result is ignored and audited', async () => {
+    const commands = app.get(AgentCommandService);
+    const heartbeat = { sent_at: new Date().toISOString(), modules: [], spool_depth: 0, events_dropped: 0, cpu_percent: 0, rss_bytes: 0, isolated: false, clock_skew_ms: 0 };
+    const issue = () => inTenant((m) => commands.issueOperatorCommand(m, {
+      tenantId, deviceId, type: 'SCAN_PATH', params: { path: '/tmp' }, actor: 'e2e-operator' }));
+    const result = (id: string, status: string, detail: string) => post('session', {
+      heartbeat, update_status: [], command_results: [{ command_id: id, type: 'SCAN_PATH', status, detail, module: 'prevent',
+        finished_at: new Date().toISOString() }] }).expect(200);
+    const row = async (id: string) => (await inTenant((m) => m.query(
+      'SELECT status, accepted_at, final_deadline_at, expires_at, result FROM agent_command WHERE id = $1', [id])))[0];
+
+    // Accepted, then the final result with the same id closes it.
+    const a = await issue();
+    await result(a.id, 'COMMAND_STATUS_ACCEPTED', 'scan started');
+    let r = await row(a.id);
+    expect(r.status).toBe('accepted');
+    expect(new Date(r.final_deadline_at).getTime()).toBe(new Date(r.expires_at).getTime()); // not a long-running type
+    await result(a.id, 'COMMAND_STATUS_SUCCEEDED', 'scan done');
+    expect((await row(a.id)).status).toBe('succeeded');
+
+    // Accepted, then nothing: the sweep fails it at the deadline; a late result is ignored and audited.
+    const b = await issue();
+    await result(b.id, 'COMMAND_STATUS_ACCEPTED', 'scan started');
+    await asOwner(`UPDATE agent_command SET final_deadline_at = now() - interval '1 second' WHERE id = $1`, [b.id]);
+    expect(await inTenant((m) => commands.failOverdueAccepted(m, tenantId))).toBe(1);
+    r = await row(b.id);
+    expect(r).toMatchObject({ status: 'failed' });
+    expect(r.result).toMatchObject({ detail: 'no final result before deadline', deadline: true });
+    await result(b.id, 'COMMAND_STATUS_SUCCEEDED', 'scan done late');
+    expect((await row(b.id)).status).toBe('failed');
+    const [ignored] = await inTenant((m) => m.query(
+      `SELECT count(*)::int AS n FROM audit_log WHERE target_id = $1 AND action = 'agent.command_result_ignored'`, [b.id]));
+    expect(ignored.n).toBe(1);
+  });
+
   it('isolates tenants: another tenant sees none of this device\'s rows', async () => {
     const other = randomUUID();
     await owner.query('INSERT INTO tenant (id, slug, name) VALUES ($1, $2, $3)', [other, `e2e-${other.slice(0, 8)}`, 'other']);
