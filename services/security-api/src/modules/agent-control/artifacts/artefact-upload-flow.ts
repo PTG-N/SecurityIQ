@@ -17,9 +17,10 @@
 import { randomUUID } from 'node:crypto';
 import type { ArtefactUploadStore } from './artefact-upload-store';
 import {
-  ARTEFACT_BUNDLE_FORMAT, UploadCommand, UploadRefusal, UploadState, checkChunk, checkUploadCommand, chunkCount,
+  ARTEFACT_BUNDLE_FORMAT, checkChunk, checkUploadCommand, chunkCount,
   finalResultSha256, isCommandId, isUploadRefusal, parseChunkHeaders, parseChunkIndex, parseCompleteBody,
 } from '../wire/artefact-upload';
+import type { UploadCommand, UploadRefusal, UploadState } from '../wire/artefact-upload';
 
 export interface UploadRow {
   id: string;
