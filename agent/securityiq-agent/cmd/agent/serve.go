@@ -3,10 +3,15 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/securityiq/agent/internal/agent"
 	"github.com/securityiq/agent/internal/collect"
@@ -19,24 +24,36 @@ import (
 
 // serve runs the v2 agent: modules, signed commands and policy, streamed
 // telemetry over mTLS (docs/agent/WIRE.md).
+//
+// Started by the Windows service control manager it runs as a service
+// (service_windows.go); everywhere else SIGINT/SIGTERM stop it.
 func serve(cfg config.Config, caFile string) {
-	var roots *x509.CertPool
-	if caFile != "" {
-		pemBytes, err := os.ReadFile(caFile)
+	run := func(ctx context.Context) error { return serveContext(ctx, cfg, caFile) }
+	if handled, err := runIfService(cfg.StateDir, run); handled {
 		if err != nil {
-			fatal("control-plane CA: %v", err)
+			fatal("%v", err)
 		}
-		roots = x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(pemBytes) {
-			fatal("control-plane CA: no certificates in %s", caFile)
-		}
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		fatal("%v", err)
+	}
+}
+
+// serveContext runs the agent until ctx is cancelled.
+func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
+	roots, err := loadRoots(caFile)
+	if err != nil {
+		return err
 	}
 
 	// The posture sweep keeps feeding the v1 report endpoint through the
 	// existing supervisor spool, so server-side compliance scoring is unchanged.
 	sup, err := supervisor.New(cfg)
 	if err != nil {
-		fatal("posture supervisor: %v", err)
+		return fmt.Errorf("posture supervisor: %w", err)
 	}
 	mods := []module.Module{
 		&posture.Module{
@@ -63,17 +80,71 @@ func serve(cfg config.Config, caFile string) {
 		RootCAs:        roots,
 		Insecure:       cfg.InsecureSkipVerify,
 		Modules:        mods,
+		OnSessionOK:    healthWriter(cfg.StateDir),
 	})
 	if err != nil {
-		fatal("%v", err)
+		return err
 	}
 	fmt.Printf("securityiq-agent %s serving as %s\n", collect.AgentVersion, a.DeviceID())
+	return a.Run(ctx)
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := a.Run(ctx); err != nil {
-		fatal("%v", err)
+// loadRoots reads the PEM file pinning the control-plane CA. An empty path
+// means the system roots.
+func loadRoots(caFile string) (*x509.CertPool, error) {
+	if caFile == "" {
+		return nil, nil
 	}
+	pemBytes, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("control-plane CA: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		return nil, fmt.Errorf("control-plane CA: no certificates in %s", caFile)
+	}
+	return roots, nil
+}
+
+// healthRecord is <state>/health.json. The agent rewrites it after a
+// successful session poll (at most every 30 s); apply-update treats a record
+// from the new version, written after the swap, as "healthy".
+type healthRecord struct {
+	Version string    `json:"version"`
+	PID     int       `json:"pid"`
+	At      time.Time `json:"at"`
+}
+
+func healthPath(stateDir string) string { return filepath.Join(stateDir, "health.json") }
+
+func healthWriter(stateDir string) func() {
+	var mu sync.Mutex
+	var last time.Time
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(last) < 30*time.Second {
+			return
+		}
+		last = time.Now()
+		raw, _ := json.Marshal(healthRecord{Version: collect.AgentVersion, PID: os.Getpid(), At: last.UTC()})
+		tmp := healthPath(stateDir) + ".tmp"
+		if err := os.WriteFile(tmp, raw, 0o600); err == nil {
+			_ = os.Rename(tmp, healthPath(stateDir))
+		}
+	}
+}
+
+func readHealth(stateDir string) (healthRecord, error) {
+	var h healthRecord
+	raw, err := os.ReadFile(healthPath(stateDir))
+	if err != nil {
+		return h, err
+	}
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return h, errors.New("health file is not valid JSON")
+	}
+	return h, nil
 }
 
 func fileExists(p string) bool {

@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/config"
@@ -38,7 +39,9 @@ Commands:
   run         Run the legacy posture loops (add --once for a single sweep)
   collect     Collect posture facts and print them; no rules, no network
   validate    Collect facts, evaluate the rule bundle, print a report
-  enrol       Register this device with the SecurityIQ server
+  enrol       Register this device with the SecurityIQ server (v1 posture)
+  join        Enrol with the control plane (v2) using SECURITYIQ_ENROLMENT_SECRET, then exit
+  apply-update  Install the staged, signed agent binary; roll back if unhealthy
   status      Show this device's identity confidence and compliance from the server
   tables      List the fact tables this platform can collect
   version     Print version information
@@ -51,7 +54,8 @@ Flags:
   --once             run: perform one sweep and exit
   --json             collect/validate: emit raw JSON
   --insecure         Skip TLS verification (development only)
-  --ca <path>        serve: PEM file pinning the control-plane CA
+  --ca <path>        serve, join: PEM file pinning the control-plane CA
+  --health-timeout <d> apply-update: wait this long for the new version (default 5m)
 `
 
 func main() {
@@ -69,7 +73,8 @@ func main() {
 	once := fs.Bool("once", false, "single sweep then exit")
 	asJSON := fs.Bool("json", false, "emit raw JSON")
 	insecure := fs.Bool("insecure", false, "skip TLS verification (dev only)")
-	caFile := fs.String("ca", "", "serve: PEM file pinning the control-plane CA")
+	caFile := fs.String("ca", "", "serve, join: PEM file pinning the control-plane CA")
+	healthTimeout := fs.Duration("health-timeout", 5*time.Minute, "apply-update: wait for the new version to report healthy")
 	_ = fs.Parse(os.Args[2:])
 
 	cfg, err := config.Load(*configPath)
@@ -153,6 +158,12 @@ func main() {
 
 	case "serve":
 		serve(cfg, *caFile)
+
+	case "join":
+		os.Exit(join(cfg, *caFile))
+
+	case "apply-update":
+		os.Exit(applyUpdate(cfg, *healthTimeout))
 
 	case "run":
 		sup, err := supervisor.New(cfg)

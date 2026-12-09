@@ -39,6 +39,10 @@ type Config struct {
 	Insecure       bool // development only
 	Modules        []module.Module
 	Logger         *log.Logger
+	// OnSessionOK, if set, is called after every successful session poll.
+	// The service wrapper uses it to write the health file that
+	// apply-update waits for after swapping the binary.
+	OnSessionOK func()
 
 	UploadInterval  time.Duration // default 5 s
 	MaxBatch        int           // default 1000 events
@@ -299,6 +303,9 @@ func (a *Agent) sessionLoop(ctx context.Context) {
 			continue
 		}
 		backoff.reset()
+		if a.cfg.OnSessionOK != nil {
+			a.cfg.OnSessionOK()
+		}
 		for _, m := range resp.Messages {
 			a.handleMessage(ctx, m)
 		}

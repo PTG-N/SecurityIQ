@@ -1,6 +1,6 @@
 # Proposal (release lane): `join`, `apply-update` and the health file
 
-**For:** core lane (`cmd/agent`, `internal/agent`). **Status:** proposed, not
+**For:** core lane (`cmd/agent`, `internal/agent`). **Status:** applied by the core lane on 9 Dec 2026 (apply-update also refuses downgrades)
 applied. Lands together with `release-windows-service.md` (shared `serve.go`).
 
 ## Problem

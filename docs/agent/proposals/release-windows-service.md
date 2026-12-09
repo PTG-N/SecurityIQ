@@ -1,6 +1,6 @@
 # Proposal (release lane): Windows service entry point, standard library only
 
-**For:** core lane (`cmd/agent`). **Status:** proposed, not applied.
+**For:** core lane (`cmd/agent`). **Status:** applied by the core lane on 9 Dec 2026 (apply-update also refuses downgrades)
 **Depends on / lands with:** `release-apply-update.md` (both change `serve.go`;
 the `serve.go` below is the final version for both — apply the two proposals
 in one commit).
