@@ -1,6 +1,7 @@
 # Proposal: `respond` policy section (windows lane)
 
-Status: proposed — for the core lane to fold into `docs/agent/CONTRACTS.md`
+**Status (core round 6, 9 Dec 2026):** APPLIED. The schema is in CONTRACTS.md (`respond`), checked against `respond/policy.go` (`hash_max_bytes` range is 1 B–4 GiB). Block-list enforcement was approved as decision 1. Still open: the isolation re-apply at start (implemented, and tested on Linux) is a rule 7 exception that has **no written architect decision** in `docs/agent/decisions/` yet.
+
 Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`)
 
 ## Schema

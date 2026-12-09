@@ -1,7 +1,6 @@
 # Proposal (patch lane): `patch` and `software` policy sections, patch catalogue ids, registration
 
-Status: proposed — for the core lane to apply to `docs/agent/CONTRACTS.md`
-and `cmd/agent/modules.go`.
+**Status (core round 6, 9 Dec 2026):** APPLIED. §1 registration is in `cmd/agent/modules.go`. §2 and §6 are copied into `docs/agent/CONTRACTS.md` ("Policy sections", `patch` and `software`), checked against `patch/policy.go` and `software/software.go`; `TestPolicyKeysDocumented` keeps them in step. Differences from the text below: `timezone` also accepts `local`; unknown keys are ignored, not refused. §7 done (module row, `policy_drift` from `software`). §3–5 (ids, classifications, `patch_status`) stay here as the reference CONTRACTS.md links to.
 
 Code: `agent/securityiq-agent/internal/modules/patch/`,
 `agent/securityiq-agent/internal/modules/software/`.

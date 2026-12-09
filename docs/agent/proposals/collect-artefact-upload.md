@@ -1,5 +1,7 @@
 # Proposal: artefact bundle upload (`COLLECT_ARTEFACT`)
 
+**Status (core round 6, 9 Dec 2026):** APPLIED end to end: module (collect round 2), agent runtime `Host.Uploads` (core round 5), server endpoint and storage (control-plane round 6), devcp. The "until it lands" note in the Status section below is history.
+
 **Lane:** collect · **Date:** 9 Dec 2026 · **For:** core lane (proto,
 WIRE.md, `internal/controlplane`, Runtime), control-plane lane (endpoint,
 storage)

@@ -1,6 +1,7 @@
 # Proposal: `telemetry` policy section (windows lane)
 
-Status: proposed — for the core lane to fold into `docs/agent/CONTRACTS.md`
+**Status (core round 6, 9 Dec 2026):** APPLIED. The schema is in CONTRACTS.md (`telemetry`), checked against `telemetry/policy.go`. Related request 1: both modules are registered in `cmd/agent/modules.go`. Request 2: `RUN_APPROVED_QUERY` and `COLLECT_ARTEFACT` moved to the `collect` module row.
+
 Code: `agent/securityiq-agent/internal/modules/telemetry/policy.go` (`ParseConfig`)
 
 ## Schema
