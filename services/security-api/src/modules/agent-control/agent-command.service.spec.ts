@@ -42,8 +42,14 @@ function fakeManager(opts: {
         default: return null;
       }
     },
-    query: async (sql: string) => {
+    query: async (sql: string, params: unknown[] = []) => {
       queries.push(sql);
+      if (sql.includes('response_action_id = $3 AND passed')) {
+        // Explicit approval check: a passed evaluation of THIS action.
+        const hit = (opts.gates ?? []).find((g: any) => g.id === params[0] && g.passed
+          && (g.responseActionId ?? params[2]) === params[2]);
+        return hit ? [{ id: hit.id }] : [];
+      }
       if (sql.includes('FROM decision_gate_evaluation WHERE id')) return opts.passedGate === false ? [] : [{ '?column?': 1 }];
       if (sql.includes('FROM decision_gate_evaluation')) return opts.gates ?? [];
       if (sql.includes('UPDATE agent_command')) return [manager.expired ?? [], (manager.expired ?? []).length];
@@ -193,6 +199,46 @@ describe('AgentCommandService.dispatchResponseAction', () => {
     const r = await bound(service, ctx, m).dispatchResponseAction(action);
     expect(r).toMatchObject({ dispatched: false, target: 'securityiq-agent' });
     expect(m.inserted).toHaveLength(0);
+  });
+
+  describe('explicit approval reference (decision 7)', () => {
+    const OTHER = 'a0000000-0000-4000-8000-000000000001';
+
+    it('uses the reference and the manager the caller passes, without inferring', async () => {
+      const { service, ctx } = build();
+      const m = fakeManager({ agent: activeAgent, heartbeat: healthy, gates });
+      // ctx is NOT bound: the explicit manager must be used, not a new transaction.
+      const r = await service.dispatchResponseAction(action, { approvalRef: OTHER, manager: m });
+      expect(r).toMatchObject({ dispatched: true });
+      expect(m.inserted[0].approvalRef).toBe(OTHER);
+      expect(m.queries.some((q: string) => q.includes('max(evaluated_at)'))).toBe(false);
+      expect(ctx.isBound).toBe(false);
+    });
+
+    it('refuses a reference that is not a passed evaluation of this action, and never falls back to inference', async () => {
+      const { service } = build();
+      for (const ref of ['not-a-uuid', '99999999-9999-4999-8999-999999999999']) {
+        const m = fakeManager({ agent: activeAgent, heartbeat: healthy, gates });
+        const r = await service.dispatchResponseAction(action, { approvalRef: ref, manager: m });
+        expect(r).toMatchObject({ dispatched: false, target: 'securityiq-agent' });
+        expect(r!.detail).toMatch(/not a passed decision-gate evaluation of this action/);
+        expect(m.inserted).toHaveLength(0);
+      }
+      const failed = fakeManager({ agent: activeAgent, heartbeat: healthy, gates: [{ ...gates[1], passed: false }] });
+      expect(await service.dispatchResponseAction(action, { approvalRef: GATE, manager: failed }))
+        .toMatchObject({ dispatched: false });
+      const otherAction = fakeManager({ agent: activeAgent, heartbeat: healthy,
+        gates: [{ ...gates[1], responseActionId: 'some-other-action' }] });
+      expect(await service.dispatchResponseAction(action, { approvalRef: GATE, manager: otherAction }))
+        .toMatchObject({ dispatched: false });
+    });
+
+    it('still infers the reference for callers that pass none', async () => {
+      const { service, ctx } = build();
+      const m = fakeManager({ agent: activeAgent, heartbeat: healthy, gates });
+      await bound(service, ctx, m).dispatchResponseAction(action, undefined);
+      expect(m.inserted[0].approvalRef).toBe(GATE);
+    });
   });
 
   it('reports invalid parameters as NOT enforced rather than re-routing', async () => {
