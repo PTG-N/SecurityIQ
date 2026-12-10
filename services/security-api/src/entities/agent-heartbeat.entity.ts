@@ -88,4 +88,13 @@ export class AgentHeartbeat extends TenantEntity {
    */
   @Column({ name: 'update_notices', type: 'jsonb', nullable: true })
   updateNotices: Record<string, { version: string; at: string }> | null;
+
+  /**
+   * Per pushed artefact kind, the version the device holds: last reported
+   * `applied` (or `downloaded` for a staged agent binary), never lowered by
+   * a failure (migration 1735970000000). Re-signed after a command-key
+   * switch (SR-22, wire/key-resign.ts).
+   */
+  @Column({ name: 'artifacts_held', type: 'jsonb', nullable: true })
+  artifactsHeld: Record<string, { version: string; at: string }> | null;
 }

@@ -67,6 +67,13 @@ export interface AgentControlConfig {
   commandKey: { provider: KeyProviderName; file: string; rotationDir: string };
   /** SR-22: default seconds from starting a key rotation to its not_before (default 3600). */
   keyRotationLeadSeconds: number;
+  /**
+   * SR-22 re-sign after a key switch: spread of job start times (default
+   * 6 h; always at least 4 h before the grace end) and job starts per
+   * tenant per minute per instance (default 120).
+   */
+  keyResignSpreadSeconds: number;
+  keyResignPerMinute: number;
   deviceCa: { provider: KeyProviderName; keyFile: string; certFile: string };
   azureKeyVault: AzureKeyVaultConfig;
   certificateLifetimeSeconds: number;
@@ -200,6 +207,8 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
         || (commandKeyFile ? join(dirname(commandKeyFile), 'rotated-command-keys') : ''),
     },
     keyRotationLeadSeconds: num(env, 'AGENT_KEY_ROTATION_LEAD_SECONDS', 3600, 60, 30 * 86400),
+    keyResignSpreadSeconds: num(env, 'AGENT_KEY_RESIGN_SPREAD_SECONDS', 6 * 3600, 0, 20 * 3600),
+    keyResignPerMinute: num(env, 'AGENT_KEY_RESIGN_PER_MINUTE', 120, 1, 100_000),
     deviceCa: {
       provider: provider(env.AGENT_DEVICE_CA_PROVIDER, !!(caKeyFile && caCertFile)),
       keyFile: caKeyFile,

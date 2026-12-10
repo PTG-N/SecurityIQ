@@ -9,6 +9,7 @@ import { Tenant } from '../../entities';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { bindTenant, returningRows } from './agent-tenancy';
 import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
+import { AgentKeyResignService } from './agent-key-resign.service';
 import {
   KeyRotationRow, WireKeyRotation, chooseDeviceKey, commandKeySha256, keyRotationFromRow, keyRotationSigningBytes,
   parseReportedKeySha256, rotationDue, rotationSchedule, toWireKeyRotation,
@@ -48,6 +49,7 @@ export class AgentKeyRotationService {
     private readonly audit: AuditService,
     @Inject(AGENT_CONTROL_CONFIG) private readonly config: AgentControlConfig,
     @Optional() @InjectDataSource() private readonly dataSource?: DataSource,
+    @Optional() private readonly resign?: AgentKeyResignService,
   ) {}
 
   /** Start a tenant-wide rotation in `manager`'s tenant transaction. */
@@ -139,6 +141,11 @@ export class AgentKeyRotationService {
       progress = p ? {
         devices: Number(p.devices), reportingNewKey: Number(p.reporting_new_key), needsReenrolment: Number(p.needs_reenrolment),
       } : null;
+      // Re-sign of held policy/artefacts after the switch (queued, inProgress, done, abandoned).
+      if (progress && this.resign) {
+        const r = await this.resign.progress(manager, tenantId, current.id);
+        progress = { ...progress, resignQueued: r.queued, resignInProgress: r.inProgress, resignDone: r.done, resignAbandoned: r.abandoned };
+      }
     }
     return { active: current?.state === 'active' ? { ...this.view(current), progress } : null, items: rows };
   }
