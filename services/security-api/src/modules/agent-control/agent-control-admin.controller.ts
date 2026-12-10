@@ -9,7 +9,7 @@ import { Requires } from '../../common/auth/capabilities.guard';
 import { can } from '../../common/auth/capabilities';
 import { CurrentUser, Principal } from '../../common/auth/principal';
 import { TenantContext } from '../../common/tenancy/tenant-context';
-import { AgentCertificate, AgentHeartbeat, AgentPolicy, DeviceAgent } from '../../entities';
+import { AgentCertificate, AgentHeartbeat, DeviceAgent } from '../../entities';
 import { AgentArtefactUploadService } from './agent-artefact-upload.service';
 import { AgentCommandService, toWireCommand } from './agent-command.service';
 import { AgentEnrolmentService } from './agent-enrolment.service';
@@ -20,6 +20,7 @@ import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
 import { AgentKeyRotationService } from './agent-key-rotation.service';
 import { DEVICE_KEY_STATE_SQL } from './wire/key-rotation-sql';
+import { TARGETED_DEVICES_SQL } from './wire/policy-target';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
 /**
@@ -161,15 +162,25 @@ export class AgentControlAdminController {
       where: { tenantId: p.tenantId, deviceId }, order: { createdAt: 'DESC' }, take: 20,
       select: ['id', 'status', 'serial', 'fingerprintSha256', 'notBefore', 'notAfter', 'revokedAt', 'revocationReason', 'createdAt'],
     });
-    const latestPolicy = await m.findOne(AgentPolicy, { where: { tenantId: p.tenantId }, order: { version: 'DESC' } });
+    // The policy this device is meant to run: its group's, else the default.
+    const latestPolicy = await this.policies.targetFor(m, p.tenantId, agent.deviceGroup ?? null);
     const [keyState] = (await m.query(DEVICE_KEY_STATE_SQL, [p.tenantId, deviceId])) ?? [];
     return {
       commandKey: keyState ? { reportedSha256: keyState.reported_sha256 ?? null, needsReenrolment: keyState.needs_reenrolment === true } : null,
       agent: { deviceId, hostname: agent.hostname, platform: agent.platform, agentVersion: agent.agentVersion,
-        keyBackend: agent.keyBackend, status: agent.status, enrolledAt: agent.enrolledAt, lastHeartbeatAt: agent.lastHeartbeatAt },
+        keyBackend: agent.keyBackend, status: agent.status, enrolledAt: agent.enrolledAt, lastHeartbeatAt: agent.lastHeartbeatAt,
+        deviceGroup: agent.deviceGroup ?? null },
       heartbeat,
       certificates,
-      policy: { latest: latestPolicy?.version ?? null, applied: heartbeat?.policyVersionApplied ?? null, errors: heartbeat?.policyErrors ?? null },
+      policy: {
+        latest: latestPolicy?.version ?? null, deviceGroup: latestPolicy?.deviceGroup ?? null,
+        applied: heartbeat?.policyVersionApplied ?? null, errors: heartbeat?.policyErrors ?? null,
+        // The agent refuses a lower version: a device that applied a higher
+        // one (e.g. after moving group) keeps it until a newer policy exists.
+        aheadOfTarget: !!(latestPolicy && heartbeat?.policyVersionApplied
+          && /^\d{1,18}$/.test(heartbeat.policyVersionApplied)
+          && BigInt(heartbeat.policyVersionApplied) > BigInt(latestPolicy.version)),
+      },
     };
   }
 
@@ -223,6 +234,31 @@ export class AgentControlAdminController {
   }
 
   /**
+   * Undo one earlier response action on this device: RELEASE_ISOLATION for
+   * an ISOLATE_ENDPOINT, UNBLOCK_HASH, UNBLOCK_PROCESS or RESTORE_FILE
+   * (wire/reversal.ts). Body: `response_action_key` of the original action
+   * (it must have reached this device through the agent) and a `reason`.
+   * Parameters are taken from the original, never from the body. Needs
+   * `response:execute`, like the original; audited
+   * (`agent.reversal_issued`). The agent's result is on the command
+   * (GET devices/:deviceId/commands).
+   */
+  @Post('devices/:deviceId/reversals')
+  @Requires('response:execute')
+  @ApiOperation({ summary: 'Reverse an earlier response action (e.g. release isolation); parameters from the original; audited' })
+  async reverseAction(
+    @CurrentUser() p: Principal, @Param('deviceId') deviceId: string,
+    @Body() body: { response_action_key?: string; reason?: string; lifetime_seconds?: number },
+  ) {
+    const r = await this.commands.issueReversal(this.ctx.manager, {
+      tenantId: p.tenantId, deviceId, responseActionKey: String(body?.response_action_key ?? ''),
+      reason: String(body?.reason ?? ''), actor: p.userId, lifetimeSeconds: body?.lifetime_seconds,
+    });
+    return { ...toWireCommand(r.command), status: r.command.status, reverses: {
+      response_action_key: String(body?.response_action_key ?? ''), command_id: r.originalCommandId } };
+  }
+
+  /**
    * SR-09: cut a device off (lost or compromised): agent revoked, every
    * certificate revoked, re-enrolment of its key refused with any token.
    */
@@ -230,8 +266,22 @@ export class AgentControlAdminController {
   @Requires('endpoint:agent_manage')
   @ApiOperation({ summary: 'Revoke a device: refuse all its calls, revoke its certificates, refuse re-enrolment (audited)' })
   async revokeDevice(@CurrentUser() p: Principal, @Param('deviceId') deviceId: string, @Body() body: { reason?: string }) {
-    const r = await this.enrolment.revokeDevice(this.ctx.manager, p.tenantId, p.userId, deviceId, String(body?.reason ?? ''));
-    return { revoked: true, certificates_revoked: r.certificates };
+    const m = this.ctx.manager;
+    const r = await this.enrolment.revokeDevice(m, p.tenantId, p.userId, deviceId, String(body?.reason ?? ''));
+    // Nothing more can reach the device: close its open commands and fail
+    // the response actions waiting on them now, not at the next sweep.
+    const closed = await this.commands.closeForRevokedDevice(m, p.tenantId, deviceId);
+    const hb = await m.findOne(AgentHeartbeat, { where: { tenantId: p.tenantId, deviceId } });
+    const isolated = hb?.isolated === true;
+    return {
+      revoked: true, certificates_revoked: r.certificates,
+      commands_closed: closed.closed, response_actions_failed: closed.responseActions,
+      last_reported_isolated: isolated,
+      ...(isolated ? { warning: 'The device last reported itself ISOLATED. A revoked device can no longer receive RELEASE_ISOLATION: '
+        + 'it stays isolated (Windows: persistent WFP filters; Linux: the nftables table, re-applied at agent start) until a local '
+        + 'administrator removes the isolation by hand or the machine is reimaged. '
+        + 'Release isolation before revoking unless keeping it cut off is the intent.' } : {}),
+    };
   }
 
   @Post('devices/:deviceId/certificates/:id/revoke')
@@ -244,12 +294,32 @@ export class AgentControlAdminController {
     return { revoked: true };
   }
 
+  /**
+   * Publish the next signed policy version. Body: `sections` (keyed by
+   * module name) and optional `device_group`: absent = the tenant default;
+   * a group name = only devices enrolled with a token of that group, which
+   * then receive their group's newest policy instead of the default.
+   * `devices_targeted` counts the active devices that will receive it (0
+   * usually means a mistyped group).
+   */
   @Post('policies')
   @Requires('agent_policy:publish')
-  @ApiOperation({ summary: 'Publish a new signed agent policy version for the tenant' })
-  async publishPolicy(@CurrentUser() p: Principal, @Body() body: { sections?: unknown }) {
-    const policy = await this.policies.publish(this.ctx.manager, p.tenantId, p.userId, body?.sections);
-    return { version: String(policy.version), sections: Object.keys(policy.sections) };
+  @ApiOperation({ summary: 'Publish a new signed agent policy version for the tenant or one device group' })
+  async publishPolicy(@CurrentUser() p: Principal, @Body() body: { sections?: unknown; device_group?: unknown }) {
+    const policy = await this.policies.publish(this.ctx.manager, p.tenantId, p.userId, body?.sections, body?.device_group ?? null);
+    const group = policy.deviceGroup ?? null;
+    const [counted] = (await this.ctx.manager.query(TARGETED_DEVICES_SQL, [p.tenantId, group])) ?? [];
+    return {
+      version: String(policy.version), device_group: group, sections: Object.keys(policy.sections),
+      devices_targeted: Number(counted?.n ?? 0),
+    };
+  }
+
+  @Get('policies')
+  @Requires('endpoint:read')
+  @ApiOperation({ summary: 'Published agent policies, newest first (version, device group, section names)' })
+  async listPolicies(@CurrentUser() p: Principal, @Query('limit') limit?: string) {
+    return { items: await this.policies.list(this.ctx.manager, p.tenantId, Number(limit ?? 50) || 50) };
   }
 
   /**

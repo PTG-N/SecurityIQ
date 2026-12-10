@@ -25,4 +25,12 @@ export class AgentPolicy extends TenantEntity {
 
   @Column({ name: 'created_by', type: 'text' })
   createdBy: string;
+
+  /**
+   * NULL: the tenant default. Otherwise only devices of this group receive
+   * it, and they receive their group's newest policy instead of the default
+   * (migration 1735980000000).
+   */
+  @Column({ name: 'device_group', type: 'text', nullable: true })
+  deviceGroup?: string | null;
 }

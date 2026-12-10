@@ -36,6 +36,23 @@ export function failOverdueAcceptedSql(forDevice: boolean): string {
 }
 
 /**
+ * Device revoked (SR-09 follow-up): close every unfinished command of the
+ * device at once instead of leaving it to the expiry and deadline sweeps.
+ * Queued or delivered commands become `expired` (the device can no longer
+ * fetch or acknowledge them); an `accepted` one becomes `failed` (it can no
+ * longer report its outcome). $1 tenant, $2 device, $3 detail.
+ */
+export const CLOSE_REVOKED_DEVICE_COMMANDS_SQL = `UPDATE agent_command
+            SET status = CASE WHEN status = 'accepted' THEN 'failed' ELSE 'expired' END,
+                finished_at = now(), updated_at = now(),
+                result = jsonb_build_object('status', CASE WHEN status = 'accepted' THEN 'failed' ELSE 'expired' END,
+                  'detail', $3::text, 'module', '',
+                  'finished_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                  'revoked', true, 'previous', result)
+          WHERE tenant_id = $1 AND device_id = $2 AND status IN ('queued', 'delivered', 'accepted')
+          RETURNING id, type, status, response_action_id`;
+
+/**
  * Decision 3: until when an `accepted` command stays open. Long-running types
  * (INSTALL_PATCHES, INSTALL_SOFTWARE, UNINSTALL_SOFTWARE) get 24 hours from
  * issue, COLLECT_ARTEFACT 2 hours; every other type keeps its normal expiry.

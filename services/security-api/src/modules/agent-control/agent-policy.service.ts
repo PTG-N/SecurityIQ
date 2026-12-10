@@ -6,6 +6,7 @@ import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-ke
 import { policySigningBytes } from './wire/canonical';
 import { verifyCommandSignature } from './wire/sigkey';
 import { checkPolicySectionPaths } from './wire/policy-paths';
+import { LIST_POLICIES_SQL, PolicyGroupError, TARGET_POLICY_SQL, parsePolicyGroup } from './wire/policy-target';
 
 /** Policy as sent: section bytes and signature base64 (proto JSON `bytes`). */
 export interface WirePolicy {
@@ -101,8 +102,44 @@ export class AgentPolicyService {
     return out;
   }
 
-  async publish(manager: EntityManager, tenantId: string, actor: string, input: unknown): Promise<AgentPolicy> {
+  /**
+   * The policy `deviceGroup`'s devices receive: the group's newest when the
+   * group has one, else the newest tenant default (wire/policy-target.ts).
+   */
+  async targetFor(manager: EntityManager, tenantId: string, deviceGroup: string | null | undefined): Promise<AgentPolicy | null> {
+    const [row] = (await manager.query(TARGET_POLICY_SQL, [tenantId, deviceGroup ?? null])) ?? [];
+    if (!row) return null;
+    const sections = typeof row.sections === 'string' ? JSON.parse(row.sections) : row.sections;
+    return {
+      id: row.id, tenantId: row.tenant_id, version: String(row.version), sections, signature: row.signature,
+      deviceGroup: row.device_group ?? null, createdBy: row.created_by, createdAt: row.created_at,
+    } as AgentPolicy;
+  }
+
+  /** Published policies, newest first: version, group, section names, author. */
+  async list(manager: EntityManager, tenantId: string, limit = 50) {
+    const rows = await manager.query(LIST_POLICIES_SQL, [tenantId, Math.min(Math.max(limit, 1), 500)]);
+    return (rows ?? []).map((r: any) => ({
+      version: String(r.version), device_group: r.device_group ?? null,
+      sections: Object.keys((typeof r.sections === 'string' ? JSON.parse(r.sections) : r.sections) ?? {}),
+      created_by: r.created_by, created_at: r.created_at,
+    }));
+  }
+
+  /**
+   * Publish the next version. `deviceGroup` null (default) targets every
+   * device without a group policy; a group name targets only that group's
+   * devices (devices enrolled with a token of that `device_group`).
+   */
+  async publish(manager: EntityManager, tenantId: string, actor: string, input: unknown, deviceGroupInput: unknown = null): Promise<AgentPolicy> {
     const sections = AgentPolicyService.sectionsFrom(input);
+    let deviceGroup: string | null;
+    try {
+      deviceGroup = parsePolicyGroup(deviceGroupInput);
+    } catch (err) {
+      if (err instanceof PolicyGroupError) throw new BadRequestException(err.message);
+      throw err;
+    }
     const [{ next }] = await manager.query(
       'SELECT COALESCE(MAX(version), 0) + 1 AS next FROM agent_policy WHERE tenant_id = $1', [tenantId],
     );
@@ -119,11 +156,11 @@ export class AgentPolicyService {
       if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException(err.message);
       throw err;
     }
-    const policy = manager.create(AgentPolicy, { tenantId, version, sections, signature, createdBy: actor });
+    const policy = manager.create(AgentPolicy, { tenantId, version, sections, signature, createdBy: actor, deviceGroup });
     await manager.insert(AgentPolicy, policy);
     await this.audit.append(manager, {
       tenantId, actor, action: 'agent.policy_published', targetType: 'agent_policy', targetId: version,
-      payload: { sections: Object.keys(sections) },
+      payload: { sections: Object.keys(sections), deviceGroup },
     });
     return policy;
   }

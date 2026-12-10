@@ -23,7 +23,7 @@ function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: a
     recordResult: jest.fn(async () => 'applied'),
   };
   const toWire = (p: any) => ({ version: String(p.version), sections: {}, signature: 'c2ln' });
-  const policies = { toWire, toWireForDevice: async (_m: any, p: any) => toWire(p) };
+  const policies = { toWire, toWireForDevice: async (_m: any, p: any) => toWire(p), targetFor: jest.fn(async () => opts.policy ?? null) };
   const wakeup = new AgentWakeupService();
   const audit = { append: jest.fn(async () => ({})) };
   const hb: any = { id: 'hb', tenantId: device.tenantId, deviceId: device.deviceId, updateStatus: {}, ...(opts.heartbeat ?? {}) };
@@ -38,7 +38,7 @@ function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: a
   };
   const dataSource: any = { transaction: async (fn: any) => fn(manager) };
   const service = new AgentSessionService(dataSource, config, commands as any, policies as any, wakeup, audit as any, undefined, opts.rotations, opts.resign);
-  return { service, commands, wakeup, manager, hb, audit };
+  return { service, commands, wakeup, manager, hb, audit, policies };
 }
 
 describe('session long poll', () => {

@@ -259,6 +259,8 @@ describe('fleet enrolment tokens (decision 9)', () => {
     expect(state.useCount).toBe(3);
     expect(state.used).toBe(false);
     expect(state.uses.map((u) => [u.device_id, u.device_group])).toEqual(devices.map((d) => [d.deviceId, 'finance-laptops']));
+    // Round 11: the device carries the group, which selects its group policy.
+    expect(state.agents.map((a: any) => a.deviceGroup)).toEqual(['finance-laptops', 'finance-laptops', 'finance-laptops']);
     const enrolled = (audit.append as any).mock.calls.filter((c: any[]) => c[1].action === 'agent.enrolled');
     expect(enrolled).toHaveLength(3);
     expect(enrolled[2][1].payload).toMatchObject({ tokenId: 'tok-1', tokenKind: 'reusable', deviceGroup: 'finance-laptops', tokenUses: 3, tokenMaxDevices: 3 });
@@ -437,8 +439,10 @@ describe('enrolment hardening (round 7)', () => {
     const { service, audit } = build({});
     await expect(service.revokeDevice(manager, TENANT, 'admin', 'DEV-0123456789ABCDEF', 'stolen')).resolves.toEqual({ certificates: 4 });
     expect(updates[0]).toMatchObject({ e: 'DeviceAgent', where: { tenantId: TENANT, deviceId: 'DEV-0123456789ABCDEF' }, v: { status: 'revoked' } });
-    expect(updates.slice(1).map((u) => u.where.status)).toEqual(['issued', 'pending']);
+    expect(updates.slice(1, 3).map((u) => u.where.status)).toEqual(['issued', 'pending']);
     expect(updates[1].v).toMatchObject({ status: 'revoked', revocationReason: 'device revoked: stolen' });
+    // Round 11: the inventory row no longer shows the device as enrolled.
+    expect(updates[3]).toMatchObject({ e: 'Endpoint', where: { tenantId: TENANT, deviceId: 'DEV-0123456789ABCDEF' }, v: { enrollmentStatus: 'revoked' } });
     expect(audit.append).toHaveBeenCalledWith(manager, expect.objectContaining({ action: 'agent.device_revoked', targetId: 'DEV-0123456789ABCDEF' }));
     const none: any = { update: async () => ({ affected: 0 }) };
     await expect(service.revokeDevice(none, TENANT, 'admin', 'DEV-FFFFFFFFFFFFFFFF', '')).rejects.toMatchObject({ status: 404 });
