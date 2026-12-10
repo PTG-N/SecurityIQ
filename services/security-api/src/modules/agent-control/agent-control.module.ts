@@ -28,6 +28,7 @@ import { ArtifactStore, BlobArtifactStore, FilesystemArtifactStore } from './art
 import { AzureBlobArtifactFiles } from './artifacts/azure-blob-stores';
 import { createArtefactUploadStore, createArtifactFiles } from './artifacts/storage-backend';
 import { CommandKeyService } from './keys/command-key.service';
+import { AgentKeyRotationService } from './agent-key-rotation.service';
 import { DeviceCaService } from './keys/device-ca.service';
 
 /**
@@ -74,6 +75,7 @@ import { DeviceCaService } from './keys/device-ca.service';
     AgentCommandService,
     AgentEnrolmentService,
     AgentEventsService,
+    AgentKeyRotationService,
     AgentPolicyService,
     AgentPostureService,
     AgentRateLimitService,

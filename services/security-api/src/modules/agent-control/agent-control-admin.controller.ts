@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuditService } from '../../common/audit/audit.service';
 import { Requires } from '../../common/auth/capabilities.guard';
+import { can } from '../../common/auth/capabilities';
 import { CurrentUser, Principal } from '../../common/auth/principal';
 import { TenantContext } from '../../common/tenancy/tenant-context';
 import { AgentCertificate, AgentHeartbeat, AgentPolicy, DeviceAgent } from '../../entities';
@@ -17,6 +18,8 @@ import { AgentPolicyService } from './agent-policy.service';
 import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
+import { AgentKeyRotationService } from './agent-key-rotation.service';
+import { DEVICE_KEY_STATE_SQL } from './wire/key-rotation-sql';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
 /**
@@ -45,7 +48,41 @@ export class AgentControlAdminController {
     @Optional() private readonly settings?: AgentTenantSettingsService,
     @Optional() private readonly catalog?: AgentSoftwareCatalogService,
     @Optional() private readonly releases?: AgentArtifactReleaseService,
+    @Optional() private readonly rotations?: AgentKeyRotationService,
   ) {}
+
+  // ── Command-key rotation (SR-22) ─────────────────────────────────────────
+
+  /**
+   * Start a tenant-wide command-key rotation to a NEW key from the key
+   * provider (a new EC-HSM key in Key Vault; a generated key with the dev
+   * file provider). Body: optional `not_before_in_seconds` (60 s – 30 days;
+   * default AGENT_KEY_ROTATION_LEAD_SECONDS, 1 h). Agents get a signed
+   * `key_rotation` on their next poll, switch at not_before and accept the
+   * old key for 24 h more; devices that never report the new key are then
+   * flagged for re-enrolment and the old key is retired. One rotation at a
+   * time (409). Needs `config:write` (key management is platform
+   * configuration) AND `endpoint:agent_manage`; audited
+   * (`agent.command_key_rotation_started`).
+   */
+  @Post('command-key/rotations')
+  @Requires('config:write')
+  @ApiOperation({ summary: 'Start a tenant-wide command-key rotation (SR-22); audited, one at a time' })
+  async startKeyRotation(@CurrentUser() p: Principal, @Body() body: Record<string, unknown>) {
+    if (!can(p.capabilities, 'endpoint:agent_manage')) {
+      throw new ForbiddenException("Rotating the agents' command key also requires the 'endpoint:agent_manage' capability.");
+    }
+    if (!this.rotations) throw new ServiceUnavailableException('Command-key rotation is not available.');
+    return this.rotations.start(this.ctx.manager, p.tenantId, p.userId, body ?? {});
+  }
+
+  @Get('command-key/rotations')
+  @Requires('endpoint:read')
+  @ApiOperation({ summary: 'Command-key rotations: the active one with device progress, and history' })
+  async listKeyRotations(@CurrentUser() p: Principal, @Query('limit') limit?: string) {
+    if (!this.rotations) throw new ServiceUnavailableException('Command-key rotation is not available.');
+    return this.rotations.list(this.ctx.manager, p.tenantId, Number(limit ?? 20) || 20);
+  }
 
   // ── Per-tenant limits (agent_tenant_settings) ───────────────────────────
 
@@ -125,7 +162,9 @@ export class AgentControlAdminController {
       select: ['id', 'status', 'serial', 'fingerprintSha256', 'notBefore', 'notAfter', 'revokedAt', 'revocationReason', 'createdAt'],
     });
     const latestPolicy = await m.findOne(AgentPolicy, { where: { tenantId: p.tenantId }, order: { version: 'DESC' } });
+    const [keyState] = (await m.query(DEVICE_KEY_STATE_SQL, [p.tenantId, deviceId])) ?? [];
     return {
+      commandKey: keyState ? { reportedSha256: keyState.reported_sha256 ?? null, needsReenrolment: keyState.needs_reenrolment === true } : null,
       agent: { deviceId, hostname: agent.hostname, platform: agent.platform, agentVersion: agent.agentVersion,
         keyBackend: agent.keyBackend, status: agent.status, enrolledAt: agent.enrolledAt, lastHeartbeatAt: agent.lastHeartbeatAt },
       heartbeat,

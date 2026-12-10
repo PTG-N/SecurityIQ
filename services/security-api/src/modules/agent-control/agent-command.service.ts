@@ -16,7 +16,7 @@ import { ArtifactStore, softwarePackageAvailable } from './artifacts/artifact-st
 import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-tenancy';
-import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-key.service';
+import { CommandKeyService, CommandKeyUnavailableError, DeviceKeyRefusedError } from './keys/command-key.service';
 import { CONSUME_APPROVAL_SQL, EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from './wire/approval-sql';
 import { approvalParamsMatch } from './wire/approval-binding';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
@@ -160,10 +160,27 @@ export class AgentCommandService {
       }
     }
 
-    const signer = await this.keys.signerFor(tenantId);
+    // SR-22: signed by THIS device's key. A command signed by the old key
+    // during a rotation must expire before the agent stops accepting it.
+    let deviceSigner;
+    try {
+      deviceSigner = await this.keys.signerForDevice(manager, tenantId, deviceId);
+    } catch (err) {
+      if (err instanceof DeviceKeyRefusedError) throw new CommandRefusedError(err.message);
+      throw err;
+    }
+    const { signer, validUntil } = deviceSigner;
+    const issuedAtSec = Math.floor(Date.now() / 1000);
+    let effectiveLifetime = lifetime;
+    if (validUntil) {
+      effectiveLifetime = Math.min(lifetime, Math.floor(validUntil.getTime() / 1000) - issuedAtSec);
+      if (effectiveLifetime < 1) {
+        throw new CommandRefusedError(`Device ${deviceId}'s command key is being retired; nothing it can verify can be signed now.`);
+      }
+    }
     const id = randomUUID();
     const signed = await signCommand((b) => signer.sign(b), {
-      id, type, deviceId, approvalRef, params, issuedAtSec: Math.floor(Date.now() / 1000), lifetimeSeconds: lifetime,
+      id, type, deviceId, approvalRef, params, issuedAtSec, lifetimeSeconds: effectiveLifetime,
     });
 
     // Spend the approval before anything is written: a refusal here leaves
@@ -197,7 +214,7 @@ export class AgentCommandService {
       },
     });
     this.wakeup.notify(tenantId, deviceId);
-    this.logger.log(`issued ${type} ${id} for ${deviceId} (expires in ${lifetime}s)`);
+    this.logger.log(`issued ${type} ${id} for ${deviceId} (expires in ${effectiveLifetime}s)`);
     return command;
   }
 

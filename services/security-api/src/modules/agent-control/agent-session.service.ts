@@ -12,6 +12,9 @@ import { normaliseHealthState } from './wire/queue';
 import { selectUpdateNotices } from './wire/artifact-version';
 import type { WireUpdateNotice } from './wire/artifact-version';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
+import { AgentKeyRotationService } from './agent-key-rotation.service';
+import { CommandKeyUnavailableError } from './keys/command-key.service';
+import type { WireKeyRotation } from './wire/key-rotation';
 
 export interface ServerMessage {
   command?: WireCommand;
@@ -22,6 +25,8 @@ export interface ServerMessage {
 export interface SessionResponse {
   messages: ServerMessage[];
   poll_after_seconds: number;
+  /** SR-22: present while the device must move to a new command key. */
+  key_rotation?: WireKeyRotation;
 }
 
 const MAX_RESULTS = 200;
@@ -73,6 +78,7 @@ export class AgentSessionService {
     private readonly wakeup: AgentWakeupService,
     private readonly audit: AuditService,
     @Optional() private readonly releases?: AgentArtifactReleaseService,
+    @Optional() private readonly rotations?: AgentKeyRotationService,
   ) {}
 
   async poll(device: AgentDeviceContext, body: unknown, signal?: AbortSignal): Promise<SessionResponse> {
@@ -84,17 +90,38 @@ export class AgentSessionService {
       const messages = await withTenant(this.dataSource, device.tenantId, (m) => this.collect(m, device));
       const remaining = deadline - Date.now();
       if (messages.length || remaining <= 0 || signal?.aborted) {
-        return { messages, poll_after_seconds: 0 };
+        return this.withKeyRotation(device, { messages, poll_after_seconds: 0 });
       }
       await this.wakeup.wait(device.tenantId, device.deviceId,
         Math.min(remaining, this.config.sessionPollIntervalMs), signal);
     }
   }
 
+  /**
+   * SR-22: attach the signed key_rotation notice when the device still
+   * reports the old key. Never fails the poll: without the notice the device
+   * keeps the old key and is asked again on its next poll.
+   */
+  private async withKeyRotation(device: AgentDeviceContext, res: SessionResponse): Promise<SessionResponse> {
+    if (!this.rotations) return res;
+    try {
+      const notice = await withTenant(this.dataSource, device.tenantId, (m) => this.rotations!.noticeFor(m, device.tenantId, device.deviceId));
+      if (notice) res.key_rotation = notice;
+    } catch (err) {
+      this.logger.warn(`key_rotation notice for ${device.deviceId} not sent: ${(err as Error)?.message ?? err}`);
+    }
+    return res;
+  }
+
   /** Apply the inbound half of a SessionRequest. Exposed for specs. */
   async apply(manager: EntityManager, device: AgentDeviceContext, body: Record<string, any>): Promise<void> {
     const now = new Date();
     const hb = await this.heartbeatRow(manager, device);
+
+    // SR-22: the hash of the command key the agent treats as current.
+    if (body.command_key_sha256 !== undefined && this.rotations) {
+      await this.rotations.recordReported(manager, device.tenantId, device.deviceId, body.command_key_sha256, now);
+    }
 
     if (isObj(body.hello)) {
       const h = body.hello;
@@ -194,8 +221,20 @@ export class AgentSessionService {
       const recentlySent = hb.policyVersionSent === String(latest.version) && hb.policySentAt
         && now.getTime() - new Date(hb.policySentAt).getTime() < POLICY_RESEND_MS;
       if (BigInt(latest.version) > applied && !recentlySent) {
-        messages.push({ policy: this.policies.toWire(latest) });
-        await manager.update(AgentHeartbeat, { id: hb.id }, { policyVersionSent: String(latest.version), policySentAt: now });
+        // Signed with THIS device's key (SR-22): re-signed when the stored
+        // signature is by another key. Not sent at all if nothing may be
+        // signed for the device (it must re-enrol).
+        let policy: WirePolicy | null = null;
+        try {
+          policy = await this.policies.toWireForDevice(manager, latest, device.tenantId, device.deviceId, now);
+        } catch (err) {
+          if (!(err instanceof CommandKeyUnavailableError)) throw err;
+          this.logger.warn(`policy ${latest.version} not sent to ${device.deviceId}: ${err.message}`);
+        }
+        if (policy) {
+          messages.push({ policy });
+          await manager.update(AgentHeartbeat, { id: hb.id }, { policyVersionSent: String(latest.version), policySentAt: now });
+        }
       }
     }
 

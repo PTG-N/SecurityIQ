@@ -145,22 +145,11 @@ export class AgentEnrolmentService {
     if (!claim) throw new ForbiddenException(REFUSED);
     const tenantId = claim.tenantId;
 
-    let commandPublicKey: Buffer;
-    try {
-      commandPublicKey = (await this.keys.signerFor(tenantId)).publicKeyBytes();
-    } catch (err) {
-      if (err instanceof CommandKeyUnavailableError) {
-        this.logger.error(`enrolment of ${deviceId} refused: ${err.message}`);
-        throw new ServiceUnavailableException('The control plane has no command key; enrolment is refused until one is configured.');
-      }
-      throw err;
-    }
-
     const publicKeyHex = publicKey.toString('hex');
     const csrPem = toPem(pemOrDer(csrBytes, 'CERTIFICATE REQUEST'), 'CERTIFICATE REQUEST');
 
     try {
-      return await this.enrolInTenant(tenantId, deviceId, req, publicKeyHex, hostname, platform, csr, csrPem, commandPublicKey);
+      return await this.enrolInTenant(tenantId, deviceId, req, publicKeyHex, hostname, platform, csr, csrPem);
     } catch (err) {
       if (err instanceof ForbiddenException || err instanceof ConflictException) {
         // The transaction rolled back, so the refusal is audited on its own
@@ -177,10 +166,23 @@ export class AgentEnrolmentService {
 
   private enrolInTenant(
     tenantId: string, deviceId: string, req: Record<string, any>, publicKeyHex: string, hostname: string, platform: string,
-    csr: ReturnType<typeof parseAndVerifyCsr>, csrPem: string, commandPublicKey: Buffer,
+    csr: ReturnType<typeof parseAndVerifyCsr>, csrPem: string,
   ): Promise<EnrolResponse> {
     return this.dataSource.transaction(async (manager) => {
       await bindTenant(manager, tenantId);
+
+      // The tenant's key as of now (SR-22: the rotation's new key from
+      // not_before on). Resolved first, so no key means nothing is spent.
+      let commandPublicKey: Buffer;
+      try {
+        commandPublicKey = (await this.keys.tenantSigner(manager, tenantId)).publicKeyBytes();
+      } catch (err) {
+        if (err instanceof CommandKeyUnavailableError) {
+          this.logger.error(`enrolment of ${deviceId} refused: ${err.message}`);
+          throw new ServiceUnavailableException('The control plane has no command key; enrolment is refused until one is configured.');
+        }
+        throw err;
+      }
 
       // SR-09: a revoked device, or one with a certificate an operator
       // revoked (anything but renewal's 'superseded'), never comes back with
@@ -237,6 +239,9 @@ export class AgentEnrolmentService {
         text(req.hardware_serial, 128) || null);
 
       const issued = await this.issueOrPend(manager, tenantId, deviceId, csr.spki, csrPem);
+
+      // SR-22: the device's command key is the one it pins now; clears any re-enrolment flag.
+      await this.keys.recordEnrolledKey(manager, tenantId, deviceId, commandPublicKey);
 
       // Every use of a token, with the device id (decision 9). Append-only.
       await manager.query(RECORD_USE_SQL, [

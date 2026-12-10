@@ -1,3 +1,4 @@
+import { noRotation } from './keys/testing';
 import { X509Certificate, generateKeyPairSync } from 'crypto';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { loadAgentControlConfig } from './agent-control.config';
@@ -105,12 +106,12 @@ function agentRequest(token: string) {
 function build(dataSource: any, opts: { ca?: boolean; key?: boolean } = {}) {
   const config = loadAgentControlConfig({ NODE_ENV: 'test' });
   const cmd = rawPublicKey(generateKeyPairSync('ed25519').privateKey);
-  const keys = {
+  const keys = noRotation({
     signerFor: jest.fn(async () => {
       if (opts.key === false) throw new CommandKeyUnavailableError('no key');
       return { algorithm: 'Ed25519', publicKeyBytes: () => cmd, sign: async () => Buffer.alloc(64) };
     }),
-  };
+  });
   const { privateKey: caKey } = generateKeyPairSync('ed25519');
   const ca = parseCaCertificate(Buffer.from(buildSelfSignedCa(caKey, 'Test CA', new Date(), 86400)));
   const deviceCa = {

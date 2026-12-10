@@ -1,3 +1,4 @@
+import { noRotation } from './keys/testing';
 import { createHash } from 'crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -51,7 +52,7 @@ describe('SR-08: software packages are visible only to the tenant that published
   function controller(catalog: AgentSoftwareCatalogService) {
     const config = loadAgentControlConfig({ AGENT_ARTIFACT_DIR: ready() });
     const signer = { signerFor: async () => ({ sign: async () => Buffer.alloc(64) }) };
-    return new AgentControlController({} as any, {} as any, {} as any, new FilesystemArtifactStore(config), signer as any,
+    return new AgentControlController({} as any, {} as any, {} as any, new FilesystemArtifactStore(config), noRotation(signer) as any,
       { consume: () => undefined } as any, {} as any, config, undefined, undefined, undefined, catalog);
   }
   const device = (tenantId: string) => ({ tenantId, deviceId: 'DEV-0123456789ABCDEF', platform: 'linux' }) as any;

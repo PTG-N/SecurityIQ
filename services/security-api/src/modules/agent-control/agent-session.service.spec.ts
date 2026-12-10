@@ -11,7 +11,7 @@ function wireCommand(id: string) {
   };
 }
 
-function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: any; heartbeat?: any } = {}) {
+function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: any; heartbeat?: any; rotations?: any } = {}) {
   const config = loadAgentControlConfig({
     NODE_ENV: 'test',
     AGENT_SESSION_HOLD_SECONDS: String(opts.hold ?? 1),
@@ -22,7 +22,8 @@ function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: a
     takeDeliverable: jest.fn(async () => queue.shift() ?? []),
     recordResult: jest.fn(async () => 'applied'),
   };
-  const policies = { toWire: (p: any) => ({ version: String(p.version), sections: {}, signature: 'c2ln' }) };
+  const toWire = (p: any) => ({ version: String(p.version), sections: {}, signature: 'c2ln' });
+  const policies = { toWire, toWireForDevice: async (_m: any, p: any) => toWire(p) };
   const wakeup = new AgentWakeupService();
   const audit = { append: jest.fn(async () => ({})) };
   const hb: any = { id: 'hb', tenantId: device.tenantId, deviceId: device.deviceId, updateStatus: {}, ...(opts.heartbeat ?? {}) };
@@ -36,7 +37,7 @@ function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: a
     update: async (e: any, where: any, v: any) => { manager.updates.push({ entity: e?.name, where, v }); return { affected: 1 }; },
   };
   const dataSource: any = { transaction: async (fn: any) => fn(manager) };
-  const service = new AgentSessionService(dataSource, config, commands as any, policies as any, wakeup, audit as any);
+  const service = new AgentSessionService(dataSource, config, commands as any, policies as any, wakeup, audit as any, undefined, opts.rotations);
   return { service, commands, wakeup, manager, hb, audit };
 }
 
@@ -140,5 +141,37 @@ describe('policy delivery', () => {
   it('sends nothing when the device already applied the latest version', async () => {
     const { service, manager } = build({ policy: { version: '5' }, heartbeat: { policyVersionApplied: '5' } });
     expect(await service.collect(manager, device)).toEqual([]);
+  });
+});
+
+describe('session: command-key rotation (SR-22)', () => {
+  const notice = { new_public_key: 'bmV3', not_before: '1765281600', signature: 'c2ln' };
+
+  it('records command_key_sha256 and attaches the signed key_rotation to the response', async () => {
+    const rotations = { recordReported: jest.fn(async () => undefined), noticeFor: jest.fn(async () => notice) };
+    const { service } = build({ hold: 0, rotations });
+    const res = await service.poll(device, { command_key_sha256: 'ab'.repeat(32) });
+    expect(rotations.recordReported).toHaveBeenCalledWith(expect.anything(), device.tenantId, device.deviceId, 'ab'.repeat(32), expect.any(Date));
+    expect(rotations.noticeFor).toHaveBeenCalledWith(expect.anything(), device.tenantId, device.deviceId);
+    expect(res.key_rotation).toEqual(notice);
+  });
+
+  it('omits key_rotation when there is none, and never fails the poll over it', async () => {
+    const none = { recordReported: jest.fn(async () => undefined), noticeFor: jest.fn(async () => null) };
+    expect((await build({ hold: 0, rotations: none }).service.poll(device, {})).key_rotation).toBeUndefined();
+    expect(none.recordReported).not.toHaveBeenCalled();
+    const broken = { recordReported: jest.fn(async () => undefined), noticeFor: jest.fn(async () => { throw new Error('vault down'); }) };
+    const res = await build({ hold: 0, rotations: broken }).service.poll(device, {});
+    expect(res.messages).toEqual([]);
+    expect(res.key_rotation).toBeUndefined();
+  });
+
+  it('does not send a policy the device could not verify (it must re-enrol)', async () => {
+    const { CommandKeyUnavailableError } = require('./keys/command-key.service');
+    const { service, manager } = build({ hold: 0, policy: { version: '4' } });
+    (service as any).policies.toWireForDevice = async () => { throw new CommandKeyUnavailableError('must re-enrol'); };
+    const res = await service.poll(device, {});
+    expect(res.messages).toEqual([]);
+    expect(manager.updates.filter((u: any) => u.v?.policyVersionSent)).toHaveLength(0);
   });
 });
