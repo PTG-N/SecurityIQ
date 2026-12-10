@@ -76,6 +76,10 @@ type Agent struct {
 	client   *controlplane.Client
 	registry *module.Registry
 	swMu     sync.Mutex // one software package download at a time
+	// artMu: modules read <kind>/current and <version>.sig (RLock) while an
+	// update replaces them (Lock). On Windows a file another handle has
+	// open cannot be renamed over, so the two must not overlap.
+	artMu    sync.RWMutex
 	host     *agentrt.Host
 	uploads  *uploader
 	replay   *agentrt.ReplayStore
@@ -147,6 +151,15 @@ func New(cfg Config) (*Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("replay store: %w", err)
 	}
+	// The replay log stays open for the agent's life. On any refusal below
+	// (e.g. a non-https server URL) close it, or Windows cannot delete or
+	// replace the state directory while this process runs.
+	built := false
+	defer func() {
+		if !built {
+			replay.Close()
+		}
+	}()
 	sp, err := spool.New(filepath.Join(cfg.StateDir, "events"), cfg.MaxSpoolBytes)
 	if err != nil {
 		return nil, fmt.Errorf("event spool: %w", err)
@@ -197,6 +210,7 @@ func New(cfg Config) (*Agent, error) {
 	a.uploads = newUploader(a.client, cfg.MaxUploadBytes)
 	a.uploads.beforeSend = a.awaitResults
 	a.host.Uploads = a.uploadArtefact
+	built = true
 	return a, nil
 }
 
