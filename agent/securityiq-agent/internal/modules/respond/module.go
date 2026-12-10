@@ -638,6 +638,10 @@ func (m *Module) restore(c command.Command) (events.Event, map[string]interface{
 	if err == nil {
 		out["restoredPath"] = item.OriginalPath
 		ev.File = &events.File{Path: item.OriginalPath, SHA256: item.SHA256, Size: item.Size}
+		if item.Warning != "" {
+			out["detail"], out["warning"] = item.Warning, item.Warning
+			ev.Raw["warning"] = item.Warning
+		}
 	}
 	return ev, out, err
 }

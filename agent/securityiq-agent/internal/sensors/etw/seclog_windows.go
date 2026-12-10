@@ -26,6 +26,7 @@ var (
 
 	procCreateEventW        = kernel32.NewProc("CreateEventW")
 	procResetEvent          = kernel32.NewProc("ResetEvent")
+	procSetEvent            = kernel32.NewProc("SetEvent")
 	procWaitForSingleObject = kernel32.NewProc("WaitForSingleObject")
 
 	procAuditQuerySystemPolicy = advapi32.NewProc("AuditQuerySystemPolicy")
@@ -38,6 +39,9 @@ const (
 	evtSubscribeToFutureEvents = 1
 	evtRenderEventXML          = 1
 	errorNoMoreItems           = 259
+	errorTimeout               = 1460
+	errorInvalidOperation      = 4317
+	rpcSInvalidBound           = 1734
 	waitTimeout                = 0x102
 
 	// secBatch events are fetched per EvtNext; secPerWake bounds the work
@@ -54,6 +58,26 @@ type SecLogSubscription struct {
 	sub, signal uintptr
 	// Lagging is set while wake-ups hit secPerWake (events are queued).
 	Lagging atomic.Bool
+
+	wakes, signalled, fetched, delivered, renderErrs atomic.Uint64
+	lastRenderErr                                    atomic.Value // string
+}
+
+// SecLogStats counts what a subscription did, for diagnostics: wake-ups,
+// wake-ups by the subscription's signal, event handles returned by
+// EvtNext, events rendered and handed to the callback, and render
+// failures (with the last one).
+type SecLogStats struct {
+	Wakes, Signalled, Fetched, Delivered, RenderErrors uint64
+	LastRenderError                                    string
+}
+
+// Stats returns the subscription's counters so far.
+func (s *SecLogSubscription) Stats() SecLogStats {
+	st := SecLogStats{Wakes: s.wakes.Load(), Signalled: s.signalled.Load(), Fetched: s.fetched.Load(),
+		Delivered: s.delivered.Load(), RenderErrors: s.renderErrs.Load()}
+	st.LastRenderError, _ = s.lastRenderErr.Load().(string)
+	return st
 }
 
 // SubscribeSecurityLogons subscribes to 4624/4625/4634/4647. It fails
@@ -89,41 +113,79 @@ func (s *SecLogSubscription) Close() {
 }
 
 // Run delivers each rendered event (XML) to fn until ctx ends. It wakes on
-// the subscription's signal or every second.
+// the subscription's signal or every second, and drains on every wake
+// (the signal is only a hint: the 1 s poll covers a missed one).
+//
+// The signal is reset BEFORE draining, so an event that arrives during
+// the drain sets it again and is read on the next wake at once.
 func (s *SecLogSubscription) Run(ctx context.Context, fn func(xml string)) error {
 	buf := make([]uint16, 4096)
+	batch := secBatch
 	for ctx.Err() == nil {
 		r, _, e := procWaitForSingleObject.Call(s.signal, 1000)
 		if r != 0 && r != waitTimeout {
 			return fmt.Errorf("WaitForSingleObject: %v", e)
 		}
-		n, err := s.drain(fn, &buf)
+		s.wakes.Add(1)
+		if r == 0 {
+			s.signalled.Add(1)
+		}
+		procResetEvent.Call(s.signal)
+		n, err := s.drain(fn, &buf, &batch)
 		if err != nil {
 			return err
 		}
-		s.Lagging.Store(n >= secPerWake)
-		if n < secPerWake {
-			procResetEvent.Call(s.signal)
+		lag := n >= secPerWake
+		s.Lagging.Store(lag)
+		if lag {
+			procSetEvent.Call(s.signal) // more is queued: do not wait
 		}
 	}
 	return nil
 }
 
-func (s *SecLogSubscription) drain(fn func(string), buf *[]uint16) (int, error) {
+// evtNextEmpty reports EvtNext errors that mean "nothing to read now" on a
+// pull subscription. ERROR_NO_MORE_ITEMS is the documented one; with a
+// zero timeout, wevtsvc also answers ERROR_INVALID_OPERATION (and on some
+// builds ERROR_TIMEOUT) when no event is queued. Treating those as fatal
+// ended the subscription on its first, empty, drain (run 2 of 10 Dec).
+func evtNextEmpty(errno syscall.Errno, got uint32) bool {
+	switch errno {
+	case errorNoMoreItems:
+		return true
+	case errorInvalidOperation, errorTimeout:
+		return got == 0
+	}
+	return false
+}
+
+func (s *SecLogSubscription) drain(fn func(string), buf *[]uint16, batch *int) (int, error) {
 	total := 0
 	var hs [secBatch]uintptr
 	for total < secPerWake {
 		var got uint32
-		ok, _, e := procEvtNext.Call(s.sub, secBatch, uintptr(unsafe.Pointer(&hs[0])), 0, 0, uintptr(unsafe.Pointer(&got)))
+		ok, _, e := procEvtNext.Call(s.sub, uintptr(*batch), uintptr(unsafe.Pointer(&hs[0])), 0, 0, uintptr(unsafe.Pointer(&got)))
 		if ok == 0 {
-			if errno, _ := e.(syscall.Errno); errno == errorNoMoreItems {
+			errno, _ := e.(syscall.Errno)
+			if evtNextEmpty(errno, got) {
 				return total, nil
 			}
-			return total, fmt.Errorf("EvtNext: %v", e)
+			if errno == rpcSInvalidBound && *batch > 1 {
+				// The batch's rendered size exceeded the RPC limit: ask
+				// for fewer events at a time.
+				*batch /= 2
+				continue
+			}
+			return total, fmt.Errorf("EvtNext: %v (errno %d)", e, uint32(errno))
 		}
+		s.fetched.Add(uint64(got))
 		for i := uint32(0); i < got && int(i) < len(hs); i++ {
 			if x, err := render(hs[i], buf); err == nil {
+				s.delivered.Add(1)
 				fn(x)
+			} else {
+				s.renderErrs.Add(1)
+				s.lastRenderErr.Store(err.Error())
 			}
 			procEvtClose.Call(hs[i])
 		}

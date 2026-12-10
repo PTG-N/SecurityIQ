@@ -204,7 +204,7 @@ func unixPutBack(src, path string, o fileOrigin) error {
 		return err
 	}
 	if err := os.Remove(src); err != nil {
-		return fmt.Errorf("restored, but removing the stored copy failed: %w", err)
+		return &storedCopyLeftError{Err: err}
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -112,5 +113,26 @@ func TestSnapshotAndSelf(t *testing.T) {
 	}
 	if u, err := ProcessUser(self); err != nil || u == "" {
 		t.Fatalf("user %q %v", u, err)
+	}
+}
+
+// TestEvtNextEmpty: the answers wevtsvc gives to EvtNext on an empty pull
+// subscription end a drain, not the subscription.
+func TestEvtNextEmpty(t *testing.T) {
+	for _, c := range []struct {
+		errno uint32
+		got   uint32
+		want  bool
+	}{
+		{errorNoMoreItems, 0, true},
+		{errorInvalidOperation, 0, true},
+		{errorTimeout, 0, true},
+		{errorInvalidOperation, 3, false},
+		{5, 0, false}, // access denied
+		{rpcSInvalidBound, 0, false},
+	} {
+		if evtNextEmpty(syscall.Errno(c.errno), c.got) != c.want {
+			t.Errorf("errno %d got %d: want %v", c.errno, c.got, c.want)
+		}
 	}
 }

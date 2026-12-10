@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/securityiq/agent/internal/sensors/etw"
@@ -160,5 +161,71 @@ func TestWindowsProtectedPathCanonical(t *testing.T) {
 	}
 	if err := protectedUnder(`C:\Windows`, `c:\windows\system32\lsass.exe`); err == nil {
 		t.Error("case-folded system file allowed")
+	}
+}
+
+// TestRestoreWhileStoredCopyHeld: another process holding the stored copy
+// open the way an on-access scanner does (read, sharing read, write and
+// delete) does not make a restore fail or leave a warning, and the copy
+// is gone once that handle closes. A holder that does not share delete
+// makes the restore fail BEFORE anything is restored, and a later restore
+// works.
+func TestRestoreWhileStoredCopyHeld(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "d")
+	_ = os.MkdirAll(dir, 0o755)
+	f := filepath.Join(dir, "doc.txt")
+	q, _ := newQuarantineStore(filepath.Join(base, "state"), 0)
+	quarantine := func() QuarantineItem {
+		t.Helper()
+		if err := os.WriteFile(f, []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		item, err := q.Quarantine(f, "", "c", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+
+	item := quarantine()
+	bin := q.binPath(item.ID)
+	h, err := openNoFollow(bin, accFileReadData, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE, syscall.OPEN_EXISTING, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := q.Restore(item.ID)
+	closeH(h)
+	if err != nil || got.Warning != "" {
+		t.Fatalf("restore with a delete-sharing holder: %v / %q", err, got.Warning)
+	}
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		t.Fatalf("stored copy still there after the holder closed: %v", err)
+	}
+	if b, err := os.ReadFile(f); err != nil || string(b) != "hello" {
+		t.Fatal("not restored")
+	}
+	_ = os.Remove(f)
+
+	item = quarantine()
+	bin = q.binPath(item.ID)
+	h, err = openNoFollow(bin, accFileReadData, syscall.FILE_SHARE_READ, syscall.OPEN_EXISTING, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = q.Restore(item.ID)
+	closeH(h)
+	if err == nil {
+		t.Fatal("restore succeeded while the stored copy was held without delete sharing")
+	}
+	t.Logf("refused as expected: %v", err)
+	if _, serr := os.Stat(f); !os.IsNotExist(serr) {
+		t.Fatal("a failed restore left the file at its original path")
+	}
+	if _, err := q.Restore(item.ID); err != nil {
+		t.Fatalf("restore after the holder closed: %v", err)
+	}
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		t.Fatalf("stored copy left: %v", err)
 	}
 }

@@ -63,3 +63,29 @@ func TestAuditPolicyInformationLayout(t *testing.T) {
 		t.Fatalf("size %d off %d align %d", unsafe.Sizeof(a), unsafe.Offsetof(a.AuditingInformation), unsafe.Alignof(a))
 	}
 }
+
+// TestParseSecEventVM parses records in the exact layout the Windows VM
+// rendered on 10 Dec 2026: "-" for absent address and port, the NULL SID
+// for an unknown account, padded LogonProcessName.
+func TestParseSecEventVM(t *testing.T) {
+	f, err := ParseSecEvent(readSample(t, "sec4625-vm-nouser.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 12, 10, 10, 56, 22, 681532700, time.UTC)
+	if f.EventID != SecLogonFailure || !f.Time.Equal(want) || f.RecordID != 291734 || f.Computer != "PMF-SYS194-6000" ||
+		f.Account() != `PMF-SYS194-6000\siq-test-nouser-162621` || f.UserSID != "S-1-0-0" || f.LogonType != 3 ||
+		f.IP != "" || f.Port != 0 || f.Workstation != "PMF-SYS194-6000" || f.LogonProc != "Advapi" || f.AuthPkg != "Negotiate" ||
+		f.Status != "0xc000006d" || f.SubStatus != "0xc0000064" || f.SubjectUser != "vm.owner" ||
+		FailureReason(f.Status, f.SubStatus) != "unknown_user" {
+		t.Fatalf("%+v", f)
+	}
+	o, err := ParseSecEvent(readSample(t, "sec4624-vm-network.xml"))
+	if err != nil || o.EventID != SecLogonSuccess || o.LogonID != "0x4a1f2c0" || o.Elevated || o.IP != "" {
+		t.Fatalf("%+v %v", o, err)
+	}
+	x, err := ParseSecEvent(readSample(t, "sec4634-vm-network.xml"))
+	if err != nil || x.EventID != SecLogoff || x.LogonID != "0x4a1f2c0" || x.LogonType != 3 {
+		t.Fatalf("%+v %v", x, err)
+	}
+}
