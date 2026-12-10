@@ -10,8 +10,10 @@
 // Refused everywhere:
 //   - UNC and device or namespace paths: anything starting with `\\` or `//`
 //     (`\\host\share`, `\\?\C:\x`, `\\?\UNC\host\x`, `\\.\pipe\x`), and the
-//     NT object prefix `\??\`. On Windows a SYSTEM process that opens a UNC
-//     path authenticates to that host with the machine account.
+//     NT object prefixes `\??\` and `\GLOBAL??\`, in every mix of `/` and
+//     `\` (`/??\UNC\host\x` is refused even though it starts with `/`).
+//     On Windows a SYSTEM process that opens a UNC path authenticates to
+//     that host with the machine account.
 //   - relative, drive-relative (`C:x`) and root-relative (`\x`) paths;
 //   - any `..` component, NUL, CR or LF;
 //   - a second ':' in a Windows path (alternate data streams, `C:\x:y`).
@@ -45,9 +47,7 @@ func LocalAbs(p string) error {
 	if strings.ContainsAny(p, "\x00\r\n") {
 		return ErrChars
 	}
-	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) ||
-		strings.HasPrefix(p, `\/`) || strings.HasPrefix(p, `/\`) ||
-		strings.HasPrefix(p, `\??\`) || strings.HasPrefix(p, `/??/`) {
+	if isNetworkOrNamespace(p) {
 		return ErrNetwork
 	}
 	switch {
@@ -95,6 +95,22 @@ func Local(p string) error {
 		return err
 	}
 	return checkVolume(p)
+}
+
+// isNetworkOrNamespace reports a UNC, device or NT namespace prefix in any
+// mix of slashes: `\\`, `\??\` or `\GLOBAL??\` once every `/` is read as `\`
+// (also the bare `\??` and `\GLOBAL??`).
+func isNetworkOrNamespace(p string) bool {
+	n := strings.ReplaceAll(p, "/", `\`)
+	if strings.HasPrefix(n, `\\`) {
+		return true
+	}
+	for _, ns := range []string{`\??`, `\GLOBAL??`} {
+		if len(n) >= len(ns) && strings.EqualFold(n[:len(ns)], ns) && (len(n) == len(ns) || n[len(ns)] == '\\') {
+			return true
+		}
+	}
+	return false
 }
 
 func isDriveAbs(p string) bool {

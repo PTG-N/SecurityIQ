@@ -112,7 +112,8 @@ MITRE techniques look like `T1059` or `T1059.001`.
 - Path parameters (`SCAN_PATH.path`, `QUARANTINE_FILE.path`) have kind
   `local_abs_path` (`command.KindLocalPath`, which replaced `abs_path`):
   `pathsafe.Local`. Refused: UNC and device or namespace paths (anything
-  starting `\\` or `//`, `\\?\`, `\\.\`, `\??\`), relative, drive-relative
+  starting `\\` or `//`, `\\?\`, `\\.\`, `\??\`, `\GLOBAL??\`, in any
+  mix of `/` and `\`), relative, drive-relative
   and root-relative paths, any `..` component, NUL/CR/LF, a second `:` in
   a Windows path, a POSIX path on Windows (and a drive path elsewhere), and
   on Windows a drive letter mapped to a network share (security review
@@ -125,7 +126,7 @@ that come from the control plane:
 
 | Function | Use |
 | --- | --- |
-| `pathsafe.LocalAbs(p) error` | Validate a path in a policy section (fleet documents may mix `C:\…` and `/…`). Refuses UNC, device and namespace paths, relative paths and `..`. |
+| `pathsafe.LocalAbs(p) error` | Validate a path in a policy section (fleet documents may mix `C:\…` and `/…`). Refuses UNC, device and namespace paths (`\\`, `\??\`, `\GLOBAL??\` in any mix of slashes, so `/??\UNC\host\x` too), relative paths and `..`. |
 | `pathsafe.ForOS(p, goos) error` | `LocalAbs` plus the absolute form of `goos` |
 | `pathsafe.Local(p) error` | Before opening a path on this device: `ForOS(p, runtime.GOOS)` plus, on Windows, a local fixed or removable drive (`GetDriveTypeW`) |
 
@@ -135,6 +136,11 @@ rule as the windows lane's interim `etw.CheckLocalVolume`). Errors wrap
 `ErrChars`. Every module must validate policy paths with `LocalAbs` (prevent
 `hash_sets`, `rule_sets`, `schedule.paths`, `exclusions` that are paths,
 `canaries.extra_roots`; telemetry `fim.paths`) and call `Local` before use.
+
+Not covered by `pathsafe`, kept in the prevent lane for now: patterns
+compared as strings and never opened (exclusion globs: prevent's
+`checkPatternSafe`), and the fixed-drive-only rule for canary folders
+(stricter than `Local`, which also accepts removable drives).
 
 ## Policy sections
 
@@ -231,10 +237,10 @@ original command id and `raw_event.trigger: "isolation_reapply"`); only
 | Key | Default | Rule |
 | --- | --- | --- |
 | `enabled` | `true` | `false`: health `disabled`, `SCAN_PATH` fails, no loops run |
-| `signing_public_keys` | none | 1–8 base64 Ed25519 keys; required when any set is listed. No key → no set loads → every scan is refused |
+| `signing_public_keys` | none | 0–8 base64 keys: Ed25519 (32 bytes) or ECDSA P-256 DER (decision 8). Required when `hash_sets` or `rule_sets` lists a file. When set, pushed sets must also carry an envelope signature from one of them (publisher pinning) |
 | `hash_sets` | none | ≤ 64 signed envelopes; absolute or relative to the module StateDir, no `..`. One bad file refuses the update |
 | `rule_sets` | none | Same, for YARA-subset sets |
-| `exclusions` | none | ≤ 256; entries with `* ? [` are globs on base name and full path, others path prefixes. `/proc`, `/sys`, `/dev` and the StateDir are always excluded |
+| `exclusions` | none | ≤ 256; entries with `* ? [` are globs on base name and full path, others path prefixes. Entries starting with `/`, `\` or a drive letter follow `pathsafe.LocalAbs`. `/proc`, `/sys`, `/dev` and the StateDir are always excluded |
 | `limits.max_files` | 200000 | Per scan |
 | `limits.max_depth` | 64 | |
 | `limits.max_file_size_mb` | 256 | ≤ 4096; larger files are skipped |
@@ -290,8 +296,11 @@ Signed set envelope (`format: "securityiq.prevent.artefact/v1"`, `kind`
 version, `issued_at` (RFC 3339 UTC) and the hex SHA-256 of the payload,
 newline separated. Pushed sets arrive as `ARTIFACT_KIND_YARA_SET` and
 `ARTIFACT_KIND_HASH_SET` and are read through `module.VerifiedArtefacts`
-(which checks the command-key signature first); the module still checks
-its own envelope signature.
+(which checks the command-key signature first); the module checks the
+envelope structure and kind, and its signature when `signing_public_keys`
+is set. It polls for a new version every 5 minutes. A runtime without the
+capability, or a set that does not verify, refuses the engine update and
+keeps the previous engine.
 
 ### `inventory`
 
@@ -300,7 +309,7 @@ its own envelope signature.
 | `enabled` | `true` | |
 | `interval` | `1h` | ≥ `15m` |
 | `jitter` | `10m` | ≤ interval; also delays the first sweep |
-| `max_changes` | 500 | 1–5000 events per sweep, then one `truncated` event |
+| `max_changes` | 500 | 0–5000 (0 = 500) events per sweep, then one `truncated` event |
 | `tables` | `installed_software`, `services`, `users`, `local_admins`, `listening_ports` | ≤ 64; replaces the default set |
 | `tables.<name>.key` | — | At least one field identifying a row |
 | `tables.<name>.ignore` | `[]` | Fields that never count as a change |

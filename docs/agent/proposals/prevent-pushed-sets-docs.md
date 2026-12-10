@@ -3,6 +3,21 @@
 **Status:** PROPOSED by the prevent lane, 10 Dec 2026. Documentation only;
 no contract code changes.
 
+**Status (core round 7, 10 Dec 2026):** APPLIED. Items 1–4 are in
+CONTRACTS.md as written, checked against `prevent/policy.go`
+(`maxPolicyKeys = 8`, keys may be empty unless a set is listed),
+`prevent/artefact.go` (`OpenPushedArtefact`), `prevent/module.go`
+(`defaultArtefactPoll = 5m`) and `inventory/inventory.go` (0 means 500).
+Pathsafe gaps: the first is FIXED in `pathsafe` (`LocalAbs` refuses `\??\`
+and `\GLOBAL??\` in every mix of `/` and `\`, so `/??\UNC\host\x` too;
+`ForOS(p, "windows")` already accepted only drive paths, and
+`TestNTPrefixesEverySlashVariant` now checks every slash spelling of the
+UNC, device and namespace prefixes on every OS). The other two are
+recorded in CONTRACTS.md as lane-local for now: a shared pattern
+validator and a fixed-drive-only helper are not added to the contract this
+round. The control plane's TypeScript port (`wire/pathsafe.ts`) should
+copy the `\??` / `\GLOBAL??` rule.
+
 The prevent lane now reads `ARTIFACT_KIND_HASH_SET` and
 `ARTIFACT_KIND_YARA_SET` through `module.VerifiedArtefacts` and validates
 paths with `internal/command/pathsafe`. Please update `CONTRACTS.md`:
