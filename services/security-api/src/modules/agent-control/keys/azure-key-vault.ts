@@ -258,6 +258,8 @@ export class KeyVaultClient {
 export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
   readonly name = 'azure-keyvault';
   private readonly client: KeyVaultClient;
+  /** Where the CA certificate secret lives: the key's vault, or a separate vault next to a Managed HSM (which has no secrets). */
+  private readonly secretClient: KeyVaultClient;
   private readonly keyTemplate: string;
   private readonly certTemplate: string;
   private readonly lifetimeSeconds: number;
@@ -267,9 +269,10 @@ export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
 
   constructor(opts: {
     client: KeyVaultClient; keyTemplate: string; certSecretTemplate: string;
-    lifetimeSeconds: number; cacheSeconds: number; requireHsm: boolean;
+    lifetimeSeconds: number; cacheSeconds: number; requireHsm: boolean; secretClient?: KeyVaultClient;
   }) {
     this.client = opts.client;
+    this.secretClient = opts.secretClient ?? opts.client;
     this.keyTemplate = opts.keyTemplate;
     this.certTemplate = opts.certSecretTemplate;
     this.lifetimeSeconds = opts.lifetimeSeconds;
@@ -281,7 +284,7 @@ export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
     let entry = this.cache.get(tenantId);
     if (!entry || Date.now() >= entry.until) {
       try {
-        const ca = parseCaCertificate(Buffer.from(await this.client.getSecret(keyVaultName(this.certTemplate, tenantId)), 'utf8'));
+        const ca = parseCaCertificate(Buffer.from(await this.secretClient.getSecret(keyVaultName(this.certTemplate, tenantId)), 'utf8'));
         if (ca.keyAlgorithm !== 'ecdsa-p256') throw new Error('the Key Vault device CA certificate must carry a P-256 key');
         const key = await this.client.getKey(keyVaultName(this.keyTemplate, tenantId));
         if (!key.enabled) throw new Error('the CA key is disabled');

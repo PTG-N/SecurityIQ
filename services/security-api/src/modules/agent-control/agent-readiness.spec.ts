@@ -15,7 +15,7 @@ const GOOD: Record<string, string> = {
   AGENT_ENROLMENT_SECRET: 'a-random-value-from-the-vault',
   AGENT_COMMAND_KEY_PROVIDER: 'azure-keyvault',
   AGENT_DEVICE_CA_PROVIDER: 'azure-keyvault',
-  AGENT_AZURE_KEYVAULT_URL: 'https://siq-pilot.managedhsm.azure.net',
+  AGENT_AZURE_KEYVAULT_URL: 'https://siq-pilot.vault.azure.net',
   AGENT_TRUSTED_PROXY_ADDRESSES: '10.20.0.4,10.20.0.5',
   AGENT_APPROVAL_MAX_AGE_MINUTES: '30',
   AGENT_STORAGE_BACKEND: 'azure-blob',
@@ -49,6 +49,12 @@ describe('pilot readiness: configuration rules', () => {
   it('a device CA is required (no CA: no client certificates), and not the file CA in production', () => {
     expect(errors({ ...GOOD, AGENT_DEVICE_CA_PROVIDER: '' }).map((p) => p.check)).toEqual(['device_ca']);
     expect(errors({ ...GOOD, AGENT_DEVICE_CA_PROVIDER: 'file' }).map((p) => p.check)).toEqual(['device_ca']);
+  });
+
+  it('a Managed HSM needs a separate vault for the CA certificate secret', () => {
+    const hsm = { ...GOOD, AGENT_AZURE_KEYVAULT_URL: 'https://siq-pilot.managedhsm.azure.net' };
+    expect(errors(hsm)).toEqual([expect.objectContaining({ check: 'device_ca', detail: expect.stringMatching(/AGENT_AZURE_KV_SECRET_URL/) })]);
+    expect(problems({ ...hsm, AGENT_AZURE_KV_SECRET_URL: 'https://siq-pilot-certs.vault.azure.net' })).toEqual([]);
   });
 
   it('mTLS: certificates required, the proxy addresses present, exact IPs only', () => {

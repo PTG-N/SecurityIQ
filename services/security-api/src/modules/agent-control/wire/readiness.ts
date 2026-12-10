@@ -72,8 +72,16 @@ export function configProblems(config: AgentControlConfig, env: Env): ReadinessP
   } else if (ca === 'file') {
     if (production) err('device_ca', 'AGENT_DEVICE_CA_PROVIDER is the development file provider; use azure-keyvault.');
     else warn('device_ca', 'The development file CA issues client certificates; production needs azure-keyvault.');
-  } else if (ck === 'file' || ck === 'none') {
-    keyVaultUrlProblems(config, production, 'device_ca', out);
+  } else {
+    if (ck === 'file' || ck === 'none') keyVaultUrlProblems(config, production, 'device_ca', out);
+    // The CA certificate is a Key Vault SECRET; a Managed HSM has no secrets.
+    const secretUrl = config.azureKeyVault.secretUrl || config.azureKeyVault.url;
+    if (/\.managedhsm\./i.test(secretUrl)) {
+      err('device_ca', 'The device CA certificate is read as a Key Vault secret, and a Managed HSM stores no secrets: set AGENT_AZURE_KV_SECRET_URL '
+        + 'to a Key Vault (Standard or Premium) holding the siq-device-ca-cert-{tenant} secrets, or use a Premium Key Vault for everything.');
+    } else if (secretUrl && !secretUrl.startsWith('https://')) {
+      err('device_ca', 'AGENT_AZURE_KV_SECRET_URL must be https://.');
+    }
   }
 
   // mTLS: the API listens on plain HTTP (main.ts), so a client certificate

@@ -1,3 +1,4 @@
+import { loadAgentControlConfig } from '../agent-control.config';
 import {
   KeyObject, X509Certificate, constants, createPublicKey, generateKeyPairSync, privateDecrypt, publicEncrypt,
 } from 'crypto';
@@ -204,6 +205,34 @@ describe('KeyVaultDeviceCaProvider (EC-HSM P-256, ES256)', () => {
     v.secrets.set(`siq-device-ca-cert-${TENANT}`, buildSelfSignedCa(generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey, 'x', new Date(), 86400));
     await expect(provider(v).caFor(TENANT)).rejects.toThrow(/does not match/);
     await expect(provider(fakeVault()).caFor('22222222-2222-4222-8222-222222222222')).rejects.toThrow(/SecretNotFound|404/);
+  });
+});
+
+describe('KeyVaultDeviceCaProvider with a Managed HSM (keys) and a Key Vault (CA certificate secret)', () => {
+  it('reads the CA certificate from the secret vault and signs with the key vault', async () => {
+    const keys = fakeVault();
+    const secrets = fakeVault();
+    // The HSM holds no secrets; the certificate lives only in the other vault.
+    secrets.secrets.set(`siq-device-ca-cert-${TENANT}`, keys.secrets.get(`siq-device-ca-cert-${TENANT}`) as any);
+    keys.secrets.clear();
+    const p = new KeyVaultDeviceCaProvider({
+      client: keys.client, secretClient: secrets.client, keyTemplate: 'siq-device-ca-{tenant}', certSecretTemplate: 'siq-device-ca-cert-{tenant}',
+      lifetimeSeconds: 30 * 86400, cacheSeconds: 3600, requireHsm: true,
+    });
+    const ca = await p.caFor(TENANT);
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const csr = parseAndVerifyCsr(buildCsr(privateKey, 'DEV-0123456789ABCDEF'));
+    const cert = await ca!.issue(csr.spki, 'DEV-0123456789ABCDEF', TENANT, new Date());
+    expect(new X509Certificate(cert.der).verify(createPublicKey(keys.ec))).toBe(true);
+    expect(secrets.calls.some((c) => /\/secrets\/siq-device-ca-cert-/.test(c.url))).toBe(true);
+    expect(keys.calls.some((c) => /\/secrets\//.test(c.url))).toBe(false);
+    expect(keys.calls.some((c) => c.method === 'POST' && /\/sign\?/.test(c.url))).toBe(true);
+  });
+
+  it('AGENT_AZURE_KV_SECRET_URL defaults to the key vault URL', () => {
+    expect(loadAgentControlConfig({ AGENT_AZURE_KEYVAULT_URL: 'https://a.vault.azure.net/' }).azureKeyVault.secretUrl).toBe('https://a.vault.azure.net');
+    expect(loadAgentControlConfig({ AGENT_AZURE_KEYVAULT_URL: 'https://a.managedhsm.azure.net', AGENT_AZURE_KV_SECRET_URL: 'https://b.vault.azure.net' })
+      .azureKeyVault.secretUrl).toBe('https://b.vault.azure.net');
   });
 });
 

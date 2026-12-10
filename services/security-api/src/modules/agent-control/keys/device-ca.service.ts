@@ -57,8 +57,12 @@ export class DeviceCaService {
         const kv = c.azureKeyVault;
         try {
           const client = new KeyVaultClient({ vaultUrl: kv.url, credential: new AzureCredential({ resource: keyVaultResource(kv.url) }) });
+          // A Managed HSM holds keys only: the CA certificate secret may live in another vault.
+          const secretClient = kv.secretUrl && kv.secretUrl !== kv.url
+            ? new KeyVaultClient({ vaultUrl: kv.secretUrl, credential: new AzureCredential({ resource: keyVaultResource(kv.secretUrl) }) })
+            : client;
           return new KeyVaultDeviceCaProvider({
-            client, keyTemplate: kv.deviceCaKey, certSecretTemplate: kv.deviceCaCertSecret,
+            client, secretClient, keyTemplate: kv.deviceCaKey, certSecretTemplate: kv.deviceCaCertSecret,
             lifetimeSeconds: c.certificateLifetimeSeconds, cacheSeconds: kv.cacheSeconds, requireHsm: kv.requireHsm,
           });
         } catch (err) {
