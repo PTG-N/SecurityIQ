@@ -4,9 +4,11 @@ This guide is for IT administrators. It covers Windows, macOS and Linux.
 
 The agent is one program, `securityiq-agent`. It runs as a system service,
 and it talks only to your SecurityIQ server over mutual TLS. To start, each
-device needs two things:
+device needs three things:
 
 - the **server URL**, for example `https://securityiq.corp.example`
+  (`https://` only: the agent refuses anything else)
+- the **server's CA certificate** as a PEM file, `ca.pem` (see 1a)
 - an **enrolment token** from the SecurityIQ console
 
 ## 1. Get an enrolment token
@@ -34,6 +36,57 @@ Handle the token like a password:
   named `*TOKEN*`, `*SECRET*` and similar in the command lines it records,
   but other tools may not.
 - Never put it in a script you commit, a wiki page or a ticket.
+
+## 1a. Stage the CA pin (`ca.pem`)
+
+The agent trusts **only** the CA in `ca.pem` for its server, never the
+operating system's certificate store, and refuses to start without it
+(security review SR-05). There is no option to skip this. Every installer
+**fails with a "no CA pin" message** when it cannot find a `ca.pem`, before
+it changes anything where it can.
+
+Export the CA that signed your SecurityIQ server's TLS certificate as PEM
+(the text starts with `-----BEGIN CERTIFICATE-----`) and name it `ca.pem`.
+It is public, not a secret. Then, per tool:
+
+| Tool | How to stage `ca.pem` |
+| --- | --- |
+| Intune (Windows, Win32 app) | Put `ca.pem` in the source folder next to the MSI before wrapping it (`scripts/deploy/intune/package.ps1` refuses to build without it); `install.ps1` passes it as `CA_FILE`. |
+| GPO (Windows, startup script) | Put `ca.pem` in the SYSVOL folder next to the MSI and `deploy-securityiq-agent.ps1`, which passes it as `CA_FILE` and stops without it. |
+| Jamf Pro (macOS) | Add `scripts/deploy/jamf/stage-ca.sh` to the Policy with priority **Before**, Parameter 4 = `base64 -i ca.pem`; it writes `/Library/SecurityIQ/etc/ca.pem` before the `.pkg` installs. |
+
+Elsewhere: Windows by hand, `CA_FILE=C:\path\ca.pem` or `ca.pem` next to the
+`.msi`; macOS, `ca.pem` next to the `.pkg` (the Intune macOS script does this)
+or `/Library/SecurityIQ/etc/ca.pem` staged first; Linux,
+`SECURITYIQ_CA_FILE=/path/ca.pem`, `SECURITYIQ_CA_FILE` in `enrol.env`,
+`/etc/securityiq/ca.pem` staged first, or `ca.pem` next to the tarball's
+`install.sh`.
+
+Where it ends up, and what the service passes with `--ca`:
+
+| OS | Path | Owner, mode |
+| --- | --- | --- |
+| Windows | `C:\ProgramData\SecurityIQ\ca.pem` | Administrators, SYSTEM + Administrators only |
+| macOS | `/Library/SecurityIQ/etc/ca.pem` | root:wheel, 0644 |
+| Linux | `/etc/securityiq/ca.pem` | root:root, 0644 |
+
+To change the CA later, replace that file and restart the service.
+
+## 1b. State folder: what the agent checks at start-up
+
+`serve`, `join` and `apply-update` refuse to start when the state folder
+could have been changed by anyone but the administrators (review SR-06).
+The installers create exactly what that check accepts:
+
+| OS | State folder | Created as | The agent also requires |
+| --- | --- | --- | --- |
+| Windows | `C:\ProgramData\SecurityIQ` | owner Administrators; protected DACL, full control for SYSTEM and Administrators only; every entry owned by Administrators | the folder and each entry directly in it owned by SYSTEM or Administrators; no one else may write |
+| macOS | `/Library/Application Support/SecurityIQ` | root:wheel, 0700 | every parent owned by root and not writable by group or others; every entry owned by root; no symbolic link inside |
+| Linux | `/var/lib/securityiq` | root:root, 0700 | the same as macOS |
+
+The installers move a folder that fails this aside (`*.untrusted-<UTC time>`)
+and create a clean one, so the device enrols again. Never create, copy or
+link files in these folders by hand.
 
 ## 2. Packages
 
@@ -74,20 +127,17 @@ LocalSystem, starts automatically and restarts on failure.
 | `SERVER_URL` | Server URL (https). Required on the first install. |
 | `ENROLMENT_TOKEN` | Fleet token. Hidden (`MsiHiddenProperties`): not written to the log, and never put on a child process's command line: the MSI stages it in the SYSTEM-only state folder and deletes it after enrolment. It is on msiexec's own command line if you pass it there. |
 | `ENROLMENT_TOKEN_FILE` | Path to a file that holds the token. Use this instead of `ENROLMENT_TOKEN` where you can. A local file must be owned by SYSTEM or Administrators and writable by nobody else, and is deleted after a successful enrolment; a UNC path (SYSVOL) is only read. |
-| `CA_FILE` | PEM file pinning the server's CA. Needed for the first enrolment (review SR-05): the command key the device learns at enrolment is the root of trust for every later command, so a TLS-inspecting proxy must not be able to answer it. |
-| `ALLOW_SYSTEM_ROOTS` | `1`: enrol without `CA_FILE`, trusting every CA in the Windows store. Pilots only. |
+| `CA_FILE` | PEM file pinning the server's CA. **Required** (review SR-05) unless `ca.pem` is in the same folder as the `.msi`, or an earlier install left one (upgrades). Without it the MSI stops before installing anything and its log says "No CA pin". The service always runs with `--ca C:\ProgramData\SecurityIQ\ca.pem`. |
 | `PURGE_STATE` | `1` on uninstall: also delete `C:\ProgramData\SecurityIQ`. |
 
 ```
 msiexec /i securityiq-agent-1.2.3-x64.msi /qn /l*v C:\Windows\Logs\siq-install.log ^
-        SERVER_URL=https://securityiq.corp.example CA_FILE=C:\path\to\securityiq-ca.pem ^
+        SERVER_URL=https://securityiq.corp.example CA_FILE=C:\path\to\ca.pem ^
         ENROLMENT_TOKEN_FILE=C:\path\to\siq.token
 ```
 
-Linux and macOS enforce the same rule: `securityiq-enrol` refuses a first
-enrolment without `--ca` / `SECURITYIQ_CA_FILE` (or an installed
-`ca.pem`) unless `--allow-system-roots` / `SECURITYIQ_ALLOW_SYSTEM_ROOTS=1`
-is given.
+Linux and macOS enforce the same rule: the packages and `securityiq-enrol`
+refuse to go on without a CA pin (section 1a).
 
 The MSI installs the files and the service, and sets the folder permissions.
 It then enrols the device by running `securityiq-agent.exe join` with the
@@ -100,7 +150,8 @@ the agent is installed but stays stopped until you enrol it.
 
 1. Wrap the MSI with the Microsoft Win32 Content Prep Tool. You can also use
    `scripts/deploy/intune/package.ps1`.
-2. Install command:
+2. Install command, with `ca.pem` in the package next to the MSI (the MSI
+   finds it there; a `CA_FILE` value must be a full path):
    `msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://securityiq.corp.example ENROLMENT_TOKEN=<fleet token>`
 3. Uninstall command: `msiexec /x {product code} /qn`
 4. Install behaviour: System.
@@ -114,11 +165,12 @@ the agent is installed but stays stopped until you enrol it.
 
 Use a **computer startup script**: `scripts/deploy/gpo/deploy-securityiq-agent.ps1`.
 It runs as SYSTEM, skips devices that are already enrolled and running, and
-passes a token file to the MSI. Put the token file on a share that only the
+passes a token file and `ca.pem` (next to the script, required) to the MSI. Put the token file on a share that only the
 target computer accounts can read. Remove the file after the wave.
 
 GPO "Software installation" cannot pass properties to an MSI. If you use it,
-build a transform (`.mst`) that sets `SERVER_URL` and `ENROLMENT_TOKEN_FILE`.
+build a transform (`.mst`) that sets `SERVER_URL` and `ENROLMENT_TOKEN_FILE`,
+and put `ca.pem` next to the `.msi` on the share.
 
 ### Testing without the MSI
 
@@ -126,7 +178,7 @@ build a transform (`.mst`) that sets `SERVER_URL` and `ENROLMENT_TOKEN_FILE`.
 release folder. Run it from an elevated prompt:
 
 ```
-.\install-agent.ps1 -Server https://securityiq.corp.example `
+.\install-agent.ps1 -Server https://securityiq.corp.example -CaFile .\ca.pem `
     -Binary .\securityiq-agent-windows-amd64.exe -TokenFile .\siq.token
 .\install-agent.ps1 -Uninstall               # keeps C:\ProgramData\SecurityIQ
 .\install-agent.ps1 -Uninstall -PurgeState   # deletes it too
@@ -153,7 +205,13 @@ Logs in `C:\ProgramData\SecurityIQ\logs\`:
 **State:** `/Library/Application Support/SecurityIQ`, root:wheel, mode 0700. Not `/usr/local/var`: on Intel Macs Homebrew gives that directory to the user, who could swap the agent's state (review SR-06). The postinstall moves an existing `/usr/local/var/securityiq` across only when no non-root user could have changed it; otherwise the Mac must enrol again.
 **Logs:** `/Library/Logs/SecurityIQ/agent.log`, `apply-update.log`.
 **Daemons:** `/Library/LaunchDaemons/com.securityiq.agent.plist`
-(RunAtLoad, KeepAlive) and `com.securityiq.agent.updater.plist`.
+(RunAtLoad, KeepAlive) and `com.securityiq.agent.updater.plist`. The agent
+runs `serve --config /Library/SecurityIQ/etc/config.json --ca /Library/SecurityIQ/etc/ca.pem`.
+
+**CA pin first.** The package's preinstall refuses to install unless
+`ca.pem` is in the same folder as the `.pkg` or
+`/Library/SecurityIQ/etc/ca.pem` (root:wheel, 0644) already exists
+(section 1a). With Jamf, `stage-ca.sh` at priority Before does this.
 
 A `.pkg` cannot receive parameters. There are two ways to enrol:
 
@@ -164,6 +222,7 @@ A `.pkg` cannot receive parameters. There are two ways to enrol:
    ```
    SECURITYIQ_SERVER=https://securityiq.corp.example
    SECURITYIQ_ENROLMENT_SECRET=<fleet token>
+   SECURITYIQ_CA_FILE=/path/ca.pem      # if ca.pem is not staged otherwise
    ```
 
    The package's postinstall enrols the device and starts the agent. The
@@ -216,6 +275,7 @@ Use either of these:
   sudoedit /etc/securityiq/enrol.env
   #   SECURITYIQ_SERVER=https://securityiq.corp.example
   #   SECURITYIQ_ENROLMENT_SECRET=<fleet token>
+  #   SECURITYIQ_CA_FILE=/path/ca.pem
   ```
 
   Config management (Ansible, Puppet, Salt) can template this file with
@@ -226,10 +286,12 @@ Use either of these:
   ```
   read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
   sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET SECURITYIQ_SERVER=https://securityiq.corp.example \
-       apt-get install ./securityiq-agent_1.2.3_amd64.deb
+       SECURITYIQ_CA_FILE=/path/ca.pem apt-get install ./securityiq-agent_1.2.3_amd64.deb
   ```
 
-If the device does not enrol, the package still installs. The service stays
+The CA pin is required (section 1a); without one the install fails with
+"no CA pin". The service runs `securityiq-agent serve --ca /etc/securityiq/ca.pem`.
+If the device does not enrol (bad token, server unreachable), the package still installs. The service stays
 stopped, and you can enrol later with
 `sudo /usr/libexec/securityiq-agent/securityiq-enrol`.
 
@@ -308,6 +370,8 @@ must enrol again with a new token. Also retire the device in the console.
 | Service installed but stopped | Not enrolled. Look at `enrol.log` in the state folder, then enrol with a valid token. |
 | `enrolment: ... token` errors | The token has expired, been revoked or reached its device cap. Create a new fleet token. |
 | `enrol.env must be mode 0600` | Fix the owner and mode: root, 0600. |
+| "no CA pin", or the agent log says "a pinned control-plane CA is required" | Stage `ca.pem` (section 1a) and install again. |
+| Agent log: "unsafe state directory" | The state folder, a parent folder, or something inside it is owned or writable by someone other than root / SYSTEM / Administrators, or holds a link. Reinstall the package: it moves the folder aside (`*.untrusted-<time>`) and the device enrols again. |
 | Agent restarts in a loop | Read the agent log. A bad server URL or a CA mismatch shows up there. |
 | Linux quarantine fails with "read-only file system" | The file is under `/usr` or `/etc`, which the service cannot write. Enable the patch drop-in only if this host really needs it. |
 
