@@ -127,6 +127,9 @@ describe('AgentCommandService.issue', () => {
     [{ type: 'ENABLE_FIREWALL' }, /not in the agent command catalogue/],
     [{ type: 'ISOLATE_ENDPOINT', params: { cmd: 'whoami' } }, /undeclared parameter/],
     [{ type: 'QUARANTINE_FILE', params: { path: 'relative' } }, /absolute path/],
+    [{ type: 'SCAN_PATH', params: { path: '\\\\srv\\share' } }, /network \(UNC\)/],
+    // The agent is Windows: a POSIX path is not absolute there (pathsafe.ForOS).
+    [{ type: 'SCAN_PATH', params: { path: '/tmp' } }, /on windows: .*absolute path/],
     [{ type: 'ISOLATE_ENDPOINT', approvalRef: '' }, /requires a decision-gate approval/],
     [{ type: 'ISOLATE_ENDPOINT', lifetimeSeconds: 901 }, /lifetime/],
   ])('refuses %j', async (patch, re) => {
@@ -289,6 +292,17 @@ describe('AgentCommandService.dispatchResponseAction', () => {
     const r = await bound(service, ctx, m).dispatchResponseAction({ ...action, actionType: 'QUARANTINE_FILE', parameters: { path: 'rel' } });
     expect(r).toMatchObject({ dispatched: false });
     expect(r!.detail).toMatch(/has NOT been enforced/);
+  });
+
+  it.each([
+    '\\\\attacker\\share\\evil.exe', '//attacker/share/evil.exe', '\\\\?\\UNC\\attacker\\share\\x', '\\\\.\\pipe\\x', '\\??\\C:\\x',
+  ])('SR-04: never signs QUARANTINE_FILE for the UNC/device path %s, even when approved', async (path) => {
+    const { service, ctx } = build();
+    const m = fakeManager({ agent: activeAgent, heartbeat: { ...healthy, supportedCommands: ['QUARANTINE_FILE'] }, gates, approvedParams: { path } });
+    const r = await bound(service, ctx, m).dispatchResponseAction({ ...action, actionType: 'QUARANTINE_FILE', parameters: { path } });
+    expect(r).toMatchObject({ dispatched: false });
+    expect(r!.detail).toMatch(/network \(UNC\), device or namespace/);
+    expect(m.inserted).toHaveLength(0);
   });
 });
 
