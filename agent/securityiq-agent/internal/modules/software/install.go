@@ -230,6 +230,9 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 		if m.fetcher(rt) == nil {
 			return fail("this agent cannot fetch signed software packages yet (see docs/agent/proposals/modules-r3-software-artifact-fetch.md); nothing was installed")
 		}
+		if cfg, _, _ := m.policy(); len(cfg.AllowedPublishers) == 0 {
+			return fail("refused: " + errNoAllowedPublishers)
+		}
 	} else {
 		recs, err := m.readRecords(rt.StateDir())
 		if err != nil {
@@ -402,6 +405,8 @@ type verifiedPackage struct {
 	sig    PackageSignature
 	props  MSIProperties
 	policy publisherPolicy
+	// matched is the allowed_publishers entry the signer matched.
+	matched string
 }
 
 // lockAndVerify opens the package write-locked, then in order: hashes it
@@ -428,7 +433,8 @@ func (m *Module) lockAndVerify(pkg SignedPackage, cfg Config) (*verifiedPackage,
 	if err != nil {
 		return nil, fmt.Errorf("cannot verify the package signature: %w", err)
 	}
-	if err := decidePublisher(sig, man.Product.Publisher, pol); err != nil {
+	matched, err := decidePublisher(sig, man.Product.Publisher, pol)
+	if err != nil {
 		return nil, err
 	}
 	var props MSIProperties
@@ -446,7 +452,7 @@ func (m *Module) lockAndVerify(pkg SignedPackage, cfg Config) (*verifiedPackage,
 		return nil, fmt.Errorf("package changed during verification: %w", err)
 	}
 	ok = true
-	return &verifiedPackage{lf: lf, sig: sig, props: props, policy: pol}, nil
+	return &verifiedPackage{lf: lf, sig: sig, props: props, policy: pol, matched: matched}, nil
 }
 
 // msiExit interprets msiexec exit codes.
@@ -506,6 +512,12 @@ func (m *Module) runInstall(ctx context.Context, rt module.Runtime, c command.Co
 	out["signature"] = vp.sig.Status.String()
 	if vp.sig.Signer != "" {
 		out["signer"] = vp.sig.Signer
+	}
+	if len(vp.sig.Chain) > 0 {
+		out["signer_sha256"] = vp.sig.leafHex()
+	}
+	if vp.matched != "" {
+		out["publisher_match"] = vp.matched
 	}
 	if vp.props.ProductCode != "" {
 		out["msi_product_code"] = vp.props.ProductCode

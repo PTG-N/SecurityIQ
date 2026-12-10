@@ -115,7 +115,8 @@ type fakeChecker struct {
 }
 
 func validChecker() *fakeChecker {
-	return &fakeChecker{sig: PackageSignature{Status: SigValid, Signer: "Igor Pavlov"},
+	return &fakeChecker{sig: PackageSignature{Status: SigValid, Signer: "Igor Pavlov", SignerCNCount: 1,
+		Chain: []ChainCert{{SHA256: [32]byte{1}}, {SHA256: [32]byte{2}}}},
 		props: MSIProperties{ProductCode: testProductCode, ProductName: "7-Zip 23.01 (x64 edition)", Manufacturer: "Igor Pavlov"}}
 }
 
@@ -145,6 +146,9 @@ func startSoftwareWith(t *testing.T, f PackageFetcher, r runner.Runner, goos str
 	m := &Module{Providers: []Provider{stubProvider{}}, Runner: r, Packages: f, GOOS: goos, Checker: ck,
 		FirstDelay: time.Hour, BudgetPoll: 5 * time.Millisecond}
 	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: "software", Deny: deny}
+	if err := m.ApplyPolicy(withPublishers("")); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := m.Start(ctx, rt); err != nil {
 		t.Fatal(err)
@@ -154,6 +158,23 @@ func startSoftwareWith(t *testing.T, f PackageFetcher, r runner.Runner, goos str
 		cancel()
 	})
 	return m, rt
+}
+
+// withPublishers adds allowed_publishers ["Igor Pavlov"] (the fake
+// checker's signer) to a policy that does not set it: since SR2-07 an empty
+// list refuses every install.
+func withPublishers(pol string) json.RawMessage {
+	m := map[string]interface{}{}
+	if pol != "" {
+		if err := json.Unmarshal([]byte(pol), &m); err != nil {
+			panic(err)
+		}
+	}
+	if _, ok := m["allowed_publishers"]; !ok {
+		m["allowed_publishers"] = []string{"Igor Pavlov"}
+	}
+	b, _ := json.Marshal(m)
+	return b
 }
 
 func swCmd(id string, typ command.Type, softwareID string) command.Command {
@@ -286,7 +307,7 @@ func TestDeniedProductRefused(t *testing.T) {
 	pkg := newPackage(t, "pkg-a")
 	r := &msiRunner{}
 	m, rt := startSoftware(t, &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}, r, "windows", false)
-	if err := m.ApplyPolicy(json.RawMessage(`{"deny":["7-zip*"]}`)); err != nil {
+	if err := m.ApplyPolicy(withPublishers(`{"deny":["7-zip*"]}`)); err != nil {
 		t.Fatal(err)
 	}
 	res := runSW(t, m, rt, swCmd("c", command.InstallSoftware, "pkg-a"))
@@ -395,6 +416,13 @@ func TestInstallRefusedOnSignerOrProductCode(t *testing.T) {
 		"unsigned by default": {mutCk: func(c *fakeChecker) {
 			c.sig = PackageSignature{Status: SigUnsigned, Code: trustENoSignature, Reason: "TRUST_E_NOSIGNATURE"}
 		}, want: "not signed"},
+		"unsigned with signatures optional": {policy: `{"require_signed_packages":false}`, mutCk: func(c *fakeChecker) {
+			c.sig = PackageSignature{Status: SigUnsigned, Code: trustENoSignature}
+		}, want: "not signed"},
+		"other signer, same CA pin": {policy: `{"allowed_publishers":["ca-sha256:` + strings.Repeat("22", 32) + `"]}`,
+			mutCk: func(c *fakeChecker) { c.sig.Chain = []ChainCert{{SHA256: [32]byte{1}}, {SHA256: [32]byte{3}}} }, want: "not in software.allowed_publishers"},
+		"lookalike signer": {policy: `{"allowed_publishers":["Microsoft Corporation"]}`,
+			mutCk: func(c *fakeChecker) { c.sig.Signer = "\u041Cicrosoft Corporation" }, want: "mixes scripts"},
 		"tampered signature": {policy: `{"require_signed_packages":false}`, mutCk: func(c *fakeChecker) {
 			c.sig = PackageSignature{Status: SigInvalid, Code: trustEBadDigest, Reason: "TRUST_E_BAD_DIGEST (0x80096010)"}
 		}, want: "TRUST_E_BAD_DIGEST"},
@@ -420,7 +448,7 @@ func TestInstallRefusedOnSignerOrProductCode(t *testing.T) {
 			r := &msiRunner{}
 			m, rt := startSoftwareWith(t, &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}, r, "windows", false, ck)
 			if tc.policy != "" {
-				if err := m.ApplyPolicy(json.RawMessage(tc.policy)); err != nil {
+				if err := m.ApplyPolicy(withPublishers(tc.policy)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -446,9 +474,14 @@ func TestInstallAllowedCases(t *testing.T) {
 	}{
 		"matching manifest publisher and allow-list": {policy: `{"allowed_publishers":["Igor Pavlov"]}`,
 			mutPkg: func(p *SignedPackage) { p.Manifest.Product.Publisher = "Igor Pavlov" }},
-		"unsigned with signatures optional": {policy: `{"require_signed_packages":false}`, mutCk: func(c *fakeChecker) {
-			c.sig = PackageSignature{Status: SigUnsigned, Code: trustENoSignature}
-		}},
+		"issuing CA pin": {policy: `{"allowed_publishers":["ca-sha256:` + strings.Repeat("02", 32) + `"]}`,
+			mutCk: func(c *fakeChecker) {
+				var ca [32]byte
+				for i := range ca {
+					ca[i] = 2
+				}
+				c.sig.Chain = []ChainCert{{SHA256: [32]byte{1}}, {SHA256: ca}}
+			}},
 		"product code differs only in case": {mutCk: func(c *fakeChecker) { c.props.ProductCode = strings.ToLower(testProductCode) }},
 	}
 	for name, tc := range cases {
@@ -464,7 +497,7 @@ func TestInstallAllowedCases(t *testing.T) {
 			r := &msiRunner{}
 			m, rt := startSoftwareWith(t, &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}, r, "windows", false, ck)
 			if tc.policy != "" {
-				if err := m.ApplyPolicy(json.RawMessage(tc.policy)); err != nil {
+				if err := m.ApplyPolicy(withPublishers(tc.policy)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -580,5 +613,27 @@ func TestInstallRecordsConcurrentUpdates(t *testing.T) {
 	wg.Wait()
 	if recs, err := loadRecords(dir); err != nil || len(recs.Installs) != 20 {
 		t.Fatalf("%d records, err %v", len(recs.Installs), err)
+	}
+}
+
+// SR2-07: with no allowed_publishers, INSTALL_SOFTWARE is refused at once,
+// before any package is fetched.
+func TestInstallRefusedWithoutAllowedPublishers(t *testing.T) {
+	pkg := newPackage(t, "pkg-a")
+	r := &msiRunner{}
+	f := &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}
+	m, rt := startSoftwareWith(t, f, r, "windows", false, validChecker())
+	for _, pol := range []string{`{}`, `{"require_signed_packages":false}`, `{"allow_publishers":["Igor*"]}`} {
+		if err := m.ApplyPolicy(json.RawMessage(pol)); err != nil {
+			t.Fatal(err)
+		}
+		res := m.Execute(context.Background(), swCmd("c", command.InstallSoftware, "pkg-a"))
+		if res.Status != command.Failed || !strings.Contains(res.Detail, "allowed_publishers is empty") ||
+			!strings.Contains(res.Detail, "ca-sha256:") {
+			t.Fatalf("%s: %+v", pol, res)
+		}
+	}
+	if len(r.Calls()) != 0 || len(rt.Completed()) != 0 || f.calls != 0 {
+		t.Fatal("installer ran, job started or package fetched")
 	}
 }

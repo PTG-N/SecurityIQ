@@ -1,6 +1,7 @@
 package software
 
 import (
+	"encoding/hex"
 	"fmt"
 	"unsafe"
 )
@@ -70,6 +71,15 @@ type cryptProviderCertHead struct {
 	PCert    uintptr // PCCERT_CONTEXT
 }
 
+// certContext is CERT_CONTEXT (read only; Windows owns it).
+type certContext struct {
+	DwCertEncodingType uint32
+	PbCertEncoded      *byte
+	CbCertEncoded      uint32
+	PCertInfo          uintptr
+	HCertStore         uintptr
+}
+
 // wintrust.h and wincrypt.h constants.
 const (
 	wtdUINone                 = 2
@@ -79,7 +89,6 @@ const (
 	wtdStateActionClose       = 2
 	wtdRevocationCheckChain   = 0x00000040
 	wtdDisableMD2MD4          = 0x00002000
-	certNameAttrType          = 3
 	trustENoSignature         = 0x800B0100
 	trustEProviderUnknown     = 0x800B0001
 	trustESubjectFormUnknown  = 0x800B0003
@@ -131,6 +140,11 @@ type PackageSignature struct {
 	// Signer is the subject CN of the leaf certificate of the verified chain
 	// (set only when Status is SigValid).
 	Signer string
+	// SignerCNCount is how many CN attributes the leaf subject has; more
+	// than one is refused. Zero means unknown and is treated as one.
+	SignerCNCount int
+	// Chain holds the thumbprints of the verified chain, leaf first.
+	Chain []ChainCert
 	// Code is the WinVerifyTrust return value.
 	Code uint32
 	// Reason explains a non-valid status.
@@ -161,6 +175,14 @@ var trustNames = map[uint32]string{
 	certERevocationFailure:    "CERT_E_REVOCATION_FAILURE: revocation could not be checked",
 	certEInvalidPolicy:        "CERT_E_INVALID_POLICY",
 	certENoTrustedCertificate: "CERT_E_UNTRUSTEDCA",
+}
+
+// leafHex is the leaf thumbprint in hex, or "unknown".
+func (s PackageSignature) leafHex() string {
+	if len(s.Chain) == 0 {
+		return "unknown"
+	}
+	return hex.EncodeToString(s.Chain[0].SHA256[:])
 }
 
 // classifyTrust maps a WinVerifyTrust return value to a status. Only 0 is

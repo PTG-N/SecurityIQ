@@ -27,9 +27,6 @@ var (
 	procWTHelperGetProvSignerFromChain = wintrust.NewProc("WTHelperGetProvSignerFromChain")
 	procWTHelperGetProvCertFromChain   = wintrust.NewProc("WTHelperGetProvCertFromChain")
 
-	crypt32                = syscall.NewLazyDLL(filepath.Join(system32, "crypt32.dll"))
-	procCertGetNameStringW = crypt32.NewProc("CertGetNameStringW")
-
 	msi                      = syscall.NewLazyDLL(filepath.Join(system32, "msi.dll"))
 	procMsiOpenDatabaseW     = msi.NewProc("MsiOpenDatabaseW")
 	procMsiDatabaseOpenViewW = msi.NewProc("MsiDatabaseOpenViewW")
@@ -101,59 +98,65 @@ func (platformChecker) Signature(f *lockedfile.File) (PackageSignature, error) {
 	if status != SigValid {
 		return sig, nil
 	}
-	signer, err := signerCN(wd.HWVTStateData)
+	ders, err := chainDER(wd.HWVTStateData)
+	if err == nil {
+		sig.Signer, sig.SignerCNCount, sig.Chain, err = signerFromChain(ders)
+	}
 	if err != nil {
 		// Verified, but the signer cannot be named: fail closed.
 		return PackageSignature{Status: SigInvalid, Code: code, Reason: "cannot read the signer: " + err.Error()}, nil
 	}
-	sig.Signer = signer
 	return sig, nil
 }
 
-// signerCN returns the subject CN of the leaf certificate of the primary
-// signer from verified WinVerifyTrust state data.
-func signerCN(state uintptr) (string, error) {
+// chainDER copies the DER encoding of every certificate in the primary
+// signer's verified chain (CRYPT_PROVIDER_SGNR.pasCertChain, leaf first)
+// out of the WinVerifyTrust state data. The copies stay valid after the
+// state is closed.
+func chainDER(state uintptr) ([][]byte, error) {
 	if state == 0 {
-		return "", errors.New("no WinVerifyTrust state")
+		return nil, errors.New("no WinVerifyTrust state")
 	}
 	prov, _, _ := procWTHelperProvDataFromStateData.Call(state)
 	if prov == 0 {
-		return "", errors.New("WTHelperProvDataFromStateData returned nothing")
+		return nil, errors.New("WTHelperProvDataFromStateData returned nothing")
 	}
 	sp, _, _ := procWTHelperGetProvSignerFromChain.Call(prov, 0, 0, 0)
 	if sp == 0 {
-		return "", errors.New("WTHelperGetProvSignerFromChain returned nothing")
+		return nil, errors.New("WTHelperGetProvSignerFromChain returned nothing")
 	}
 	sgnr := *(**cryptProviderSgnr)(unsafe.Pointer(&sp))
 	if uintptr(sgnr.CbStruct) < unsafe.Offsetof(sgnr.DwError)+4 {
-		return "", fmt.Errorf("unexpected CRYPT_PROVIDER_SGNR size %d", sgnr.CbStruct)
+		return nil, fmt.Errorf("unexpected CRYPT_PROVIDER_SGNR size %d", sgnr.CbStruct)
 	}
 	if sgnr.DwError != 0 {
-		return "", fmt.Errorf("signer error 0x%08X", sgnr.DwError)
+		return nil, fmt.Errorf("signer error 0x%08X", sgnr.DwError)
 	}
-	if sgnr.CsCertChain == 0 {
-		return "", errors.New("signer has no certificate chain")
+	n := sgnr.CsCertChain
+	if n == 0 {
+		return nil, errors.New("signer has no certificate chain")
 	}
-	cp, _, _ := procWTHelperGetProvCertFromChain.Call(sp, 0)
-	if cp == 0 {
-		return "", errors.New("WTHelperGetProvCertFromChain returned nothing")
+	if n > maxChainCerts {
+		return nil, fmt.Errorf("signer chain has %d certificates (at most %d)", n, maxChainCerts)
 	}
-	cert := *(**cryptProviderCertHead)(unsafe.Pointer(&cp))
-	if cert.PCert == 0 {
-		return "", errors.New("signer certificate is missing")
+	out := make([][]byte, 0, n)
+	for i := uint32(0); i < n; i++ {
+		cp, _, _ := procWTHelperGetProvCertFromChain.Call(sp, uintptr(i))
+		if cp == 0 {
+			return nil, fmt.Errorf("WTHelperGetProvCertFromChain(%d) returned nothing", i)
+		}
+		cert := *(**cryptProviderCertHead)(unsafe.Pointer(&cp))
+		if cert.PCert == 0 {
+			return nil, fmt.Errorf("certificate %d of the chain is missing", i)
+		}
+		ctx := *(**certContext)(unsafe.Pointer(&cert.PCert))
+		size := ctx.CbCertEncoded
+		if ctx.PbCertEncoded == nil || size == 0 || size > maxCertDERSize {
+			return nil, fmt.Errorf("certificate %d of the chain has an unexpected encoding (%d bytes)", i, size)
+		}
+		out = append(out, append([]byte(nil), unsafe.Slice(ctx.PbCertEncoded, size)...))
 	}
-	oid := []byte("2.5.4.3\x00") // szOID_COMMON_NAME
-	n, _, _ := procCertGetNameStringW.Call(cert.PCert, certNameAttrType, 0, uintptr(unsafe.Pointer(&oid[0])), 0, 0)
-	if n <= 1 || n > 1024 {
-		return "", errors.New("signer certificate has no subject CN")
-	}
-	buf := make([]uint16, n)
-	n, _, _ = procCertGetNameStringW.Call(cert.PCert, certNameAttrType, 0, uintptr(unsafe.Pointer(&oid[0])), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	runtime.KeepAlive(oid)
-	if n <= 1 || int(n) > len(buf) {
-		return "", errors.New("CertGetNameStringW failed")
-	}
-	return syscall.UTF16ToString(buf[:n]), nil
+	return out, nil
 }
 
 const (
