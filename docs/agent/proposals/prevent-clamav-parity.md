@@ -1,5 +1,7 @@
 # Proposal: prevent module, parity with ClamAV
 
+**Status (core round 6, 10 Dec 2026):** Policy keys APPLIED to CONTRACTS.md `prevent` (core round 6, 10 Dec 2026; `TestPolicyKeysDocumented` checks them against `prevent/policy.go`). `ARTIFACT_KIND_HASH_SET` exists (proto value 8) and pushed sets are read with `module.VerifiedArtefacts`. Shared path validator landed as `pathsafe.LocalAbs` / `pathsafe.Local` (`internal/command/pathsafe`); prevent should replace its local `pathsafe.go` stand-in, and SCAN_PATH is now checked by the core verifier (`local_abs_path`). Automatic quarantine: see `prevent-auto-quarantine.md` (decision needed).
+
 Lane: prevent · Round 4 · Status: implemented on `lane/prevent`. Policy keys need copying into CONTRACTS.md by the core lane (section "New policy keys"). · Needs: core lane (CONTRACTS.md, proto `ARTIFACT_KIND_HASH_SET`, shared path validator), respond and control-plane lanes (automatic quarantine, see `prevent-auto-quarantine.md`).
 
 The `prevent` module replaces ClamAV on Quest Global endpoints. It uses only

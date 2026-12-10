@@ -1,5 +1,7 @@
 # Proposal: automatic quarantine of malicious files
 
+**Status (core round 6, 10 Dec 2026):** DECISION NEEDED from the architect, NOT APPLIED. Automatic quarantine is a device change outside a command handler (CLAUDE.md rule 7) and bypasses the decision gates that `QUARANTINE_FILE` (`NeedsApproval`) goes through today, so it needs a written decision in `docs/agent/decisions/` like decision 1 before any lane builds it. The core lane has added nothing: no `respond.auto_quarantine` key, no catalogue change. Until then detections only carry `raw_event.recommended_action`.
+
 Lane: prevent · Status: proposed (decision needed) · Needs: the architect (a decision under CLAUDE.md rule 7, like decision 1), the respond lanes (Windows, Linux, macOS), and the control-plane lane.
 
 ## Today

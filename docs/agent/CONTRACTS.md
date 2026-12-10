@@ -251,6 +251,28 @@ original command id and `raw_event.trigger: "isolation_reapply"`); only
 | `mass_modification.window` | `30s` | |
 | `mass_modification.threshold` | 200 | ≥ 10 distinct files per process per window |
 | `mass_modification.cooldown` | `5m` | |
+| `quick_schedule.interval` | none (off) | ≥ `1h`; a shallow scan of drop locations |
+| `quick_schedule.jitter` | 0 | ≤ interval |
+| `quick_schedule.paths` | platform drop locations (Downloads, Desktop, temp, startup folders, LaunchAgents, cron.d) | ≤ 256; absolute and local (`pathsafe.LocalAbs` rules); globs expanded at run time |
+| `quick_schedule.max_depth` | 4 | 0–64 |
+| `archives.enabled` | `true` | `false` hashes archives as plain files (zip, gzip, tar, nested) |
+| `archives.max_depth` | 3 | 0–8 nesting levels |
+| `archives.max_members` | 1000 | ≤ 10000 across all levels |
+| `archives.max_total_mb` | 256 | ≤ 1024 decompressed |
+| `archives.max_member_mb` | 64 | ≤ 1024; larger members are skipped and counted |
+| `archives.max_ratio` | 100 | 10–1000; exceeding it raises `SIQ.Heuristics.Archive.Bomb` (medium) and stops the expansion |
+| `archives.max_time` | `30s` | ≤ `10m` per file |
+| `allow_list.hashes` | none | ≤ 10000; lowercase hex SHA-256, SHA-1 or MD5 |
+| `allow_list.paths` | none | ≤ 256; absolute, local, prefix or glob with two fixed levels before any wildcard. Rules, heuristics and archive expansion are skipped there; a block-listed hash still flags |
+| `allow_list.ignore_rules` | none | ≤ 1000 rule names |
+| `cache.enabled` | `true` | Clean-file cache for scheduled scans only (never on-access) |
+| `cache.max_entries` | 200000 | ≤ 1000000 |
+| `cache.max_age` | `168h` | `1h`–`720h` |
+
+Detections carry `raw_event.recommended_action` (`{"type":
+"QUARANTINE_FILE", "params": {path, sha256}}`) so the console can raise the
+gated command. Automatic quarantine is **not** allowed: it needs an
+architect decision (`proposals/prevent-auto-quarantine.md`).
 
 Default canary folders: `X:\$SecurityIQ-Canary\` on every Windows fixed
 drive (hidden + system), `/var/lib/securityiq/canary` on Linux and macOS.
