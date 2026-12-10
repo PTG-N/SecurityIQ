@@ -342,9 +342,8 @@ n=$(sysctl -n hw.ncpu); pid=$(pgrep -f 'securityiq-agent serve' | head -1); echo
 
 ### g) Collect a triage bundle and save the upload
 
-> The `collect` module starts uploading its bundle only once the collect
-> lane's change is merged. Until then the command succeeds, but nothing is
-> uploaded and `devcp uploads` stays empty.
+> The `collect` module uploads the bundle after it completes the command
+> (merged; the Linux soak of 10 Dec 2026 uploaded a triage bundle this way).
 
 ```powershell
 .\devcp.exe send first COLLECT_ARTEFACT artefactId=triage -wait 300
