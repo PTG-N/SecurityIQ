@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/securityiq/agent/internal/sensors/etw"
@@ -65,9 +66,17 @@ const (
 	flagBackupSem     = 0x02000000
 	fileRenameInfo    = 3
 	fileDispositionIn = 4
-	errNotSameDevice  = 17
-	errFileExists     = 80
-	errAlreadyExists  = 183
+	// FileDispositionInfoEx and its flags (winbase.h).
+	fileDispositionInfoEx = 21
+	dispositionDelete     = 0x1
+	dispositionPosix      = 0x2
+	errInvalidFunction    = 1
+	errNotSupported       = 50
+	errInvalidParameter   = 87
+	errSharingViolation   = 32
+	errNotSameDevice      = 17
+	errFileExists         = 80
+	errAlreadyExists      = 183
 
 	ownerSecurityInformation = 0x00000001
 	seDACLProtected          = 0x1000
@@ -236,8 +245,16 @@ func winPutBack(src, path string, o fileOrigin) error {
 	// with a sharing violation while this handle is open (os.Open does not
 	// share delete), and deleting by handle removes exactly the object that
 	// was copied. Sharing is read-only, so nobody can change it meanwhile.
-	sh, err := openNoFollow(src, accFileReadData|accFileReadAttrs|accDelete|accSynchronize,
-		syscall.FILE_SHARE_READ, syscall.OPEN_EXISTING, false)
+	// A scanner (Defender) that opened the new store file without sharing
+	// delete makes this open fail for a moment: retry briefly. Nothing
+	// has been written yet, so a final failure restores nothing.
+	var sh syscall.Handle
+	err = retrySharing(func() error {
+		var e error
+		sh, e = openNoFollow(src, accFileReadData|accFileReadAttrs|accDelete|accSynchronize,
+			syscall.FILE_SHARE_READ, syscall.OPEN_EXISTING, false)
+		return e
+	})
 	if err != nil {
 		return &os.PathError{Op: "open", Path: src, Err: err}
 	}
@@ -277,15 +294,32 @@ func winPutBack(src, path string, o fileOrigin) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := deleteByHandle(sh); err != nil {
-		return fmt.Errorf("restored, but removing the stored copy failed: remove %s: %w", src, err)
+	// From here on the file is restored: a failure to remove the stored
+	// copy is reported as such (storedCopyLeftError), never as a failed
+	// restore.
+	if err := retrySharing(func() error { return deleteByHandle(sh) }); err != nil {
+		return &storedCopyLeftError{Err: &os.PathError{Op: "remove", Path: src, Err: err}}
 	}
-	// The delete takes effect when the last handle closes; close it now so
-	// the stored copy is gone when Restore returns.
+	// A legacy (non-POSIX) delete takes effect when the last handle
+	// closes; close ours now so the stored copy is gone when Restore
+	// returns.
 	if err := in.Close(); err != nil {
-		return fmt.Errorf("restored, but removing the stored copy failed: close %s: %w", src, err)
+		return &storedCopyLeftError{Err: &os.PathError{Op: "close", Path: src, Err: err}}
 	}
 	return nil
+}
+
+// retrySharing runs op again while it fails with a sharing violation, for
+// at most about 0.3 s (10, 20, 40, 80, 160 ms): long enough for an
+// on-access scanner to finish with a small file, short enough to hold the
+// store lock.
+func retrySharing(op func() error) error {
+	err := op()
+	for d := 10 * time.Millisecond; err != nil && errors.Is(err, syscall.Errno(errSharingViolation)) && d <= 160*time.Millisecond; d *= 2 {
+		time.Sleep(d)
+		err = op()
+	}
+	return err
 }
 
 // renameByHandle moves the open file h to dst (FileRenameInfo, never
@@ -314,10 +348,26 @@ func renameByHandle(h syscall.Handle, dst string) error {
 	return nil
 }
 
-// deleteByHandle marks the open file h for deletion on close.
+// deleteByHandle deletes the open file h. It asks for POSIX semantics
+// first (FileDispositionInfoEx, Windows 10 1709 / Server 2019 and later,
+// NTFS): the name goes away when this handle closes even if another
+// process, such as an AV scanner, still has the file open with delete
+// sharing. Where that class or flag is not supported (older Windows,
+// FAT/exFAT, some filters), it falls back to FileDispositionInfo, which
+// deletes when the last handle closes.
 func deleteByHandle(h syscall.Handle) error {
+	flags := uint32(dispositionDelete | dispositionPosix) // FILE_DISPOSITION_INFO_EX { DWORD Flags }
+	r, _, e := procSetFileInformationByHandle.Call(uintptr(h), fileDispositionInfoEx, uintptr(unsafe.Pointer(&flags)), 4)
+	if r != 0 {
+		return nil
+	}
+	switch errno, _ := e.(syscall.Errno); errno {
+	case errInvalidFunction, errNotSupported, errInvalidParameter:
+	default:
+		return e
+	}
 	var del uint32 = 1 // FILE_DISPOSITION_INFO { BOOLEAN DeleteFile }
-	r, _, e := procSetFileInformationByHandle.Call(uintptr(h), fileDispositionIn, uintptr(unsafe.Pointer(&del)), 4)
+	r, _, e = procSetFileInformationByHandle.Call(uintptr(h), fileDispositionIn, uintptr(unsafe.Pointer(&del)), 4)
 	if r == 0 {
 		return e
 	}

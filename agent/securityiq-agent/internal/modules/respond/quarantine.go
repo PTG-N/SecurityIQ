@@ -33,7 +33,25 @@ type QuarantineItem struct {
 	OwnerGID *int   `json:"owner_gid,omitempty"` // Unix
 	SDDL     string `json:"sddl,omitempty"`      // Windows owner + DACL
 	ParentID string `json:"parent_id,omitempty"` // identity of the original folder
+
+	// Warning is set by Restore when the file was restored but something
+	// after it was not done (the stored copy could not be removed). Never
+	// stored.
+	Warning string `json:"-"`
 }
+
+// storedCopyLeftError is returned by putBackFile when the file WAS
+// restored and only the removal of the stored copy failed. Restore turns
+// it into a warning on a successful result: reporting "failed" for a file
+// that is back in place would be false, and a retry would be refused
+// because the destination now exists.
+type storedCopyLeftError struct{ Err error }
+
+func (e *storedCopyLeftError) Error() string {
+	return "restored, but removing the stored copy failed: " + e.Err.Error()
+}
+
+func (e *storedCopyLeftError) Unwrap() error { return e.Err }
 
 // fileOrigin is what the platform file operations record about a file
 // they took out of its folder, and need to put it back the same way.
@@ -252,7 +270,15 @@ func (q *quarantineStore) Restore(id string) (QuarantineItem, error) {
 		return QuarantineItem{}, fmt.Errorf("refused: quarantined file was modified (hash %s, recorded %s)", sum, item.SHA256)
 	}
 	if err := putBackFile(bin, item.OriginalPath, item.origin()); err != nil {
-		return QuarantineItem{}, fmt.Errorf("restore: %w", err)
+		var left *storedCopyLeftError
+		if !errors.As(err, &left) {
+			return QuarantineItem{}, fmt.Errorf("restore: %w", err)
+		}
+		// Restored. One more try now that every handle of ours is
+		// closed (a scanner may have let go meanwhile).
+		if rmErr := os.Remove(bin); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			item.Warning = left.Error() + " (the copy stays in the protected quarantine store as " + bin + ")"
+		}
 	}
 	_ = os.Remove(q.metaPath(id))
 	return item, nil
