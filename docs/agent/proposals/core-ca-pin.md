@@ -2,7 +2,7 @@
 
 - **From:** core lane, round 6 (security review SR-05), 9 Dec 2026
 - **For:** release lane, next round
-- **Status:** proposed
+- **Status:** applied by the release lane, round 4 (10 Dec 2026)
 
 ## Core decision
 
