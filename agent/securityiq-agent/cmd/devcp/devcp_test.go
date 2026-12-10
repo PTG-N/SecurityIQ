@@ -348,10 +348,7 @@ func TestNonLoopbackRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.agentLn.Close()
-	s.adminLn.Close()
-	s.eventsLog.Close()
-	s.resLog.Close()
+	s.close() // every log, posture.jsonl included, or TempDir cleanup fails on Windows
 }
 
 func TestProductionRefused(t *testing.T) {

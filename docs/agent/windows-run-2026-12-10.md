@@ -1,0 +1,305 @@
+# Windows run of 10 Dec 2026: failures, root causes, fixes
+
+Evidence: `go test -count=1 ./...` on a Windows Server VM, Go 1.27.4
+windows/amd64, **not elevated** (21 packages ok, 7 failed), and the
+**elevated** run of the live tests with `SECURITYIQ_ETW_LIVE=1`
+(`TestETWFileRegistryLive`: registry-full-path=false). Fixes are on branch
+`lane/winfix-1`, one commit per package.
+
+Three Windows rules explain most of these failures:
+
+- An open file cannot be deleted or renamed over unless every handle on it
+  shares delete (`FILE_SHARE_DELETE`). Go's `os.Open` does not share it.
+- `t.TempDir` cleanup fails while any handle in the directory is open.
+- `os.Rename` onto a file another handle has open fails, and an open of a
+  file that is being renamed over can fail with "being used by another
+  process".
+
+## Failures
+
+### 1. `internal/modules/respond`: restore reports failure after restoring
+
+`TestRestoreKeepsOwnerAndDACL`, `TestQuarantineRestoreRoundTrip`,
+`TestQuarantineStoreDACL`: "restored, but removing the stored copy failed
+... being used by another process". This was a **product bug**: every
+successful restore on Windows reported failure.
+
+**Root cause.** `winPutBack` (`quarantine_windows.go`) opened the stored
+copy with `os.Open`, deferred its close, and called `os.Remove` on it while
+that handle was still open. The hash check in `Restore` had already closed
+its own handle, so it was not involved.
+
+**Fix.** The stored copy is opened by handle with DELETE access, without
+following a reparse point, and with read-only sharing (nobody can change
+it during the copy). After the copy, it is marked for deletion through
+that same handle (`FileDispositionInfo`), and the handle is closed. The
+object deleted is exactly the one copied. SR-03 is unchanged: the user-side
+path is still handle-verified with `GetFinalPathNameByHandleW`, and no
+links are followed. Unix was not affected (unlinking an open file is
+allowed).
+
+### 2. `internal/modules/collect`: `TestCollectionNotBlockedByUpload`
+
+"open ...uploads.json: being used by another process".
+
+**Root cause.** The test polled `uploads.json` with an unsynchronised
+`os.ReadFile` while the uploader goroutine replaced it with `os.Rename`.
+Handles were closed on every path; the problem was the overlap.
+
+**Fix.** Every read and write of `uploads.json` goes through the module's
+`fileMu` (`readUploadsFile`, `saveUploads`), and the tests read through the
+same lock. On Windows the replace is retried briefly (five tries over
+10-160 ms) for outside processes, such as an AV scanner, that hold the file
+open for a moment.
+
+### 3. `cmd/agent`: `TestServeRequiresPinnedHTTPS`
+
+`commands\executed-commands.log` was still open at TempDir cleanup.
+
+**Root cause.** The missing-CA refusal was already clean: it refuses
+before any state is opened. The leak came from the test's `http://` case.
+`agent.New` opened the replay log, then `controlplane.New` rejected the
+non-https URL, and `New` returned without closing the log. Every other
+error return after the replay store opened leaked it the same way. `join`
+never closed the agent on any path.
+
+**Fix.** `agent.New` closes the replay log on every failure return
+(`internal/agent`; `TestNewRefusalClosesState` checks for leftover
+descriptors on Linux). `join` defers `a.Close()` (`cmd/agent`). `serve`'s
+`Run` already closed the agent on return.
+
+### 4. `cmd/devcp`: `TestNonLoopbackRefused`
+
+`posture.jsonl` was still open at TempDir cleanup.
+
+**Root cause.** The refusals validate addresses before anything is opened.
+In the test's success case, the server was closed field by field, and
+`postureLog` (added later) was missed. `newServer` also returned with its
+logs and listeners open when a step after the first log failed.
+
+**Fix.** `server.close()` releases every listener and log. `newServer`
+calls it on every failure return, `Serve` calls it on exit, and the test
+uses it.
+
+### 5. `internal/modules/prevent`: `TestArchiveNested`, `TestArchiveEncryptedAndCorrupt`
+
+The VM showed an extra finding `bundle.tar!pkg/inner.zip=SIQ_Test_Marker`,
+and a first finding with member `""`.
+
+**Root cause.** This is Go-version-specific, not Windows-specific, and not
+a path-separator problem: member names are joined with `!` from the raw
+zip/tar names and never pass through `filepath`. Go 1.27's deflate writes
+the small test sample as a *stored* (uncompressed) block, where Go 1.24
+compresses it. The marker is then readable in the zip's raw bytes, and the
+container's own rule scan repeats its member's match. In the second test
+the repeat on the outer file sorts first, hence member `""`. This was
+reproduced on Go 1.24 by writing the member with `zip.Store`.
+
+**Decision (product behaviour).** Match ClamAV: one detection per piece of
+content, and the same result whether a writer stores or deflates.
+
+- A rule finding on a container (the file itself, or a nested archive
+  member) is dropped when the same rule also matched a member inside it.
+  The match is reported once, on the most specific member, with that
+  member's SHA-256.
+- A rule that matches the container but no member inside it is still
+  reported on the container, for example data appended after the
+  archive.
+- Hash findings are never dropped: they identify distinct content.
+
+**Also fixed (same package).** With `GODEBUG=zipinsecurepath=0`,
+`zip.NewReader` returns `ErrInsecurePath` *together with a usable reader*,
+and the engine skipped the whole archive. A zip with `../` member names,
+typical of malicious archives, therefore went unscanned. Such archives are
+now scanned. Member names are only reported, never used as paths.
+
+New tests: `TestArchiveStoredMemberReportedOnce` (stored zip, nested stored
+zip, marker appended after the archive) and
+`TestArchiveInsecureMemberNamesScanned`. Both failed before the fix on
+Go 1.24, and neither depends on the Go version's compressor.
+
+### 6. `internal/sensors/esf`: `TestDiffDir`, `TestFirewallIsolateReleaseSequence`
+
+**Root cause.** `DiffDir` is darwin path logic in a platform-neutral file,
+and it used `filepath.Join`, so Windows produced `\w\b.txt`.
+`pf_test.go:150` asserted 0600 files and a 0700 folder, which Windows
+cannot represent (Go reports 0666/0777 there).
+
+**Fix.** `DiffDir` uses `path.Join`. It is called only from
+`kqueue_darwin.go`, where the result is identical. The mode assertions
+are skipped on Windows, with a comment saying they check darwin-only
+behaviour; the files must still exist. `pf.go`'s `filepath` use builds
+real state-file paths on the host and is correct.
+
+### 7. `internal/modules/telemetry`: registry key without its full path (elevated run)
+
+`TestETWFileRegistryLive`: registry-full-path=false. File events were all
+correct.
+
+**Not a code regression.** Since f825631 (9 Dec), nothing has changed in
+the registry mapping, the key tracker (`trackers.go`), the Kernel-Registry
+provider set-up or the live assertion; windows round 4 (rate caps,
+per-minute de-dup with `repeat_count`) touched only network and DNS
+events. That run has the first full-path assertion this repository has
+recorded. The STATUS line for 9 Dec covers process, file and registry
+events, not the full key path.
+
+**There is no KCB path to restore.** Microsoft-Windows-Kernel-Registry, the
+provider a private session can enable, has no KCB create/rundown events;
+those exist only in the classic NT Kernel Logger. The provider's
+CreateKey/OpenKey events carry `KeyObject`, `BaseObject` and a relative
+`RelativeName`, with `BaseName` normally empty. SetValueKey and CloseKey
+carry only `KeyObject`, plus an empty or relative `KeyName`. The full
+path must be built by correlating `KeyObject` and `BaseObject`, which the
+tracker does.
+
+**Root cause.** The tracker assumed events arrive in order. The sensor's
+real-time session delivers each CPU's buffer when it flushes (FlushTimer
+1 s) and does not merge buffers by time. When `reg.exe`'s thread moves
+between CPUs, three things can happen:
+
+- the SetValueKey arrives before the CreateKey that names its `KeyObject`
+- the CreateKey arrives before the OpenKey of its base
+  (`\REGISTRY\USER\<SID>`), which breaks the chain
+- the CloseKey arrives before the SetValueKey, which removes the name
+  first
+
+Each leaves the relative `Software\SecurityIQ-Test`, which the test
+rejects because it lacks the `HKU\` prefix.
+
+**Fix (`trackers.go`, `sensor_windows.go`).**
+
+- An entry whose base is not known yet is kept as (base, relative name)
+  and resolved when the base's open arrives.
+- A closed key is kept for 3 s before it is forgotten.
+- A change event whose key is unknown is held for up to 3 s (at most 4096
+  held). `Run` releases held events every 500 ms: resolved if the key is
+  now known, otherwise as before (relative name, `key_resolved=false`).
+  Everything held is emitted when the sensor stops.
+- Keys opened before the session started still cannot be resolved; their
+  events are now delayed by up to 3 s.
+
+**Recorded-sequence tests.**
+
+- `TestRegistryFullPathRecordedSequence` (runs on every OS) replays the
+  `reg add HKCU\Software\SecurityIQ-Test /v probe` sequence: OpenKey of
+  `\REGISTRY\USER\<SID>`, then CreateKey relative to it with an empty
+  `BaseName`, then SetValueKey with an empty `KeyName`, then two
+  CloseKeys. It replays this in order and in four reordered deliveries,
+  and asserts `HKU\<SID>\Software\SecurityIQ-Test` with
+  `key_resolved=true`.
+- `TestRegistryUnknownKeyReleasedAfterHold` checks that an unknown key is
+  released after the hold and that the hold limit is applied.
+- `TestSensorRegistryReorderedRecords` (Windows) drives the reordered
+  records through `handleRegistry`.
+
+**Residual risk.** OpenKey and CloseKey decodes are still capped at
+4000/s (`maxRegOpenDecodes`, a CPU-budget decision). On a host with more
+registry opens than that, the open that names a key can still be sampled
+away. The status detail then says "high-volume file/registry events
+sampled (N skipped)". If the live test still fails, paste every
+`registry_set key=... resolved=...` line and the `health:` line from its
+output.
+
+## Same bug classes elsewhere (sweep of the whole agent)
+
+| Class | Found | Fix |
+| --- | --- | --- |
+| Files left open on early returns | `agent.New` replay log; devcp `newServer`; `join` (above) | as above; every other open in the agent closes on all paths |
+| State files replaced while another goroutine reads them | `internal/agent`: modules read `<kind>/current` and `<version>.sig` (posture on every sweep) while an update or SR-22 re-sign renames over them, so an update could fail while a sweep was reading | `artMu` RWMutex orders reads and installs |
+| | `internal/modules/software`: `installs.json` was read on the command goroutine while jobs replaced it; install and uninstall did unlocked load-modify-save; uninstall saved the copy loaded before msiexec, losing records written meanwhile (all OSes) | `recMu` with `readRecords` / `updateRecords`; uninstall re-reads under the lock; `TestInstallRecordsConcurrentUpdates` |
+| `filepath` on non-OS paths | esf `DiffDir` (above). Archive members already use `!` and raw names | — |
+| Mode assertions in tests that run on Windows | esf `pf_test.go` (above). Every other one is already behind `runtime.GOOS != "windows"` | — |
+
+Checked and left as they are:
+
+- Patch, inventory, collect-schedule, prevent-canary, FIM, policy and
+  keyring state are read only at start or under the writer's own lock.
+- Spool files have unique names.
+- `health.json` is written by the agent and read by the separate
+  apply-update process. A collision is transient: apply-update polls and
+  treats a failed read as "not yet", and the writer retries.
+- `staged.go` (agent binary `current`) is read by apply-update, another
+  process. No in-process lock can cover it, and the release lane owns
+  that hand-over.
+
+## Go 1.24 (here) vs Go 1.27.4 (VM)
+
+Only Go 1.24.7 is available here, and `go.mod` says `go 1.24`, which fixes
+the GODEBUG defaults. No fix depends on behaviour that differs between the
+two versions:
+
+- **prevent:** the failure *was* a compressor difference. The fix makes
+  findings independent of it, and the new test uses `zip.Store` explicitly.
+  The `ErrInsecurePath` fix handles both `zipinsecurepath` settings; its
+  test sets `GODEBUG` itself.
+- **respond:** the fix uses its own `CreateFile` and `FileDispositionInfo`
+  and does not depend on how `os.Open` or `os.Remove` share files in a
+  given Go release.
+- **collect, agent, software:** the mutexes work whatever `os.Rename`
+  does on Windows.
+- **telemetry:** ETW delivery order does not depend on Go.
+
+What could not be verified here: the Windows behaviour itself. Every
+package compiles for Windows (`GOOS=windows go test -c`), and the logic
+of every fix is unit-tested on Linux with `-race`.
+
+## Re-run on the VM
+
+Update the checkout to `lane/winfix-1` first:
+
+```powershell
+cd C:\src\securityiq
+git fetch origin
+git checkout lane/winfix-1
+git pull --ff-only
+cd C:\src\securityiq\agent\securityiq-agent
+New-Item -ItemType Directory -Force C:\siq-test | Out-Null
+```
+
+**1. Normal (not elevated) PowerShell:**
+
+```powershell
+cd C:\src\securityiq\agent\securityiq-agent
+go version | Tee-Object -FilePath C:\siq-test\w4-all.txt
+go test -count=1 ./... 2>&1 | Tee-Object -FilePath C:\siq-test\w4-all.txt -Append
+go test -count=1 -v ./internal/modules/respond/ ./internal/modules/collect/ ./internal/modules/prevent/ ./internal/sensors/esf/ ./cmd/agent/ ./cmd/devcp/ 2>&1 | Tee-Object -FilePath C:\siq-test\w4-fixed.txt
+```
+
+Pass: every package line starts with `ok` or says `no test files`.
+
+**2. Administrator PowerShell (live ETW; one trace session, the key
+`HKCU\Software\SecurityIQ-Test` created and deleted, one failed sign-in of
+a made-up account):**
+
+```powershell
+cd C:\src\securityiq\agent\securityiq-agent
+$env:SECURITYIQ_ETW_LIVE = "1"
+go test -count=1 -v ./internal/modules/telemetry/ ./internal/sensors/etw/ 2>&1 | Tee-Object -FilePath C:\siq-test\w4-live.txt
+go test -count=1 -v -run "TestQuarantineStoreDACL|TestRestoreKeepsOwnerAndDACL|TestWFPEngineReadOnly|TestBlockProcess" ./internal/modules/respond/ 2>&1 | Tee-Object -FilePath C:\siq-test\w4-live.txt -Append
+Remove-Item Env:\SECURITYIQ_ETW_LIVE
+```
+
+Pass: `--- PASS: TestETWFileRegistryLive` with a line
+`registry_set key=HKU\S-1-5-21-...\Software\SecurityIQ-Test value=probe resolved=true`.
+`TestSecurityLogLive` skips until Logon auditing is on. On the VM:
+`auditpol /set /subcategory:"Logon" /success:enable /failure:enable`,
+then repeat step 2.
+
+**3. Isolation live tests: VM only, RISK.** Take a VM snapshot first. They
+cut the VM off the network, and an interrupted run can leave it offline
+until you run them again or revert the snapshot. They stay behind
+`SECURITYIQ_ISOLATION_TEST=1`. Run them only on the VM console, as in
+TESTING.md step W15:
+
+```powershell
+cd C:\src\securityiq\agent\securityiq-agent
+$env:SECURITYIQ_ISOLATION_TEST = "1"
+$env:SECURITYIQ_ISOLATION_ALLOW = "192.168.1.1"   # the VM's default gateway (ipconfig)
+go test -count=1 -v -run "TestWFPIsolationLive|TestIsolationLive" ./internal/modules/respond/ 2>&1 | Tee-Object -FilePath C:\siq-test\w4-isolation.txt
+Remove-Item Env:\SECURITYIQ_ISOLATION_TEST
+Remove-Item Env:\SECURITYIQ_ISOLATION_ALLOW
+```
+
+Send back: `w4-all.txt`, `w4-fixed.txt`, `w4-live.txt` and, if run,
+`w4-isolation.txt`.

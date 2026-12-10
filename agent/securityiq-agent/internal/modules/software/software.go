@@ -93,6 +93,10 @@ type Module struct {
 	health   module.Health
 	done     chan struct{}
 	opMu     sync.Mutex
+	// recMu serialises installs.json: every read, and every load-modify-
+	// save, so concurrent commands never lose a record and a read never
+	// overlaps the atomic replace (which fails on Windows).
+	recMu    sync.Mutex
 	rt       module.Runtime
 	ctx      context.Context
 	stopLoop context.CancelFunc

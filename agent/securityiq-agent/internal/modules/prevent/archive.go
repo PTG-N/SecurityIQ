@@ -182,7 +182,42 @@ func (e *Engine) scanArchive(res *FileResult, f string, ra io.ReaderAt, size int
 		deadline: time.Now().Add(al.MaxDuration), info: &ArchiveInfo{Format: f}}
 	_ = s.container(f, ra, io.NewSectionReader(ra, 0, size), size, "", 1)
 	res.Archive = s.info
-	res.Findings = append(res.Findings, s.findings...)
+	res.Findings = dropContainerEchoes(append(res.Findings, s.findings...))
+}
+
+// dropContainerEchoes removes a rule finding on a container (the file
+// itself, Member "", or a nested archive member) when the same rule also
+// matched a member inside that container. A stored (uncompressed) member
+// leaves its bytes readable in the container, so the container's raw scan
+// repeats the member's match; whether a writer stores or deflates a member
+// is its own choice (Go 1.27's deflate stores small inputs that Go 1.24
+// compresses). Reporting the match once, on the most specific member, keeps
+// the result independent of that choice. A rule that matches the container
+// but no member inside it (e.g. data appended after the archive) is kept,
+// and hash findings are never dropped: they identify distinct content.
+func dropContainerEchoes(fs []Finding) []Finding {
+	inside := func(member, container string) bool {
+		if container == "" {
+			return member != ""
+		}
+		return strings.HasPrefix(member, container+"!")
+	}
+	kept := make([]Finding, 0, len(fs))
+	for i, f := range fs {
+		echo := false
+		if f.Source == "yara" {
+			for j, g := range fs {
+				if j != i && g.Source == "yara" && g.Rule == f.Rule && inside(g.Member, f.Member) {
+					echo = true
+					break
+				}
+			}
+		}
+		if !echo {
+			kept = append(kept, f)
+		}
+	}
+	return kept
 }
 
 // container expands one archive at nesting level depth. ra is set for zip.
@@ -190,7 +225,10 @@ func (s *archScan) container(f string, ra io.ReaderAt, r io.Reader, size int64, 
 	switch f {
 	case "zip":
 		zr, err := zip.NewReader(ra, size)
-		if err != nil {
+		// ErrInsecurePath (GODEBUG zipinsecurepath=0) comes with a usable
+		// reader: names that escape a folder are a reason to look, not to
+		// skip. Member names are only reported, never used as paths.
+		if err != nil && !(errors.Is(err, zip.ErrInsecurePath) && zr != nil) {
 			s.info.Skipped++
 			return nil
 		}

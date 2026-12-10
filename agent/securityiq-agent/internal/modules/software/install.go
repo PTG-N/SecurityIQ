@@ -113,6 +113,27 @@ func saveRecords(dir string, r *installRecords) error {
 	return os.Rename(tmp, filepath.Join(dir, installsFile))
 }
 
+// readRecords loads installs.json under recMu.
+func (m *Module) readRecords(dir string) (*installRecords, error) {
+	m.recMu.Lock()
+	defer m.recMu.Unlock()
+	return loadRecords(dir)
+}
+
+// updateRecords loads, changes and saves installs.json as one step under
+// recMu, so a concurrent install or uninstall never overwrites another's
+// record with a stale copy.
+func (m *Module) updateRecords(dir string, change func(*installRecords)) error {
+	m.recMu.Lock()
+	defer m.recMu.Unlock()
+	recs, err := loadRecords(dir)
+	if err != nil {
+		return err
+	}
+	change(recs)
+	return saveRecords(dir, recs)
+}
+
 // swJob is one accepted software command.
 type swJob struct {
 	c      command.Command
@@ -210,7 +231,7 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 			return fail("this agent cannot fetch signed software packages yet (see docs/agent/proposals/modules-r3-software-artifact-fetch.md); nothing was installed")
 		}
 	} else {
-		recs, err := loadRecords(rt.StateDir())
+		recs, err := m.readRecords(rt.StateDir())
 		if err != nil {
 			return fail("cannot read install records: " + err.Error())
 		}
@@ -512,13 +533,11 @@ func (m *Module) runInstall(ctx context.Context, rt module.Runtime, c command.Co
 	if !ok {
 		return failed(id, "install failed: "+detail, out)
 	}
-	recs, lerr := loadRecords(rt.StateDir())
-	if lerr == nil {
+	lerr := m.updateRecords(rt.StateDir(), func(recs *installRecords) {
 		recs.Installs[id] = installRecord{SoftwareID: id, Format: man.Format,
 			ProductCode: vp.props.ProductCode, ProductCodeFromPackage: vp.props.ProductCode != "", Signer: vp.sig.Signer,
 			Name: man.Product.Name, Version: man.Product.Version, SHA256: man.SHA256, CommandID: c.ID, InstalledAt: time.Now().UTC()}
-		lerr = saveRecords(rt.StateDir(), recs)
-	}
+	})
 	msg := fmt.Sprintf("installed %s %s", man.Product.Name, man.Product.Version)
 	if reboot {
 		msg += "; reboot required (the agent does not reboot)"
@@ -534,7 +553,7 @@ func (m *Module) runUninstall(ctx context.Context, rt module.Runtime, c command.
 	if !m.waitBudget(ctx, rt) {
 		return stopping(id)
 	}
-	recs, err := loadRecords(rt.StateDir())
+	recs, err := m.readRecords(rt.StateDir())
 	if err != nil {
 		return failed(id, "cannot read install records: "+err.Error(), nil)
 	}
@@ -565,8 +584,9 @@ func (m *Module) runUninstall(ctx context.Context, rt module.Runtime, c command.
 			return failed(id, "uninstall failed: "+detail, out)
 		}
 	}
-	delete(recs.Installs, id)
-	if err := saveRecords(rt.StateDir(), recs); err != nil {
+	// Re-read under the lock: recs is from before the (long) uninstall,
+	// and saving it would drop installs recorded meanwhile.
+	if err := m.updateRecords(rt.StateDir(), func(r *installRecords) { delete(r.Installs, id) }); err != nil {
 		msg += "; the install record could not be removed: " + err.Error()
 	}
 	if reboot {

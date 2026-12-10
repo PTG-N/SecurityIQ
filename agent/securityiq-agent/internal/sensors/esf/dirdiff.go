@@ -1,7 +1,7 @@
 package esf
 
 import (
-	"path/filepath"
+	"path"
 	"sort"
 	"time"
 )
@@ -55,12 +55,12 @@ func DiffDir(dir string, old, cur map[string]Entry) []Change {
 	renamedFrom := map[string]bool{}
 	for _, name := range names {
 		e := cur[name]
-		p := filepath.Join(dir, name)
+		p := path.Join(dir, name)
 		o, existed := old[name]
 		switch {
 		case !existed:
 			if from, ok := gone[e.Ino]; ok && e.Ino != 0 {
-				out = append(out, Change{Kind: Renamed, Path: p, OldPath: filepath.Join(dir, from), Entry: e})
+				out = append(out, Change{Kind: Renamed, Path: p, OldPath: path.Join(dir, from), Entry: e})
 				renamedFrom[from] = true
 				delete(gone, e.Ino)
 			} else {
@@ -80,7 +80,7 @@ func DiffDir(dir string, old, cur map[string]Entry) []Change {
 	}
 	sort.Strings(del)
 	for _, name := range del {
-		out = append(out, Change{Kind: Deleted, Path: filepath.Join(dir, name), Entry: old[name]})
+		out = append(out, Change{Kind: Deleted, Path: path.Join(dir, name), Entry: old[name]})
 	}
 	return out
 }

@@ -304,7 +304,10 @@ func (a *Agent) handleUpdate(ctx context.Context, n controlplane.UpdateNotice) {
 			return
 		}
 		sigPath := filepath.Join(a.cfg.StateDir, "artifacts", n.Kind, n.Version+".sig")
-		if err := writeFileAtomic(sigPath, sig); err != nil {
+		a.artMu.Lock()
+		err := writeFileAtomic(sigPath, sig)
+		a.artMu.Unlock()
+		if err != nil {
 			report("failed", "storing the new signature: "+err.Error())
 			return
 		}
@@ -321,7 +324,10 @@ func (a *Agent) handleUpdate(ctx context.Context, n controlplane.UpdateNotice) {
 			return
 		}
 	}
-	if err := installArtifactFile(a.cfg.StateDir, n.Kind, n.Version, tmp, sig); err != nil {
+	a.artMu.Lock()
+	err = installArtifactFile(a.cfg.StateDir, n.Kind, n.Version, tmp, sig)
+	a.artMu.Unlock()
+	if err != nil {
 		report("failed", "install: "+err.Error())
 		return
 	}

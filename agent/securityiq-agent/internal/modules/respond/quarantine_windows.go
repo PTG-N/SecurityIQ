@@ -231,10 +231,17 @@ func winPutBack(src, path string, o fileOrigin) error {
 	if o.ParentID != "" && fileIdentity(pfi) != o.ParentID {
 		return fmt.Errorf("refused: folder %s was replaced since the file was quarantined", filepath.Dir(canon))
 	}
-	in, err := os.Open(src)
+	// The stored copy is opened with DELETE access and removed through this
+	// same handle once the restore is complete: os.Remove(src) would fail
+	// with a sharing violation while this handle is open (os.Open does not
+	// share delete), and deleting by handle removes exactly the object that
+	// was copied. Sharing is read-only, so nobody can change it meanwhile.
+	sh, err := openNoFollow(src, accFileReadData|accFileReadAttrs|accDelete|accSynchronize,
+		syscall.FILE_SHARE_READ, syscall.OPEN_EXISTING, false)
 	if err != nil {
-		return err
+		return &os.PathError{Op: "open", Path: src, Err: err}
 	}
+	in := os.NewFile(uintptr(sh), src) // owns sh
 	defer in.Close()
 	h, err := openNoFollow(canon, accGenericWrite|accDelete|accReadControl|accWriteDAC|accWriteOwner|accSynchronize,
 		0, syscall.CREATE_NEW, false)
@@ -270,8 +277,13 @@ func winPutBack(src, path string, o fileOrigin) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := os.Remove(src); err != nil {
-		return fmt.Errorf("restored, but removing the stored copy failed: %w", err)
+	if err := deleteByHandle(sh); err != nil {
+		return fmt.Errorf("restored, but removing the stored copy failed: remove %s: %w", src, err)
+	}
+	// The delete takes effect when the last handle closes; close it now so
+	// the stored copy is gone when Restore returns.
+	if err := in.Close(); err != nil {
+		return fmt.Errorf("restored, but removing the stored copy failed: close %s: %w", src, err)
 	}
 	return nil
 }

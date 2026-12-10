@@ -172,9 +172,11 @@ func gone(path string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-func readUploads(t *testing.T, dir string) *uploadState {
+// readUploads reads m's state file under the module's file lock: a bare
+// read races the uploader's atomic replace, which fails on Windows.
+func readUploads(t *testing.T, m *Module) *uploadState {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(dir, uploadsFile))
+	data, err := m.readUploadsFile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +220,7 @@ func TestUploadSuccessDeletesBundle(t *testing.T) {
 		t.Fatalf("upload calls %v", calls)
 	}
 	rt.up.check(t)
-	waitFor(t, "state entry dropped", func() bool { return len(readUploads(t, rt.Dir).Bundles) == 0 })
+	waitFor(t, "state entry dropped", func() bool { return len(readUploads(t, m).Bundles) == 0 })
 	if len(rt.Invalid()) != 0 {
 		t.Fatalf("invalid events %v", rt.Invalid())
 	}
@@ -233,7 +235,7 @@ func TestUploadFailureKeepsBundleAndRetries(t *testing.T) {
 	if gone(path) {
 		t.Fatal("bundle deleted after a failed upload")
 	}
-	e := readUploads(t, rt.Dir).Bundles[filepath.Base(path)]
+	e := readUploads(t, m).Bundles[filepath.Base(path)]
 	if e == nil || e.State != uploadPending || e.Ref != "" || e.Attempts < 1 || e.LastError == "" {
 		t.Fatalf("state entry %+v", e)
 	}
@@ -255,7 +257,7 @@ func TestUploadResumesAfterRestart(t *testing.T) {
 	if gone(path) {
 		t.Fatal("bundle lost before restart")
 	}
-	if e := readUploads(t, dir).Bundles[filepath.Base(path)]; e == nil || e.CommandID != c.ID {
+	if e := readUploads(t, m1).Bundles[filepath.Base(path)]; e == nil || e.CommandID != c.ID {
 		t.Fatalf("state entry %+v", e)
 	}
 	// A new module instance (as after an agent restart) resumes at start-up
@@ -279,14 +281,14 @@ func TestUploadDeadlineHonoured(t *testing.T) {
 	c, done := collectOne(t, m, rt.Runtime)
 	path := done.Output["device_path"].(string)
 	waitFor(t, "first attempt", func() bool { return len(rt.up.Calls()) >= 1 })
-	e := readUploads(t, rt.Dir).Bundles[filepath.Base(path)]
+	e := readUploads(t, m).Bundles[filepath.Base(path)]
 	if want := c.IssuedAt.Add(2*time.Hour + 15*time.Minute); e == nil || !e.Deadline.Equal(want) {
 		t.Fatalf("deadline %+v, want %s", e, want)
 	}
 	clk.Add(2*time.Hour + 15*time.Minute + time.Second)
 	m.kickUploads()
 	waitFor(t, "bundle pruned after the deadline", func() bool { return gone(path) })
-	waitFor(t, "state entry dropped", func() bool { return len(readUploads(t, rt.Dir).Bundles) == 0 })
+	waitFor(t, "state entry dropped", func() bool { return len(readUploads(t, m).Bundles) == 0 })
 	n := len(rt.up.Calls())
 	time.Sleep(60 * time.Millisecond)
 	if len(rt.up.Calls()) != n {
@@ -394,7 +396,7 @@ func TestCollectionNotBlockedByUpload(t *testing.T) {
 		t.Fatalf("%d upload calls, want the one hung upload", n)
 	}
 	close(rt.up.block)
-	waitFor(t, "all bundles uploaded", func() bool { return len(readUploads(t, rt.Dir).Bundles) == 0 })
+	waitFor(t, "all bundles uploaded", func() bool { return len(readUploads(t, m).Bundles) == 0 })
 	rt.up.check(t)
 }
 

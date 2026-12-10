@@ -272,3 +272,59 @@ func TestArchivePacedByBudget(t *testing.T) {
 		t.Fatal("incomplete archive cached")
 	}
 }
+
+// A stored (uncompressed) member leaves the marker readable in the
+// container's raw bytes too. Whether a compressor stores or deflates a
+// member is its own choice (Go 1.27's deflate stores the small test sample
+// that Go 1.24 compresses), so the engine reports the match once, on the
+// most specific member, whichever way the member was written.
+func TestArchiveStoredMemberReportedOnce(t *testing.T) {
+	e := markerEngine(t)
+	stored := func(ms ...member) []byte {
+		var b bytes.Buffer
+		w := zip.NewWriter(&b)
+		for _, m := range ms {
+			f, err := w.CreateHeader(&zip.FileHeader{Name: m.name, Method: zip.Store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Write(m.data)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	z := stored(member{name: "m.bin", data: sample()})
+	if !bytes.Contains(z, sample()) {
+		t.Fatal("stored zip does not hold the raw sample")
+	}
+	r := scanBytesAsFile(t, e, "s.zip", z, Limits{})
+	if got := memberFindings(r); r.Verdict != VerdictMalicious || len(got) != 1 || got[0] != "m.bin=SIQ_Test_Marker" {
+		t.Fatalf("stored zip: %v", got)
+	}
+	tgz := mkGzip(t, "bundle.tar", mkTar(t, member{name: "pkg/inner.zip", data: stored(member{name: "deep/marker.bin", data: sample()})}))
+	r = scanBytesAsFile(t, e, "bundle.tar.gz", tgz, Limits{})
+	if got := memberFindings(r); len(got) != 1 || got[0] != "bundle.tar!pkg/inner.zip!deep/marker.bin=SIQ_Test_Marker" {
+		t.Fatalf("nested stored zip: %v", got)
+	}
+	// A match in the container outside any member (here: data appended
+	// after the archive) is still reported on the container.
+	r = scanBytesAsFile(t, e, "tail.zip", append(mkZip(t, member{name: "a.txt", data: []byte("x")}), sample()...), Limits{})
+	if got := memberFindings(r); len(got) != 1 || got[0] != "=SIQ_Test_Marker" {
+		t.Fatalf("appended marker: %v", got)
+	}
+}
+
+// Member names that would escape an extraction folder ("../") are exactly
+// what malicious archives use. With GODEBUG=zipinsecurepath=0 archive/zip
+// returns ErrInsecurePath together with a usable reader; the members must
+// still be scanned, not the whole archive skipped.
+func TestArchiveInsecureMemberNamesScanned(t *testing.T) {
+	t.Setenv("GODEBUG", "zipinsecurepath=0")
+	e := markerEngine(t)
+	r := scanBytesAsFile(t, e, "escape.zip", mkZip(t, member{name: "../../evil.bin", data: sample()}), Limits{})
+	if got := memberFindings(r); r.Verdict != VerdictMalicious || len(got) != 1 || got[0] != "../../evil.bin=SIQ_Test_Marker" || r.Archive.Skipped != 0 {
+		t.Fatalf("insecure names: %v %+v", got, r.Archive)
+	}
+}

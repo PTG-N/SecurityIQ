@@ -141,6 +141,14 @@ func newServer(o serveOptions) (*server, error) {
 	}
 	s := &server{opts: o, keys: keys, devices: map[string]*device{},
 		queues: map[string][]controlplane.ServerMessage{}, wake: map[string]chan struct{}{}}
+	// Release every file and listener opened below if a later step fails:
+	// Windows cannot delete a directory while a log in it is open.
+	ok := false
+	defer func() {
+		if !ok {
+			s.close()
+		}
+	}()
 	if err := s.loadState(); err != nil {
 		return nil, err
 	}
@@ -191,14 +199,30 @@ func newServer(o serveOptions) (*server, error) {
 	}
 	s.agentSrv = &http.Server{Handler: mux, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
 	if s.adminLn, err = net.Listen("tcp", o.AdminAddr); err != nil {
-		s.agentLn.Close()
 		return nil, err
 	}
 	if err := writeFile0600(filepath.Join(o.Dir, "admin.addr"), []byte(s.adminLn.Addr().String()+"\n")); err != nil {
 		return nil, err
 	}
 	s.adminSrv = &http.Server{Handler: s.adminMux(), ReadHeaderTimeout: 10 * time.Second}
+	ok = true
 	return s, nil
+}
+
+// close releases the listeners and log files that are open. It is used
+// when newServer fails part-way, after Serve, and by tests that build a
+// server without serving it.
+func (s *server) close() {
+	for _, ln := range []net.Listener{s.agentLn, s.adminLn} {
+		if ln != nil {
+			ln.Close()
+		}
+	}
+	for _, f := range []*os.File{s.eventsLog, s.resLog, s.postureLog} {
+		if f != nil {
+			f.Close()
+		}
+	}
 }
 
 const banner = `
@@ -237,9 +261,7 @@ func (s *server) Serve(ctx context.Context) error {
 	defer cancel()
 	_ = s.agentSrv.Shutdown(sctx)
 	_ = s.adminSrv.Shutdown(sctx)
-	s.eventsLog.Close()
-	s.resLog.Close()
-	s.postureLog.Close()
+	s.close()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}

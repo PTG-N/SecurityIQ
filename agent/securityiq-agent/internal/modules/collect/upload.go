@@ -109,7 +109,7 @@ func (m *Module) uploadRetry() time.Duration {
 // not uploaded (they are still pruned as usual).
 func (m *Module) loadUploads() *uploadState {
 	st := &uploadState{Version: 1, Bundles: map[string]*uploadEntry{}}
-	data, err := os.ReadFile(m.uploadsPath())
+	data, err := m.readUploadsFile()
 	if errors.Is(err, os.ErrNotExist) {
 		return st
 	}
@@ -131,6 +131,16 @@ func (m *Module) loadUploads() *uploadState {
 	return st
 }
 
+// readUploadsFile reads uploads.json under fileMu, so it never overlaps the
+// replace in saveUploads. On Windows an open file cannot be renamed over and
+// a file being renamed over cannot be opened ("used by another process").
+func (m *Module) readUploadsFile() ([]byte, error) {
+	path := m.uploadsPath()
+	m.fileMu.Lock()
+	defer m.fileMu.Unlock()
+	return os.ReadFile(path)
+}
+
 // saveUploads writes the state atomically (0600). Call with upMu held.
 func (m *Module) saveUploads() error {
 	path := m.uploadsPath()
@@ -138,6 +148,8 @@ func (m *Module) saveUploads() error {
 	if err != nil {
 		return err
 	}
+	m.fileMu.Lock()
+	defer m.fileMu.Unlock()
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-uploads-*")
 	if err != nil {
 		return err
@@ -154,11 +166,24 @@ func (m *Module) saveUploads() error {
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(tmp.Name(), 0o600)
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := replaceFile(tmp.Name(), path); err != nil {
 		os.Remove(tmp.Name())
 		return err
 	}
 	return nil
+}
+
+// replaceFile renames tmp over path. On Windows the replace fails while
+// another process (an anti-virus scanner, a backup or indexing service)
+// briefly holds path open without FILE_SHARE_DELETE; this module's own
+// readers are excluded by fileMu, so a short bounded retry covers the rest.
+func replaceFile(tmp, path string) error {
+	err := os.Rename(tmp, path)
+	for i := 0; err != nil && runtime.GOOS == "windows" && i < 5; i++ {
+		time.Sleep(time.Duration(10<<i) * time.Millisecond) // 10ms .. 160ms
+		err = os.Rename(tmp, path)
+	}
+	return err
 }
 
 func (m *Module) logf(format string, args ...interface{}) {

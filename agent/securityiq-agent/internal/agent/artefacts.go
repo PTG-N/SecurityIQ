@@ -100,6 +100,8 @@ func (a *Agent) readVerifiedArtefact(kind string) ([]byte, string, error) {
 		}
 		return nil, "", errors.New("device is not enrolled: no command key to verify against")
 	}
+	a.artMu.RLock()
+	defer a.artMu.RUnlock()
 	return ReadVerifiedArtifact(a.cfg.StateDir, a.keys, kind)
 }
 

@@ -19,7 +19,9 @@ package telemetry
 // file_modify comes from Kernel-File Write events resolved through FileKey
 // name tracking, de-duplicated per file per minute, with the decode rate
 // capped before TDH (writeGate). Registry key paths are resolved through
-// KeyObject tracking of CreateKey/OpenKey/CloseKey (trackers.go).
+// KeyObject tracking of CreateKey/OpenKey/CloseKey (trackers.go), which
+// tolerates the cross-CPU reordering of a real-time session: a change whose
+// key is not known yet is held up to keyHold and emitted from Run.
 
 import (
 	"context"
@@ -246,6 +248,13 @@ func (s *winSensor) Run(ctx context.Context, emit Emitter) error {
 	s.setStatus(base)
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
+	regTick := time.NewTicker(500 * time.Millisecond)
+	defer regTick.Stop()
+	releaseKeys := func(all bool) {
+		for _, e := range s.keys.release(all) {
+			emit(e)
+		}
+	}
 	var lastLost, lastGated uint64
 	var lastKernel uint32
 	for {
@@ -256,15 +265,19 @@ func (s *winSensor) Run(ctx context.Context, emit Emitter) error {
 			case <-done:
 			case <-time.After(5 * time.Second):
 			}
+			releaseKeys(true)
 			return nil
 		case err := <-done:
 			_ = sess.Close()
+			releaseKeys(true)
 			if err == nil {
 				err = errors.New("ETW session ended")
 			}
 			return err
 		case r := <-records:
 			s.handle(r, emit)
+		case <-regTick.C:
+			releaseKeys(false)
 		case <-tick.C:
 			st := base
 			lost, kl, gated := sess.Lost(), sess.KernelLost(), sess.Gated()
@@ -564,7 +577,12 @@ func (s *winSensor) handleRegistry(r *etw.Record, emit Emitter) {
 	}
 	if e, ok := mapRegistry(r, s.keys.resolve); ok {
 		e.Process = s.actor(r.PID)
-		emit(e)
+		// Not resolved yet: the open that names the key may still be in
+		// another CPU's ETW buffer (trackers.go). Held events are emitted
+		// from Run's registry tick, resolved or as they are.
+		if e.Raw["key_resolved"] == true || !s.keys.hold(propU64(r.Props, "KeyObject"), e) {
+			emit(e)
+		}
 	}
 	if r.EventID == etw.EvRegDeleteKey {
 		s.keys.closed(propU64(r.Props, "KeyObject"))
