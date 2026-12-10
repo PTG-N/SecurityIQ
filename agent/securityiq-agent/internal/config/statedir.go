@@ -50,3 +50,22 @@ func SecureStateDir(dir string) error {
 	}
 	return secureStateDir(abs)
 }
+
+// CheckPrivateFile checks a key or trust file inside the state directory
+// before it is read: it must be a regular file (not a symbolic link or
+// reparse point) owned by the agent's account or the administrators, and
+// nobody else may write to it. Unix also refuses group or world write bits.
+// A missing file is os.ErrNotExist; anything else unsafe is
+// ErrUnsafeStateDir. SecureStateDir checks the same at start-up; this
+// repeats it for a file that is read later, such as the command-key
+// rotation record.
+func CheckPrivateFile(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s is not a regular file", ErrUnsafeStateDir, path)
+	}
+	return checkPrivateFile(path, fi)
+}

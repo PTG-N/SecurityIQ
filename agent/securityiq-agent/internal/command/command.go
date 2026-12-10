@@ -223,8 +223,11 @@ type Result struct {
 // Verifier checks commands before any module sees them.
 type Verifier struct {
 	DeviceID string
-	// ServerKey is the control plane's command key (Ed25519 or P-256).
-	ServerKey sigkey.PublicKey
+	// ServerKey verifies the control plane's command-key signatures: one
+	// sigkey.PublicKey (Ed25519 or P-256), or the agent's key ring, which
+	// accepts the old and new key during a rotation's grace period. nil
+	// verifies nothing.
+	ServerKey sigkey.Verifier
 	Now       func() time.Time
 	// Seen returns true if id was already executed; it must also record id.
 	// Backed by durable state so a restart cannot replay a command.
@@ -242,7 +245,7 @@ func (v *Verifier) Verify(c Command) error {
 	reject := func(format string, a ...interface{}) error {
 		return fmt.Errorf("%w: %s", ErrRejected, fmt.Sprintf(format, a...))
 	}
-	if !v.ServerKey.Valid() {
+	if !sigkey.Usable(v.ServerKey) {
 		return reject("no server command key configured")
 	}
 	if !v.ServerKey.Verify(c.SigningBytes(), c.Signature) {

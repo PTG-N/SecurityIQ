@@ -21,7 +21,8 @@ import (
 // Admin API: loopback HTTP for the devcp CLI, bearer token from
 // <dir>/admin.token. It has no endpoint that accepts keys, certificates or
 // anything executable: only catalogue commands, policy JSON and references
-// to artefacts already in <dir>/artifacts.
+// to artefacts already in <dir>/artifacts. rotate-key generates a new
+// command key itself; it never takes one.
 
 type sendRequest struct {
 	Device   string            `json:"device"`
@@ -52,6 +53,7 @@ func (s *server) adminMux() http.Handler {
 	mux.HandleFunc("/admin/commands", s.adminAuth(s.adminSend))
 	mux.HandleFunc("/admin/policy", s.adminAuth(s.adminPolicy))
 	mux.HandleFunc("/admin/update", s.adminAuth(s.adminUpdate))
+	mux.HandleFunc("/admin/rotate-key", s.adminAuth(s.adminRotateKey))
 	mux.HandleFunc("/admin/records", s.adminAuth(s.adminRecords))
 	mux.HandleFunc("/admin/token", s.adminAuth(s.adminTokenHandler))
 	return mux
@@ -168,7 +170,7 @@ func (s *server) buildCommand(deviceID, typ string, params map[string]string, li
 		return command.Command{}, err
 	}
 	c.Signature = sig
-	v := command.Verifier{DeviceID: deviceID, ServerKey: s.keys.verifyKey}
+	v := command.Verifier{DeviceID: deviceID, ServerKey: s.keys.verifier()}
 	if err := v.Verify(c); err != nil {
 		return command.Command{}, err
 	}
@@ -241,7 +243,7 @@ func (s *server) adminPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc.Signature, wire.Signature = sig, sig
-	if err := policy.Verify(doc, s.keys.verifyKey); err != nil {
+	if err := policy.Verify(doc, s.keys.verifier()); err != nil {
 		adminError(w, http.StatusInternalServerError, "self-check: %v", err)
 		return
 	}

@@ -65,17 +65,17 @@ func TestArtifactSignatureBinding(t *testing.T) {
 	bad := []([]byte){ed25519.Sign(priv, data), sign(kindYaraSet, "2", "", ""), sign(kindRuleBundle, "3", "", ""),
 		sign(kindRuleBundle, "2", other, ""), nil}
 	for i, s := range ok {
-		if !verifyArtifactSignature(key, kindRuleBundle, "2", sum[:], s) {
+		if _, ok := verifyArtifactSignature(key, kindRuleBundle, "2", sum[:], s); !ok {
 			t.Errorf("valid signature %d refused", i)
 		}
 	}
 	for i, s := range bad {
-		if verifyArtifactSignature(key, kindRuleBundle, "2", sum[:], s) {
+		if _, ok := verifyArtifactSignature(key, kindRuleBundle, "2", sum[:], s); ok {
 			t.Errorf("bad signature %d accepted", i)
 		}
 	}
 	wrong := sha256.Sum256([]byte("other"))
-	if verifyArtifactSignature(key, kindRuleBundle, "2", wrong[:], ok[0]) {
+	if _, ok := verifyArtifactSignature(key, kindRuleBundle, "2", wrong[:], ok[0]); ok {
 		t.Error("signature accepted for another digest")
 	}
 }

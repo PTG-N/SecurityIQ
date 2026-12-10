@@ -53,6 +53,10 @@ enum KeyBackend {
   KEY_BACKEND_TPM2 = 2;
   KEY_BACKEND_SECURE_ENCLAVE = 3;
   KEY_BACKEND_OS_KEYSTORE = 4;
+  // DPAPI with machine scope (Windows): sealed at rest, but any process on
+  // the host can unseal it; the real protection is the state directory's
+  // ACL. Not an OS keystore (security review SR-22). Score like SOFTWARE.
+  KEY_BACKEND_DPAPI_MACHINE = 5;
 }
 
 message EnrolRequest {
@@ -102,6 +106,36 @@ message ServerMessage {
     UpdateNotice update = 3;
     Ping ping = 4;
   }
+}
+
+// The v1 JSON long poll (docs/agent/WIRE.md "Session long poll"): one
+// POST session request and its response replace the Session stream.
+message SessionRequest {
+  Hello hello = 1;                         // first poll after start or reconnect
+  Heartbeat heartbeat = 2;
+  repeated CommandResult command_results = 3;
+  PolicyAck policy_ack = 4;
+  repeated UpdateStatus update_status = 5;
+  // Lowercase hex SHA-256 of the command key the agent treats as current
+  // (the new key once a rotation's not_before has passed). Every poll.
+  string command_key_sha256 = 6;
+}
+
+message SessionResponse {
+  repeated ServerMessage messages = 1;
+  int32 poll_after_seconds = 2;
+  KeyRotation key_rotation = 3;            // optional
+}
+
+// Command-key rotation (security review SR-22; WIRE.md "Command key
+// rotation"). Signed by the agent's CURRENT command key over the
+// length-prefixed fields "securityiq-key-rotation-v1", device_id, lowercase
+// hex SHA-256 of new_public_key, not_before as a decimal string. The agent
+// accepts either key for 24 hours from not_before, then only the new one.
+message KeyRotation {
+  bytes new_public_key = 1;                // 32-byte Ed25519 or DER P-256 (as command_public_key)
+  int64 not_before = 2;                    // Unix seconds; JSON number (a decimal string is also accepted)
+  bytes signature = 3;
 }
 
 message Hello {

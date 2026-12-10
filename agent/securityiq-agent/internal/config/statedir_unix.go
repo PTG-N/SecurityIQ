@@ -85,3 +85,17 @@ func secureStateDir(dir string) error {
 func isQuarantineSample(dir, p string, info fs.FileInfo) bool {
 	return info.Mode().IsRegular() && filepath.Dir(p) == filepath.Join(dir, QuarantineDir)
 }
+
+func checkPrivateFile(path string, fi os.FileInfo) error {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%w: cannot read the owner of %s", ErrUnsafeStateDir, path)
+	}
+	if st.Uid != 0 && st.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("%w: %s is owned by uid %d", ErrUnsafeStateDir, path, st.Uid)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%w: %s is writable by others (%v)", ErrUnsafeStateDir, path, fi.Mode().Perm())
+	}
+	return nil
+}

@@ -1,12 +1,14 @@
 package sigkey
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"math/big"
 	"testing"
 )
 
@@ -58,5 +60,51 @@ func TestRejectsOtherKeys(t *testing.T) {
 	var zero PublicKey
 	if zero.Valid() || zero.Verify([]byte("m"), make([]byte, 64)) {
 		t.Fatal("zero key verified")
+	}
+}
+
+// SR-21: both S twins verify; Canonical maps them to one low-S form.
+func TestP256LowSCanonical(t *testing.T) {
+	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	k, _ := Parse(der)
+	n := elliptic.P256().Params().N
+	for i := 0; i < 16; i++ {
+		h := sha256.Sum256([]byte("m"))
+		r, s, _ := ecdsa.Sign(rand.Reader, priv, h[:])
+		low, high := new(big.Int).Set(s), new(big.Int).Sub(n, s)
+		if low.Cmp(high) > 0 {
+			low, high = high, low
+		}
+		enc := func(s *big.Int) []byte {
+			b := make([]byte, 64)
+			r.FillBytes(b[:32])
+			s.FillBytes(b[32:])
+			return b
+		}
+		lo, hi := enc(low), enc(high)
+		if !k.Verify([]byte("m"), lo) || !k.Verify([]byte("m"), hi) {
+			t.Fatal("a valid S twin was refused")
+		}
+		if !IsLowS(lo) || IsLowS(hi) {
+			t.Fatal("IsLowS wrong")
+		}
+		if !bytes.Equal(k.Canonical(hi), lo) || !bytes.Equal(k.Canonical(lo), lo) {
+			t.Fatal("Canonical did not give the low-S form")
+		}
+	}
+	// Ed25519 signatures are also 64 bytes: never touched.
+	pub, epriv, _ := ed25519.GenerateKey(rand.Reader)
+	ek, _ := Parse(pub)
+	sig := ed25519.Sign(epriv, []byte("m"))
+	for i := range sig[32:] {
+		sig[32+i] = 0xff // a "high" looking second half
+	}
+	if !bytes.Equal(ek.Canonical(sig), sig) {
+		t.Fatal("Canonical changed an Ed25519 signature")
+	}
+	var nilV Verifier
+	if Usable(nilV) || Usable(PublicKey{}) || !Usable(k) {
+		t.Fatal("Usable wrong")
 	}
 }

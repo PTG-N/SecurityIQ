@@ -5,6 +5,9 @@ package controlplane
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/securityiq/agent/internal/command"
@@ -160,12 +163,45 @@ type SessionRequest struct {
 	CommandResults []CommandResult `json:"command_results"`
 	PolicyAck      *PolicyAck      `json:"policy_ack,omitempty"`
 	UpdateStatus   []UpdateStatus  `json:"update_status"`
+	// CommandKeySHA256 is the lowercase hex SHA-256 of the command key the
+	// agent treats as current (the new key once a rotation's not_before has
+	// passed). Sent on every poll (WIRE.md "Command key rotation").
+	CommandKeySHA256 string `json:"command_key_sha256"`
 }
 
 // SessionResponse is the long-poll response body.
 type SessionResponse struct {
 	Messages         []ServerMessage `json:"messages"`
 	PollAfterSeconds int             `json:"poll_after_seconds"`
+	// KeyRotation, when present, asks the agent to rotate its command key.
+	KeyRotation *KeyRotation `json:"key_rotation,omitempty"`
+}
+
+// KeyRotation mirrors securityiq.agent.v1.KeyRotation (WIRE.md "Command
+// key rotation"). Signature is the agent's current command key over
+// agent.KeyRotationSigningBytes.
+type KeyRotation struct {
+	NewPublicKey []byte   `json:"new_public_key"` // 32-byte Ed25519 or DER P-256
+	NotBefore    UnixTime `json:"not_before"`
+	Signature    []byte   `json:"signature"`
+}
+
+// UnixTime is Unix seconds on the wire: a JSON number, or a decimal string
+// (the protobuf JSON mapping of int64).
+type UnixTime int64
+
+// UnmarshalJSON accepts 1765195200 and "1765195200".
+func (u *UnixTime) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return fmt.Errorf("not_before: want Unix seconds, got %s", string(b))
+	}
+	*u = UnixTime(n)
+	return nil
 }
 
 // UploadAck mirrors the proto message.

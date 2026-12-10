@@ -36,7 +36,7 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | --- | --- | --- | --- |
 | `module.SoftwarePackages` | `FetchSoftwarePackage(ctx, softwareId)` | `software` | `agentrt.Host.Packages` → signed manifest + streamed package (WIRE.md "Software packages") |
 | `module.ArtefactUploads` | `UploadArtefact(ctx, commandID, r io.ReaderAt, size, sha256) (ref, error)` | `collect` | `agentrt.Host.Uploads` → chunked upload (WIRE.md "Artefact upload") |
-| `module.VerifiedArtefacts` | `ReadVerifiedArtefact(kind) (data []byte, version string, err error)` | `collect` (query catalogue), `prevent` (YARA and hash sets), `patch` (catalogue) — adoption is up to each lane | `agentrt.Host.Artefacts` → `agent.ReadVerifiedArtifact`: `<kind>/current` must equal a `<kind>/<version>` whose `.sig` verifies with the stored command key, on every call |
+| `module.VerifiedArtefacts` | `ReadVerifiedArtefact(kind) (data []byte, version string, err error)` | `collect` (query catalogue), `prevent` (YARA and hash sets), `patch` (catalogue) — adoption is up to each lane | `agentrt.Host.Artefacts` → `agent.ReadVerifiedArtifact`: `<kind>/current` must equal a `<kind>/<version>` whose `.sig` verifies with the command-key ring (the enrolment key, or the keys a stored rotation allows now), on every call |
 
 `ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
 `ARTIFACT_KIND_RULE_BUNDLE`, `_YARA_SET`, `_PATCH_CATALOGUE`,
@@ -90,9 +90,14 @@ MITRE techniques look like `T1059` or `T1059.001`.
 
 ## Command rules
 
-- Signed with Ed25519 by the control-plane command key over
-  `Command.SigningBytes()`, a length-prefixed encoding (not JSON) defined in
-  `docs/agent/WIRE.md`.
+- Signed by the control-plane command key (Ed25519, or ES256 as 64-byte
+  `r||s`; decision 8) over `Command.SigningBytes()`, a length-prefixed
+  encoding (not JSON) defined in `docs/agent/WIRE.md`.
+- `command.Verifier.ServerKey` is a `sigkey.Verifier`: the agent passes its
+  command-key ring, which after a signed key rotation accepts the old and
+  the new key for 24 hours from `not_before`, then only the new key
+  (WIRE.md "Command key rotation", SR-22). Policy, artefact and manifest
+  signatures go through the same ring.
 - `BLOCK_HASH` and `BLOCK_PROCESS` take an optional `expiresAt` (Unix
   seconds); the block lifts itself then (decision 1).
 - A long-running command may return `accepted` and report its final status

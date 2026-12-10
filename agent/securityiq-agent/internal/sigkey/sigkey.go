@@ -8,8 +8,22 @@
 //
 // Signatures:
 //   - Ed25519: the 64-byte signature over the signing bytes
-//   - P-256 (ES256): ECDSA over SHA-256 of the signing bytes, either the
-//     64-byte r||s form that Key Vault and JWS return, or ASN.1 DER
+//   - P-256 (ES256): ECDSA over SHA-256 of the signing bytes, as the
+//     64-byte r||s form that Key Vault and JWS return. ASN.1 DER is refused
+//     (security review SR-21).
+//
+// Low S (SR-21). An ECDSA signature (r, s) and its twin (r, n-s) both
+// verify. Azure Key Vault returns whichever S its random nonce gives, so
+// about half of its signatures have a high S, and the control plane does
+// not normalise them yet. The agent therefore does NOT refuse a high S:
+// that would refuse half of a correct server's signatures and gain nothing,
+// because no agent decision is keyed on signature bytes (replay is keyed on
+// the command id, artefacts on kind and version, policy on its version).
+// Instead the agent normalises: Canonical maps both twins to the low-S
+// form, and the agent stores only that form (artefact .sig files, the key
+// rotation record), so every stored signature has one byte form. Verify
+// accepts either S, which is exactly what verifying the canonical form
+// would accept.
 package sigkey
 
 import (
@@ -21,6 +35,26 @@ import (
 	"errors"
 	"math/big"
 )
+
+// Verifier checks control-plane signatures: a single PublicKey, or the
+// agent's command-key ring, which accepts the old and the new key during a
+// rotation's grace period (docs/agent/WIRE.md "Command key rotation").
+// Implementations must fail closed: a nil or empty Verifier verifies
+// nothing.
+type Verifier interface {
+	Valid() bool
+	Verify(msg, sig []byte) bool
+}
+
+// Usable reports whether v is non-nil and can verify anything.
+func Usable(v Verifier) bool {
+	if v == nil {
+		return false
+	}
+	return v.Valid()
+}
+
+var _ Verifier = PublicKey{}
 
 // PublicKey verifies control-plane signatures. The zero value verifies
 // nothing (fail closed).
@@ -76,10 +110,8 @@ func (k PublicKey) Verify(msg, sig []byte) bool {
 		return len(sig) == ed25519.SignatureSize && ed25519.Verify(k.ed, msg, sig)
 	case k.ec != nil:
 		// One encoding only: the 64-byte r||s form Azure Key Vault returns.
-		// ASN.1 DER is refused so one signature has one byte form (security
-		// review SR-21). ECDSA is still malleable ((r, n-s) also verifies)
-		// until the control plane normalises to low S; never use a
-		// signature as an identifier.
+		// ASN.1 DER is refused (SR-21). Either S is accepted; see the
+		// package comment for why low S is not enforced.
 		if len(sig) != 64 {
 			return false
 		}
@@ -89,4 +121,34 @@ func (k PublicKey) Verify(msg, sig []byte) bool {
 		return ecdsa.Verify(k.ec, h[:], r, s)
 	}
 	return false
+}
+
+// p256HalfN is n/2 for P-256: S above it is "high".
+var p256HalfN = new(big.Int).Rsh(elliptic.P256().Params().N, 1)
+
+// Canonical returns the one byte form the agent stores for a signature
+// made by k: for an ES256 key, a 64-byte r||s signature with a high S
+// becomes (r, n-s); anything else (an Ed25519 key, a low S, a wrong length)
+// is returned unchanged, as a copy. Both forms verify identically.
+func (k PublicKey) Canonical(sig []byte) []byte {
+	out := append([]byte(nil), sig...)
+	if k.ec == nil || len(sig) != 64 {
+		return out
+	}
+	s := new(big.Int).SetBytes(sig[32:])
+	if s.Cmp(p256HalfN) <= 0 {
+		return out
+	}
+	n := elliptic.P256().Params().N
+	if s.Cmp(n) >= 0 {
+		return out // not a valid S; Verify refuses it anyway
+	}
+	s.Sub(n, s)
+	s.FillBytes(out[32:])
+	return out
+}
+
+// IsLowS reports whether a 64-byte r||s signature has s <= n/2.
+func IsLowS(sig []byte) bool {
+	return len(sig) == 64 && new(big.Int).SetBytes(sig[32:]).Cmp(p256HalfN) <= 0
 }

@@ -45,6 +45,9 @@ type serveOptions struct {
 	AllowNonLoopback bool
 	PollHold         time.Duration // how long a session long poll is held (25 s)
 	Out              io.Writer
+	// Now, in tests, replaces the clock that decides which command key
+	// signs (rotate-key). Default time.Now.
+	Now func() time.Time
 }
 
 // device is one enrolled agent as devcp knows it.
@@ -58,6 +61,7 @@ type device struct {
 	EnrolledAt        time.Time                   `json:"enrolled_at"`
 	LastSeen          time.Time                   `json:"last_seen"`
 	PolicyVersion     string                      `json:"policy_version"`
+	CommandKeySHA256  string                      `json:"command_key_sha256,omitempty"` // as last reported
 	SupportedCommands []string                    `json:"supported_commands,omitempty"`
 	Modules           []controlplane.ModuleHealth `json:"modules,omitempty"`
 	CPUPercent        float64                     `json:"cpu_percent"`
@@ -99,6 +103,9 @@ type server struct {
 	upMu sync.Mutex
 	// uploadFault, in tests, may fail a chunk POST with a status code.
 	uploadFault func(commandID string, index int) int
+	// testRotations, in tests, replaces the next key_rotation sent to a
+	// device (forged and replayed rotations). Nothing else sets it.
+	testRotations map[string]*controlplane.KeyRotation
 
 	agentLn, adminLn   net.Listener
 	agentSrv, adminSrv *http.Server
@@ -128,6 +135,9 @@ func newServer(o serveOptions) (*server, error) {
 	keys, err := loadOrCreateKeys(o.Dir, o.KeyAlg, o.Hosts, o.Out)
 	if err != nil {
 		return nil, err
+	}
+	if o.Now != nil {
+		keys.now = o.Now
 	}
 	s := &server{opts: o, keys: keys, devices: map[string]*device{},
 		queues: map[string][]controlplane.ServerMessage{}, wake: map[string]chan struct{}{}}
@@ -545,7 +555,7 @@ func (s *server) handleEnrol(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	_ = writeFile0600(filepath.Join(s.opts.Dir, "enrolment.token"), []byte(next+"\n"))
 	writeJSON(w, controlplane.EnrolResponse{Accepted: true, TenantID: "devcp-test-tenant",
-		ClientCertificate: certPEM, CommandPublicKey: s.keys.cmdPub, CertificateExpiresAt: notAfter.UTC()})
+		ClientCertificate: certPEM, CommandPublicKey: s.keys.activePub(), CertificateExpiresAt: notAfter.UTC()})
 	s.say("ENROL %s (%s, %s, agent %s) enrolled; next enrolment token: %s",
 		req.DeviceID, req.Hostname, req.Platform, req.AgentVersion, next)
 }
@@ -589,6 +599,11 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request, d *device
 	now := time.Now().UTC()
 	s.mu.Lock()
 	d.LastSeen = now
+	keyChanged := req.CommandKeySHA256 != "" && d.CommandKeySHA256 != "" && req.CommandKeySHA256 != d.CommandKeySHA256
+	if req.CommandKeySHA256 != d.CommandKeySHA256 {
+		d.CommandKeySHA256 = req.CommandKeySHA256
+		s.saveDevicesLocked()
+	}
 	hb := req.Heartbeat
 	d.Modules, d.CPUPercent, d.RSSBytes, d.SpoolDepth, d.Isolated = hb.Modules, hb.CPUPercent, hb.RSSBytes, hb.SpoolDepth, hb.Isolated
 	if h := req.Hello; h != nil {
@@ -604,6 +619,10 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request, d *device
 		if p := s.storedPolicy(d.DeviceID); p != nil && p.Version != h.PolicyVersion {
 			s.push(d.DeviceID, controlplane.ServerMessage{Policy: p})
 		}
+	}
+	if keyChanged {
+		s.say("KEY %s now uses command key %s", d.DeviceID, shortHash(req.CommandKeySHA256))
+		s.resignPolicy(d.DeviceID)
 	}
 	for i := range req.CommandResults {
 		res := req.CommandResults[i]
@@ -651,7 +670,60 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request, d *device
 	if msgs == nil {
 		msgs = []controlplane.ServerMessage{}
 	}
-	writeJSON(w, controlplane.SessionResponse{Messages: msgs})
+	resp := controlplane.SessionResponse{Messages: msgs}
+	rot, err := s.keys.rotationFor(d.DeviceID, req.CommandKeySHA256)
+	if err != nil {
+		s.say("WARN key rotation for %s: %v", d.DeviceID, err)
+	}
+	if extra := s.takeTestRotation(d.DeviceID); extra != nil {
+		rot = extra
+	}
+	if rot != nil {
+		resp.KeyRotation = rot
+		s.say("SENT %s key rotation to %s (not_before %s)", d.DeviceID, shortHash(agent.KeySHA256(rot.NewPublicKey)),
+			time.Unix(int64(rot.NotBefore), 0).UTC().Format(time.RFC3339))
+	}
+	writeJSON(w, resp)
+}
+
+func shortHash(h string) string {
+	if len(h) > 16 {
+		return h[:16]
+	}
+	return h
+}
+
+// resignPolicy re-sends the device's policy in force, same version, signed
+// by the key now in force, so it still verifies after the old key's grace
+// period (WIRE.md "Command key rotation").
+func (s *server) resignPolicy(deviceID string) {
+	p := s.storedPolicy(deviceID)
+	if p == nil {
+		return
+	}
+	doc := p.Document()
+	sig, err := s.keys.sign(doc.SigningBytes())
+	if err != nil {
+		s.say("WARN re-signing policy for %s: %v", deviceID, err)
+		return
+	}
+	p.Signature = sig
+	raw, _ := json.MarshalIndent(p, "", "  ")
+	if err := writeFile0600(policyPath(s.opts.Dir, deviceID), raw); err != nil {
+		s.say("WARN %v", err)
+	}
+	s.push(deviceID, controlplane.ServerMessage{Policy: p})
+	s.say("QUEUED %s policy version %s re-signed with the current command key", deviceID, p.Version)
+}
+
+// takeTestRotation returns a key_rotation queued by a test (forged or
+// replayed messages), once.
+func (s *server) takeTestRotation(deviceID string) *controlplane.KeyRotation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.testRotations[deviceID]
+	delete(s.testRotations, deviceID)
+	return r
 }
 
 func (s *server) handleEvents(w http.ResponseWriter, _ *http.Request, d *device, body []byte) {
