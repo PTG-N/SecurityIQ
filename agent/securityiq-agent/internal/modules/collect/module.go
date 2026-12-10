@@ -406,22 +406,26 @@ func (m *Module) collectArtefact(c command.Command, finish finishFunc) command.R
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		defer func() { <-m.busy }()
+		// The slot is freed before the completion is reported, so whoever
+		// sees the completion can start the next collection at once.
+		release := sync.OnceFunc(func() { <-m.busy })
+		defer release()
 		ctx, cancel := context.WithTimeout(base, timeout)
 		defer cancel()
-		m.completeArtefact(ctx, c, spec, cfg, e, cs)
+		m.completeArtefact(ctx, c, spec, cfg, e, cs, release)
 	}()
 	return finish(command.Accepted, fmt.Sprintf("collecting %s into a bundle", spec.ID),
 		map[string]interface{}{"artefact_id": spec.ID, "sections": len(spec.Sections)})
 }
 
-func (m *Module) completeArtefact(ctx context.Context, c command.Command, spec ArtefactSpec, cfg artefactCfg, e *env, cs map[string]collectorFunc) {
+func (m *Module) completeArtefact(ctx context.Context, c command.Command, spec ArtefactSpec, cfg artefactCfg, e *env, cs map[string]collectorFunc, release func()) {
 	m.mu.Lock()
 	rt := m.rt
 	m.mu.Unlock()
 	res := command.Result{CommandID: c.ID, Type: c.Type, Module: Name}
 	done := func(s command.Status, d string, out map[string]interface{}) {
 		res.Status, res.Detail, res.Output, res.FinishedAt = s, d, out, m.now().UTC()
+		release()
 		rt.CompleteCommand(res)
 	}
 	defer func() {
