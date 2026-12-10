@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -144,13 +145,16 @@ func TestFirewallIsolateReleaseSequence(t *testing.T) {
 	if !reflect.DeepEqual(f.joined(), want) {
 		t.Fatalf("calls %q, want %q", f.joined(), want)
 	}
+	// Owner-only modes are darwin behaviour. Windows has no Unix mode
+	// bits (Go reports 0666/0777 there), so only existence is checked.
+	checkModes := runtime.GOOS != "windows"
 	for _, n := range []string{anchorFile, tokenFile} {
 		fi, err := os.Stat(filepath.Join(fw.Dir, n))
-		if err != nil || fi.Mode().Perm() != 0o600 {
+		if err != nil || (checkModes && fi.Mode().Perm() != 0o600) {
 			t.Fatalf("%s: %v %v", n, fi, err)
 		}
 	}
-	if fi, _ := os.Stat(fw.Dir); fi.Mode().Perm() != 0o700 {
+	if fi, _ := os.Stat(fw.Dir); checkModes && fi.Mode().Perm() != 0o700 {
 		t.Fatalf("state dir mode %v", fi.Mode())
 	}
 	b, _ := os.ReadFile(file)
