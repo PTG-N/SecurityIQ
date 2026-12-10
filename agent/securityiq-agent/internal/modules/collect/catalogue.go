@@ -2,24 +2,25 @@ package collect
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/securityiq/agent/internal/module"
 )
 
 // CatalogueFormat identifies the query catalogue document.
 const CatalogueFormat = "securityiq.query-catalogue/v1"
 
 // CatalogueKind is the artefact kind the agent installs the catalogue as.
-const CatalogueKind = "ARTIFACT_KIND_QUERY_CATALOGUE"
+const CatalogueKind = module.ArtefactQueryCatalogue
 
 const (
 	maxCatalogueBytes = 5 << 20 // same cap as the agent's download limit
@@ -198,22 +199,41 @@ func (c *Catalogue) apply() *settings {
 	return s
 }
 
-// catalogueDir is where the agent installs the catalogue, derived from the
-// module state directory <state>/modules/collect (internal/agentrt) and
-// ArtifactPath(<state>, kind) = <state>/artifacts/<kind>/current
-// (internal/agent/update.go).
-func catalogueDir(moduleStateDir string) string {
-	return filepath.Join(moduleStateDir, "..", "..", "artifacts", CatalogueKind)
+// errNoVerifiedArtefacts means the Runtime cannot hand out verified
+// artefacts, so no catalogue can be trusted.
+var errNoVerifiedArtefacts = errors.New("the runtime cannot provide verified artefacts")
+
+// readCatalogue asks the Runtime for the installed catalogue. The agent
+// re-verifies it against the command-key signature on every call
+// (module.VerifiedArtefacts); the module never reads the file itself.
+func readCatalogue(rt module.Runtime) ([]byte, string, error) {
+	va, ok := rt.(module.VerifiedArtefacts)
+	if !ok {
+		return nil, "", errNoVerifiedArtefacts
+	}
+	return va.ReadVerifiedArtefact(CatalogueKind)
 }
 
-// loadSettings reads the installed catalogue. No catalogue means defaults.
-// A catalogue that cannot be trusted or does not validate also means
-// defaults, with a note: the module fails closed to its built-in set, never
-// to "everything on".
-func loadSettings(dir string) *settings {
-	cur := filepath.Join(dir, "current")
-	fi, err := os.Lstat(cur)
-	if errors.Is(err, os.ErrNotExist) {
+// catalogueKey identifies one answer from readCatalogue, so an unchanged
+// catalogue is not parsed again.
+func catalogueKey(data []byte, version string, err error) string {
+	switch {
+	case errors.Is(err, module.ErrNoArtefact):
+		return "none"
+	case err != nil:
+		return "error:" + err.Error()
+	}
+	sum := sha256.Sum256(data)
+	return version + ":" + hex.EncodeToString(sum[:])
+}
+
+// settingsFrom turns a readCatalogue answer into the effective settings. No
+// catalogue (module.ErrNoArtefact) means the defaults. Any other error, a
+// missing capability, or a catalogue that does not validate also means the
+// defaults, with a health note: the module fails closed to its built-in
+// set, never to "everything on", and never falls back to reading the file.
+func settingsFrom(data []byte, version string, err error) *settings {
+	if errors.Is(err, module.ErrNoArtefact) {
 		return defaultSettings()
 	}
 	refuse := func(why string) *settings {
@@ -224,54 +244,13 @@ func loadSettings(dir string) *settings {
 	if err != nil {
 		return refuse(err.Error())
 	}
-	if !fi.Mode().IsRegular() {
-		return refuse("current is not a regular file")
-	}
-	if fi.Size() > maxCatalogueBytes {
-		return refuse("too large")
-	}
-	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0 {
-		return refuse("current is writable by group or others")
-	}
-	data, err := os.ReadFile(cur)
-	if err != nil {
-		return refuse(err.Error())
-	}
-	if err := matchesSignedVersion(dir, data); err != nil {
-		return refuse(err.Error())
-	}
 	c, err := ParseCatalogue(data)
 	if err != nil {
 		return refuse(err.Error())
 	}
-	return c.apply()
-}
-
-// matchesSignedVersion checks that current is byte-identical to a version
-// file the agent installed together with its signature. The agent verifies
-// the command-key signature before installing (internal/agent/update.go);
-// the module has no key of its own, so this ties current back to that
-// verified install and refuses a file dropped in by anything else.
-// docs/agent/proposals/collect-policy-and-catalogue.md asks the core lane for
-// a Runtime method that hands modules verified artefact bytes directly.
-func matchesSignedVersion(dir string, data []byte) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
+	s := c.apply()
+	if version != "" && version != c.Version {
+		s.Source += " (artefact version " + version + ")"
 	}
-	for _, e := range entries {
-		n := e.Name()
-		if n == "current" || strings.HasPrefix(n, ".") || strings.HasSuffix(n, ".sig") || !e.Type().IsRegular() {
-			continue
-		}
-		sig, err := os.Stat(filepath.Join(dir, n+".sig"))
-		if err != nil || sig.Size() == 0 {
-			continue
-		}
-		v, err := os.ReadFile(filepath.Join(dir, n))
-		if err == nil && bytes.Equal(v, data) {
-			return nil
-		}
-	}
-	return errors.New("current does not match any signed version installed by the agent")
+	return s
 }

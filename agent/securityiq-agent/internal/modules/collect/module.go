@@ -58,8 +58,6 @@ type Module struct {
 	Runner Runner
 	// Collectors overrides the platform collectors (tests only).
 	Collectors map[string]collectorFunc
-	// CatalogueDir overrides where the installed catalogue is read from.
-	CatalogueDir string
 	// Now overrides the clock (tests only).
 	Now func() time.Time
 	// Tick is how often schedules and the catalogue are checked (default 1m).
@@ -76,7 +74,7 @@ type Module struct {
 	wg       sync.WaitGroup
 	pol      *Policy
 	set      *settings
-	catStamp string
+	catStamp string // catalogueKey of the answer m.set was built from
 	health   module.Health
 	busy     chan struct{} // one artefact collection at a time
 	started  time.Time
@@ -185,39 +183,27 @@ func (m *Module) policy() *Policy {
 	return m.pol
 }
 
-func (m *Module) catDir() string {
-	if m.CatalogueDir != "" {
-		return m.CatalogueDir
-	}
+// reloadCatalogue asks the Runtime for the verified catalogue and re-parses
+// it only when the answer changed.
+func (m *Module) reloadCatalogue() *settings {
 	m.mu.Lock()
 	rt := m.rt
 	m.mu.Unlock()
 	if rt == nil {
-		return ""
+		return defaultSettings()
 	}
-	return catalogueDir(rt.StateDir())
-}
-
-// reloadCatalogue re-reads the catalogue when its file changed.
-func (m *Module) reloadCatalogue() *settings {
-	dir := m.catDir()
-	stamp := ""
-	if fi, err := os.Stat(filepath.Join(dir, "current")); err == nil {
-		stamp = fmt.Sprintf("%d/%d", fi.Size(), fi.ModTime().UnixNano())
-	}
+	data, version, err := readCatalogue(rt)
+	key := catalogueKey(data, version, err)
 	m.mu.Lock()
-	if m.set != nil && stamp == m.catStamp && stamp != "" {
+	if m.set != nil && key == m.catStamp {
 		s := m.set
 		m.mu.Unlock()
 		return s
 	}
 	m.mu.Unlock()
-	s := defaultSettings()
-	if dir != "" {
-		s = loadSettings(dir)
-	}
+	s := settingsFrom(data, version, err)
 	m.mu.Lock()
-	m.set, m.catStamp = s, stamp
+	m.set, m.catStamp = s, key
 	m.mu.Unlock()
 	m.refreshHealth()
 	return s

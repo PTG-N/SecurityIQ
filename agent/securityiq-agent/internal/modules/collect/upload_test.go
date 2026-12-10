@@ -143,7 +143,6 @@ func startModule(t *testing.T, rt module.Runtime, opt func(*Module)) *Module {
 	m := New()
 	m.Runner = &fakeRunner{}
 	m.Collectors = fakeCollectors()
-	m.CatalogueDir = filepath.Join(rt.StateDir(), "catalogue-test")
 	m.Tick = time.Hour
 	m.UploadRetry = 10 * time.Millisecond
 	if opt != nil {

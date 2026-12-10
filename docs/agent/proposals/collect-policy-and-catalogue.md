@@ -1,6 +1,6 @@
 # Proposal: `collect` module — policy section, query catalogue, ids
 
-**Status (core round 6, 9 Dec 2026):** Core part APPLIED. §1: registered in `cmd/agent/modules.go`; module row added and the commands moved off `telemetry`. §5: the `collect` policy section is in CONTRACTS.md, checked against `collect/policy.go`. §4 core-lane request: new optional Runtime capability `module.VerifiedArtefacts` with `ReadVerifiedArtefact(kind) (data, version, err)`; the agent re-verifies `<kind>/current` against a signed `<kind>/<version>` with the command key on each call, and modules never get the key. Next for the collect lane: replace `matchesSignedVersion`/`catalogueDir` with `ReadVerifiedArtefact(module.ArtefactQueryCatalogue)` (treat `module.ErrNoArtefact` as "defaults", any other error as "refused"). §3 server request: done, WIRE.md gives `COLLECT_ARTEFACT` a 2-hour deadline.
+**Status (core round 6, 9 Dec 2026):** Core part APPLIED. §1: registered in `cmd/agent/modules.go`; module row added and the commands moved off `telemetry`. §5: the `collect` policy section is in CONTRACTS.md, checked against `collect/policy.go`. §4 core-lane request: new optional Runtime capability `module.VerifiedArtefacts` with `ReadVerifiedArtefact(kind) (data, version, err)`; the agent re-verifies `<kind>/current` against a signed `<kind>/<version>` with the command key on each call, and modules never get the key. Collect lane, round 3 (10 Dec 2026): DONE. The module reads the catalogue only through `ReadVerifiedArtefact(module.ArtefactQueryCatalogue)`; `matchesSignedVersion`, `catalogueDir` and the `CatalogueDir` override are gone, and the module no longer opens anything under `<state>/artifacts/`. §3 server request: done, WIRE.md gives `COLLECT_ARTEFACT` a 2-hour deadline.
 
 **Lane:** collect · **Date:** 9 Dec 2026 · **For:** core lane (CONTRACTS.md,
 `cmd/agent/modules.go`), control-plane lane (catalogue publishing, console)
@@ -142,19 +142,31 @@ strict (unknown fields refuse the document):
 Ids not listed keep their defaults. An id that is not built in is ignored
 and reported in module health (`degraded`, "catalogue ids ignored"). The
 catalogue cannot define logic: it has no field for SQL, a path, a program
-or an argument. A document that fails any rule, or that the module cannot
-tie to a signed install, is refused as a whole and the defaults apply
-(`degraded`, "query catalogue refused"). The full default set is in
+or an argument. A document that fails any rule is refused as a whole and
+the defaults apply (`degraded`, "query catalogue refused"). The full default set is in
 `agent/securityiq-agent/catalogues/query-catalogue.example.json` (a test
 keeps it equal to the built-in defaults).
 
-**Core-lane request:** the module has no command key, so it trusts the
-agent's verification and checks only that `current` is a regular, not
-group/world-writable file byte-identical to a `<version>` file that has a
-`<version>.sig` beside it. A Runtime method such as
-`VerifiedArtifact(kind string) ([]byte, error)` (re-verifying the stored
-signature with the command key) would let every module read pushed
-artefacts without that path coupling.
+**Where the bytes come from (applied in core round 6 and collect round 3):**
+the module reads the catalogue only through the optional Runtime capability
+`module.VerifiedArtefacts`:
+`ReadVerifiedArtefact(module.ArtefactQueryCatalogue)`. On every call the
+agent re-verifies `<kind>/current` against a `<kind>/<version>` whose
+command-key signature verifies. The module never sees the key and never
+reads the artefact folder, so a file dropped there (SR-06) has no effect.
+
+| Answer from the Runtime | Effective settings | Health |
+| --- | --- | --- |
+| bytes and version, and the document validates | defaults overlaid with the catalogue; source `catalogue <version>` | healthy, or degraded with "catalogue ids ignored" |
+| bytes that fail validation | defaults | degraded, "query catalogue refused" |
+| `module.ErrNoArtefact` (none installed) | defaults | healthy |
+| any other error (verification failed, not enrolled, no source wired) | defaults | degraded, "query catalogue refused" |
+| Runtime without the capability | defaults | degraded, "query catalogue refused" |
+
+The module asks on every command and every schedule tick, and parses again
+only when the version or the SHA-256 of the bytes changes. When the
+artefact version the control plane published differs from the document's
+`version`, both appear in the source.
 
 ## 5. Policy section `collect`
 
