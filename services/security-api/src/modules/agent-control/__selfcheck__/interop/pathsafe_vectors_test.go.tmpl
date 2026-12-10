@@ -1,0 +1,113 @@
+// Copied by interop.ts into a temporary copy of the agent module as
+// internal/command/pathsafe/zz_interop_vectors_test.go. Never built in place
+// (.tmpl).
+//
+// TestInteropVectors prints the REAL pathsafe verdicts for:
+//   - every string literal in pathsafe_test.go (the core lane's own
+//     vectors, extracted with go/parser so none is missed or retyped), and
+//   - the extra paths in $INTEROP_PATHS (a JSON array of strings),
+//
+// as JSON to $INTEROP_PATHSAFE_OUT: for each path the LocalAbs refusal class
+// and the ForOS class for windows, linux and darwin. interop.ts runs the same
+// paths through wire/pathsafe.ts and requires identical answers.
+package pathsafe
+
+import (
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"strconv"
+	"testing"
+)
+
+func interopClass(err error) *string {
+	if err == nil {
+		return nil
+	}
+	c := "other:" + err.Error()
+	switch {
+	case errors.Is(err, ErrNetwork):
+		c = "network"
+	case errors.Is(err, ErrRelative):
+		c = "relative"
+	case errors.Is(err, ErrDotDot):
+		c = "dotdot"
+	case errors.Is(err, ErrChars):
+		c = "chars"
+	}
+	return &c
+}
+
+type interopVerdict struct {
+	Path     string             `json:"path"`
+	FromTest bool               `json:"from_test"`
+	LocalAbs *string            `json:"local_abs"`
+	ForOS    map[string]*string `json:"for_os"`
+}
+
+func TestInteropVectors(t *testing.T) {
+	out := os.Getenv("INTEROP_PATHSAFE_OUT")
+	if out == "" {
+		t.Skip("INTEROP_PATHSAFE_OUT not set: run through interop.ts")
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "pathsafe_test.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	var verdicts []interopVerdict
+	add := func(p string, fromTest bool) {
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		v := interopVerdict{Path: p, FromTest: fromTest, LocalAbs: interopClass(LocalAbs(p)), ForOS: map[string]*string{}}
+		for _, goos := range []string{"windows", "linux", "darwin"} {
+			v.ForOS[goos] = interopClass(ForOS(p, goos))
+		}
+		verdicts = append(verdicts, v)
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if s, err := strconv.Unquote(lit.Value); err == nil {
+				add(s, true)
+			}
+		}
+		return true
+	})
+	if extra := os.Getenv("INTEROP_PATHS"); extra != "" {
+		raw, err := os.ReadFile(extra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var paths []string
+		if err := json.Unmarshal(raw, &paths); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range paths {
+			add(p, false)
+		}
+	}
+	raw, err := json.Marshal(verdicts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d paths (%d literals of pathsafe_test.go)", len(verdicts), countFromTest(verdicts))
+}
+
+func countFromTest(v []interopVerdict) int {
+	n := 0
+	for _, x := range v {
+		if x.FromTest {
+			n++
+		}
+	}
+	return n
+}

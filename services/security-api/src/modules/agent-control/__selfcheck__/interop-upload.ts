@@ -26,7 +26,6 @@ import { strict as assert } from 'node:assert';
 import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { completeUpload, newHooks, receiveChunk, uploadStatus } from '../artifacts/artefact-upload-flow';
@@ -41,11 +40,13 @@ import { readBoundedBody } from '../wire/raw-body';
 import { verifyRequestSignature } from '../wire/request-auth';
 import type { SignatureInput } from '../wire/request-auth';
 import { buildSelfSignedCa, parseAndVerifyCsr } from '../wire/x509';
+import { createInteropServer } from './interop-tls';
+import type { InteropTls } from './interop-tls';
 
 const API = '/api/v1/agent-control/';
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
-export async function artefactUpload(mod: string, work: string, tenant: string, token: string, ok: (m: string) => void): Promise<void> {
+export async function artefactUpload(mod: string, work: string, tenant: string, token: string, ok: (m: string) => void, tls: InteropTls): Promise<void> {
   const dir = join(work, 'upload');
   mkdirSync(dir, { recursive: true });
   const store = new FilesystemArtefactUploadStore(join(dir, 'store'));
@@ -87,7 +88,7 @@ export async function artefactUpload(mod: string, work: string, tenant: string, 
       finalDeadlineAt: new Date(Date.now() + 7_200_000), result: null });
   };
 
-  const server = createServer(async (req, res) => {
+  const server = createInteropServer(tls, async (req, res) => {
     const url = req.url ?? '';
     const reply = (status: number, obj: unknown, route = url) => {
       answered.push({ route, status });
@@ -152,7 +153,7 @@ export async function artefactUpload(mod: string, work: string, tenant: string, 
     }
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
   global.gc?.();
   const rssBefore = process.memoryUsage().rss;
   let rssPeak = rssBefore;
@@ -161,7 +162,7 @@ export async function artefactUpload(mod: string, work: string, tenant: string, 
     const log = await new Promise<string>((resolve, reject) => {
       execFile('go', ['test', '-count=1', '-v', '-run', '^TestArtefactUpload$', './internal/interop/'], {
         cwd: mod, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 600_000,
-        env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', INTEROP_SERVER: url, INTEROP_TOKEN: token, INTEROP_UPLOAD_DIR: dir,
+        env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', INTEROP_SERVER: url, INTEROP_CA: tls.caFile, INTEROP_TOKEN: token, INTEROP_UPLOAD_DIR: dir,
           INTEROP_CMD_A: cmd.a, INTEROP_CMD_B: cmd.b, INTEROP_CMD_C: cmd.c, INTEROP_CMD_OTHER: cmd.other },
       }, (err, stdout, stderr) => (err ? reject(new Error(`${err.message}\n${stdout}\n${stderr}`)) : resolve(stdout)));
     });
