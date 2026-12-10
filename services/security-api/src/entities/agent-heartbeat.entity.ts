@@ -80,4 +80,12 @@ export class AgentHeartbeat extends TenantEntity {
   /** Latest UpdateStatus per artefact kind. */
   @Column({ name: 'update_status', type: 'jsonb', default: () => "'{}'" })
   updateStatus: Record<string, unknown>;
+
+  /**
+   * Per pushed artefact kind, the release version last announced to the
+   * device by an UpdateNotice and when (migration 1735950000000); re-sent
+   * after UPDATE_NOTICE_RESEND_MS without a status for it.
+   */
+  @Column({ name: 'update_notices', type: 'jsonb', nullable: true })
+  updateNotices: Record<string, { version: string; at: string }> | null;
 }

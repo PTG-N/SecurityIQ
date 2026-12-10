@@ -8,6 +8,7 @@ import { Readable } from 'stream';
 import { loadAgentControlConfig } from '../agent-control.config';
 import { manifestSigningBytes } from '../wire/software-manifest';
 import { ArtifactFiles } from './artifact-files';
+import { PUSHED_ARTIFACT_KINDS } from './artifact-ref';
 import {
   ARTIFACT_KINDS, ARTIFACT_MAX_BYTES, FilesystemArtifactStore, PublishError, artifactToSign, parseArtifactRef,
   prepareSoftwarePackage, sendSoftwarePackage, softwarePackageAvailable,
@@ -26,6 +27,7 @@ describe('artefact kinds', () => {
       ARTIFACT_KIND_AGENT_BINARY: 200 * MiB, ARTIFACT_KIND_RULE_BUNDLE: 10 * MiB, ARTIFACT_KIND_YARA_SET: 50 * MiB,
       ARTIFACT_KIND_PATCH_CATALOGUE: 20 * MiB, ARTIFACT_KIND_QUERY_CATALOGUE: 5 * MiB,
       ARTIFACT_KIND_SOFTWARE_PACKAGE: 2 * 1024 * MiB, ARTIFACT_KIND_SOFTWARE_MANIFEST: 64 * 1024,
+      ARTIFACT_KIND_HASH_SET: 50 * MiB,
     });
     expect(parseArtifactRef('ARTIFACT_KIND_SOFTWARE_PACKAGE', '7zip.7zip-24.08', 'windows', 'amd64'))
       .toEqual({ kind: 'ARTIFACT_KIND_SOFTWARE_PACKAGE', version: '7zip.7zip-24.08', platform: 'windows', arch: 'amd64' });
@@ -37,6 +39,38 @@ describe('artefact kinds', () => {
     ['ARTIFACT_KIND_SOFTWARE_PACKAGE', 'a'.repeat(65)],
   ])('refuses %s %s', (kind, version) => {
     expect(parseArtifactRef(kind as string, version as string)).toBeNull();
+  });
+});
+
+function repoFile(rel: string): string | null {
+  let d = __dirname;
+  for (let i = 0; i < 10; i++) {
+    if (existsSync(join(d, 'proto')) && existsSync(join(d, 'agent'))) return join(d, rel);
+    d = join(d, '..');
+  }
+  return null;
+}
+
+describe('artefact kinds match the contracts', () => {
+  const proto = repoFile('proto/securityiq/agent/v1/agent.proto');
+  const update = repoFile('agent/securityiq-agent/internal/agent/update.go');
+  const maybe = proto && update && existsSync(proto) && existsSync(update) ? it : it.skip;
+
+  maybe('every proto ArtifactKind but UNSPECIFIED, incl. ARTIFACT_KIND_HASH_SET (8)', () => {
+    const src = require('fs').readFileSync(proto as string, 'utf8');
+    const names = [...src.matchAll(/^\s*(ARTIFACT_KIND_[A-Z_]+)\s*=\s*(\d+);/gm)].map((m: RegExpMatchArray) => m[1]).filter((n: string) => n !== 'ARTIFACT_KIND_UNSPECIFIED');
+    expect(names).toContain('ARTIFACT_KIND_HASH_SET');
+    expect([...ARTIFACT_KINDS].sort()).toEqual(names.sort());
+  });
+
+  maybe('the pushed kinds and their caps are exactly update.go artifactLimits', () => {
+    const src: string = require('fs').readFileSync(update as string, 'utf8');
+    const consts = new Map([...src.matchAll(/^\s*(kind[A-Za-z]+)\s*=\s*"([A-Z_]+)"/gm)].map((m) => [m[1], m[2]]));
+    const block = /var artifactLimits = map\[string\]int64\{([\s\S]*?)\n\}/.exec(src)![1];
+    const limits: Record<string, number> = {};
+    for (const m of block.matchAll(/(kind[A-Za-z]+):\s*(\d+)\s*<<\s*(\d+)/g)) limits[consts.get(m[1]) as string] = Number(m[2]) * 2 ** Number(m[3]);
+    expect([...PUSHED_ARTIFACT_KINDS].sort()).toEqual(Object.keys(limits).sort());
+    for (const k of PUSHED_ARTIFACT_KINDS) expect([k, ARTIFACT_MAX_BYTES[k]]).toEqual([k, limits[k]]);
   });
 });
 

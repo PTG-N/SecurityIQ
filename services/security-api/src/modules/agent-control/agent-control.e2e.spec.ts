@@ -38,6 +38,8 @@ import appConfig from '../../config';
 import * as entities from '../../entities';
 import { DispatcherService } from '../response/dispatcher.service';
 import { AgentCommandService } from './agent-command.service';
+import { AgentArtifactReleaseService } from './agent-artifact-release.service';
+import { Readable } from 'stream';
 import { AgentControlModule } from './agent-control.module';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AgentPolicyService } from './agent-policy.service';
@@ -130,8 +132,10 @@ describeDb('agent-control e2e (Postgres)', () => {
     const ca = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
     writeFileSync(join(work, 'ca.key'), ca.export({ format: 'pem', type: 'pkcs8' }) as string);
     writeFileSync(join(work, 'ca.crt'), buildSelfSignedCa(ca, 'SecurityIQ Device CA (e2e)', new Date(), 86400));
+    // A rule bundle in the SHARED layout: never served for a pushed kind
+    // (only the tenant's own registry releases are, step 7).
     mkdirSync(join(work, 'artifacts/ARTIFACT_KIND_RULE_BUNDLE/2'), { recursive: true });
-    writeFileSync(join(work, 'artifacts/ARTIFACT_KIND_RULE_BUNDLE/2/any-any'), '{"bundle_id":"e2e","rules":[{"id":"r1"}]}');
+    writeFileSync(join(work, 'artifacts/ARTIFACT_KIND_RULE_BUNDLE/2/any-any'), '{"bundle_id":"shared","rules":[]}');
     // A streamed software package (kind 6) and its manifest (kind 7).
     mkdirSync(join(work, 'artifacts/ARTIFACT_KIND_SOFTWARE_PACKAGE/e2e-tool'), { recursive: true });
     mkdirSync(join(work, 'artifacts/ARTIFACT_KIND_SOFTWARE_MANIFEST/e2e-tool'), { recursive: true });
@@ -311,7 +315,23 @@ describeDb('agent-control e2e (Postgres)', () => {
     expect(counts.security).toBe(1);
     expect(counts.changes).toMatchObject({ n: 1, t: 'inventory.changed' });
 
-    // 7. Artefact GET, signed over the URI; the bytes carry the command key's signature.
+    // 7. SR-07: releases are published per tenant with increasing versions;
+    //    the next poll announces them; a lower version is refused (409).
+    const releases = app.get(AgentArtifactReleaseService);
+    const bundle = Buffer.from('{"bundle_id":"e2e","rules":[{"id":"r1"}]}');
+    const hashSet = Buffer.from('{"entries":[]}');
+    await inTenant((m) => releases.publish(m, tenantId, 'e2e-operator', { kind: 'ARTIFACT_KIND_RULE_BUNDLE', version: '2', body: Readable.from([bundle]) }));
+    await inTenant((m) => releases.publish(m, tenantId, 'e2e-operator', { kind: 'ARTIFACT_KIND_HASH_SET', version: '2026.12.10.1', body: Readable.from([hashSet]) }));
+    await expect(inTenant((m) => releases.publish(m, tenantId, 'e2e-operator', { kind: 'ARTIFACT_KIND_RULE_BUNDLE', version: '1.9', body: Readable.from([bundle]) })))
+      .rejects.toMatchObject({ status: 409 });
+    const notified = await post('session', { heartbeat: hello.heartbeat, command_results: [], update_status: [] }).expect(200);
+    expect(notified.body.messages.filter((m: any) => m.update).map((m: any) => [m.update.kind, m.update.version, Buffer.from(m.update.sha256, 'base64').toString('hex')]))
+      .toEqual([['ARTIFACT_KIND_RULE_BUNDLE', '2', createHash('sha256').update(bundle).digest('hex')],
+        ['ARTIFACT_KIND_HASH_SET', '2026.12.10.1', createHash('sha256').update(hashSet).digest('hex')]]);
+    await post('session', { heartbeat: hello.heartbeat, command_results: [],
+      update_status: [{ kind: 'ARTIFACT_KIND_RULE_BUNDLE', version: '2', state: 'applied' }, { kind: 'ARTIFACT_KIND_HASH_SET', version: '2026.12.10.1', state: 'applied' }] }).expect(200);
+
+    // Artefact GET, signed over the URI; the bytes carry the command key's signature.
     const uri = `${API}/artifacts/ARTIFACT_KIND_RULE_BUNDLE/2?platform=linux&arch=amd64`;
     const art = await request(http).get(uri)
       .set('X-SecurityIQ-Device', deviceId)
@@ -324,6 +344,7 @@ describeDb('agent-control e2e (Postgres)', () => {
     const artSig = Buffer.from(art.headers['x-securityiq-artifact-signature'], 'base64');
     expect(verifyEd25519(commandKey, artifactSigningBytes({ kind: 'ARTIFACT_KIND_RULE_BUNDLE', version: '2', platform: 'linux', arch: 'amd64', body: art.body }), artSig)).toBe(true);
     expect(verifyEd25519(commandKey, art.body, artSig)).toBe(false);
+    expect(art.body.equals(bundle)).toBe(true);
     await request(http).get(uri.replace('amd64', 'arm64'))
       .set('X-SecurityIQ-Device', deviceId).set('X-SecurityIQ-PublicKey', devicePub.toString('hex'))
       .set('X-SecurityIQ-Signature', signEd25519(device, Buffer.from(uri)).toString('hex'))

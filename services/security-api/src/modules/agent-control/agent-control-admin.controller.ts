@@ -16,6 +16,7 @@ import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config
 import { AgentPolicyService } from './agent-policy.service';
 import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
+import { AgentArtifactReleaseService } from './agent-artifact-release.service';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
 /**
@@ -43,6 +44,7 @@ export class AgentControlAdminController {
     @Optional() private readonly uploads?: AgentArtefactUploadService,
     @Optional() private readonly settings?: AgentTenantSettingsService,
     @Optional() private readonly catalog?: AgentSoftwareCatalogService,
+    @Optional() private readonly releases?: AgentArtifactReleaseService,
   ) {}
 
   // ── Per-tenant limits (agent_tenant_settings) ───────────────────────────
@@ -268,6 +270,49 @@ export class AgentControlAdminController {
       payload: { sha256: m.sha256, size: m.size, format: m.format, platform: m.platform, arch: m.arch ?? 'any', product: m.product },
     });
     return { software_id: m.id, platform: m.platform, arch: m.arch ?? 'any', sha256: m.sha256, size: m.size, manifest: m };
+  }
+
+  // ── Pushed artefact releases (SR-07) ────────────────────────────────────
+
+  /**
+   * Publish a release of a pushed artefact kind (agent binary, rule bundle,
+   * YARA set, patch or query catalogue, hash set) as the raw request body
+   * (`Content-Type: application/octet-stream`), with `platform` and `arch`
+   * query parameters (default `any`). Size and SHA-256 are computed while
+   * storing; the bytes go under this tenant's own prefix.
+   *
+   * The version must be dotted numeric (e.g. `2026.12.10.1`) and HIGHER than
+   * every version of the kind this tenant published (409 otherwise; agents
+   * refuse a downgrade). Further platform/arch builds of the current highest
+   * version are accepted when they overlap no published build. Agents are
+   * announced only arch-`any` builds (the wire carries no device arch).
+   */
+  @Post('artifacts/:kind/:version')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Publish a pushed artefact release (raw body, streamed); versions must increase per tenant and kind' })
+  async publishArtifact(
+    @CurrentUser() p: Principal, @Param('kind') kind: string, @Param('version') version: string, @Req() req: any,
+    @Query('platform') platform?: string, @Query('arch') arch?: string,
+  ) {
+    if (!this.releases) throw new ServiceUnavailableException('Artefact releases are not available.');
+    const type = String(req?.headers?.['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/octet-stream') throw new BadRequestException('Send the artefact as Content-Type: application/octet-stream.');
+    const lengthHeader = req?.headers?.['content-length'];
+    const declaredLength = lengthHeader === undefined ? undefined : Number(lengthHeader);
+    if (declaredLength !== undefined && !Number.isSafeInteger(declaredLength)) throw new BadRequestException('Invalid Content-Length.');
+    try {
+      const row = await this.releases.publish(this.ctx.manager, p.tenantId, p.userId, {
+        kind: String(kind ?? ''), version: String(version ?? ''), platform: platform || 'any', arch: arch || 'any', body: req, declaredLength,
+      });
+      return { kind: row.kind, version: row.version, platform: row.platform, arch: row.arch, sha256: row.sha256, size: row.size };
+    } catch (err) {
+      if (err instanceof PublishError) {
+        const cause = (err as { cause?: unknown }).cause;
+        if (cause) this.logger.warn(`artefact ${kind} ${version} publish by ${p.userId} failed: ${(cause as Error)?.message ?? cause}`);
+        throw publishHttpError(err);
+      }
+      throw err;
+    }
   }
 
   // ── Artefacts uploaded by agents (WIRE.md "Artefact upload") ────────────

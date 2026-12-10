@@ -12,6 +12,9 @@ import { AgentArtefactUploadService } from './agent-artefact-upload.service';
 import { AgentDevice, AgentJsonBody, AgentRate, AgentRawBody, AgentRequestGuard, signatureInput } from './agent-request.guard';
 import { AgentPostureService } from './agent-posture.service';
 import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
+import { AgentArtifactReleaseService } from './agent-artifact-release.service';
+import { releaseToServe } from './artifacts/artifact-release';
+import { isPushedKind } from './artifacts/artifact-ref';
 import { parseSoftwareManifest } from './wire/software-manifest';
 import { POSTURE_MAX_BYTES } from './wire/posture';
 import { MAX_BATCH_BYTES } from './wire/events';
@@ -60,6 +63,7 @@ export class AgentControlController {
     @Optional() private readonly agentAudit?: AgentAuditService,
     @Optional() private readonly postureService?: AgentPostureService,
     @Optional() private readonly catalog?: AgentSoftwareCatalogService,
+    @Optional() private readonly releases?: AgentArtifactReleaseService,
   ) {}
 
   @Post('enrol')
@@ -158,13 +162,23 @@ export class AgentControlController {
       }
       return;
     }
-    const bytes = await this.artifacts.get(ref);
-    if (!bytes) throw new NotFoundException('No such artefact.');
-    // Software manifests are signed over their domain-separated signing
-    // bytes; every other kind over artifactSigningBytes (decision 4, SR-07).
-    const prepared = await artifactToSign(this.artifacts, ref, bytes);
-    if ('refused' in prepared) {
-      this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${prepared.refused}`);
+    let bytes: Buffer | null;
+    let prepared: { toSign: Buffer } | { refused: string };
+    if (this.releases && isPushedKind(ref.kind)) {
+      // SR-07/SR-08: a pushed kind only from the device tenant's own
+      // releases (its storage prefix, its registry rows, the same SHA-256).
+      const served = await releaseToServe(this.artifacts, await this.releases.buildsOfVersion(device.tenantId, ref.kind, ref.version), device.tenantId, ref);
+      bytes = 'refused' in served ? null : served.bytes;
+      prepared = served;
+    } else {
+      bytes = await this.artifacts.get(ref);
+      if (!bytes) throw new NotFoundException('No such artefact.');
+      // Software manifests are signed over their domain-separated signing
+      // bytes; every other kind over artifactSigningBytes (decision 4, SR-07).
+      prepared = await artifactToSign(this.artifacts, ref, bytes);
+    }
+    if ('refused' in prepared || !bytes) {
+      this.logger.warn(`artefact ${ref.kind}/${ref.version} (${ref.platform}-${ref.arch}) for ${device.deviceId} not served: ${'refused' in prepared ? prepared.refused : 'missing'}`);
       throw new NotFoundException('No such artefact.');
     }
     if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_MANIFEST' && this.catalog) {

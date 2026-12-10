@@ -41,12 +41,12 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { ARTIFACT_MAX_BYTES, SOFTWARE_MANIFEST_KIND, SOFTWARE_PACKAGE_KIND } from './artifact-ref';
+import { ARTIFACT_MAX_BYTES, SOFTWARE_MANIFEST_KIND, SOFTWARE_PACKAGE_KIND, tenantPrefix } from './artifact-ref';
 import type { ArtifactKind, ArtifactRef } from './artifact-ref';
 import { ArtefactUploadStore, UploadStoreError } from './artefact-upload-store';
 import type { AssembledBundle, ChunkPut, OpenedBundle } from './artefact-upload-store';
-import { PublishError, finalManifest, planSoftwarePublish, publishFailed, tooLarge } from './artifact-files';
-import type { OpenedArtifact, PublishSoftwareInput, PublishedSoftware } from './artifact-files';
+import { PublishError, artefactTooLarge, finalManifest, planSoftwarePublish, publishFailed, tooLarge } from './artifact-files';
+import type { OpenedArtifact, PublishArtifactInput, PublishSoftwareInput, PublishedArtifact, PublishedSoftware } from './artifact-files';
 import { AzureBlobClient, BLOB_STAGE_BYTES, blobExists, blockId, sha256Hex } from './azure-blob';
 import { DEFAULT_MAX_PACKAGE_BYTES } from '../wire/software-manifest';
 
@@ -212,7 +212,69 @@ export class AzureBlobArtifactFiles {
   }
 
   private candidates(ref: ArtifactRef): string[] {
-    return [`${ref.platform}-${ref.arch}`, `${ref.platform}-any`, 'any-any'].map((leaf) => this.blobName(ref.kind, ref.version, leaf));
+    // A registry release lives under `tenants/<uuid>/` (artifact-ref.ts).
+    const scope = tenantPrefix(ref);
+    if (scope === null) return [];
+    return [`${ref.platform}-${ref.arch}`, `${ref.platform}-any`, 'any-any'].map((leaf) => this.blobName(scope + ref.kind, ref.version, leaf));
+  }
+
+  /** A pushed-artefact release: staged blocks, create-only commit (409 if present). */
+  async publishArtifact(input: PublishArtifactInput): Promise<PublishedArtifact> {
+    const name = this.candidates(input.ref)[0];
+    if (!name || input.ref.tenant === undefined) throw new PublishError(400, 'Invalid artefact reference.');
+    const max = this.maxBytes(input.ref.kind);
+    if (input.declaredLength !== undefined && input.declaredLength > max) throw artefactTooLarge(max);
+    const conflict = () => new PublishError(409, `${input.ref.kind} ${input.ref.version} (${input.ref.platform}-${input.ref.arch}) is already stored.`);
+    if (await this.blobs.properties(name)) throw conflict();
+    try {
+      const h = createHash('sha256');
+      let size = 0;
+      const ids: string[] = [];
+      const attempt = randomUUID().replace(/-/g, '').slice(0, 16);
+      let pending: Buffer[] = [];
+      let pendingBytes = 0;
+      const stage = async () => {
+        if (pendingBytes === 0) return;
+        const block = Buffer.concat(pending, pendingBytes);
+        pending = [];
+        pendingBytes = 0;
+        const id = blockId(`${attempt}-${String(ids.length).padStart(8, '0')}`);
+        await this.blobs.putBlock(name, id, block);
+        ids.push(id);
+      };
+      const source = input.body instanceof Readable ? input.body : Readable.from(input.body);
+      for await (const c of source) {
+        const chunk = typeof c === 'string' ? Buffer.from(c) : (c as Buffer);
+        size += chunk.length;
+        if (size > max) {
+          (source as Readable).destroy?.();
+          throw artefactTooLarge(max);
+        }
+        h.update(chunk);
+        pending.push(chunk);
+        pendingBytes += chunk.length;
+        if (pendingBytes >= BLOB_STAGE_BYTES) await stage();
+      }
+      await stage();
+      if (size === 0) throw new PublishError(400, 'Artefact is empty.');
+      if (input.declaredLength !== undefined && input.declaredLength !== size) throw new PublishError(400, 'Artefact body is shorter than its Content-Length.');
+      const sha256 = h.digest('hex');
+      try {
+        await this.blobs.putBlockList(name, ids, { createOnly: true, metadata: { sha256 } });
+      } catch (err) {
+        if (blobExists(err)) throw conflict();
+        throw err;
+      }
+      return { sha256, size, leaf: `${input.ref.platform}-${input.ref.arch}` };
+    } catch (err) {
+      if (err instanceof PublishError) throw err;
+      throw publishFailed(err);
+    }
+  }
+
+  async unpublishArtifact(ref: ArtifactRef): Promise<void> {
+    const name = this.candidates(ref)[0];
+    if (name && ref.tenant !== undefined) await this.blobs.delete(name).catch(() => undefined);
   }
 
   async stat(ref: ArtifactRef): Promise<{ name: string; size: number; etag: string } | null> {
