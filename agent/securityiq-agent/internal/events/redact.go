@@ -31,13 +31,38 @@ var extraSecrets = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(\bnet(?:\.exe)?\s+use\s+(?:[a-z]:\s+)?\\\\\S+\s+)("[^"]*"|[^\s/"*][^\s"]*)()`),
 	// Well-known token formats anywhere: JWTs, GitHub, Slack, AWS keys.
 	regexp.MustCompile(`()(\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{30,}|\bxox[abposr]-[\w-]{10,}|\bAKIA[0-9A-Z]{16}\b)()`),
+
+	// Security review 2 (SR-10 re-test): eleven more forms. The tool names
+	// are case-insensitive; the flags are exact where case changes their
+	// meaning (sqlcmd -P is the password, -p is not; ldapsearch -W prompts).
+	//
+	// sqlcmd / osql / bcp / isql -P SECRET
+	regexp.MustCompile(`((?i:\b(?:sqlcmd|osql|bcp|isql)(?:\.exe)?)["']?\s(?:.*?\s)?-P\s*)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)()`),
+	// docker / podman / nerdctl / buildah / skopeo login ... -p SECRET
+	regexp.MustCompile(`((?i:\b(?:docker|podman|nerdctl|buildah|skopeo)(?:\.exe)?\s(?:.*?\s)?login)\s(?:.*?\s)?-p\s*)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)()`),
+	// net use \\server\share /user:NAME SECRET
+	regexp.MustCompile(`(?i)(\bnet(?:\.exe)?\s+use\s.*?\s/user:\S+\s+)("[^"]*"|[^\s/"*][^\s"]*)()`),
+	// Samba-style -U user%SECRET (smbclient, rpcclient, smbcacls, winexe).
+	regexp.MustCompile(`(?i)((?:^|\s)(?:-U|--user|--username)[\s=]+["']?[^\s%"']+%)([^\s"']+)()`),
+	// impacket targets [domain/]user:SECRET@host, after a .py or
+	// impacket-* tool (so image references like repo/img:tag@sha256 are
+	// left alone).
+	regexp.MustCompile(`(?i)((?:\.py|\bimpacket-[\w-]+)["']?\s(?:.*?\s)?["']?(?:[\w.-]+/)?[\w.$-]+:)([^\s@"']+)(@)`),
+	// ldapsearch / ldapmodify / ... -w SECRET
+	regexp.MustCompile(`((?i:\bldap\w*(?:\.exe)?)["']?\s(?:.*?\s)?-w\s*)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)()`),
+	// openssl -passin / -passout / -pass / -kpass pass:SECRET
+	regexp.MustCompile(`(?i)((?:^|\s)-(?:passin|passout|pass|kpass)\s+["']?pass:)([^\s"']+)()`),
+	// 7-Zip and RAR -pSECRET (attached only: a bare -p prompts).
+	regexp.MustCompile(`((?i:\b(?:7z[arz]?|7zz|rar|unrar|winrar)(?:\.exe)?)["']?\s(?:.*?\s)?-p)([^\s"']+)()`),
+	// PowerShell ConvertTo-SecureString [-String] "SECRET" [-AsPlainText -Force]
+	regexp.MustCompile(`(?i)(\bConvertTo-SecureString(?:\s+-(?:AsPlainText|Force)\b)*\s+(?:-String\s+)?)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)()`),
 }
 
 // shortPasswordFlag is -pSECRET / -p SECRET, redacted only for tools where
 // -p means a password (for most tools it is a port or a path).
 var shortPasswordFlag = regexp.MustCompile(`((?:^|\s)-p)(\s*)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)`)
 
-var passwordDashP = regexp.MustCompile(`(?i)(?:^|[\s\\/"'])(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|sshpass|az|az\.cmd)(?:\.exe)?["']?(?:\s|$)`)
+var passwordDashP = regexp.MustCompile(`(?i)(?:^|[\s\\/"'])(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|sshpass|az|az\.cmd|psexec|psexec64|paexec|rdesktop)(?:\.exe)?["']?(?:\s|$)`)
 
 // Keyword prefilters (proposal collect-shared-redaction.md). A rule's
 // regular expression runs only when the value contains one of its literal
@@ -70,8 +95,17 @@ var (
 		{"/p", "/rp", "/sp"},
 		{"net"},
 		{"eyJ", "gh", "github_pat_", "xox", "AKIA"},
+		{"sqlcmd", "osql", "bcp", "isql"},
+		{"login"},
+		{"net"},
+		{"-u"},
+		{".py", "impacket-"},
+		{"ldap"},
+		{"pass:"},
+		{"7z", "rar"},
+		{"convertto-securestring"},
 	}
-	extraCaseSensitive = []bool{false, false, false, false, false, false, true}
+	extraCaseSensitive = []bool{false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false}
 )
 
 // Rule bits for keywordHits: bit 0 is secretArg, bit 1+i is extraSecrets[i].
