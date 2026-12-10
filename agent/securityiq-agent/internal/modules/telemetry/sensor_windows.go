@@ -489,6 +489,11 @@ func mapFile(r *etw.Record, toDOS func(string) string) (events.Event, bool) {
 
 // mapRegistry maps a registry change. resolve turns the event's KeyObject
 // and KeyName into the full path (keyTracker.resolve); nil uses KeyName.
+// With resolve set, a record with an empty KeyName and an unknown
+// KeyObject is still mapped, with an empty Registry.Key: keyTracker.route
+// holds it until the key's open arrives (records are reordered across CPU
+// buffers) and names it then, or by its KeyObject after keyHold. Without
+// resolve, or without a KeyObject, such a record is not mapped.
 func mapRegistry(r *etw.Record, resolve func(obj uint64, name string) (string, bool)) (events.Event, bool) {
 	name := propStr(r.Props, "KeyName")
 	if name == "" {
@@ -499,7 +504,7 @@ func mapRegistry(r *etw.Record, resolve func(obj uint64, name string) (string, b
 		key, resolved = resolve(propU64(r.Props, "KeyObject"), name)
 	}
 	key = registryHive(key)
-	if key == "" {
+	if key == "" && (resolve == nil || propU64(r.Props, "KeyObject") == 0) {
 		return events.Event{}, false
 	}
 	var t events.Type
@@ -580,7 +585,7 @@ func (s *winSensor) handleRegistry(r *etw.Record, emit Emitter) {
 		// Not resolved yet: the open that names the key may still be in
 		// another CPU's ETW buffer (trackers.go). Held events are emitted
 		// from Run's registry tick, resolved or as they are.
-		if e.Raw["key_resolved"] == true || !s.keys.hold(propU64(r.Props, "KeyObject"), e) {
+		if e, now := s.keys.route(propU64(r.Props, "KeyObject"), e); now {
 			emit(e)
 		}
 	}

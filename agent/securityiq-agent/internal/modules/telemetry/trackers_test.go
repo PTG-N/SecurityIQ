@@ -173,7 +173,7 @@ func feedReg(t *testing.T, steps []regStep) []events.Event {
 			full, ok := k.resolve(st.obj, st.name)
 			e := events.Event{Type: events.RegistrySet, Registry: &events.Registry{Key: registryHive(full), Value: "probe"},
 				Raw: map[string]interface{}{"key_resolved": ok}}
-			if ok || !k.hold(st.obj, e) {
+			if e, now := k.route(st.obj, e); now {
 				out = append(out, e)
 			}
 		}
@@ -212,6 +212,77 @@ func TestRegistryFullPathRecordedSequence(t *testing.T) {
 		if e.Registry.Key != want || e.Raw["key_resolved"] != true || !strings.HasPrefix(e.Registry.Key, `HKU\`) {
 			t.Errorf("%s: key %q resolved=%v, want %q", name, e.Registry.Key, e.Raw["key_resolved"], want)
 		}
+	}
+}
+
+// TestRegistryHeldEventTiming drives route and release with an injected
+// clock, as the sensor's 500 ms registry tick does: an event whose record
+// carried no KeyName is emitted as soon as the key's name arrives late,
+// and, when the name never arrives, exactly once after keyHold, named by
+// its KeyObject. (Before run 3 the sensor dropped a nameless record in
+// mapRegistry, before it could be held.)
+func TestRegistryHeldEventTiming(t *testing.T) {
+	now := time.Unix(5000, 0)
+	k := newKeyTracker()
+	k.now = func() time.Time { return now }
+	nameless := func() events.Event {
+		return events.Event{Type: events.RegistrySet, OccurredAt: now, Registry: &events.Registry{Key: "", Value: "probe"},
+			Raw: map[string]interface{}{"key_resolved": false}}
+	}
+	if _, emitNow := k.route(testObj, nameless()); emitNow {
+		t.Fatal("unresolved event emitted at once")
+	}
+	now = now.Add(time.Second)
+	if out := k.release(false); len(out) != 0 {
+		t.Fatalf("released before the name arrived: %+v", out)
+	}
+	k.opened(testObj, hkcuObj, "", `Software\SecurityIQ-Test`)
+	k.opened(hkcuObj, 0, "", `\REGISTRY\USER\`+hkcuSID)
+	out := k.release(false)
+	want := `HKU\` + hkcuSID + `\Software\SecurityIQ-Test`
+	if len(out) != 1 || out[0].Registry.Key != want || out[0].Raw["key_resolved"] != true {
+		t.Fatalf("late name: %+v", out)
+	}
+	validateEvent(t, out[0])
+
+	// Never named: held through keyHold, then emitted once, unresolved.
+	const lost = 0xffffa00000099999
+	if _, emitNow := k.route(lost, nameless()); emitNow {
+		t.Fatal("unresolved event emitted at once")
+	}
+	for i := 0; i < 5; i++ { // 2.5 s
+		now = now.Add(500 * time.Millisecond)
+		if out := k.release(false); len(out) != 0 {
+			t.Fatalf("released after %d ticks: %+v", i+1, out)
+		}
+	}
+	now = now.Add(500 * time.Millisecond) // 3 s
+	out = k.release(false)
+	if len(out) != 1 || out[0].Registry.Key != unresolvedKey(lost) || out[0].Raw["key_resolved"] != false {
+		t.Fatalf("never named: %+v", out)
+	}
+	validateEvent(t, out[0])
+	now = now.Add(time.Minute)
+	if out := k.release(true); len(out) != 0 {
+		t.Fatalf("released twice: %+v", out)
+	}
+
+	// Not holdable: a nameless event is dropped, a named one emitted as is.
+	if _, emitNow := k.route(0, nameless()); emitNow {
+		t.Fatal("nameless event without KeyObject emitted")
+	}
+	named := nameless()
+	named.Registry.Key = `Software\Old`
+	if e, emitNow := k.route(0, named); !emitNow || e.Registry.Key != `Software\Old` {
+		t.Fatalf("named event without KeyObject: %v %+v", emitNow, e)
+	}
+}
+
+func validateEvent(t *testing.T, e events.Event) {
+	t.Helper()
+	e.ID, e.DeviceID, e.Module, e.Severity = "x", "d", "telemetry", events.SevInfo
+	if err := e.Validate(); err != nil {
+		t.Fatalf("%v: %+v", err, e)
 	}
 }
 
