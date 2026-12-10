@@ -25,7 +25,7 @@
  * Plain TypeScript (no decorators, no parameter properties) so it loads under
  * `node --experimental-strip-types` for the self-check.
  */
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, verify as nodeVerify } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, verify as nodeVerify } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { rawPublicKey, signEd25519 } from '../wire/ed25519';
@@ -35,7 +35,7 @@ import type { CaSigner, ParsedCaCert } from '../wire/x509';
 import {
   CommandKeyUnavailableError, DeviceCaUnavailableError, deviceCaFrom,
 } from './providers';
-import type { CommandKeyProvider, CommandSigner, DeviceCa, DeviceCaProvider } from './providers';
+import type { CommandKeyProvider, CommandSigner, DeviceCa, DeviceCaProvider, RotatableCommandKeyProvider } from './providers';
 
 export const KEY_VAULT_API_VERSION = '7.4';
 const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
@@ -169,7 +169,24 @@ export class KeyVaultClient {
 
   async getKey(name: string, version = ''): Promise<KeyVaultKey> {
     if (!NAME_RE.test(name) || (version && !/^[0-9A-Za-z]{1,64}$/.test(version))) throw new Error('invalid key name or version');
-    const body = await this.request('GET', `${this.vaultUrl}/keys/${name}${version ? `/${version}` : ''}`);
+    return this.keyBundle(name, await this.request('GET', `${this.vaultUrl}/keys/${name}${version ? `/${version}` : ''}`));
+  }
+
+  /**
+   * Create a key (or, for an existing name, a new version of it):
+   * `POST /keys/{name}/create`. Used by command-key rotation (SR-22), which
+   * always creates a NEW name, so nothing that reads the latest version of
+   * an existing key changes. Needs the `keys/create` permission.
+   */
+  async createKey(name: string, spec: { kty: 'EC-HSM' | 'EC'; crv: 'P-256'; keyOps: string[]; tags?: Record<string, string> }): Promise<KeyVaultKey> {
+    if (!NAME_RE.test(name)) throw new Error('invalid key name');
+    return this.keyBundle(name, await this.request('POST', `${this.vaultUrl}/keys/${name}/create`, {
+      kty: spec.kty, crv: spec.crv, key_ops: spec.keyOps, attributes: { enabled: true, exportable: false },
+      ...(spec.tags ? { tags: spec.tags } : {}),
+    }));
+  }
+
+  private keyBundle(name: string, body: any): KeyVaultKey {
     const k = body?.key ?? {};
     if (typeof k.kid !== 'string') throw new KeyVaultError(`key ${name} has no kid`, 502);
     this.checkKid(k.kid);
@@ -296,19 +313,23 @@ export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
  * Per-tenant command key that is a non-exportable P-256 key in Key Vault /
  * Managed HSM. The key version is pinned the first time a tenant's key is
  * read: agents pin the public key at enrolment, so a new key version
- * appearing in the vault must not silently change what signs (rotation is an
- * explicit operator step: forget() or a restart, then re-enrolment).
+ * appearing in the vault must not silently change what signs. Rotation
+ * (SR-22) is explicit: createRotationKey makes a NEW key name, and the
+ * rotation record says which exact key id (signerForRef) signs for which
+ * device; see AgentKeyRotationService.
  *
  * Every signature is checked against the pinned public key before it is
  * returned, so a Key Vault answer from the wrong key, or a truncated one, is
  * an error rather than a command the agent will reject.
  */
-export class KeyVaultCommandKeyProvider implements CommandKeyProvider {
+export class KeyVaultCommandKeyProvider implements RotatableCommandKeyProvider {
   readonly name = 'azure-keyvault';
   private readonly client: KeyVaultClient;
   private readonly keyTemplate: string;
   private readonly requireHsm: boolean;
   private readonly pinned = new Map<string, { kid: string; spki: Buffer }>();
+  /** Keys loaded by exact versioned id (rotation refs), keyed by `tenant|kid`. */
+  private readonly byRef = new Map<string, { kid: string; spki: Buffer }>();
 
   constructor(opts: { client: KeyVaultClient; keyTemplate: string; requireHsm: boolean }) {
     this.client = opts.client;
@@ -326,7 +347,67 @@ export class KeyVaultCommandKeyProvider implements CommandKeyProvider {
       }
       this.pinned.set(tenantId, entry);
     }
-    const { kid, spki } = entry;
+    return this.signer(tenantId, entry.kid, entry.spki);
+  }
+
+  /** SR-22: the versioned id of the key signerFor pins (the first rotation's old key). */
+  async currentKeyRef(tenantId: string): Promise<string> {
+    await this.signerFor(tenantId);
+    return this.pinned.get(tenantId)!.kid;
+  }
+
+  /**
+   * SR-22: a NEW non-exportable EC-HSM P-256 key named
+   * `<tenant key name>-r<time><random>`. A new name rather than a new
+   * version of the tenant key, so no replica that reads "the latest version"
+   * of the tenant key can start signing with it before not_before. Returns
+   * its versioned id, which the rotation stores.
+   */
+  async createRotationKey(tenantId: string): Promise<string> {
+    try {
+      const base = this.baseName(tenantId);
+      const name = `${base}-r${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
+      if (!NAME_RE.test(name)) throw new Error(`rotated key name '${name}' is not a valid Key Vault object name`);
+      const key = await this.client.createKey(name, {
+        kty: 'EC-HSM', crv: 'P-256', keyOps: ['sign', 'verify'], tags: { 'securityiq-tenant': tenantId, 'securityiq-use': 'agent-command-key' },
+      });
+      const entry = this.check(key);
+      this.byRef.set(`${tenantId}|${entry.kid}`, entry);
+      return entry.kid;
+    } catch (err) {
+      throw new CommandKeyUnavailableError(`Key Vault: cannot create a rotated command key for tenant ${tenantId}: ${(err as Error).message}`);
+    }
+  }
+
+  /** The signer of exactly this versioned key id, which must be the tenant's key or one of its rotated keys. */
+  async signerForRef(tenantId: string, ref: string): Promise<CommandSigner> {
+    // Cached per (tenant, ref): a ref is only ever resolved for the tenant it was checked against.
+    let entry = this.byRef.get(`${tenantId}|${ref}`);
+    if (!entry) {
+      try {
+        this.client.checkKid(ref);
+        const [, , name, version] = ref.slice(this.client.vaultUrl.length).split('/');
+        const base = this.baseName(tenantId);
+        if (name !== base && !(name.startsWith(`${base}-r`) && /^[0-9a-z]{1,24}$/.test(name.slice(base.length + 2)))) {
+          throw new Error('the key ref names a key of another tenant');
+        }
+        entry = this.check(await this.client.getKey(name, version));
+        if (entry.kid !== ref) throw new Error('Key Vault returned another key version');
+      } catch (err) {
+        throw new CommandKeyUnavailableError(`Key Vault command key ${ref} for tenant ${tenantId}: ${(err as Error).message}`);
+      }
+      this.byRef.set(`${tenantId}|${ref}`, entry);
+    }
+    return this.signer(tenantId, entry.kid, entry.spki);
+  }
+
+  /** Drop pinned keys (after an operator rotates a tenant's key). */
+  forget(tenantId?: string): void {
+    if (tenantId) this.pinned.delete(tenantId);
+    else this.pinned.clear();
+  }
+
+  private signer(tenantId: string, kid: string, spki: Buffer): CommandSigner {
     const client = this.client;
     const publicKey = createPublicKey({ key: spki, format: 'der', type: 'spki' });
     return {
@@ -347,15 +428,16 @@ export class KeyVaultCommandKeyProvider implements CommandKeyProvider {
     };
   }
 
-  /** Drop pinned keys (after an operator rotates a tenant's key). */
-  forget(tenantId?: string): void {
-    if (tenantId) this.pinned.delete(tenantId);
-    else this.pinned.clear();
+  private baseName(tenantId: string): string {
+    if (!this.keyTemplate.includes('{tenant}')) throw new Error('AGENT_AZURE_KV_COMMAND_KEY must contain {tenant}: one key per tenant');
+    return keyVaultName(this.keyTemplate, tenantId);
   }
 
   private async load(tenantId: string): Promise<{ kid: string; spki: Buffer }> {
-    if (!this.keyTemplate.includes('{tenant}')) throw new Error('AGENT_AZURE_KV_COMMAND_KEY must contain {tenant}: one key per tenant');
-    const key = await this.client.getKey(keyVaultName(this.keyTemplate, tenantId));
+    return this.check(await this.client.getKey(this.baseName(tenantId)));
+  }
+
+  private check(key: KeyVaultKey): { kid: string; spki: Buffer } {
     if (!key.enabled) throw new Error('the command key is disabled');
     if (key.kty !== 'EC-HSM' && (this.requireHsm || key.kty !== 'EC')) {
       throw new Error(`the command key must be EC-HSM (got ${key.kty || 'unknown'})`);

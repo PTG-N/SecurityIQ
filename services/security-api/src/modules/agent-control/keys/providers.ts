@@ -16,8 +16,9 @@
  * Every provider FAILS CLOSED: a missing, unreadable, mismatched or
  * production-refused key is an error, never a fallback to another key.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
-import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { commandKeyAlgorithm, commandPublicKeyBytes, signWithKey } from '../wire/sigkey';
 import type { CommandKeyAlgorithm } from '../wire/sigkey';
@@ -50,6 +51,29 @@ export interface CommandKeyProvider {
   readonly name: string;
   signerFor(tenantId: string): Promise<CommandSigner>;
 }
+
+/**
+ * A provider that can rotate a tenant's command key (SR-22). A key REF is an
+ * opaque, provider-specific string stored with the rotation (never key
+ * material): `file:default` / `file:<tenant>/<uuid>` for the file provider,
+ * the full versioned Key Vault key id for Key Vault.
+ */
+export interface RotatableCommandKeyProvider extends CommandKeyProvider {
+  /** The ref of the key `signerFor(tenantId)` signs with today (the first rotation's OLD key). */
+  currentKeyRef(tenantId: string): Promise<string>;
+  /** Make a NEW key for the tenant and return its ref. Never changes what `signerFor` or any existing ref signs with. */
+  createRotationKey(tenantId: string): Promise<string>;
+  /** The signer of exactly this ref; fails closed for a ref of another tenant or provider. */
+  signerForRef(tenantId: string, ref: string): Promise<CommandSigner>;
+}
+
+export function isRotatable(p: CommandKeyProvider | null | undefined): p is RotatableCommandKeyProvider {
+  return !!p && typeof (p as any).currentKeyRef === 'function' && typeof (p as any).createRotationKey === 'function'
+    && typeof (p as any).signerForRef === 'function';
+}
+
+const TENANT_REF_RE = /^[0-9A-Za-z-]{1,64}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface DeviceCa {
   /** The issuing CA certificate. */
@@ -117,17 +141,65 @@ export function generateDevCommandKeyPem(algorithm: CommandKeyAlgorithm, file?: 
  * NODE_ENV=production — a key file on disk is exactly what the HSM exists to
  * avoid.
  */
-export class FileCommandKeyProvider implements CommandKeyProvider {
+export class FileCommandKeyProvider implements RotatableCommandKeyProvider {
   readonly name = 'file';
   private readonly file: string;
   private readonly production: boolean;
+  private readonly rotationDir: string;
   private signer: CommandSigner | null = null;
+  private readonly rotated = new Map<string, CommandSigner>();
   private readonly onFirstUse: (msg: string) => void;
 
-  constructor(opts: { file: string; production: boolean; warn?: (msg: string) => void }) {
+  constructor(opts: { file: string; production: boolean; rotationDir?: string; warn?: (msg: string) => void }) {
     this.file = opts.file;
     this.production = opts.production;
+    this.rotationDir = opts.rotationDir ?? '';
     this.onFirstUse = opts.warn ?? (() => undefined);
+  }
+
+  async currentKeyRef(tenantId: string): Promise<string> {
+    await this.signerFor(tenantId);
+    return 'file:default';
+  }
+
+  /**
+   * SR-22, DEVELOPMENT AND TEST ONLY: a newly generated key of the same
+   * algorithm as AGENT_COMMAND_KEY_FILE, written 0600 (never overwritten)
+   * under `<rotationDir>/<tenant>/<uuid>.pem`.
+   */
+  async createRotationKey(tenantId: string): Promise<string> {
+    const current = await this.signerFor(tenantId);
+    if (!TENANT_REF_RE.test(tenantId)) throw new CommandKeyUnavailableError('invalid tenant id for a rotated key');
+    if (!this.rotationDir) throw new CommandKeyUnavailableError('AGENT_COMMAND_KEY_ROTATION_DIR is not set; cannot rotate the file command key.');
+    const id = randomUUID();
+    try {
+      const dir = join(this.rotationDir, tenantId);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      generateDevCommandKeyPem(current.algorithm, join(dir, `${id}.pem`));
+    } catch (err) {
+      throw new CommandKeyUnavailableError(`cannot write the rotated command key: ${(err as Error).message}`);
+    }
+    return `file:${tenantId}/${id}`;
+  }
+
+  async signerForRef(tenantId: string, ref: string): Promise<CommandSigner> {
+    if (ref === 'file:default') return this.signerFor(tenantId);
+    if (isProduction(this.production)) {
+      throw new CommandKeyUnavailableError('command key files are refused when NODE_ENV=production; use the azure-keyvault provider.');
+    }
+    const m = /^file:([0-9A-Za-z-]{1,64})\/([0-9a-f-]{36})$/.exec(ref);
+    if (!m || m[1] !== tenantId || !UUID_RE.test(m[2])) throw new CommandKeyUnavailableError(`key ref is not a file key of tenant ${tenantId}`);
+    let signer = this.rotated.get(ref);
+    if (!signer) {
+      if (!this.rotationDir) throw new CommandKeyUnavailableError('AGENT_COMMAND_KEY_ROTATION_DIR is not set; cannot load a rotated command key.');
+      try {
+        signer = localCommandSigner(createPrivateKey(readFileSync(join(this.rotationDir, m[1], `${m[2]}.pem`))));
+      } catch (err) {
+        throw new CommandKeyUnavailableError(`cannot load rotated command key ${ref}: ${(err as Error).message}`);
+      }
+      this.rotated.set(ref, signer);
+    }
+    return signer;
   }
 
   async signerFor(_tenantId: string): Promise<CommandSigner> {
