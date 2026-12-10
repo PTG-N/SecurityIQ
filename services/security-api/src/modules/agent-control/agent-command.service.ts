@@ -1,4 +1,6 @@
-import { BadRequestException, Inject, Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException,
+} from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
@@ -19,6 +21,7 @@ import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-
 import { CommandKeyService, CommandKeyUnavailableError, DeviceKeyRefusedError } from './keys/command-key.service';
 import { CONSUME_APPROVAL_SQL, EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from './wire/approval-sql';
 import { approvalParamsMatch } from './wire/approval-binding';
+import { NEWER_SAME_COMMAND_SQL, OPEN_OR_DONE_REVERSAL_SQL, REVERSAL_TYPES, SUPERSEDED_BY_KEY, planReversal } from './wire/reversal';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, AgentCommandType, GATED_OPERATION_MODULE,
@@ -26,7 +29,7 @@ import {
   isAgentCommandType, toAgentParams, validateAgentParams,
 } from './wire/catalogue';
 import {
-  NO_FINAL_RESULT_DETAIL, OPEN_STATUSES, failOverdueAcceptedSql, TERMINAL_STATUSES, UNFINISHED_STATUSES, acceptedDeadline, applyResult,
+  CLOSE_REVOKED_DEVICE_COMMANDS_SQL, NO_FINAL_RESULT_DETAIL, OPEN_STATUSES, failOverdueAcceptedSql, TERMINAL_STATUSES, UNFINISHED_STATUSES, acceptedDeadline, applyResult,
   commandLifetimeSeconds, isDeliverable, normaliseResultStatus, responseEligibility,
 } from './wire/queue';
 import type { AgentCommandStatus } from './wire/queue';
@@ -141,9 +144,13 @@ export class AgentCommandService {
    * Throws CommandRefusedError with a plain reason on any rule violation and
    * CommandKeyUnavailableError when nothing can sign — never signs a default.
    */
-  async issue(manager: EntityManager, input: IssueCommandInput): Promise<AgentCommand> {
+  async issue(manager: EntityManager, input: IssueCommandInput, internal: { reversal?: boolean } = {}): Promise<AgentCommand> {
     const { tenantId, deviceId, type } = input;
     if (!isAgentCommandType(type)) throw new CommandRefusedError(`'${type}' is not in the agent command catalogue.`);
+    // Only issueReversal passes `reversal`, and only for a reversal type: it
+    // has checked the original gate-approved action itself (wire/reversal.ts).
+    const reversal = internal.reversal === true;
+    if (reversal && !REVERSAL_TYPES.includes(type)) throw new CommandRefusedError(`${type} is not a reversal.`);
     const spec = AGENT_COMMAND_CATALOGUE[type];
 
     const serverSpec = (ACTION_CATALOGUE as Record<string, { mode: string }>)[type];
@@ -159,7 +166,9 @@ export class AgentCommandService {
     const approvalRef = input.approvalRef ?? '';
     let responseActionId = input.responseActionId ?? null;
     let approval: { responseActionId: string } | null = null;
-    if (spec.needsApproval) {
+    if (reversal) {
+      if (!UUID_RE.test(approvalRef)) throw new CommandRefusedError(`${type} requires the original action's approval reference.`);
+    } else if (spec.needsApproval) {
       // SR-02 / SR-17: every approval-needing command (gated operation or
       // edr_delegate response action) needs a passed, recent evaluation of a
       // response action of THIS type for THIS device, with exactly these
@@ -516,6 +525,82 @@ export class AgentCommandService {
     }
   }
 
+  /**
+   * Reverse one earlier response action on its device: RELEASE_ISOLATION for
+   * ISOLATE_ENDPOINT, UNBLOCK_HASH, UNBLOCK_PROCESS, RESTORE_FILE (rules in
+   * wire/reversal.ts). Parameters come from the original; the approval
+   * reference is the original's; the caller's reason is audited. Refusals
+   * are HTTP errors (400/404/409, 503 without a command key).
+   */
+  async issueReversal(manager: EntityManager, input: {
+    tenantId: string; deviceId: string; responseActionKey: string; reason: string; actor: string; lifetimeSeconds?: number;
+  }): Promise<{ command: AgentCommand; originalActionId: string; originalCommandId: string }> {
+    const reason = String(input.reason ?? '').trim().slice(0, 500);
+    if (!reason) throw new BadRequestException('A reason is required to reverse a response action.');
+    const key = String(input.responseActionKey ?? '').slice(0, 64);
+    if (!key) throw new BadRequestException('response_action_key is required.');
+    const action = await manager.findOne(ResponseAction, { where: { tenantId: input.tenantId, actionKey: key } });
+    const original = action ? await manager.findOne(AgentCommand, {
+      where: { tenantId: input.tenantId, responseActionId: action.id, type: action.actionType },
+      order: { issuedAt: 'DESC' },
+    }) : null;
+    const plan = planReversal({
+      deviceId: input.deviceId,
+      action: action ? { actionType: action.actionType, targetType: action.targetType, targetId: action.targetId, mode: action.mode } : null,
+      command: original ? {
+        type: original.type, deviceId: original.deviceId, status: original.status, deliveredAt: original.deliveredAt,
+        params: original.params as Record<string, unknown>, result: original.result as Record<string, any>, approvalRef: original.approvalRef,
+      } : null,
+    });
+    if (plan.ok === false) {
+      const refused = plan as { status: number; reason: string };
+      if (refused.status === 404) throw new NotFoundException(refused.reason);
+      if (refused.status === 409) throw new ConflictException(refused.reason);
+      throw new BadRequestException(refused.reason);
+    }
+    const orig = original as AgentCommand;
+    const supersedeKey = SUPERSEDED_BY_KEY[plan.originalType];
+    if (supersedeKey !== undefined) {
+      const value = supersedeKey ? String((orig.params as Record<string, unknown>)?.[supersedeKey] ?? '') : '';
+      const [newer] = (await manager.query(NEWER_SAME_COMMAND_SQL,
+        [input.tenantId, input.deviceId, plan.originalType, orig.id, supersedeKey, value])) ?? [];
+      if (newer) {
+        throw new ConflictException(`A newer ${plan.originalType} (command ${newer.id}) supersedes this one on the device; reverse that action instead.`);
+      }
+    }
+    const [open] = (await manager.query(OPEN_OR_DONE_REVERSAL_SQL, [input.tenantId, input.deviceId, plan.type, orig.approvalRef])) ?? [];
+    if (open) throw new ConflictException(`This action already has a ${plan.type} command (${open.id}, ${open.status}).`);
+
+    // Same reachability rule as any response command: no fallback, a refusal.
+    const hb = await manager.findOne(AgentHeartbeat, { where: { tenantId: input.tenantId, deviceId: input.deviceId } });
+    const agent = await manager.findOne(DeviceAgent, { where: { tenantId: input.tenantId, deviceId: input.deviceId } });
+    const eligibility = responseEligibility({
+      agentStatus: agent?.status ?? 'none', heartbeatReceivedAt: hb?.receivedAt ?? null, modules: hb?.moduleHealth ?? null,
+      supportedCommands: hb?.supportedCommands ?? null, commandType: plan.type, now: new Date(),
+      maxHeartbeatAgeMs: this.config.respondHeartbeatMaxAgeSeconds * 1000,
+    });
+    if (!eligibility.eligible) throw new ConflictException(`The SecurityIQ agent cannot take ${plan.type} now: ${eligibility.reason}.`);
+
+    let command: AgentCommand;
+    try {
+      command = await this.issue(manager, {
+        tenantId: input.tenantId, deviceId: input.deviceId, type: plan.type, params: plan.params,
+        approvalRef: orig.approvalRef, responseActionId: null, lifetimeSeconds: input.lifetimeSeconds, actor: input.actor,
+      }, { reversal: true });
+    } catch (err) {
+      if (err instanceof CommandRefusedError) throw new BadRequestException(err.message);
+      if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException(err.message);
+      throw err;
+    }
+    await this.audit.append(manager, {
+      tenantId: input.tenantId, actor: input.actor, action: 'agent.reversal_issued',
+      targetType: 'response_action', targetId: action!.actionKey,
+      payload: { deviceId: input.deviceId, originalType: plan.originalType, originalCommandId: orig.id,
+        reversalType: plan.type, reversalCommandId: command.id, params: plan.params, reason },
+    });
+    return { command, originalActionId: action!.id, originalCommandId: orig.id };
+  }
+
   // ── Delivery ───────────────────────────────────────────────────────────
 
   /** Take the commands due for this device and mark them delivered. */
@@ -605,6 +690,34 @@ export class AgentCommandService {
       }
     }
     return failed.length;
+  }
+
+  /**
+   * After a device is revoked: close its unfinished commands now (queued and
+   * delivered become expired, accepted becomes failed), audit each, and fail
+   * the response actions waiting on them, so nothing shows as "executing"
+   * for a device that can no longer answer. Runs in the revoke transaction.
+   */
+  async closeForRevokedDevice(manager: EntityManager, tenantId: string, deviceId: string): Promise<{ closed: number; responseActions: number }> {
+    const detail = 'device revoked before the command finished';
+    const rows = returningRows<{ id: string; type: string; status: string; response_action_id: string | null }>(
+      await manager.query(CLOSE_REVOKED_DEVICE_COMMANDS_SQL, [tenantId, deviceId, detail]),
+    );
+    let responseActions = 0;
+    for (const row of rows) {
+      await this.audit.append(manager, {
+        tenantId, actor: 'system', action: 'agent.command_closed_device_revoked',
+        targetType: 'agent_command', targetId: row.id,
+        payload: { deviceId, type: row.type, status: row.status, responseActionId: row.response_action_id },
+      });
+      if (row.response_action_id) {
+        responseActions++;
+        await this.settleResponseAction(manager, tenantId, row.response_action_id, row.id, row.status, detail,
+          `Device ${deviceId} was revoked before the agent reported a result for command ${row.id} `
+          + `(${row.status === 'failed' ? 'it had accepted the command' : 'not acknowledged'}). Whether the action took effect on the device is unknown.`);
+      }
+    }
+    return { closed: rows.length, responseActions };
   }
 
   /** Every minute: expire due commands and fail overdue accepted ones, for every tenant (RLS forces the walk). */
@@ -725,6 +838,7 @@ export class AgentCommandService {
    */
   private async settleResponseAction(
     manager: EntityManager, tenantId: string, actionId: string, commandId: string, status: string, detail: string,
+    outcomeDetail?: string,
   ): Promise<void> {
     const action = await manager.findOne(ResponseAction, { where: { id: actionId, tenantId } });
     if (!action || action.status !== 'executing') return;
@@ -739,9 +853,9 @@ export class AgentCommandService {
       // SR-24: the device's own word, not independent confirmation.
       selfReported: true,
       verification: SELF_REPORTED_VERIFICATION,
-      detail: succeeded
+      detail: outcomeDetail ?? (succeeded
         ? `The SecurityIQ agent reported command ${commandId} succeeded.`
-        : `The SecurityIQ agent reported command ${commandId} as '${status}'. The action did NOT take effect. ${detail}`,
+        : `The SecurityIQ agent reported command ${commandId} as '${status}'. The action did NOT take effect. ${detail}`),
     };
     await manager.save(ResponseAction, action);
     // SR-24: stored as SELF-REPORTED evidence (agentResultEvidence): a

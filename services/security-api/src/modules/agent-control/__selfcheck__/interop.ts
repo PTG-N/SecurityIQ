@@ -192,12 +192,19 @@ async function main() {
     ];
 
     const now = Math.floor(Date.now() / 1000);
+    // Round 11 reversals (wire/reversal.ts): parameters taken from the
+    // original, approval_ref = the ORIGINAL action's gate evaluation.
+    const isolateRef = randomUUID();
     const specs: Array<{ type: string; params: Record<string, string>; approvalRef: string }> = [
+      { type: 'RELEASE_ISOLATION', params: {}, approvalRef: isolateRef },
+      { type: 'UNBLOCK_HASH', params: { sha256: 'cd'.repeat(32) }, approvalRef: randomUUID() },
+      { type: 'UNBLOCK_PROCESS', params: { processName: 'évil & co.exe' }, approvalRef: randomUUID() },
+      { type: 'RESTORE_FILE', params: { quarantineId: 'q-20261210-0001' }, approvalRef: randomUUID() },
       // A path absolute on the OS the Go verifier runs on (pathsafe.Local, SR-04).
       { type: 'QUARANTINE_FILE', params: { path: HOST_PATH, sha256: 'ab'.repeat(32) }, approvalRef: randomUUID() },
       { type: 'SCAN_PATH', params: { path: HOST_PATH }, approvalRef: '' },
       { type: 'TERMINATE_PROCESS', params: { pid: '4242', processName: 'évil & co.exe' }, approvalRef: randomUUID() },
-      { type: 'ISOLATE_ENDPOINT', params: {}, approvalRef: randomUUID() },
+      { type: 'ISOLATE_ENDPOINT', params: {}, approvalRef: isolateRef },
       { type: 'BLOCK_HASH', params: { sha256: 'cd'.repeat(32), expiresAt: String(now + 7 * 86400) }, approvalRef: randomUUID() },
       { type: 'INSTALL_SOFTWARE', params: { softwareId: '7zip.7zip-24.08' }, approvalRef: randomUUID() },
       { type: 'UNINSTALL_SOFTWARE', params: { softwareId: 'vlc' }, approvalRef: randomUUID() },

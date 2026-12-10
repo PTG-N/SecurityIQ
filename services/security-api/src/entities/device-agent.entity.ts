@@ -41,4 +41,11 @@ export class DeviceAgent extends TenantEntity {
 
   @Column({ type: 'text', default: 'active' })
   status: 'active' | 'silent' | 'revoked';
+
+  /**
+   * Device group of the enrolment token the device last enrolled with
+   * (migration 1735980000000). Selects the group's policy, if it has one.
+   */
+  @Column({ name: 'device_group', type: 'text', nullable: true })
+  deviceGroup?: string | null;
 }

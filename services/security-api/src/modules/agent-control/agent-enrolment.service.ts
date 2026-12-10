@@ -208,10 +208,12 @@ export class AgentEnrolmentService {
         agent = manager.create(DeviceAgent, {
           tenantId, deviceId, publicKey: publicKeyHex, hostname, platform,
           agentVersion: text(req.agent_version, 64) || 'unknown',
-          keyBackend, enrolledAt: new Date(), status: 'active',
+          keyBackend, enrolledAt: new Date(), status: 'active', deviceGroup: token.deviceGroup ?? null,
         });
       } else {
         agent.hostname = hostname;
+        // The token's group is the operator's latest intent for the device.
+        agent.deviceGroup = token.deviceGroup ?? null;
         agent.agentVersion = text(req.agent_version, 64) || agent.agentVersion;
         agent.keyBackend = keyBackend;
         agent.status = 'active';
@@ -551,6 +553,9 @@ export class AgentEnrolmentService {
     const pending = await manager.update(AgentCertificate, { tenantId, deviceId, status: 'pending' },
       { status: 'revoked', revokedAt: new Date(), revocationReason: `device revoked: ${why}`.slice(0, 500) });
     const certificates = (certs.affected ?? 0) + (pending.affected ?? 0);
+    // The inventory row stops showing the device as enrolled. A re-enrolment
+    // of the same machine has a new key, so a new device id and endpoint row.
+    await manager.update(Endpoint, { tenantId, deviceId }, { enrollmentStatus: 'revoked' } as any);
     await this.audit.append(manager, {
       tenantId, actor, action: 'agent.device_revoked', targetType: 'device_agent', targetId: deviceId,
       payload: { reason: why, certificatesRevoked: certificates },

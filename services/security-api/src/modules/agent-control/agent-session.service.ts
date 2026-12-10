@@ -2,7 +2,7 @@ import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nest
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
-import { AgentHeartbeat, AgentPolicy, DeviceAgent } from '../../entities';
+import { AgentHeartbeat, DeviceAgent } from '../../entities';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentCommandService, WireCommand, toWireCommand } from './agent-command.service';
 import { AgentPolicyService, WirePolicy } from './agent-policy.service';
@@ -229,7 +229,10 @@ export class AgentSessionService {
 
     let policySent = false;
     const noticeKinds: string[] = [];
-    const latest = await manager.findOne(AgentPolicy, { where: { tenantId: device.tenantId }, order: { version: 'DESC' } });
+    // The device's group policy if its group has one, else the tenant default
+    // (wire/policy-target.ts).
+    const agentRow = await manager.findOne(DeviceAgent, { where: { tenantId: device.tenantId, deviceId: device.deviceId } });
+    const latest = await this.policies.targetFor(manager, device.tenantId, agentRow?.deviceGroup ?? null);
     if (latest) {
       const hb = await this.heartbeatRow(manager, device);
       const applied = hb.policyVersionApplied ? BigInt(hb.policyVersionApplied) : BigInt(0);
@@ -257,7 +260,7 @@ export class AgentSessionService {
     // Pushed artefacts (SR-07): the tenant's highest release per kind for the
     // device's platform, unless the device already reported it or newer.
     if (this.releases) {
-      const agent = await manager.findOne(DeviceAgent, { where: { tenantId: device.tenantId, deviceId: device.deviceId } });
+      const agent = agentRow;
       const rows = agent?.platform ? await this.releases.forDevice(manager, device.tenantId, agent.platform) : [];
       if (rows.length) {
         const hb = await this.heartbeatRow(manager, device);

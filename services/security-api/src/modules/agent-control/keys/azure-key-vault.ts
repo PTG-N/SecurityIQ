@@ -222,6 +222,15 @@ export class KeyVaultClient {
     return body.value;
   }
 
+  /**
+   * Store a secret (operator tooling only: tools/make-device-ca.ts). The API
+   * itself never writes secrets and needs no secrets/set permission.
+   */
+  async setSecret(name: string, value: string, contentType = 'application/x-pem-file'): Promise<void> {
+    if (!NAME_RE.test(name)) throw new Error('invalid secret name');
+    await this.request('PUT', `${this.vaultUrl}/secrets/${name}`, { value, contentType });
+  }
+
   /** A kid must point into THIS vault: a blob or response naming another vault is refused. */
   checkKid(kid: string): void {
     if (typeof kid !== 'string' || !kid.startsWith(`${this.vaultUrl}/keys/`)
@@ -258,6 +267,8 @@ export class KeyVaultClient {
 export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
   readonly name = 'azure-keyvault';
   private readonly client: KeyVaultClient;
+  /** Where the CA certificate secret lives: the key's vault, or a separate vault next to a Managed HSM (which has no secrets). */
+  private readonly secretClient: KeyVaultClient;
   private readonly keyTemplate: string;
   private readonly certTemplate: string;
   private readonly lifetimeSeconds: number;
@@ -267,9 +278,10 @@ export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
 
   constructor(opts: {
     client: KeyVaultClient; keyTemplate: string; certSecretTemplate: string;
-    lifetimeSeconds: number; cacheSeconds: number; requireHsm: boolean;
+    lifetimeSeconds: number; cacheSeconds: number; requireHsm: boolean; secretClient?: KeyVaultClient;
   }) {
     this.client = opts.client;
+    this.secretClient = opts.secretClient ?? opts.client;
     this.keyTemplate = opts.keyTemplate;
     this.certTemplate = opts.certSecretTemplate;
     this.lifetimeSeconds = opts.lifetimeSeconds;
@@ -281,7 +293,7 @@ export class KeyVaultDeviceCaProvider implements DeviceCaProvider {
     let entry = this.cache.get(tenantId);
     if (!entry || Date.now() >= entry.until) {
       try {
-        const ca = parseCaCertificate(Buffer.from(await this.client.getSecret(keyVaultName(this.certTemplate, tenantId)), 'utf8'));
+        const ca = parseCaCertificate(Buffer.from(await this.secretClient.getSecret(keyVaultName(this.certTemplate, tenantId)), 'utf8'));
         if (ca.keyAlgorithm !== 'ecdsa-p256') throw new Error('the Key Vault device CA certificate must carry a P-256 key');
         const key = await this.client.getKey(keyVaultName(this.keyTemplate, tenantId));
         if (!key.enabled) throw new Error('the CA key is disabled');

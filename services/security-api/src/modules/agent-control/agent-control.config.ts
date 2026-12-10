@@ -27,6 +27,11 @@ export interface AzureKeyVaultConfig {
   deviceCaKey: string;
   /** Key Vault secret holding the device CA certificate PEM, per tenant. */
   deviceCaCertSecret: string;
+  /**
+   * Vault that holds that secret (AGENT_AZURE_KV_SECRET_URL; default: `url`).
+   * A Managed HSM stores keys only, so with one this must name a Key Vault.
+   */
+  secretUrl: string;
   /** Unwrapped command keys and CA certificates are re-fetched after this. */
   cacheSeconds: number;
   /** Refuse software-protected keys (kty without -HSM). Always true in production. */
@@ -221,6 +226,7 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
       commandKeyBlob: (env.AGENT_AZURE_KV_COMMAND_KEY_BLOB ?? '').trim(),
       deviceCaKey: (env.AGENT_AZURE_KV_DEVICE_CA_KEY ?? 'siq-device-ca-{tenant}').trim(),
       deviceCaCertSecret: (env.AGENT_AZURE_KV_DEVICE_CA_CERT_SECRET ?? 'siq-device-ca-cert-{tenant}').trim(),
+      secretUrl: ((env.AGENT_AZURE_KV_SECRET_URL ?? '').trim() || (env.AGENT_AZURE_KEYVAULT_URL ?? '').trim()).replace(/\/+$/, ''),
       cacheSeconds: num(env, 'AGENT_AZURE_KV_CACHE_SECONDS', 3600, 0, 86400),
       requireHsm: production || (env.AGENT_AZURE_KV_REQUIRE_HSM ?? 'true').trim().toLowerCase() !== 'false',
     },
