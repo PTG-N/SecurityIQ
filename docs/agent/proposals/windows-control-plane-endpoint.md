@@ -1,6 +1,9 @@
 # Proposal: control-plane endpoints for the isolation agent permit (windows lane, round 5)
 
-**Status:** PROPOSED (10 Dec 2026), for the core lane. Fixes the root cause of
+**Status:** PROPOSED (10 Dec 2026), for the core lane. **Blocking:**
+`cmd/agent` `TestPolicyKeysDocumented` fails on `lane/windows-r5` until the
+two SR2-04 rows below are added to CONTRACTS.md (the windows lane does not
+edit CONTRACTS.md). Fixes the root cause of
 security review 2 finding SR2-03. Nothing in this proposal is applied by the
 windows lane: the respond module already uses the capability when a Runtime
 offers it, and is safe (no agent permit at all) while none does.
