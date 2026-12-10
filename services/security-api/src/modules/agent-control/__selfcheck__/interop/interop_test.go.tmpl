@@ -32,6 +32,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -46,12 +47,15 @@ import (
 	"time"
 
 	"github.com/securityiq/agent/internal/agent"
+	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/command"
+	"github.com/securityiq/agent/internal/config"
 	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/policy"
 	"github.com/securityiq/agent/internal/sigkey"
+	"github.com/securityiq/agent/internal/supervisor"
 )
 
 type deviceKey struct {
@@ -530,5 +534,57 @@ func TestStreamedPackage(t *testing.T) {
 	// An unknown id: no manifest, refused.
 	if _, err := sp.FetchSoftwarePackage(ctx, "no-such-package"); err == nil {
 		t.Fatal("agent accepted a package with no manifest")
+	}
+
+	// Kind 8 (ARTIFACT_KIND_HASH_SET): the TS session announces the release
+	// with an UpdateNotice; the agent's own update path downloads it, checks
+	// the notice SHA-256, verifies the securityiq-artifact-v1 signature,
+	// applies the SR-07 rollback rule and installs it. A module then reads
+	// it through module.VerifiedArtefacts, which verifies it again.
+	if wantVer := os.Getenv("INTEROP_HASHSET_VERSION"); wantVer != "" {
+		va, ok := rt.(module.VerifiedArtefacts)
+		if !ok {
+			t.Fatal("the real runtime does not offer module.VerifiedArtefacts")
+		}
+		want, _ := base64.StdEncoding.DecodeString(os.Getenv("INTEROP_HASHSET_B64"))
+		deadline := time.Now().Add(60 * time.Second)
+		for {
+			data, ver, err := va.ReadVerifiedArtefact(module.ArtefactHashSet)
+			if err == nil {
+				if ver != wantVer || string(data) != string(want) {
+					t.Fatalf("hash set: version %q, %d bytes; want %q, %d bytes", ver, len(data), wantVer, len(want))
+				}
+				t.Logf("hash set %s (kind 8) announced, fetched, signature-verified and installed by the real agent; ReadVerifiedArtefact re-verified %d bytes", ver, len(data))
+				break
+			}
+			if !errors.Is(err, module.ErrNoArtefact) {
+				t.Fatalf("hash set installed but not verifiable: %v", err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the agent did not install the announced hash set within 60 s")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+
+	// SR-01: a real posture report (collect.Sweep on this machine, the
+	// supervisor's batch) delivered by Agent.ReportPosture to
+	// POST /api/v1/agent-control/posture over the pinned, signed client.
+	if os.Getenv("INTEROP_POSTURE") == "1" {
+		sup, err := supervisor.New(config.Config{ServerURL: server, StateDir: state, CAFile: os.Getenv("INTEROP_CA"),
+			MaxSpoolBytes: 16 << 20, MaxBatchEvents: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sup.UseReporter(func(batch interface{}) (int, error) { return a.ReportPosture(ctx, batch) })
+		snap := collect.Sweep(a.DeviceID())
+		rep, err := sup.Deliver(snap, nil)
+		if err != nil {
+			t.Fatalf("posture delivery: %v", err)
+		}
+		if sup.SpoolDepth() != 0 {
+			t.Fatalf("posture report still queued (%d)", sup.SpoolDepth())
+		}
+		t.Logf("posture report for %s (%s, %d tables) delivered to /api/v1/agent-control/posture and accepted", rep.Hostname, rep.Platform, len(snap.Tables))
 	}
 }

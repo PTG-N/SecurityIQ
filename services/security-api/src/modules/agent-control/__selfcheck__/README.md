@@ -41,7 +41,20 @@ node --experimental-strip-types --no-warnings \
 
 It copies `agent/securityiq-agent` to a temporary directory, adds
 `interop/interop_test.go.tmpl` there as `internal/interop/interop_test.go`
-(a template, so it never builds in place) and runs it three times:
+(a template, so it never builds in place) and runs it three times.
+
+Since core round 6 the agent speaks only `https://` to a pinned CA (SR-05),
+so the Go test servers are `httptest` TLS servers and the Node servers
+serve TLS 1.3 with a certificate for 127.0.0.1 from a throwaway CA made
+with the `openssl` CLI (`interop-tls.ts`), pinned through `$INTEROP_CA`.
+
+0. **SR-04 path rules** (`interop-pathsafe.ts`,
+   `interop/pathsafe_vectors_test.go.tmpl`): a Go helper inside the copied
+   `internal/command/pathsafe` extracts every string literal of
+   `pathsafe_test.go` with go/parser, adds ~120 extra vectors, and prints the
+   real `LocalAbs` and `ForOS(windows|linux|darwin)` verdicts; the
+   TypeScript port (`wire/pathsafe.ts`) and `checkKind('local_abs_path')`
+   must give the same answer for every path.
 
 1. the **real Go `controlplane.Client`** signs enrol, renew, session, events
    and artefact requests against a recording server; TypeScript verifies them
@@ -73,7 +86,16 @@ It copies `agent/securityiq-agent` to a temporary directory, adds
    arrives with `Content-Length`, no signature header, and is verified
    against the signed manifest; agent heap and server RSS growth are
    asserted small. A package changed in storage after publishing is refused
-   by the server (404) and the agent fails closed;
+   by the server (404) and the agent fails closed. The same agent is then
+   announced a **kind 8 hash set** (`ARTIFACT_KIND_HASH_SET`) published
+   through `artifacts/artifact-release.ts` (a lower version is refused,
+   SR-07) by the session's `selectUpdateNotices`; it downloads it from
+   `releaseToServe`, verifies the `securityiq-artifact-v1` signature (Key
+   Vault ES256), installs it, reports `applied`, and
+   `module.VerifiedArtefacts` returns the same bytes. Finally a **real
+   posture report** (`collect.Sweep` + the supervisor's batch) goes through
+   `Agent.ReportPosture` to `POST /api/v1/agent-control/posture` and passes
+   `wire/posture.ts` for the authenticated device (SR-01);
 4. **artefact upload** (`interop-upload.ts`, `interop/upload_test.go.tmpl`;
    runs when the agent tree has `internal/controlplane/upload.go`, and
    `INTEROP_AGENT_SRC` may point at another agent tree): a Node server serves
@@ -121,3 +143,10 @@ isolation for reads and writes, no DELETE for `securityiq_app`, the
 24-hour incomplete sweep (abandoned; old rejected marked deleted; a 23-hour
 one kept), the retention sweep, and download only while complete and
 unexpired.
+Artefact releases (migration `1735950000000-AgentArtifactRelease`, SQL in
+`wire/artifact-release-sql.ts`, SR-07): the trigger derives `version_key`,
+refuses a lower, equal-but-respelled or overlapping version (SQLSTATE
+SQ409), accepts further non-overlapping builds of the highest version;
+10 concurrent publishes of versions 1–10 in random order leave accepted
+versions strictly increasing in commit order; per-tenant versions, RLS,
+no UPDATE/DELETE; `RELEASE_FOR_DEVICE_SQL` with `selectUpdateNotices`.
