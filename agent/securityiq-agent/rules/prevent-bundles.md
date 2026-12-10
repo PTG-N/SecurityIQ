@@ -54,21 +54,28 @@ rotated.
 | ECDSA P-256 (ES256, for example an Azure Key Vault Managed HSM key) | base64 of the DER SubjectPublicKeyInfo | ECDSA over SHA-256 of the signed bytes, as 64-byte `r‖s` or ASN.1 DER |
 
 `prevent.SignArtefact` is the reference Ed25519 implementation. With no key
-configured, every set is refused and every scan fails closed.
+configured, every policy-listed file is refused (pushed sets: see below).
 
 ### Delivery
 
-Policy lists artefact files in `prevent.hash_sets` and `prevent.rule_sets`.
-Each entry is an absolute local path or a path relative to the module's
-state directory, for example `artefacts/hash-set.json`.
+**Pushed (preferred).** The control plane pushes one current set per kind:
+`ARTIFACT_KIND_HASH_SET` (8) and `ARTIFACT_KIND_YARA_SET` (3), each an
+envelope as above. The agent installs it and verifies its command-key
+signature; the module reads it only through `module.VerifiedArtefacts`,
+which re-verifies on every read, and polls every 5 minutes for a new
+version. When `signing_public_keys` is set the envelope must also verify
+with one of those keys (publisher pinning); without keys only its
+structure is checked, as the command key already vouches for the bytes.
+Fail closed: a runtime without the capability, or a pushed set that does
+not verify, refuses the whole engine update and keeps the previous one.
+
+**Policy-listed files.** Policy may also list files in `prevent.hash_sets`
+and `prevent.rule_sets`. Each entry is an absolute local path or a path
+relative to the module's state directory, for example
+`artefacts/hash-set.json`, and needs `signing_public_keys`.
 
 - UNC, device and network paths are refused (security review SR-04).
 - `..` is refused.
-
-The proposed core fetcher writes verified downloads to
-`<StateDir>/artefacts/<kind>-<version>.json` (`ARTIFACT_KIND_YARA_SET`,
-plus a proposed `ARTIFACT_KIND_HASH_SET`). The module verifies each file
-again on load.
 
 ## `hash_set` payload
 
