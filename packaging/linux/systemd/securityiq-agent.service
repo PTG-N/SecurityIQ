@@ -60,9 +60,10 @@ NotifyAccess=main
 TimeoutStartSec=3min
 EnvironmentFile=/etc/securityiq/agent.env
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
-# $SECURITYIQ_CA_ARGS is empty or "--ca /etc/securityiq/ca.pem" (written by
-# the enrol helper); unbraced, so systemd splits it into separate arguments.
-ExecStart=/usr/bin/securityiq-agent serve $SECURITYIQ_CA_ARGS
+# The CA pin is mandatory (review SR-05): the agent refuses to start without
+# it and never uses the system roots. The package install fails when no
+# ca.pem is provided, so this file exists on every installed host.
+ExecStart=/usr/bin/securityiq-agent serve --ca /etc/securityiq/ca.pem
 Restart=always
 RestartSec=10
 TimeoutStopSec=30

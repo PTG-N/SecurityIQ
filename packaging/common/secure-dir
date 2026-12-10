@@ -3,7 +3,7 @@
 # configuration), or take an existing one over, so that nothing in it can
 # have been planted by a non-root user (security review SR-06).
 #
-#   secure-dir [--check] [--uid N] [--gid N] MODE DIR
+#   secure-dir [--check] [--no-links] [--uid N] [--gid N] MODE DIR
 #
 # Installed as /usr/libexec/securityiq-agent/secure-dir (Linux) and
 # /Library/SecurityIQ/libexec/secure-dir (macOS). package-hooks,
@@ -28,6 +28,11 @@
 #
 # --check  report only, change nothing: exit 0 trusted (or absent),
 #          3 would be moved aside, 1 unsafe ancestor.
+# --no-links  also treat ANY symbolic link inside DIR as untrusted, even a
+#          root-owned one. Used for the agent's state directory, because the
+#          agent's own start-up check (config.SecureStateDir) refuses a
+#          state tree that holds a link; the installers must never leave one
+#          that the agent would then refuse to start on.
 # --uid/--gid  the trusted owner, 0 by default. Only the packaging tests
 #          change them, to run the checks without root.
 # Exit codes: 0 done, 1 refused or failed, 2 usage.
@@ -37,6 +42,7 @@ export PATH
 umask 077
 
 CHECK=0
+NOLINKS=0
 TUID=0
 TGID=0
 die() { echo "secure-dir: $*" >&2; exit "${EXIT:-1}"; }
@@ -45,6 +51,7 @@ usage() { EXIT=2 die "$*"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK=1; shift ;;
+    --no-links) NOLINKS=1; shift ;;
     --uid) [ $# -ge 2 ] || usage "--uid needs a value"; TUID="$2"; shift 2 ;;
     --gid) [ $# -ge 2 ] || usage "--gid needs a value"; TGID="$2"; shift 2 ;;
     --) shift; break ;;
@@ -52,7 +59,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -eq 2 ] || usage "usage: secure-dir [--check] [--uid N] [--gid N] MODE DIR"
+[ $# -eq 2 ] || usage "usage: secure-dir [--check] [--no-links] [--uid N] [--gid N] MODE DIR"
 MODE="$1"
 DIR="$2"
 case "$TUID$TGID" in *[!0-9]*) usage "--uid and --gid must be numbers" ;; esac
@@ -133,6 +140,10 @@ untrusted_reason() {
   if [ "$1" != "$TUID" ]; then echo "it is owned by uid $1"; return; fi
   if [ $((0$3 & 002)) -ne 0 ] || { [ $((0$3 & 020)) -ne 0 ] && [ "$2" != "$TGID" ]; }; then
     echo "it is writable by others (mode $3)"; return
+  fi
+  if [ "$NOLINKS" -eq 1 ]; then
+    _link="$(find "$DIR" -xdev -type l -print 2>&1 | head -n 1)" || _link="(find failed)"
+    if [ -n "$_link" ]; then echo "its tree holds a symbolic link, which the agent refuses: $_link"; return; fi
   fi
   # -xdev: never descend into another file system mounted inside.
   _bad="$(find "$DIR" -xdev \( \( ! -user "$TUID" ! -path "$DIR/modules/respond/quarantine/q*.bin" \) \

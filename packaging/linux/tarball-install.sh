@@ -16,6 +16,11 @@
 # SECURITYIQ_SERVER / SECURITYIQ_ENROLMENT_SECRET for this command (see
 # packaging/README.md). There is no token option: a token on a command line
 # is visible to every process listing.
+#
+# CA pin (required, review SR-05): ca.pem staged next to this install.sh or
+# next to the .tar.gz, SECURITYIQ_CA_FILE, or /etc/securityiq/ca.pem from
+# before. Without one the install stops with an error: the agent refuses to
+# start without its control plane's CA.
 set -eu
 umask 022
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -28,7 +33,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --uninstall) MODE=uninstall; shift ;;
     --purge)     PURGE=1; shift ;;
-    -h|--help)   sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help)   sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "install.sh: unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -62,6 +67,25 @@ fi
 # Refuse an architecture mismatch before anything is copied.
 if ! "$HERE/root/usr/bin/securityiq-agent" version >/dev/null 2>&1; then
   echo "install.sh: the bundled agent does not run on this machine (wrong architecture?)" >&2
+  exit 1
+fi
+
+# A ca.pem staged next to install.sh, or next to the tarball it came from.
+if [ -z "${SECURITYIQ_CA_FILE:-}" ]; then
+  for dir in "$HERE" "$(dirname "$HERE")"; do
+    if [ -f "$dir/ca.pem" ]; then
+      SECURITYIQ_CA_FILE="$dir/ca.pem"
+      export SECURITYIQ_CA_FILE
+      echo "install.sh: using the CA pin $SECURITYIQ_CA_FILE"
+      break
+    fi
+  done
+fi
+# Fail before anything is copied (package-hooks checks again).
+if [ -z "${SECURITYIQ_CA_FILE:-}" ] && [ ! -s /etc/securityiq/ca.pem ] &&
+   ! grep -qs '^SECURITYIQ_CA_FILE=.' /etc/securityiq/enrol.env; then
+  echo "install.sh: ERROR: no CA pin. Stage the control plane's CA as ca.pem next to install.sh" >&2
+  echo "install.sh: (or set SECURITYIQ_CA_FILE); the agent refuses to start without it (SR-05)." >&2
   exit 1
 fi
 

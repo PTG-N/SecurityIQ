@@ -17,7 +17,7 @@
 #   # owned by root, mode 0600 (anything looser is refused), holding
 #   #   SECURITYIQ_SERVER=https://securityiq.corp.example
 #   #   SECURITYIQ_ENROLMENT_SECRET=<fleet token>
-#   #   SECURITYIQ_CA_FILE=/path/ca.pem          (optional)
+#   #   SECURITYIQ_CA_FILE=/path/ca.pem          (unless ca.pem is already installed)
 #   # The package post-install runs this helper, so dropping that file before
 #   # installing the package enrols the device with no other step. The file is
 #   # parsed (never sourced) and deleted after a successful enrolment.
@@ -28,18 +28,19 @@
 # in the agent's spool and on the server.
 #
 # Options:
-#   --server URL          control-plane URL (https://...); kept in the agent config
-#   --ca FILE             PEM file pinning the control-plane CA; copied next to the config
+#   --server URL          control-plane URL (https:// only); kept in the agent config
+#   --ca FILE             PEM file pinning the control-plane CA; installed as
+#                         ca.pem next to the config (Linux /etc/securityiq/ca.pem,
+#                         macOS /Library/SecurityIQ/etc/ca.pem)
 #   --timeout SECONDS     how long to wait for enrolment (default 120)
 #   --no-start            enrol only; do not start the service
-#   --allow-insecure-http development only: accept an http:// server URL
-#   --allow-system-roots  enrol without a CA pin, trusting every CA in the OS
-#                         store (also SECURITYIQ_ALLOW_SYSTEM_ROOTS=1 in the
-#                         environment or enrol.env). Without it a first
-#                         enrolment needs --ca (or an installed ca.pem):
-#                         the command key learned at enrolment is the root of
-#                         trust, so a TLS-inspecting proxy must not be able
-#                         to answer it (review SR-05).
+#
+# A CA pin is REQUIRED (review SR-05): --ca, SECURITYIQ_CA_FILE in the
+# environment or enrol.env, or a ca.pem installed before. The agent refuses
+# to start without one and never uses the operating system's roots, and the
+# service definitions (systemd unit, LaunchDaemon) always pass
+# `--ca <ca.pem>`. There is no waiver and no http:// mode: the
+# --allow-system-roots and --allow-insecure-http options were removed.
 #
 # The token is read from the environment (or the file named there), handed to
 # the agent in that one child process's environment, and never written to
@@ -49,7 +50,8 @@
 # Before anything is written, the configuration and state directories are
 # created or taken over by secure-dir (root-owned; an untrusted one is moved
 # aside), so nothing a non-root user planted there is ever read (SR-06). The control plane burns it on
-# success. Exit codes: 0 enrolled (or already enrolled), 1 failed, 2 usage.
+# success. Exit codes: 0 enrolled (or already enrolled), 1 failed, 2 usage,
+# 3 no CA pin (nothing enrolled; the package hooks fail the install on it).
 set -eu
 umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -61,8 +63,6 @@ SERVER=""
 CA_SRC=""
 TIMEOUT=120
 START=1
-ALLOW_HTTP=0
-ALLOW_ROOTS="${SECURITYIQ_ALLOW_SYSTEM_ROOTS:-0}"
 
 die() { echo "securityiq-enrol: $*" >&2; exit "${EXIT:-1}"; }
 usage() { EXIT=2 die "$*"; }
@@ -73,8 +73,7 @@ while [ $# -gt 0 ]; do
     --ca)      [ $# -ge 2 ] || usage "--ca needs a value"; CA_SRC="$2"; shift 2 ;;
     --timeout) [ $# -ge 2 ] || usage "--timeout needs a value"; TIMEOUT="$2"; shift 2 ;;
     --no-start) START=0; shift ;;
-    --allow-insecure-http) ALLOW_HTTP=1; shift ;;
-    --allow-system-roots) ALLOW_ROOTS=1; shift ;;
+    --allow-system-roots|--allow-insecure-http) usage "$1 was removed: the agent needs a pinned CA (--ca FILE) and an https:// server (review SR-05)" ;;
     *) usage "unknown option: $1" ;;
   esac
 done
@@ -114,7 +113,7 @@ esac
 # ── Root-owned configuration and state directories, before any read. ──────
 # The env file below lives in $ETC, so $ETC is secured first.
 "$SECURE_DIR" 0755 "$ETC" || die "cannot secure $ETC"
-"$SECURE_DIR" 0700 "$STATE" || die "cannot secure $STATE"
+"$SECURE_DIR" --no-links 0700 "$STATE" || die "cannot secure $STATE"
 
 # ── Root-only env file (MDM / config management drop). ─────────────────────
 # Values from the command line and the environment win over the file.
@@ -146,7 +145,6 @@ if [ -e "$ENROL_ENV" ] || [ -L "$ENROL_ENV" ]; then
       SECURITYIQ_ENROLMENT_SECRET) ENV_TOKEN="$val" ;;
       SECURITYIQ_SERVER) [ -n "$SERVER" ] || SERVER="$val" ;;
       SECURITYIQ_CA_FILE) [ -n "$CA_SRC" ] || CA_SRC="$val" ;;
-      SECURITYIQ_ALLOW_SYSTEM_ROOTS) [ "$val" != 1 ] || ALLOW_ROOTS=1 ;;
       *) ;;  # unknown keys are ignored, never evaluated
     esac
   done < "$ENROL_ENV"
@@ -157,20 +155,32 @@ fi
 if [ -n "$SERVER" ]; then
   case "$SERVER" in
     https://*) ;;
-    http://*) [ "$ALLOW_HTTP" -eq 1 ] || die "refusing http:// server URL (use https://, or --allow-insecure-http in development)" ;;
-    *) die "server URL must start with https://" ;;
+    *) die "server URL must start with https:// (the agent refuses anything else)" ;;
   esac
   # Only characters a URL needs: the value lands in a config file.
   case "$SERVER" in *[!A-Za-z0-9.:/_~%-]*) die "server URL contains unexpected characters" ;; esac
 fi
+
+# ── CA pin: required, checked before anything is written (SR-05). ─────────
+CA_PEM="$ETC/ca.pem"
+no_ca() {
+  EXIT=3 die "no CA pin: the agent refuses to start without the control plane's CA. Pass --ca FILE, set SECURITYIQ_CA_FILE (environment or $ENROL_ENV), or install it as $CA_PEM (root-owned PEM) first"
+}
 if [ -n "$CA_SRC" ]; then
-  [ -f "$CA_SRC" ] || die "CA file not found: $CA_SRC"
-  grep -q -- "-----BEGIN CERTIFICATE-----" "$CA_SRC" || die "CA file has no PEM certificate: $CA_SRC"
+  [ -f "$CA_SRC" ] || EXIT=3 die "CA file not found: $CA_SRC"
+  grep -q -- "-----BEGIN CERTIFICATE-----" "$CA_SRC" || EXIT=3 die "CA file has no PEM certificate: $CA_SRC"
+elif [ -f "$CA_PEM" ] && [ ! -L "$CA_PEM" ]; then
+  grep -q -- "-----BEGIN CERTIFICATE-----" "$CA_PEM" || EXIT=3 die "$CA_PEM has no PEM certificate"
+else
+  no_ca
 fi
 
-if [ -n "$CA_SRC" ]; then
-  install -m 0644 "$CA_SRC" "$ETC/ca.pem"
+if [ -n "$CA_SRC" ] && [ "$CA_SRC" != "$CA_PEM" ]; then
+  install -m 0644 "$CA_SRC" "$CA_PEM"
 fi
+# The agent reads it as root; it must be root's and nobody else's to change.
+chown 0:0 "$CA_PEM"
+chmod 0644 "$CA_PEM"
 
 # ── Write (non-secret) configuration. ───────────────────────────────────────
 if [ "$PLATFORM" = linux ]; then
@@ -185,17 +195,18 @@ if [ "$PLATFORM" = linux ]; then
     chmod 0644 "$tmp"
     mv -f "$tmp" "$ENV_FILE"
   fi
-  if [ -f "$ETC/ca.pem" ]; then
+  # The unit pins the CA itself (`serve --ca /etc/securityiq/ca.pem`); a
+  # SECURITYIQ_CA_ARGS line from an older release is dropped.
+  if grep -q '^SECURITYIQ_CA_ARGS=' "$ENV_FILE"; then
     tmp="$(mktemp "$ENV_FILE.XXXXXX")"
     grep -v '^SECURITYIQ_CA_ARGS=' "$ENV_FILE" > "$tmp" || true
-    echo "SECURITYIQ_CA_ARGS=--ca $ETC/ca.pem" >> "$tmp"
     chmod 0644 "$tmp"
     mv -f "$tmp" "$ENV_FILE"
   fi
   # The agent reads its configuration from the environment on Linux. The
   # file is parsed, never sourced (a sourced line like
-  # `SECURITYIQ_CA_ARGS=--ca /etc/securityiq/ca.pem` would RUN ca.pem), and
-  # only the keys `join` needs are exported. systemd reads the same file
+  # `X=--ca /etc/securityiq/ca.pem` would RUN ca.pem), and only the keys
+  # `join` needs are exported. systemd reads the same file
   # with EnvironmentFile= semantics: KEY=rest-of-line.
   [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] || die "$ENV_FILE must be a regular file"
   [ "$(stat -c '%u' "$ENV_FILE")" = 0 ] || die "$ENV_FILE must be owned by root"
@@ -209,21 +220,17 @@ if [ "$PLATFORM" = linux ]; then
       SECURITYIQ_SERVER) SECURITYIQ_SERVER="$val"; export SECURITYIQ_SERVER ;;
       SECURITYIQ_STATE_DIR) SECURITYIQ_STATE_DIR="$val"; export SECURITYIQ_STATE_DIR ;;
       SECURITYIQ_RULES) SECURITYIQ_RULES="$val"; export SECURITYIQ_RULES ;;
-      SECURITYIQ_CA_ARGS) SECURITYIQ_CA_ARGS="$val" ;;
       *) ;;  # anything else (e.g. SECURITYIQ_INSECURE) never reaches join
     esac
   done < "$ENV_FILE"
-  case "${SECURITYIQ_CA_ARGS:-}" in
-    ''|"--ca $ETC/ca.pem") ;;
-    *) die "SECURITYIQ_CA_ARGS in $ENV_FILE must be empty or --ca $ETC/ca.pem" ;;
-  esac
   case "${SECURITYIQ_SERVER:-}" in
     https://*) ;;
-    http://*) [ "$ALLOW_HTTP" -eq 1 ] || die "SECURITYIQ_SERVER in $ENV_FILE is http:// (pass --server https://...)" ;;
+    http://*) die "SECURITYIQ_SERVER in $ENV_FILE is http://; the agent accepts https:// only (pass --server https://...)" ;;
     *) die "set the control-plane URL with --server" ;;
   esac
   [ "${SECURITYIQ_STATE_DIR:-}" = "$STATE" ] || die "SECURITYIQ_STATE_DIR in $ENV_FILE must be $STATE"
-  AGENT_ARGS="${SECURITYIQ_CA_ARGS:-}"
+  # The same argument the unit's ExecStart passes.
+  AGENT_ARGS="--ca $CA_PEM"
 else
   if [ -n "$SERVER" ] || [ ! -f "$CONFIG" ]; then
     [ -n "$SERVER" ] || die "set the control-plane URL with --server"
@@ -243,15 +250,8 @@ JSON
   # package's postinstall migrates the config. Never run on the old path.
   grep -qF "\"state_dir\": \"$STATE\"" "$CONFIG" ||
     die "$CONFIG does not use $STATE as state_dir; re-run the package installer"
-  AGENT_ARGS="--config $CONFIG"
-  if [ -f "$ETC/ca.pem" ]; then
-    AGENT_ARGS="$AGENT_ARGS --ca $ETC/ca.pem"
-    # launchd has no environment file: pin the CA in the daemon's arguments.
-    if [ -f "$PLIST" ] && ! /usr/libexec/PlistBuddy -c "Print :ProgramArguments" "$PLIST" | grep -q -- "--ca"; then
-      /usr/libexec/PlistBuddy -c "Add :ProgramArguments: string --ca" \
-                              -c "Add :ProgramArguments: string $ETC/ca.pem" "$PLIST"
-    fi
-  fi
+  # The same arguments the LaunchDaemon passes (com.securityiq.agent.plist).
+  AGENT_ARGS="--config $CONFIG --ca $CA_PEM"
 fi
 
 start_service() {
@@ -264,7 +264,7 @@ start_service() {
       echo "systemd is not running; start the agent with: $BIN serve" >&2
     fi
   else
-    # Reload so a changed plist (CA pin) is read; KeepAlive/PathState then
+    # Reload so a changed plist is read; KeepAlive/PathState then
     # starts the daemon because controlplane.json exists.
     launchctl bootout system/com.securityiq.agent 2>/dev/null || true
     launchctl bootstrap system "$PLIST"
@@ -278,11 +278,6 @@ if [ -s "$STATE/controlplane.json" ]; then
   if [ "$ENV_FILE_USED" -eq 1 ]; then rm -f "$ENROL_ENV"; fi
   start_service
   exit 0
-fi
-
-# ── A first enrolment needs a pinned CA (SR-05), unless explicitly waived. ──
-if [ ! -s "$ETC/ca.pem" ] && [ "$ALLOW_ROOTS" != 1 ]; then
-  die "no CA pin: pass --ca FILE (or SECURITYIQ_CA_FILE in $ENROL_ENV) with the control plane's CA; --allow-system-roots trusts every CA in the OS store instead"
 fi
 
 # ── Token: environment or a file the MDM placed; never echoed. ──────────────
