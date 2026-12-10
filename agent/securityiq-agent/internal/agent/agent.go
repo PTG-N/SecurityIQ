@@ -188,6 +188,11 @@ func New(cfg Config) (*Agent, error) {
 	a.host.Complete = a.addResult
 	a.host.Packages = a.fetchSoftwarePackage
 	a.host.Artefacts = a.readVerifiedArtefact
+	if cp, err := agentrt.NewControlPlaneResolver(cfg.ServerURL); err == nil {
+		a.host.ControlPlane = cp.Endpoints // respond's isolation agent permit (SR2-03)
+	} else {
+		logger.Printf("control-plane endpoints unavailable to modules: %v", err)
+	}
 	if err := a.registry.Register(&controlModule{a: a}); err != nil {
 		return nil, err
 	}

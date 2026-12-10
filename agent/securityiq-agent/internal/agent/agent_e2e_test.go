@@ -557,3 +557,30 @@ func TestAgentWithP256CommandKey(t *testing.T) {
 		t.Fatalf("results = %v", got)
 	}
 }
+
+// The runtime handed to modules offers the control plane's endpoints from
+// the configured server URL (SR2-03, respond's isolation agent permit).
+func TestModulesGetControlPlaneEndpoints(t *testing.T) {
+	cp := newFakeCP(t)
+	a, err := New(Config{ServerURL: cp.srv.URL, StateDir: t.TempDir(), RootCAs: cp.rootCAs(),
+		Logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, ok := a.host.ForModule(probeModule("respond")).(module.ControlPlaneEndpoints)
+	if !ok {
+		t.Fatal("module runtime lacks module.ControlPlaneEndpoints")
+	}
+	eps, err := rt.ControlPlaneEndpoints(context.Background())
+	if err != nil || len(eps) != 1 || "https://"+eps[0].String() != cp.srv.URL {
+		t.Fatalf("endpoints %v %v, want %s", eps, err, cp.srv.URL)
+	}
+}
+
+type probeModule string
+
+func (p probeModule) Name() string                              { return string(p) }
+func (probeModule) Supported() error                            { return nil }
+func (probeModule) Start(context.Context, module.Runtime) error { return nil }
+func (probeModule) Stop(context.Context) error                  { return nil }
+func (probeModule) Health() module.Health                       { return module.Health{State: module.Healthy} }

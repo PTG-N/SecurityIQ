@@ -1,6 +1,6 @@
 # Proposal: control-plane endpoints for the isolation agent permit (windows lane, round 5)
 
-**Status:** PROPOSED (10 Dec 2026), for the core lane. **Blocking:**
+**Status:** APPLIED by core round 8 (11 Dec 2026): `module.ControlPlaneEndpoints`, `agentrt.ControlPlaneResolver`, wired from `server_url`; `moduletest.Runtime.ControlPlane`. Originally PROPOSED (10 Dec 2026), for the core lane. **Blocking:**
 `cmd/agent` `TestPolicyKeysDocumented` fails on `lane/windows-r5` until the
 two SR2-04 rows below are added to CONTRACTS.md (the windows lane does not
 edit CONTRACTS.md). Fixes the root cause of

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -122,6 +123,10 @@ type Host struct {
 	// command key (module.VerifiedArtefacts). Unset means modules are
 	// refused.
 	Artefacts func(kind string) ([]byte, string, error)
+	// ControlPlane, when set, returns the control plane's endpoints
+	// (module.ControlPlaneEndpoints; ControlPlaneResolver). Unset means
+	// modules are refused.
+	ControlPlane func(ctx context.Context) ([]netip.AddrPort, error)
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -153,7 +158,18 @@ var (
 	_ module.SoftwarePackages  = (*moduleRuntime)(nil)
 	_ module.ArtefactUploads   = (*moduleRuntime)(nil)
 	_ module.VerifiedArtefacts = (*moduleRuntime)(nil)
+
+	_ module.ControlPlaneEndpoints = (*moduleRuntime)(nil)
 )
+
+// ControlPlaneEndpoints implements module.ControlPlaneEndpoints; it fails
+// closed when the agent has no endpoint source.
+func (r *moduleRuntime) ControlPlaneEndpoints(ctx context.Context) ([]netip.AddrPort, error) {
+	if r.host.ControlPlane == nil {
+		return nil, errors.New("control-plane endpoints are not available on this agent")
+	}
+	return r.host.ControlPlane(ctx)
+}
 
 // ReadVerifiedArtefact implements module.VerifiedArtefacts; it fails closed
 // when the agent has no artefact source.
