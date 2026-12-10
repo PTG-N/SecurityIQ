@@ -1,0 +1,23 @@
+Windows VM run 3 at 75505cc (Go 1.27.4 windows/amd64), owner-run.
+Non-elevated `go test -count=1 ./...`: all packages ok EXCEPT
+--- FAIL: TestArchiveBombs (0.44s)
+    archive_test.go:195: slow.zip: archive = &{Format:zip Members:1 Bytes:1 Encrypted:0 Skipped:0 Incomplete:}, want "time budget"
+FAIL internal/modules/prevent
+--- FAIL: TestSensorRegistryReorderedRecords (0.00s)
+    sensor_windows_test.go:380: got []
+FAIL internal/modules/telemetry   (non-elevated run)
+Elevated (SECURITYIQ_ETW_LIVE=1): TestSecurityLogLive PASS (4625 seen, user=PMF-SYS194-6000\siq-test-nouser-185651 reason=unknown_user type=network; subscription Wakes:5 Signalled:2 Fetched:1 Delivered:1),
+TestETWFileRegistryLive PASS (registry_set ... resolved=true), TestRegistryFullPathRecordedSequence PASS,
+respond: TestRestoreKeepsOwnerAndDACL, TestRestoreWhileStoredCopyHeld, TestQuarantineStoreDACL, TestBlockProcess*, TestWFPEngineReadOnly all PASS.
+Note: in the elevated telemetry run (-run filter) TestSensorRegistryReorderedRecords was not selected.
+
+Elevated isolation run (SECURITYIQ_ISOLATION_TEST=1, VM snapshot taken):
+=== RUN   TestWFPIsolationLive
+    before isolation: 1.1.1.1:443 reachable=true
+    isolated with 21 WFP filters (no agent permit)
+    agent app id: \device\harddiskvolume1\users\test\appdata\local\temp\go-build...\respond.test.exe
+    re-isolated with 23 WFP filters (with agent permit)
+    curl.exe blocked as expected: exit status 7
+    after release: 1.1.1.1:443 reachable=true (was true)
+--- PASS: TestWFPIsolationLive (1.20s)
+--- PASS: TestIsolationLive (5.79s)
