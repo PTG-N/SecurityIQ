@@ -148,7 +148,7 @@ func mapDevicePathForTest(p string) string {
 
 func TestProvidersFollowPolicy(t *testing.T) {
 	cfg := DefaultConfig()
-	ps := providers(cfg)
+	ps := providers(cfg, nil, nil)
 	if ps[0].GUID != etw.KernelProcessGUID || !ps[0].Required {
 		t.Fatal("Kernel-Process must be first and required")
 	}
@@ -158,8 +158,61 @@ func TestProvidersFollowPolicy(t *testing.T) {
 		}
 	}
 	cfg.EventTypes = []events.Type{events.ProcessStart}
-	if len(providers(cfg)) != 1 {
+	if len(providers(cfg, nil, nil)) != 1 {
 		t.Fatal("unwanted providers enabled")
+	}
+}
+
+// TestProviderGatesShedUnderBudget: every Kernel-File event ID is gated
+// before TDH, the gates allow at most a tenth of their cap while the
+// runtime's budget is denied, process start/stop are never gated, and
+// what is gated is counted as shed before decode.
+func TestProviderGatesShedUnderBudget(t *testing.T) {
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name, Deny: true}
+	cfg := DefaultConfig()
+	cfg.EventTypes = append(cfg.EventTypes, events.ImageLoad, events.FileModify, events.RegistrySet)
+	shed := newShedCounter()
+	ps := providers(cfg, func() bool { return rt.Budget().Allow() }, shed)
+	byGUID := map[etw.GUID]etw.Provider{}
+	for _, p := range ps {
+		byGUID[p.GUID] = p
+	}
+	file := byGUID[etw.KernelFileGUID]
+	if file.Gate == nil {
+		t.Fatal("Kernel-File has no decode gate")
+	}
+	// Create, delete and rename share one gate. The second may roll over
+	// during the loop, so allow two windows.
+	ids := []uint16{etw.EvFileCreateNewFile, etw.EvFileDeletePath, etw.EvFileRenamePath}
+	allowed := 0
+	for i := 0; i < 30000; i++ {
+		if file.Gate(ids[i%3]) {
+			allowed++
+		}
+	}
+	if max := 2 * maxFilePathDecodes / pressureDivisor; allowed == 0 || allowed > max {
+		t.Fatalf("file path gate allowed %d under budget pressure, want 1..%d", allowed, max)
+	}
+	snap := shed.snapshot()
+	got := snap[events.FileCreate].Decode + snap[events.FileDelete].Decode + snap[events.FileRename].Decode
+	if got != uint64(30000-allowed) || snap[events.FileDelete].Decode == 0 {
+		t.Fatalf("shed before decode = %v, want %d in all", snap, 30000-allowed)
+	}
+	proc := byGUID[etw.KernelProcessGUID]
+	for i := 0; i < 10000; i++ {
+		if !proc.Gate(etw.EvProcessStart) || !proc.Gate(etw.EvProcessStop) {
+			t.Fatal("process start/stop must never be gated")
+		}
+	}
+	reg := byGUID[etw.KernelRegistryGUID]
+	allowed = 0
+	for i := 0; i < 10000; i++ {
+		if reg.Gate(etw.EvRegSetValueKey) {
+			allowed++
+		}
+	}
+	if max := 2 * maxRegChangeDecodes / pressureDivisor; allowed == 0 || allowed > max {
+		t.Fatalf("registry gate allowed %d under budget pressure, want 1..%d", allowed, max)
 	}
 }
 

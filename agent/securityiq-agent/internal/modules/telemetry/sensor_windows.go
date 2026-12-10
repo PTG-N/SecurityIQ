@@ -58,11 +58,17 @@ type procInfo struct {
 }
 
 // Decode caps for high-volume ETW events (per second, before TDH). Above
-// them events are dropped unseen and counted (status detail "sampled").
+// them events are dropped unseen and counted (status detail "sampled", and
+// as shed before decode in the module's health and shed summary). While
+// the governor reports the agent over budget every cap drops to a tenth
+// (decodeGate). Process start and stop are never gated.
 const (
 	maxFileWriteDecodes = 2000
 	maxFileNameDecodes  = 4000
-	maxRegOpenDecodes   = 4000
+	maxFilePathDecodes  = 2000 // create, delete and rename, shared
+	maxRegOpenDecodes   = 4000 // create/open/close key: path tracking
+	maxRegChangeDecodes = 2000 // set value, delete value, delete key
+	maxImageLoadDecodes = 2000
 	maxNetDecodes       = 2000
 	maxDNSDecodes       = 1000
 	minAuxPoll          = 5 * time.Second
@@ -94,6 +100,8 @@ type winSensor struct {
 	procs  map[uint32]procInfo
 	status SensorStatus
 	logons string // logon source, for the status detail
+
+	shed *shedCounter // events shed before decoding, by the provider gates
 }
 
 func newWindowsSensor(rt module.Runtime, cfg Config) (Sensor, error) {
@@ -106,8 +114,15 @@ func newWindowsSensor(rt module.Runtime, cfg Config) (Sensor, error) {
 		netDedup: newDedup(netDedupWindow, maxDedupKeys),
 		dnsDedup: newDedup(dnsDedupWindow, maxDedupKeys),
 		status:   SensorStatus{Mode: "starting"},
+		shed:     newShedCounter(),
 	}, nil
 }
+
+// DecodeShed implements decodeShedReporter.
+func (s *winSensor) DecodeShed() map[events.Type]ShedCount { return s.shed.snapshot() }
+
+// budgetOK is the governor check the decode gates make before TDH.
+func (s *winSensor) budgetOK() bool { return s.rt.Budget().Allow() }
 
 func (s *winSensor) Status() SensorStatus {
 	s.mu.Lock()
@@ -136,25 +151,43 @@ func (s *winSensor) setStatus(st SensorStatus) {
 
 // providers selects ETW providers from the policy. Kernel-Process is always
 // enabled: process starts also feed respond's block-list enforcement.
-func providers(cfg Config) []etw.Provider {
+//
+// Every provider but Kernel-Process start/stop has a decode gate
+// (decodeGate): it runs on the consumer thread before TDH, caps the decode
+// rate, drops to a tenth of the cap when budget() is false, and counts what
+// it sheds into shed by the event type it would have fed.
+func providers(cfg Config, budget func() bool, shed *shedCounter) []etw.Provider {
 	kw := uint64(etw.KeywordProcess)
 	ids := []uint16{etw.EvProcessStart, etw.EvProcessStop}
+	var procGate func(uint16) bool
 	if cfg.Wants(events.ImageLoad) {
 		kw |= etw.KeywordImage
 		ids = append(ids, etw.EvImageLoad)
+		images := newDecodeGate(maxImageLoadDecodes, budget, shed)
+		procGate = func(id uint16) bool {
+			if id == etw.EvImageLoad {
+				return images.allow(events.ImageLoad)
+			}
+			return true // process start and stop are essential
+		}
 	}
 	out := []etw.Provider{{Name: "Kernel-Process", GUID: etw.KernelProcessGUID, Level: etw.LevelInformation,
-		Keywords: kw, EventIDs: ids, Required: true}}
+		Keywords: kw, EventIDs: ids, Required: true, Gate: procGate}}
 	if cfg.Wants(events.NetConnect) {
-		nets := newRateGate(maxNetDecodes)
+		nets := newDecodeGate(maxNetDecodes, budget, shed)
 		out = append(out, etw.Provider{Name: "Kernel-Network", GUID: etw.KernelNetworkGUID, Level: etw.LevelInformation,
 			Keywords: etw.KeywordIPv4 | etw.KeywordIPv6,
 			EventIDs: []uint16{etw.EvTCPConnectV4, etw.EvTCPAcceptV4, etw.EvTCPConnectV6, etw.EvTCPAcceptV6},
-			Gate:     func(uint16) bool { return nets.allow() }})
+			Gate:     func(uint16) bool { return nets.allow(events.NetConnect) }})
 	}
 	var fkw uint64
 	var fids []uint16
-	var fileGate func(uint16) bool
+	// Name tracking feeds file_modify paths and rename old paths; its shed
+	// count goes to the first of those the policy wants.
+	nameType := events.FileRename
+	if cfg.Wants(events.FileModify) {
+		nameType = events.FileModify
+	}
 	if cfg.Wants(events.FileModify) || cfg.Wants(events.FileRename) {
 		// FileKey → name tracking for the write path and the rename old path.
 		fkw |= etw.KeywordFileName
@@ -163,18 +196,6 @@ func providers(cfg Config) []etw.Provider {
 	if cfg.Wants(events.FileModify) {
 		fkw |= etw.KeywordFileWrite
 		fids = append(fids, etw.EvFileWrite)
-	}
-	if cfg.Wants(events.FileModify) || cfg.Wants(events.FileRename) {
-		writes, names := newRateGate(maxFileWriteDecodes), newRateGate(maxFileNameDecodes)
-		fileGate = func(id uint16) bool {
-			switch id {
-			case etw.EvFileWrite:
-				return writes.allow()
-			case etw.EvFileNameCreate, etw.EvFileNameDelete:
-				return names.allow()
-			}
-			return true
-		}
 	}
 	if cfg.Wants(events.FileCreate) {
 		fkw |= etw.KeywordFileCreateNew
@@ -189,26 +210,54 @@ func providers(cfg Config) []etw.Provider {
 		fids = append(fids, etw.EvFileRenamePath)
 	}
 	if fkw != 0 {
+		writes := newDecodeGate(maxFileWriteDecodes, budget, shed)
+		names := newDecodeGate(maxFileNameDecodes, budget, shed)
+		paths := newDecodeGate(maxFilePathDecodes, budget, shed)
+		fileGate := func(id uint16) bool {
+			switch id {
+			case etw.EvFileWrite:
+				return writes.allow(events.FileModify)
+			case etw.EvFileNameCreate, etw.EvFileNameDelete:
+				return names.allow(nameType)
+			case etw.EvFileCreateNewFile:
+				return paths.allow(events.FileCreate)
+			case etw.EvFileDeletePath:
+				return paths.allow(events.FileDelete)
+			case etw.EvFileRenamePath:
+				return paths.allow(events.FileRename)
+			}
+			return true
+		}
 		out = append(out, etw.Provider{Name: "Kernel-File", GUID: etw.KernelFileGUID, Level: etw.LevelVerbose,
 			Keywords: fkw, EventIDs: fids, Gate: fileGate})
 	}
 	if cfg.Wants(events.RegistrySet) || cfg.Wants(events.RegistryDelete) {
-		opens := newRateGate(maxRegOpenDecodes)
+		opens := newDecodeGate(maxRegOpenDecodes, budget, shed)
+		changes := newDecodeGate(maxRegChangeDecodes, budget, shed)
+		trackType := events.RegistrySet
+		if !cfg.Wants(events.RegistrySet) {
+			trackType = events.RegistryDelete
+		}
 		out = append(out, etw.Provider{Name: "Kernel-Registry", GUID: etw.KernelRegistryGUID, Level: etw.LevelVerbose,
 			Keywords: etw.KeywordRegistry,
 			EventIDs: []uint16{etw.EvRegCreateKey, etw.EvRegOpenKey, etw.EvRegCloseKey,
 				etw.EvRegDeleteKey, etw.EvRegSetValueKey, etw.EvRegDeleteValueKey},
 			Gate: func(id uint16) bool {
-				if id == etw.EvRegOpenKey || id == etw.EvRegCloseKey {
-					return opens.allow()
+				switch id {
+				case etw.EvRegCreateKey, etw.EvRegOpenKey, etw.EvRegCloseKey:
+					return opens.allow(trackType)
+				case etw.EvRegSetValueKey:
+					return changes.allow(events.RegistrySet)
+				case etw.EvRegDeleteKey, etw.EvRegDeleteValueKey:
+					return changes.allow(events.RegistryDelete)
 				}
 				return true
 			}})
 	}
 	if cfg.Wants(events.DNSQuery) {
-		dns := newRateGate(maxDNSDecodes)
+		dns := newDecodeGate(maxDNSDecodes, budget, shed)
 		out = append(out, etw.Provider{Name: "DNS-Client", GUID: etw.DNSClientGUID, Level: etw.LevelVerbose,
-			EventIDs: []uint16{etw.EvDNSQueryCompleted}, Gate: func(uint16) bool { return dns.allow() }})
+			EventIDs: []uint16{etw.EvDNSQueryCompleted}, Gate: func(uint16) bool { return dns.allow(events.DNSQuery) }})
 	}
 	return out
 }
@@ -221,7 +270,7 @@ func (s *winSensor) Run(ctx context.Context, emit Emitter) error {
 
 	records := make(chan *etw.Record, recordQueue)
 	var sess *etw.Session
-	sess, err := etw.NewSession(etwSessionName, providers(s.cfg), func(r *etw.Record) {
+	sess, err := etw.NewSession(etwSessionName, providers(s.cfg, s.budgetOK, s.shed), func(r *etw.Record) {
 		select {
 		case records <- r:
 		default:

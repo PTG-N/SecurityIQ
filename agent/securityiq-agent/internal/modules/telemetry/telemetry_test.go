@@ -131,9 +131,11 @@ func TestExcludedProcessesAndDegradedSensor(t *testing.T) {
 }
 
 func TestRateLimitDropsAndDegrades(t *testing.T) {
+	// network_connect: process starts are essential and never refused by
+	// the global bucket (TestFloodDoesNotStarveEssential).
 	var evs []events.Event
 	for i := 0; i < 50; i++ {
-		evs = append(evs, procStart("p.exe"))
+		evs = append(evs, events.Event{Type: events.NetConnect, Network: &events.Network{Protocol: "tcp", DstIP: "10.0.0.1", DstPort: 443}})
 	}
 	s := &fakeSensor{evs: evs}
 	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}

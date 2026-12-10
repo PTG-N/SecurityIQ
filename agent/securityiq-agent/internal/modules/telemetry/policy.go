@@ -51,7 +51,10 @@ type FIMConfig struct {
 }
 
 // RateLimitConfig is a token bucket over all emitted events, plus optional
-// per-type caps. Events over the limit are dropped and counted.
+// per-type caps. Events over the limit are dropped and counted. Essential
+// types (shed.go) are counted against the global bucket but never refused
+// by it; a per-type cap still applies to them. A policy that sets
+// per_type_per_second replaces the default caps.
 type RateLimitConfig struct {
 	EventsPerSecond int                 `json:"events_per_second"`
 	Burst           int                 `json:"burst"`
@@ -100,7 +103,14 @@ func DefaultConfig() Config {
 		RateLimit: RateLimitConfig{
 			EventsPerSecond: 200,
 			Burst:           1000,
-			PerTypePerSec:   map[events.Type]int{events.ImageLoad: 50, events.FileCreate: 50},
+			// Every high-volume type is capped, so one noisy type uses at
+			// most a quarter of the global bucket (shed order: shed.go).
+			PerTypePerSec: map[events.Type]int{
+				events.ImageLoad:  50,
+				events.FileCreate: 50, events.FileModify: 50, events.FileDelete: 50, events.FileRename: 50,
+				events.RegistrySet: 50, events.RegistryDelete: 50,
+				events.NetConnect: 50, events.DNSQuery: 50,
+			},
 		},
 	}
 }

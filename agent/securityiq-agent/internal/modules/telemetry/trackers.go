@@ -390,14 +390,19 @@ type rateGate struct {
 
 func newRateGate(perSec int) *rateGate { return &rateGate{perSec: perSec, now: time.Now} }
 
-func (g *rateGate) allow() bool {
+func (g *rateGate) allow() bool { return g.allowUpTo(g.perSec) }
+
+// allowUpTo is allow with a lower cap for this call: the gate's count for
+// the current second is shared, so a gate tightened under budget pressure
+// lets through at most limit events in that second.
+func (g *rateGate) allowUpTo(limit int) bool {
 	sec := g.now().Unix()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if sec != g.second {
 		g.second, g.n = sec, 0
 	}
-	if g.n >= g.perSec {
+	if g.n >= limit {
 		return false
 	}
 	g.n++
