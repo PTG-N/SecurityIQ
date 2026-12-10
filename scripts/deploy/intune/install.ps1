@@ -51,10 +51,11 @@ $log = Join-Path (New-DeployLogDir) 'msi-install.log'
 
 $msiArgs = "/i `"$($msi.FullName)`" /qn /norestart /l*v `"$log`" SERVER_URL=`"$Server`""
 if (Test-Path -LiteralPath $tokenFile) { $msiArgs += " ENROLMENT_TOKEN_FILE=`"$tokenFile`"" }
-# The control plane's CA (ca.pem in the package) pins enrolment (SR-05);
-# without it the MSI refuses to enrol.
+# The control plane's CA (ca.pem in the package) is required (SR-05): the
+# agent refuses to start without it, and so does the MSI.
 $caFile = Join-Path $Here 'ca.pem'
-if (Test-Path -LiteralPath $caFile) { $msiArgs += " CA_FILE=`"$caFile`"" }
+if (-not (Test-Path -LiteralPath $caFile)) { throw 'ca.pem (the control plane''s CA) is missing from the package; rebuild it with package.ps1.' }
+$msiArgs += " CA_FILE=`"$caFile`""
 $proc = Start-Process -FilePath msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
 if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
   throw "SecurityIQ MSI exited $($proc.ExitCode); see $log"

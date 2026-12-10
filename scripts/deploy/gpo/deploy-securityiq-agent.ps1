@@ -27,6 +27,7 @@
   Stage in \\corp.local\SYSVOL\corp.local\scripts\securityiq\ :
     securityiq-agent-<ver>-x64.msi   (preferred; from the agent-release workflow)
       or securityiq-agent-windows-amd64.exe + install-agent.ps1 + apply-update.ps1 + baseline.json
+    ca.pem                           the control plane's CA certificate: REQUIRED (SR-05)
     tokens\<COMPUTERNAME>.token      (see above)
     wazuh-agent.msi + wazuh.secret   (only with -IncludeWazuh)
   Script Parameters field:
@@ -94,16 +95,15 @@ try {
       throw "No enrolment token for $($env:COMPUTERNAME): stage tokens\$($env:COMPUTERNAME).token (see the ACL note above)."
     }
 
-    # The control plane's CA pins enrolment (SR-05); stage it next to the MSI.
+    # The control plane's CA is required (SR-05): stage it next to the MSI.
     $caFile = Join-Path $ScriptRoot 'ca.pem'
-    if (-not (Test-Path -LiteralPath $caFile)) { throw "Stage the control plane's CA as ca.pem next to this script (SR-05)." }
+    if (-not (Test-Path -LiteralPath $caFile)) { throw "Stage the control plane's CA as ca.pem next to this script and the MSI (SR-05); the agent refuses to start without it." }
     $msi = Get-ChildItem -LiteralPath $ScriptRoot -Filter 'securityiq-agent-*-x64.msi' -ErrorAction SilentlyContinue |
            Sort-Object Name | Select-Object -Last 1
     if ($msi) {
       Write-Host "Installing $($msi.Name)..."
       $msiLog = Join-Path $LogDir 'msi-install.log'
-      $msiArgs = "/i `"$($msi.FullName)`" /qn /norestart /l*v `"$msiLog`" SERVER_URL=`"$Server`" ENROLMENT_TOKEN_FILE=`"$tokenFile`""
-      if (Test-Path -LiteralPath $caFile) { $msiArgs += " CA_FILE=`"$caFile`"" }
+      $msiArgs = "/i `"$($msi.FullName)`" /qn /norestart /l*v `"$msiLog`" SERVER_URL=`"$Server`" ENROLMENT_TOKEN_FILE=`"$tokenFile`" CA_FILE=`"$caFile`""
       $proc = Start-Process -FilePath msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
       if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
         throw "SecurityIQ MSI exited $($proc.ExitCode); see $msiLog"

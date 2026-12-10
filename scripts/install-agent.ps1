@@ -26,6 +26,14 @@
   Administrators full control only (well-known SIDs, never localised
   names), reset on every child.
 
+  CA pin (SR-05): REQUIRED. The agent refuses to start without the control
+  plane's CA and never uses the Windows certificate store, so the service
+  always runs `serve --config ... --ca C:\ProgramData\SecurityIQ\ca.pem`.
+  The CA comes from -CaFile (MSI: CA_FILE), else ca.pem next to the MSI
+  (-PackagePath, which the MSI passes) or next to this script or -Binary,
+  else the ca.pem a previous install left. With none of these the install
+  stops before anything is changed, with a message saying so.
+
   The token never appears on a command line (SR-10). It is read from
   -TokenFile, from the file the MSI stages in the SYSTEM-only state
   directory (from its Hidden ENROLMENT_TOKEN property), or from
@@ -41,11 +49,11 @@
 
 .EXAMPLE
   # Test install without an MSI, from a release folder holding the binary:
-  .\install-agent.ps1 -Server https://securityiq.corp.example -Binary .\securityiq-agent-windows-amd64.exe -TokenFile .\siq.token
+  .\install-agent.ps1 -Server https://securityiq.corp.example -Binary .\securityiq-agent-windows-amd64.exe -CaFile .\ca.pem -TokenFile .\siq.token
 
 .EXAMPLE
   # In-process from another script, without a file:
-  $env:SECURITYIQ_ENROLMENT_SECRET = $t; & .\install-agent.ps1 -Server https://...
+  $env:SECURITYIQ_ENROLMENT_SECRET = $t; & .\install-agent.ps1 -Server https://... -CaFile .\ca.pem
 
 .EXAMPLE
   .\install-agent.ps1 -Uninstall              # keeps C:\ProgramData\SecurityIQ
@@ -64,11 +72,9 @@ param(
   [string]$Binary,
   [string]$ExpectedSigner,
   [switch]$RequireSignature,
-  [switch]$AllowInsecureHttp,
-  # '1' (or the switch-like -AllowSystemRoots 1): enrol without a CA pin,
-  # trusting every CA in the Windows store. The MSI passes its
-  # ALLOW_SYSTEM_ROOTS property here.
-  [string]$AllowSystemRoots = '',
+  # The MSI passes [OriginalDatabase]: a ca.pem next to the .msi is used
+  # when CA_FILE is empty.
+  [string]$PackagePath,
   [switch]$SkipInstall,
   [switch]$Uninstall,
   [switch]$PurgeState,
@@ -271,7 +277,16 @@ function Initialize-StateDir {
     if (-not (Get-UntrustedReason $StateDir)) { break }
     if ($attempt -eq 3) { throw "cannot take over $StateDir; a non-admin keeps re-creating it" }
   }
+  Set-StateDirAcl
+}
 
+# The state the agent's own start-up check (config.SecureStateDir) accepts:
+# the folder and every direct child owned by SYSTEM or Administrators (set to
+# Administrators here), and a protected DACL granting write to SYSTEM and
+# Administrators only. Run again after this script and `join` have written
+# into the folder, because a file an elevated admin creates may be owned by
+# that admin's own account, which the agent running as SYSTEM refuses.
+function Set-StateDirAcl {
   # Exactly SYSTEM + Administrators on the top folder, protected; then every
   # child back to inherited-only ACLs and owner Administrators. /L: act on
   # links themselves (there are none: checked above).
@@ -291,6 +306,34 @@ function Initialize-StateDir {
   }
   $reason = Get-UntrustedReason $StateDir
   if ($reason) { throw "state directory still untrusted after the take-over: $reason" }
+}
+
+# Returns the CA PEM to install, '' to keep the installed one, or throws.
+function Resolve-CaSource {
+  $candidates = @()
+  if ($CaFile) {
+    $candidates += $CaFile
+  } else {
+    if ($PackagePath) { $candidates += (Join-Path (Split-Path -Parent $PackagePath) 'ca.pem') }
+    if (-not $SkipInstall) {
+      $candidates += (Join-Path $PSScriptRoot 'ca.pem')
+      if ($Binary) { $candidates += (Join-Path (Split-Path -Parent $Binary) 'ca.pem') }
+    }
+  }
+  foreach ($c in $candidates) {
+    if (-not (Test-Path -LiteralPath $c -PathType Leaf)) {
+      if ($CaFile) { throw "CA file not found: $CaFile" }
+      continue
+    }
+    if ((Get-Content -LiteralPath $c -Raw) -notmatch '-----BEGIN CERTIFICATE-----') { throw "No PEM certificate in $c" }
+    return (Resolve-Path -LiteralPath $c).Path
+  }
+  if ((Test-Path -LiteralPath $CaPath -PathType Leaf) -and
+      ((Get-Content -LiteralPath $CaPath -Raw) -match '-----BEGIN CERTIFICATE-----')) {
+    return ''
+  }
+  throw ('No CA pin: the agent refuses to start without the control plane''s CA certificate (review SR-05), ' +
+         'so nothing was changed. Pass -CaFile (MSI: CA_FILE=C:\path\ca.pem), or put ca.pem in the same folder as the MSI.')
 }
 
 function Remove-StagedToken {
@@ -421,15 +464,11 @@ if ($Uninstall) {
 # ── Validate inputs before touching the machine ─────────────────────────────
 if ($Server) {
   if ($Server -notmatch '^https://[A-Za-z0-9.:/_~%-]+$') {
-    if (-not ($AllowInsecureHttp -and $Server -match '^http://[A-Za-z0-9.:/_~%-]+$')) {
-      throw "Server URL must be https:// and contain only URL characters: $Server"
-    }
+    throw "Server URL must be https:// (the agent refuses anything else) and contain only URL characters: $Server"
   }
 }
-if ($CaFile) {
-  if (-not (Test-Path -LiteralPath $CaFile -PathType Leaf)) { throw "CA file not found: $CaFile" }
-  if ((Get-Content -LiteralPath $CaFile -Raw) -notmatch '-----BEGIN CERTIFICATE-----') { throw "No PEM certificate in $CaFile" }
-}
+# The CA pin is required (SR-05): resolved before anything is changed.
+$CaSource = Resolve-CaSource
 
 Write-Host 'SecurityIQ agent installer'
 Write-Host "  install to $ExePath"
@@ -468,7 +507,14 @@ if (-not (Test-Path -LiteralPath $ExePath)) { throw "Agent binary missing at $Ex
 # ACL, so the take-over has to come first).
 Initialize-StateDir
 
-if ($CaFile) { Copy-Item -LiteralPath $CaFile -Destination $CaPath -Force }
+if ($CaSource -and ($CaSource -ne $CaPath)) {
+  Copy-Item -LiteralPath $CaSource -Destination $CaPath -Force
+  Write-Host "  CA pin     $CaSource"
+}
+# The take-over may have moved an untrusted folder (and its ca.pem) aside.
+if (-not (Test-Path -LiteralPath $CaPath -PathType Leaf)) {
+  throw "No CA pin at $CaPath after the state folder take-over; pass -CaFile (MSI: CA_FILE)."
+}
 if ($Server -or -not (Test-Path -LiteralPath $ConfigPath)) {
   if (-not $Server) { throw 'First install needs -Server https://...' }
   $cfg = [ordered]@{
@@ -481,16 +527,16 @@ if ($Server -or -not (Test-Path -LiteralPath $ConfigPath)) {
   [IO.File]::WriteAllText($ConfigPath, ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 }
 
-$agentArgs = @('--config', $ConfigPath)
-if (Test-Path -LiteralPath $CaPath) { $agentArgs += @('--ca', $CaPath) }
+# The same arguments as the service: the CA pin is always passed.
+$agentArgs = @('--config', $ConfigPath, '--ca', $CaPath)
 
 # Service registration. The MSI creates the service itself; here it only gets
 # its arguments refreshed (e.g. a CA pin added) and its recovery settings.
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($SkipInstall -and -not $existing) { throw "Service $ServiceName is missing; repair the MSI." }
-# Fixed arguments; the only variable parts are our own install paths.
-$binPath = "\`"$ExePath\`" serve --config \`"$ConfigPath\`""
-if (Test-Path -LiteralPath $CaPath) { $binPath += " --ca \`"$CaPath\`"" }
+# Fixed arguments; the only variable parts are our own install paths. The
+# same command line as the MSI's ServiceInstall.
+$binPath = "\`"$ExePath\`" serve --config \`"$ConfigPath\`" --ca \`"$CaPath\`""
 if ($existing) {
   Invoke-Sc "config $ServiceName binPath= `"$binPath`" start= auto obj= LocalSystem"
 } else {
@@ -525,6 +571,7 @@ if (Test-Path -LiteralPath $CredsPath) {
   $secret = $tok.Token
   if (-not $secret) {
     Remove-StagedToken
+    Set-StateDirAcl
     Write-Warning 'Installed but NOT enrolled (no token given). The service stays stopped; re-run with -TokenFile.'
     exit 0
   }
@@ -534,13 +581,6 @@ if (Test-Path -LiteralPath $CredsPath) {
   $env:SECURITYIQ_ENROLMENT_SECRET = $secret
   $enrolled = $false
   try {
-    # SR-05: the command key learned at enrolment is the root of trust for
-    # every later command, so a first enrolment needs a pinned CA unless the
-    # operator explicitly waives it.
-    if (-not (Test-Path -LiteralPath $CaPath) -and $AllowSystemRoots -ne '1') {
-      throw ('No CA pin: pass -CaFile (MSI: CA_FILE) with the control plane''s CA. ' +
-             '-AllowSystemRoots 1 (MSI: ALLOW_SYSTEM_ROOTS=1) trusts every CA in the Windows store instead.')
-    }
     if ($hasJoin) {
       $p = Invoke-Agent -Arguments (@('join') + $agentArgs) -Log $log
       $p.WaitForExit()
@@ -571,6 +611,10 @@ if (Test-Path -LiteralPath $CredsPath) {
   }
   Write-Host 'device enrolled'
 }
+
+# ── Owner and DACL once more, after config.json, ca.pem and `join` wrote ────
+# into the folder, so the service (SYSTEM) passes the agent's start-up check.
+Set-StateDirAcl
 
 # ── Start ────────────────────────────────────────────────────────────────────
 try {

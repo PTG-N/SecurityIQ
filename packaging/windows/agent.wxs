@@ -11,7 +11,8 @@
   Install (as SYSTEM from Intune/GPO/SCCM, or elevated):
 
     msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://securityiq.corp.example ENROLMENT_TOKEN=<fleet token>
-    msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://... ENROLMENT_TOKEN_FILE=C:\Windows\Temp\siq.token
+            (with ca.pem in the same folder as the .msi)
+    msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://... CA_FILE=C:\path\ca.pem ENROLMENT_TOKEN_FILE=C:\Windows\Temp\siq.token
     msiexec /x securityiq-agent-1.2.3-x64.msi /qn                    (keeps C:\ProgramData\SecurityIQ)
     msiexec /x securityiq-agent-1.2.3-x64.msi /qn PURGE_STATE=1      (also deletes it)
 
@@ -34,9 +35,13 @@
                           Administrators and writable by nobody else; it is
                           deleted after a successful enrolment. A UNC path
                           (GPO, SYSVOL) is read and left alone.
-    CA_FILE               PEM pinning the control-plane CA; needed to enrol
-                          (review SR-05) unless ALLOW_SYSTEM_ROOTS=1
-    ALLOW_SYSTEM_ROOTS    1: enrol without a CA pin, trusting the Windows store
+    CA_FILE               PEM pinning the control-plane CA. REQUIRED (review
+                          SR-05) unless ca.pem sits in the same folder as the
+                          .msi ([OriginalDatabase] is passed to the configure
+                          action) or a previous install left one. Without a
+                          CA the install fails and rolls back, with
+                          "No CA pin" in the MSI log: the agent refuses to
+                          start without it and never uses the Windows store.
     PURGE_STATE           1 on uninstall: also delete C:\ProgramData\SecurityIQ
 
   What the MSI does:
@@ -51,10 +56,13 @@
     - the SecurityIQAgent service through WiX ServiceInstall, exactly as
       cmd/agent/service_windows.go expects it: own process, LocalSystem,
       automatic start, command line `securityiq-agent.exe serve` with the
-      config option pointing at C:\ProgramData\SecurityIQ\config.json,
-      recovery actions also on error exits
+      config option pointing at C:\ProgramData\SecurityIQ\config.json and
+      the CA option at C:\ProgramData\SecurityIQ\ca.pem, recovery actions
+      also on error exits
     - ConfigureAgent (deferred, SYSTEM) runs install-agent.ps1 -SkipInstall,
-      which writes config.json, re-applies the ACL, registers the update
+      which installs ca.pem, writes config.json, re-applies the ACL
+      (owner Administrators on every entry, as the agent's start-up check
+      requires), registers the update
       task, runs the binary's own `securityiq-agent.exe join` with the token
       in that one child process's environment, deletes the staged token
       file, and starts the service.
@@ -82,7 +90,6 @@
     <Property Id="StageEnrolmentToken" Hidden="yes" />
     <Property Id="ENROLMENT_TOKEN_FILE" Secure="yes" />
     <Property Id="CA_FILE" Secure="yes" />
-    <Property Id="ALLOW_SYSTEM_ROOTS" Secure="yes" />
     <Property Id="PURGE_STATE" Secure="yes" />
     <Property Id="ARPNOMODIFY" Value="1" />
 
@@ -109,7 +116,7 @@
                         ErrorControl="normal"
                         Account="LocalSystem"
                         Vital="yes"
-                        Arguments="serve --config &quot;[CommonAppDataFolder]SecurityIQ\config.json&quot;">
+                        Arguments="serve --config &quot;[CommonAppDataFolder]SecurityIQ\config.json&quot; --ca &quot;[CommonAppDataFolder]SecurityIQ\ca.pem&quot;">
           <!-- Restart after 10 s, 30 s, then every 60 s; also when the agent
                exits with an error, not only on crashes (sc.exe failureflag 1). -->
           <ServiceConfig OnInstall="yes" OnReinstall="yes" FailureActionsWhen="failedToStopOrReturnedError" />
@@ -154,6 +161,37 @@
       <ComponentGroupRef Id="AgentFiles" />
       <ComponentGroupRef Id="RuleFiles" />
     </Feature>
+
+    <!-- 0. CA pin (review SR-05), before anything is changed: CA_FILE must
+         exist, or ca.pem must sit next to the .msi. On an upgrade or repair
+         (the state folder exists) install-agent.ps1 checks for the ca.pem
+         an earlier install left, and fails the install without one. The
+         message goes to the MSI log (and a dialog when there is a UI). -->
+    <CustomAction Id="CheckCaPin"
+                  Script="jscript"
+                  Execute="immediate"
+                  Return="check"><![CDATA[
+var fso = new ActiveXObject("Scripting.FileSystemObject");
+var ca = Session.Property("CA_FILE");
+var db = Session.Property("OriginalDatabase");
+var state = Session.Property("CommonAppDataFolder") + "SecurityIQ";
+var ok = false;
+if (ca) {
+  ok = fso.FileExists(ca);
+} else if (db && fso.FileExists(fso.BuildPath(fso.GetParentFolderName(db), "ca.pem"))) {
+  ok = true;
+} else if (fso.FolderExists(state)) {
+  ok = true;
+}
+if (!ok) {
+  var rec = Session.Installer.CreateRecord(0);
+  rec.StringData(0) = "SecurityIQ: No CA pin. The agent refuses to start without the control plane's CA certificate (review SR-05), so nothing was installed. " +
+    (ca ? "CA_FILE " + ca + " does not exist. " : "") +
+    "Pass CA_FILE=C:\path\ca.pem, or put ca.pem in the same folder as the .msi.";
+  Session.Message(0x01000010, rec);
+  throw new Error("SecurityIQ: no CA pin");
+}
+]]></CustomAction>
 
     <!-- 1. Take the state folder over before anything is written into it
          (SR-06). Fixed command line, no secret. -->
@@ -209,7 +247,7 @@ data = null;
                   Impersonate="no"
                   Return="check"
                   HideTarget="yes"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -SkipInstall -Server &quot;[SERVER_URL]&quot; -TokenFile &quot;[ENROLMENT_TOKEN_FILE]&quot; -CaFile &quot;[CA_FILE]&quot; -AllowSystemRoots &quot;[ALLOW_SYSTEM_ROOTS]&quot;" />
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -SkipInstall -Server &quot;[SERVER_URL]&quot; -TokenFile &quot;[ENROLMENT_TOKEN_FILE]&quot; -CaFile &quot;[CA_FILE]&quot; -PackagePath &quot;[OriginalDatabase]&quot;" />
     <CustomAction Id="UnconfigureAgent"
                   Directory="INSTALLFOLDER"
                   Execute="deferred"
@@ -224,6 +262,7 @@ data = null;
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]install-agent.ps1&quot; -Uninstall -SkipInstall -PurgeState" />
 
     <InstallExecuteSequence>
+      <Custom Action="CheckCaPin" After="LaunchConditions" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="PrepareStateDir" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="SetStageEnrolmentToken" After="PrepareStateDir" Condition="ENROLMENT_TOKEN AND NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="RollbackStagedToken" After="SetStageEnrolmentToken" Condition="ENROLMENT_TOKEN AND NOT REMOVE~=&quot;ALL&quot;" />
