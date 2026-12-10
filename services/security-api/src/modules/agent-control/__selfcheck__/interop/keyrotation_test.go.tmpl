@@ -1,0 +1,118 @@
+// SR-22 cross-check (control-plane self-check; a TEMPLATE, copied into a
+// temporary copy of the agent module as internal/keyrotationinterop, never
+// built in place).
+//
+// The key_rotation signing bytes are re-implemented here, in Go, straight
+// from the contract text (10 Dec 2026), independently of the TypeScript:
+//
+//	each field `len:value\n`, in order: "securityiq-key-rotation-v1",
+//	device_id, lowercase hex SHA-256 of the new key bytes, not_before as a
+//	decimal string; signed by the device's CURRENT command key.
+//
+// For every vector the TypeScript produced (golden + Ed25519 file, P-256 file
+// and Key Vault HSM ES256 old keys) the Go bytes must equal the TS bytes, the
+// REAL agent sigkey.Parse(old).Verify must accept the TS signature, and the new
+// key, a changed not_before, another device and a changed new key must fail.
+package keyrotationinterop
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"testing"
+
+	"github.com/securityiq/agent/internal/sigkey"
+)
+
+func field(b *bytes.Buffer, v string) { fmt.Fprintf(b, "%d:%s\n", len(v), v) }
+
+func signingBytes(deviceID string, newKey []byte, notBefore int64) []byte {
+	sum := sha256.Sum256(newKey)
+	var b bytes.Buffer
+	field(&b, "securityiq-key-rotation-v1")
+	field(&b, deviceID)
+	field(&b, hex.EncodeToString(sum[:]))
+	field(&b, strconv.FormatInt(notBefore, 10))
+	return b.Bytes()
+}
+
+type vector struct {
+	Name      string `json:"name"`
+	DeviceID  string `json:"device_id"`
+	NewKey    string `json:"new_public_key"`
+	NotBefore string `json:"not_before"`
+	OldKey    string `json:"old_public_key"`
+	Signature string `json:"signature"`
+	TSBytes   string `json:"ts_bytes"`
+	Golden    string `json:"golden_bytes"`
+}
+
+func b64(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatalf("base64: %v", err)
+	}
+	return b
+}
+
+func TestKeyRotationInterop(t *testing.T) {
+	raw, err := os.ReadFile(os.Getenv("INTEROP_KEY_ROTATION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vs []vector
+	if err := json.Unmarshal(raw, &vs); err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) < 4 {
+		t.Fatalf("expected golden + 3 provider vectors, got %d", len(vs))
+	}
+	for _, v := range vs {
+		nb, err := strconv.ParseInt(v.NotBefore, 10, 64)
+		if err != nil {
+			t.Fatalf("%s: not_before %q", v.Name, v.NotBefore)
+		}
+		newKey := b64(t, v.NewKey)
+		got := signingBytes(v.DeviceID, newKey, nb)
+		if !bytes.Equal(got, b64(t, v.TSBytes)) {
+			t.Fatalf("%s: Go bytes %q != TS bytes %q", v.Name, got, b64(t, v.TSBytes))
+		}
+		if v.Golden != "" && string(got) != v.Golden {
+			t.Fatalf("%s: Go bytes %q != golden %q", v.Name, got, v.Golden)
+		}
+		if v.Signature == "" {
+			continue
+		}
+		oldKey, err := sigkey.Parse(b64(t, v.OldKey))
+		if err != nil {
+			t.Fatalf("%s: sigkey.Parse(old): %v", v.Name, err)
+		}
+		nk, err := sigkey.Parse(newKey)
+		if err != nil {
+			t.Fatalf("%s: sigkey.Parse(new): %v", v.Name, err)
+		}
+		sig := b64(t, v.Signature)
+		if !oldKey.Verify(got, sig) {
+			t.Fatalf("%s: the old key does not verify the notice", v.Name)
+		}
+		if nk.Verify(got, sig) {
+			t.Fatalf("%s: the NEW key verifies a notice signed by the old key", v.Name)
+		}
+		for name, other := range map[string][]byte{
+			"not_before+1":  signingBytes(v.DeviceID, newKey, nb+1),
+			"other device":  signingBytes(v.DeviceID+"X", newKey, nb),
+			"other new key": signingBytes(v.DeviceID, append([]byte{0}, newKey...), nb),
+		} {
+			if oldKey.Verify(other, sig) {
+				t.Fatalf("%s: signature still verifies with %s", v.Name, name)
+			}
+		}
+		t.Logf("%s: %s old key verifies; tampering refused", v.Name, oldKey.Algorithm())
+	}
+}

@@ -32,6 +32,8 @@ import * as TS from '../wire/tenant-settings';
 import * as SW from '../wire/software-registry-sql';
 import * as REL from '../wire/artifact-release-sql';
 import { checkRelease, selectUpdateNotices } from '../wire/artifact-version';
+import * as KR from '../wire/key-rotation-sql';
+import { chooseDeviceKey, commandKeySha256, keyRotationFromRow } from '../wire/key-rotation';
 const other0 = '99999999-9999-4999-8999-999999999999';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
 
@@ -400,6 +402,80 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
   check('SR-07: RELEASE_FOR_DEVICE_SQL + selectUpdateNotices announce the highest per kind for the platform',
     JSON.stringify(notices.map((n) => [n.kind, n.version])) === JSON.stringify([[RB, relWon[relWon.length - 1][0]], [HS, '2026.12.10.2']]),
     JSON.stringify(notices.map((n) => [n.kind, n.version])));
+
+  // SR-22: agent_command_key_rotation / agent_device_command_key (migration 1735960000000), SQL in wire/key-rotation-sql.ts.
+  {
+    const t = psql(`INSERT INTO tenant (slug, name) VALUES ('kr-${Date.now()}', 'KR') RETURNING id`).split('\n')[0];
+    const devs = ['DEV-KR00000000000001', 'DEV-KR00000000000002', 'DEV-KR00000000000003'];
+    for (const d of devs) {
+      psql(`INSERT INTO device_agent (tenant_id, device_id, public_key, hostname, platform, agent_version, enrolled_at) VALUES ('${t}', '${d}', 'ab', 'h', 'linux', '1', now())`);
+    }
+    psql(`INSERT INTO device_agent (tenant_id, device_id, public_key, hostname, platform, agent_version, enrolled_at, status) VALUES ('${t}', 'DEV-KRREVOKED000000', 'ab', 'h', 'linux', '1', now(), 'revoked')`);
+    const oldKey = randomBytes(32); const newKey = randomBytes(32);
+    const oldSha = commandKeySha256(oldKey); const newSha = commandKeySha256(newKey);
+    const nb = new Date(Math.floor(Date.now() / 1000) * 1000 + 3600_000);
+    const insert = (tt: string, args: Partial<Record<'nb' | 'newSha' | 'oldRef' | 'newKey', string>> = {}) => asApp(tt, `${sub(KR.KEY_ROTATION_INSERT_SQL, [
+      tt, 'file', args.oldRef ?? 'file:default', oldSha, `file:${tt}/x`, args.newSha ?? newSha, args.newKey ?? newKey.toString('base64'), args.nb ?? nb.toISOString(), 'op',
+    ])};`);
+    // Two rotations started at the same moment: exactly one is recorded (lock + partial unique index).
+    const race = await Promise.all([0, 1].map(() => runScript(asApp(t,
+      `${sub(KR.KEY_ROTATION_LOCK_SQL, [t])} \\g /dev/null\nSELECT pg_sleep(0.2) \\g /dev/null\nSELECT count(*) AS n FROM (${sub(KR.KEY_ROTATION_ACTIVE_SQL, [t])}) a \\gset\n\\if :n\nSELECT 'refused';\n\\else\n${sub(KR.KEY_ROTATION_INSERT_SQL, [t, 'file', 'file:default', oldSha, `file:${t}/x`, newSha, newKey.toString('base64'), nb.toISOString(), 'op'])};\n\\endif`))));
+    const rows = psql(`SELECT count(*) FROM agent_command_key_rotation WHERE tenant_id = '${t}'`);
+    check('SR-22: two concurrent rotation starts under the lock: exactly one recorded, the other refused',
+      rows === '1' && race.filter((r) => r.out.includes('refused')).length === 1, `rows=${rows}; ${race.map((r) => r.out.trim().split('\n')[0] + r.err.trim()).join(' / ')}`);
+    mustFail('SR-22: a second ACTIVE rotation is refused by the partial unique index even without the lock', insert(t), /agent_command_key_rotation_one_active_ux/);
+    const t2 = psql(`INSERT INTO tenant (slug, name) VALUES ('kr2-${Date.now()}', 'KR2') RETURNING id`).split('\n')[0];
+    mustFail('SR-22: CHECK: the stored hash must be the hash of the stored new key', insert(t2, { newSha: 'f'.repeat(64) }), /agent_command_key_rotation_new_key_ck/);
+    mustFail('SR-22: CHECK: not_before in whole seconds', insert(t2, { nb: new Date(nb.getTime() + 500).toISOString() }), /whole_seconds_ck/);
+    mustFail('SR-22: CHECK: a 3-byte key is not a command key', insert(t2, { newKey: Buffer.from('abc').toString('base64'), newSha: commandKeySha256(Buffer.from('abc')) }), /new_key_ck/);
+    mustFail('SR-22: RLS: a rotation cannot be written for another tenant', asApp(other0, sub(KR.KEY_ROTATION_INSERT_SQL, [
+      t2, 'file', 'file:default', oldSha, 'file:x', newSha, newKey.toString('base64'), nb.toISOString(), 'op']) + ';'), /row-level security|violates/);
+    check('SR-22: RLS: invisible to another tenant', psql(asApp(other0, sub(KR.KEY_ROTATION_CURRENT_SQL, [t]) + ';')) === '');
+    mustFail('SR-22: no DELETE of a rotation for the app', asApp(t, `DELETE FROM agent_command_key_rotation WHERE tenant_id = '${t}';`), /permission denied/);
+    mustFail('SR-22: the key refs of a rotation cannot be changed (column grant)', asApp(t, `UPDATE agent_command_key_rotation SET new_key_ref = 'x' WHERE tenant_id = '${t}';`), /permission denied/);
+    const cur = psql(asApp(t, sub(KR.KEY_ROTATION_CURRENT_SQL, [t]) + ';')).split('|');
+    const rot = keyRotationFromRow({ id: cur[0], state: cur[1], provider: cur[2], old_key_ref: cur[3], old_key_sha256: cur[4], new_key_ref: cur[5],
+      new_key_sha256: cur[6], new_public_key: cur[7], not_before: cur[8], grace_ends_at: cur[9] })!;
+    check('SR-22: KEY_ROTATION_CURRENT_SQL round-trips the new key and grace = not_before + 24 h',
+      rot.newPublicKey.equals(newKey) && rot.notBefore.getTime() === nb.getTime() && rot.graceEndsAt.getTime() === nb.getTime() + 86400_000);
+
+    // Devices report; one never does.
+    const nowIso = new Date().toISOString();
+    psql(asApp(t, sub(KR.DEVICE_KEY_REPORT_SQL, [t, devs[0], newSha, nowIso]) + ';'));
+    psql(asApp(t, sub(KR.DEVICE_KEY_REPORT_SQL, [t, devs[1], oldSha, nowIso]) + ';'));
+    psql(asApp(t, sub(KR.DEVICE_KEY_NOTICE_SQL, [t, devs[1], rot.id, 'c2ln', nowIso]) + ';'));
+    const st = (d: string) => psql(asApp(t, sub(KR.DEVICE_KEY_STATE_SQL, [t, d]) + ';'));
+    check('SR-22: reported hash and cached notice stored per device', st(devs[1]) === `${oldSha}|f|${rot.id}|c2ln`, st(devs[1]));
+    mustFail('SR-22: CHECK: a reported hash must be 64 lowercase hex', asApp(t, sub(KR.DEVICE_KEY_REPORT_SQL, [t, devs[2], 'ABC', nowIso]) + ';'), /agent_device_command_key_sha_ck/);
+    const prog = psql(asApp(t, sub(KR.KEY_ROTATION_PROGRESS_SQL, [t, newSha]) + ';'));
+    check('SR-22: progress: 3 live devices, 1 on the new key, 0 flagged (revoked device not counted)', prog === '3|1|0', prog);
+
+    // Grace not over: the sweep finds nothing.
+    check('SR-22: KEY_ROTATION_DUE_SQL is empty before not_before + 24 h', psql(asApp(t, sub(KR.KEY_ROTATION_DUE_SQL, [t, new Date().toISOString()]) + ';')) === '');
+    // After the grace period: flag + complete, as AgentKeyRotationService.sweepTenant does.
+    const after = new Date(nb.getTime() + 86400_000 + 1000).toISOString();
+    const swept = psql(asApp(t, [
+      `${sub(KR.KEY_ROTATION_DUE_SQL, [t, after])} \\g /dev/null`,
+      `${sub(KR.KEY_ROTATION_FLAG_DEVICES_SQL, [t, rot.id, after, newSha])};`,
+      `${sub(KR.KEY_ROTATION_COMPLETE_SQL, [t, rot.id, after, 2])};`,
+    ].join('\n'))).split('\n').sort();
+    check('SR-22: after the grace period the devices that never reported the new key (not the revoked one) are flagged; rotation completed',
+      JSON.stringify(swept) === JSON.stringify([devs[1], devs[2], rot.id].sort()), JSON.stringify(swept));
+    const flaggedState = st(devs[2]).split('|');
+    check('SR-22: the flagged device is refused by chooseDeviceKey; the rotated one gets the new key',
+      chooseDeviceKey({ ...rot, state: 'completed' }, { reportedSha256: flaggedState[0] || null, needsReenrolment: flaggedState[1] === 't' }, new Date(after)).key === 'refuse'
+      && chooseDeviceKey({ ...rot, state: 'completed' }, { reportedSha256: st(devs[0]).split('|')[0], needsReenrolment: false }, new Date(after)).key === 'new');
+    check('SR-22: the sweep is idempotent (completed rotations are not due again)', psql(asApp(t, sub(KR.KEY_ROTATION_DUE_SQL, [t, after]) + ';')) === '');
+    mustFail('SR-22: a completed rotation is immutable (trigger)', asApp(t, `UPDATE agent_command_key_rotation SET state = 'active', completed_at = NULL WHERE tenant_id = '${t}';`), /immutable/);
+    // Re-enrolment clears the flag.
+    psql(asApp(t, sub(KR.DEVICE_KEY_ENROLLED_SQL, [t, devs[2], newSha, after]) + ';'));
+    check('SR-22: re-enrolment records the pinned key and clears the flag', st(devs[2]) === `${newSha}|f||`, st(devs[2]));
+    // A new rotation may start once the previous one completed.
+    psql(asApp(t, sub(KR.KEY_ROTATION_INSERT_SQL, [t, 'file', `file:${t}/x`, newSha, `file:${t}/y`, oldSha, oldKey.toString('base64'),
+      new Date(nb.getTime() + 2 * 86400_000).toISOString(), 'op']) + ';'));
+    check('SR-22: a new rotation starts after the previous one completed; CURRENT picks the active one',
+      psql(asApp(t, sub(KR.KEY_ROTATION_CURRENT_SQL, [t]) + ';')).split('|')[1] === 'active');
+  }
 
   console.log(failures ? `\n${failures} FAILED` : '\nall Postgres checks passed');
   process.exit(failures ? 1 : 0);

@@ -54,6 +54,7 @@ import { manifestSigningBytes, parseSoftwareManifest } from '../wire/software-ma
 import { fakeKeyVault } from './fake-key-vault';
 import { artefactUpload } from './interop-upload';
 import { pathsafeCrossCheck } from './interop-pathsafe';
+import { keyRotationCrossCheck } from './interop-key-rotation';
 import { createInteropServer, interopTls } from './interop-tls';
 import type { InteropTls } from './interop-tls';
 import { validateAgentParams } from '../wire/catalogue';
@@ -120,6 +121,8 @@ async function main() {
 
     // ── 0. SR-04: the TS path rules against the real Go pathsafe ──
     pathsafeCrossCheck(mod, work, join(root, SELF, 'interop/pathsafe_vectors_test.go.tmpl'), ok);
+    // ── 0b. SR-22: key_rotation signing bytes and notices against Go ──
+    await keyRotationCrossCheck(mod, work, join(root, SELF, 'interop/keyrotation_test.go.tmpl'), ok);
     const tls = interopTls(work);
 
     // ── 1. Go signs, TypeScript verifies ──
