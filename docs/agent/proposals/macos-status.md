@@ -1,7 +1,9 @@
 # macOS lane: status, limits and how to test on a Mac
 
 Status: written by the macos lane, 9 Dec 2026 (round 2: network, logon and
-an accurate health state). Code: `lane/macos`.
+an accurate health state); round 3 (10 Dec 2026) added the Endpoint
+Security plan and its Go side, switched off (section 2a). Code:
+`lane/macos`.
 
 Everything below runs in **user mode**, standard library only, built with
 `CGO_ENABLED=0`. Nothing uses Apple's Endpoint Security framework (ES):
@@ -90,6 +92,50 @@ yet**: the live tests in 4.0 are compiled only.
 
 ES also needs cgo (or an Objective-C helper), a signed and notarised
 system extension, and Full Disk Access granted by MDM.
+
+## 2a. Endpoint Security plan (round 3)
+
+Design: [`macos-endpoint-security.md`](macos-endpoint-security.md). In
+short:
+
+- **Recommended design: a separate ES helper.** A small C system
+  extension (`com.securityiq.agent.es`) holds the ES entitlement and Full
+  Disk Access, and streams events to the Go agent over a root-only Unix
+  socket with a fixed, versioned binary protocol. The agent stays pure Go
+  with `CGO_ENABLED=0`. cgo in the agent was rejected because the whole
+  agent would then hold the entitlement and sit in the AUTH path. dlopen
+  without cgo is not feasible: ES calls back on foreign threads through an
+  Objective-C block.
+- **Blocking.** For AUTH_EXEC the agent decides (`esf.Decide`, using the
+  same block list as today's post-exec kill), and the helper applies the
+  verdict. If no verdict arrives 1.5 s before the deadline, the helper
+  **allows** (fail-open). It never denies platform binaries or protected
+  processes. Denies are never cached, and allows are cached only when
+  that is safe. The post-exec kill stays on as the backstop.
+- **Built now, off:** `internal/sensors/esf/esproto.go` (framing, 64 KiB
+  max, strict decoder, canonical encoder), `esadapt.go` (ES → events,
+  AUTH → verdict, `ESConfig` zero value = off), `esbridge.go` (one helper
+  connection). Tests cover round trips, 52 rejection cases, 23 golden
+  fixtures (`testdata/esproto/`, the byte contract for the helper), a
+  hand-assembled frame, a fuzz target (1.1 M executions clean) and bridge
+  sessions over `net.Pipe`. Nothing in `telemetry_darwin.go` or
+  `respond_darwin.go` calls this code yet.
+- **Reference only, not built, untested:**
+  `macos-es-helper/` (C helper, Swift activator, entitlement plists, MDM
+  profile with system-extension policy, Full Disk Access and managed
+  background item payloads).
+- **Needed before it can be switched on:**
+  1. Apple grants the entitlement.
+  2. The architect records the rule-5 decision (design doc §9: exec-only
+     blocking, fail-open on deadline).
+  3. The windows lane adds policy keys `telemetry.macos_es` and
+     `respond.pre_exec_block`, both default false, and core documents
+     them (§8).
+  4. The release lane adds the app bundle, provisioning profiles, a macOS
+     CI job and the MDM profile (§10).
+  5. The macos lane's next slice: the darwin wiring (socket, peer check,
+     hand-off to the emitter and block list, cache flush on block-list
+     change) and the Mac test plan (§11).
 
 ## 3. pf isolation: how it works
 
@@ -315,6 +361,10 @@ Use the Mac line in README section 4 f) for 30 minutes with the
 under 150 MB. Paste the CSV in the PR.
 
 ## 5. Requests to other lanes (nothing changed outside this lane)
+
+- **windows (neutral policy), core, release, architect:** Endpoint
+  Security requests, listed in `macos-endpoint-security.md` §8–§10
+  (round 3).
 
 - **core:** `docs/agent/STATUS.md` row "telemetry + respond, macOS" can
   move from "Not started" to "Built in user mode; needs a Mac test (this

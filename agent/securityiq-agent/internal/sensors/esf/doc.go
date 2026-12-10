@@ -26,6 +26,15 @@
 // image loads (NOTIFY_MMAP). DNS queries need a Network Extension (DNS
 // proxy); there is no user-mode source for them.
 //
+// Prepared for when the entitlement is granted (design:
+// docs/agent/proposals/macos-endpoint-security.md): ES itself will run in a
+// separately signed system extension (the "helper"), which streams events
+// to the agent over a local Unix socket. esproto.go is that stream's
+// versioned, strictly validated frame format; esadapt.go maps helper
+// messages to events and AUTH_EXEC requests to allow/deny verdicts (pure
+// functions); esbridge.go serves one helper connection. All of it is off
+// unless ESConfig enables it, and nothing calls it yet.
+//
 // The parsers (kinfo_proc, procargs2, pcblist_n, utmpx), the process,
 // socket, session and directory differs and the pf anchor generator are
 // platform-neutral so their tests run on every OS. Everything
