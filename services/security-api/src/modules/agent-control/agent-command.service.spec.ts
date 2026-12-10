@@ -351,6 +351,33 @@ describe('AgentCommandService results and expiry', () => {
     expect(await service.recordResult(m, device, { command_id: id, status: 'COMMAND_STATUS_FAILED' })).toBe('ignored');
   });
 
+  it('SR-24: stores the result as self-reported evidence, never authoritative, and leaves verification alone', async () => {
+    const { service } = build();
+    const action: any = { id: 'act', tenantId: TENANT, status: 'executing', targetType: 'endpoint', targetId: DEVICE, outcome: {}, verificationStatus: null };
+    const m = fakeManager({ action });
+    m.command = { id, tenantId: TENANT, deviceId: DEVICE, type: 'ISOLATE_ENDPOINT', status: 'delivered', responseActionId: 'act' };
+    await service.recordResult(m, device, { command_id: id, status: 'COMMAND_STATUS_SUCCEEDED', detail: 'isolated', module: 'respond' });
+    const ev = m.saved.map((s: any) => s.v).find((v: any) => v.evidenceType === 'remediation_result');
+    expect(ev).toMatchObject({
+      authority: 'self_reported', subjectType: 'endpoint_self_report', subjectId: DEVICE, sourceSystem: 'securityiq-agent', confidence: 0.5,
+      body: expect.objectContaining({ selfReported: true, verification: 'unverified_self_report', succeeded: true, targetType: 'endpoint' }),
+    });
+    expect(ev.authority).not.toBe('authoritative');
+    expect(action.verificationStatus).toBeNull();
+    expect(action.outcome).toMatchObject({ selfReported: true, verification: 'unverified_self_report' });
+  });
+
+  it('SR-24: no score or gate reads the self-reported row as identity or verification evidence (source drift guard)', () => {
+    const { readFileSync } = require('node:fs');
+    const { join } = require('node:path');
+    const src = (rel: string) => readFileSync(join(__dirname, '..', '..', rel.replace(/\.ts$/, __filename.endsWith('.js') ? '.js' : '.ts')), 'utf8');
+    // D1 identity rescoring reads only subject_type 'endpoint'; the result row uses another subject type.
+    expect(src('modules/connectors/normalizer.service.ts')).toMatch(/subject_type = 'endpoint' AND subject_id = \$2/);
+    // The decision gates read no evidence rows at all (evidenceCount comes from the risk case).
+    const gates = src('modules/response/decision-gates.ts');
+    expect(/remediation_result|authority\b(?!')|Evidence\b/.test(gates.replace(/policy_authority|Break-glass authority/g, ''))).toBe(false);
+  });
+
   it('ignores results for another device\'s command', async () => {
     const { service } = build();
     const m = fakeManager();

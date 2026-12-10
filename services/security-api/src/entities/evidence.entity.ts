@@ -27,9 +27,14 @@ export class Evidence extends BitemporalTenantEntity {
   @Column({ name: 'source_system', type: 'text' })
   sourceSystem: string;
 
-  /** authoritative | corroborating | inferred - drives source_authority in D1. */
+  /**
+   * authoritative | corroborating | inferred - drives source_authority in D1.
+   * `self_reported` (SR-24, additive): a subject's own unconfirmed report,
+   * such as an agent's command result; never independent verification and
+   * never written with subject_type 'endpoint', so D1 does not read it.
+   */
   @Column({ type: 'text', default: 'corroborating' })
-  authority: 'authoritative' | 'corroborating' | 'inferred';
+  authority: 'authoritative' | 'corroborating' | 'inferred' | 'self_reported';
 
   @Column({ type: 'jsonb' })
   body: Record<string, unknown>;
