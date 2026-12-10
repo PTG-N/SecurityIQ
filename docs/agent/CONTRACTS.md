@@ -80,7 +80,7 @@ use is one chunk whatever the size.
 | `patch_status` | — | patch |
 | `policy_drift` | — | posture, software |
 | `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory, collect (scheduled query diffs, `raw_event.source: "collect"`) |
-| `agent_health`, `agent_tamper` | — | core |
+| `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
 `--password …` and similar) in `process.command_line` and in `raw_event`

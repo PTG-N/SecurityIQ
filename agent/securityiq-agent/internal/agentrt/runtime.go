@@ -31,8 +31,9 @@ var ErrShed = errors.New("optional event shed: agent over budget or event queue 
 // posture, inventory, agent health and tamper) is essential and is dropped
 // only when the queue is completely full.
 //
-// Modules may shed more on their own (telemetry also sheds logons under
-// budget pressure); the runtime never sheds an essential type.
+// Modules may shed more on their own (telemetry sheds file, registry, DNS
+// and image-load events first and never sheds process, FIM or logon events);
+// the runtime never sheds an essential type.
 func Optional(t events.Type) bool {
 	switch t {
 	case events.ImageLoad,
