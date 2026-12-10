@@ -36,6 +36,10 @@ import * as KR from '../wire/key-rotation-sql';
 import * as RS from '../wire/key-resign-sql';
 import { resignDueAt } from '../wire/key-resign';
 import { chooseDeviceKey, commandKeySha256, keyRotationFromRow } from '../wire/key-rotation';
+import { TARGET_POLICY_SQL, TARGETED_DEVICES_SQL } from '../wire/policy-target';
+import { CLOSE_REVOKED_DEVICE_COMMANDS_SQL } from '../wire/queue';
+import { NEWER_SAME_COMMAND_SQL, OPEN_OR_DONE_REVERSAL_SQL } from '../wire/reversal';
+import { AGENT_CONTROL_MIGRATIONS, MIGRATION_MARKERS_SQL } from '../wire/readiness';
 const other0 = '99999999-9999-4999-8999-999999999999';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
 
@@ -526,6 +530,79 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
     psql(`INSERT INTO agent_heartbeat (tenant_id, device_id) VALUES ('${t}', '${dA}')`);
     psql(asApp(t, `UPDATE agent_heartbeat SET artifacts_held = '{"ARTIFACT_KIND_HASH_SET":{"version":"2026.12.10.1","at":"x"}}' WHERE device_id = '${dA}';`));
     check('re-sign: agent_heartbeat.artifacts_held is writable by the app', psql(`SELECT artifacts_held->'ARTIFACT_KIND_HASH_SET'->>'version' FROM agent_heartbeat WHERE device_id = '${dA}'`) === '2026.12.10.1');
+  }
+
+  // Round 11 (pilot lifecycle): readiness markers, policy per device group
+  // (migration 1735980000000), closing a revoked device's commands, reversals.
+  {
+    const markers = psql(asApp(other0, MIGRATION_MARKERS_SQL + ';')).split('\n');
+    check('readiness: the migration markers read as securityiq_app, every agent-control migration applied',
+      markers.length === AGENT_CONTROL_MIGRATIONS.length && markers.every((l) => l.endsWith('|t')), markers.filter((l) => !l.endsWith('|t')).join(' '));
+
+    const t = psql(`INSERT INTO tenant (slug, name) VALUES ('pg-${Date.now()}', 'PG') RETURNING id`).split('\n')[0];
+    const pol = (v: number, g: string | null) => psql(asApp(t, `INSERT INTO agent_policy (tenant_id, version, sections, signature, created_by, device_group)
+      VALUES ('${t}', ${v}, '{"posture":"{}"}', 'c2ln', 'op', ${lit(g)}) RETURNING version;`));
+    const target = (g: string | null) => psql(asApp(t, sub(TARGET_POLICY_SQL, [t, g]) + ';')).split('|')[2] ?? '';
+    check('group policy: no policy at all -> nothing', target(null) === '');
+    pol(1, null); pol(2, 'pilot-linux'); pol(3, null);
+    check('group policy: a device without a group gets the newest default (3)', target(null) === '3', target(null));
+    check('group policy: a group with a policy gets its own newest (2), not the newer default', target('pilot-linux') === '2', target('pilot-linux'));
+    check('group policy: a group without a policy gets the default (3)', target('pilot-win') === '3');
+    pol(4, 'pilot-linux');
+    check('group policy: a newer group policy replaces the older one (4)', target('pilot-linux') === '4');
+    mustFail('group policy: CHECK on the group name', asApp(t, `INSERT INTO agent_policy (tenant_id, version, sections, signature, created_by, device_group)
+      VALUES ('${t}', 9, '{}', 's', 'op', 'Bad Group');`), /agent_policy_device_group_ck/);
+    mustFail('group policy: a published policy\'s group cannot be changed by the app', asApp(t, `UPDATE agent_policy SET device_group = NULL WHERE tenant_id = '${t}';`), /permission denied/);
+    mustFail('group policy: versions stay one sequence per tenant (unique across groups)', asApp(t, `INSERT INTO agent_policy (tenant_id, version, sections, signature, created_by, device_group)
+      VALUES ('${t}', 4, '{}', 's', 'op', 'pilot-win');`), /agent_policy_version_uk/);
+    check('group policy: RLS: another tenant sees none', psql(asApp(other0, sub(TARGET_POLICY_SQL, [other0, null]) + ';')) === '');
+
+    const agent = (d: string, g: string | null, status = 'active') => psql(asApp(t, `INSERT INTO device_agent
+      (tenant_id, device_id, public_key, hostname, platform, agent_version, enrolled_at, status, device_group)
+      VALUES ('${t}', '${d}', '${randomBytes(32).toString('hex')}', 'h', 'linux', '1', now(), '${status}', ${lit(g)}) RETURNING device_id;`));
+    agent('DEV-PG00000000000001', null); agent('DEV-PG00000000000002', 'pilot-linux'); agent('DEV-PG00000000000003', 'pilot-win');
+    agent('DEV-PG00000000000004', 'pilot-linux', 'revoked');
+    mustFail('device group: CHECK on device_agent.device_group', asApp(t, `UPDATE device_agent SET device_group = 'NO!' WHERE tenant_id = '${t}';`), /device_agent_device_group_ck/);
+    const targeted = (g: string | null) => psql(asApp(t, sub(TARGETED_DEVICES_SQL, [t, g]) + ';'));
+    check('group policy: the default targets the ungrouped device and the group without a policy (2)', targeted(null) === '2', targeted(null));
+    check('group policy: pilot-linux targets its one active device', targeted('pilot-linux') === '1', targeted('pilot-linux'));
+
+    // Closing a revoked device's commands.
+    const dR = 'DEV-PG00000000000002';
+    const cmd = (device: string, type: string, status: string, extra = '', vals = '', params = '{}', approval = 'gate', issued = 'now()') => psql(asApp(t, `INSERT INTO agent_command
+      (tenant_id, device_id, type, params, approval_ref, issued_by, issued_at, expires_at, signature, status${extra})
+      VALUES ('${t}', '${device}', '${type}', '${params}', '${approval}', 'op', ${issued}, now() + interval '5 minutes', 'c2ln', '${status}'${vals}) RETURNING id;`)).split('\n')[0];
+    const q1 = cmd(dR, 'REFRESH_POLICY', 'queued');
+    const q2 = cmd(dR, 'ISOLATE_ENDPOINT', 'delivered', ', delivered_at', ', now()');
+    const q3 = cmd(dR, 'INSTALL_PATCHES', 'accepted', ', accepted_at, final_deadline_at', ", now(), now() + interval '24 hours'");
+    const q4 = cmd(dR, 'SCAN_PATH', 'succeeded', ', finished_at', ', now()');
+    const q5 = cmd('DEV-PG00000000000001', 'REFRESH_POLICY', 'queued');
+    const closed = psql(asApp(t, sub(CLOSE_REVOKED_DEVICE_COMMANDS_SQL, [t, dR, 'device revoked before the command finished']) + ';')).split('\n').sort();
+    check('revoke: closes exactly the unfinished commands of the device', closed.length === 3 && [q1, q2, q3].every((id) => closed.some((l) => l.startsWith(id))), closed.join(' '));
+    const st = (id: string) => psql(`SELECT status, result->>'detail', (result->>'revoked')::boolean, finished_at IS NOT NULL FROM agent_command WHERE id = '${id}'`);
+    check('revoke: queued and delivered become expired, with the reason', st(q1) === 'expired|device revoked before the command finished|t|t' && st(q2).startsWith('expired|'), st(q2));
+    check('revoke: accepted becomes failed', st(q3).startsWith('failed|device revoked'), st(q3));
+    check('revoke: finished commands and other devices are untouched', st(q4).startsWith('succeeded|') && st(q5).startsWith('queued|'));
+
+    // Reversals: one open/done release per original; a newer isolation supersedes.
+    const dI = 'DEV-PG00000000000003';
+    const iso1 = cmd(dI, 'ISOLATE_ENDPOINT', 'succeeded', ', delivered_at', ", now() - interval '2 minutes'", '{}', 'gate-1', "now() - interval '3 minutes'");
+    const newer = (orig: string, type: string, key: string, val: string) => psql(asApp(t, sub(NEWER_SAME_COMMAND_SQL, [t, dI, type, orig, key, val]) + ';'));
+    check('reversal: no newer isolation yet', newer(iso1, 'ISOLATE_ENDPOINT', '', '') === '');
+    const open = (ref: string) => psql(asApp(t, sub(OPEN_OR_DONE_REVERSAL_SQL, [t, dI, 'RELEASE_ISOLATION', ref]) + ';'));
+    check('reversal: no release of it yet', open('gate-1') === '');
+    const rel = cmd(dI, 'RELEASE_ISOLATION', 'queued', '', '', '{}', 'gate-1');
+    check('reversal: the queued release is found by the original approval ref', open('gate-1').startsWith(rel));
+    psql(`UPDATE agent_command SET status = 'rejected', finished_at = now() WHERE id = '${rel}'`);
+    check('reversal: a rejected release does not block another', open('gate-1') === '');
+    cmd(dI, 'ISOLATE_ENDPOINT', 'succeeded', ', delivered_at', ', now()', '{}', 'gate-2');
+    check('reversal: a newer delivered isolation supersedes the older', newer(iso1, 'ISOLATE_ENDPOINT', '', '') !== '');
+    const h1 = cmd(dI, 'BLOCK_HASH', 'succeeded', ', delivered_at', ', now()', `{"sha256":"${'ab'.repeat(32)}"}`, 'gate-3', "now() - interval '1 minute'");
+    cmd(dI, 'BLOCK_HASH', 'succeeded', ', delivered_at', ', now()', `{"sha256":"${'cd'.repeat(32)}"}`, 'gate-4');
+    check('reversal: a newer block of ANOTHER hash does not supersede', newer(h1, 'BLOCK_HASH', 'sha256', 'ab'.repeat(32)) === '');
+    cmd(dI, 'BLOCK_HASH', 'delivered', ', delivered_at', ', now()', `{"sha256":"${'ab'.repeat(32)}","expiresAt":"9999999999"}`, 'gate-5');
+    check('reversal: a newer block of the SAME hash supersedes', newer(h1, 'BLOCK_HASH', 'sha256', 'ab'.repeat(32)) !== '');
+    check('reversal: RLS: another tenant finds nothing', psql(asApp(other0, sub(OPEN_OR_DONE_REVERSAL_SQL, [t, dI, 'ISOLATE_ENDPOINT', 'gate-2']) + ';')) === '');
   }
 
   console.log(failures ? `\n${failures} FAILED` : '\nall Postgres checks passed');

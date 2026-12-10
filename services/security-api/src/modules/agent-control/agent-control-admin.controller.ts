@@ -15,6 +15,7 @@ import { AgentCommandService, toWireCommand } from './agent-command.service';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
 import { AgentPolicyService } from './agent-policy.service';
+import { AgentReadinessService } from './agent-readiness.service';
 import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
@@ -50,7 +51,27 @@ export class AgentControlAdminController {
     @Optional() private readonly catalog?: AgentSoftwareCatalogService,
     @Optional() private readonly releases?: AgentArtifactReleaseService,
     @Optional() private readonly rotations?: AgentKeyRotationService,
+    @Optional() private readonly readiness?: AgentReadinessService,
   ) {}
+
+  // ── Pilot readiness ─────────────────────────────────────────────────────
+
+  /**
+   * Is the server configured completely and safely for the pilot? Checks the
+   * configuration rules (command-key provider and device CA not the dev file
+   * providers in production, mTLS proxy settings, approval max-age, no
+   * dev-only flags), storage reachability, applied migrations and that this
+   * tenant's command key and device CA work. `ready` is false while any
+   * problem has severity `error`. Never shows secrets.
+   * (docs/agent/DEPLOY-SERVER.md, "Readiness")
+   */
+  @Get('readiness')
+  @Requires('endpoint:agent_manage')
+  @ApiOperation({ summary: 'Pilot readiness: configuration, storage, migrations, keys; returns the list of problems' })
+  async getReadiness(@CurrentUser() p: Principal) {
+    if (!this.readiness) throw new ServiceUnavailableException('The readiness check is not available.');
+    return this.readiness.check(p.tenantId);
+  }
 
   // ── Command-key rotation (SR-22) ─────────────────────────────────────────
 

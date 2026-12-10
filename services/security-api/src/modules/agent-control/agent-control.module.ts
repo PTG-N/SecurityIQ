@@ -19,6 +19,7 @@ import { AgentControlController } from './agent-control.controller';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AgentEventsService } from './agent-events.service';
 import { AgentPolicyService } from './agent-policy.service';
+import { AgentReadinessService } from './agent-readiness.service';
 import { AgentRateLimitService } from './agent-rate-limit.service';
 import { AgentRequestGuard } from './agent-request.guard';
 import { AgentSessionService } from './agent-session.service';
@@ -81,6 +82,7 @@ import { DeviceCaService } from './keys/device-ca.service';
     AgentPolicyService,
     AgentPostureService,
     AgentRateLimitService,
+    AgentReadinessService,
     AgentRequestGuard,
     AgentSessionService,
     AgentSoftwareCatalogService,

@@ -1,0 +1,206 @@
+/**
+ * Pilot readiness: is the agent-control configuration complete and safe?
+ *
+ * Pure and dependency-free (Node built-ins only), so the admin endpoint
+ * (AgentReadinessService), the start-up log and the command-line check
+ * (__selfcheck__/readiness.ts) give the same answers. Every check returns
+ * problems, never throws; `error` blocks the pilot, `warning` should be
+ * understood and accepted. docs/agent/DEPLOY-SERVER.md explains each one.
+ */
+import { isIP } from 'node:net';
+import type { AgentControlConfig } from '../agent-control.config';
+
+export type ReadinessSeverity = 'error' | 'warning';
+
+export interface ReadinessProblem {
+  check: string;
+  severity: ReadinessSeverity;
+  detail: string;
+}
+
+export interface ReadinessReport {
+  ready: boolean;
+  checked_at: string;
+  checks: Array<{ check: string; ok: boolean }>;
+  problems: ReadinessProblem[];
+}
+
+type Env = Record<string, string | undefined>;
+
+export const READINESS_CHECKS = [
+  'environment', 'command_key', 'device_ca', 'mtls', 'approval_max_age', 'dev_flags', 'storage_config',
+  'storage_reachable', 'migrations', 'tenant_keys',
+] as const;
+export type ReadinessCheck = typeof READINESS_CHECKS[number];
+
+function set(env: Env, key: string): boolean {
+  return env[key] !== undefined && String(env[key]).trim() !== '';
+}
+
+/** Configuration and environment rules (no I/O). */
+export function configProblems(config: AgentControlConfig, env: Env): ReadinessProblem[] {
+  const out: ReadinessProblem[] = [];
+  const err = (check: ReadinessCheck, detail: string) => out.push({ check, severity: 'error', detail });
+  const warn = (check: ReadinessCheck, detail: string) => out.push({ check, severity: 'warning', detail });
+  const production = config.production || env.NODE_ENV === 'production';
+
+  if (!production) {
+    err('environment', `NODE_ENV is '${env.NODE_ENV ?? ''}', not 'production': development key files, optional client certificates and dev auth stay possible.`);
+  }
+
+  // Command key: signs every command, policy and artefact.
+  const ck = config.commandKey.provider;
+  if (ck === 'none') {
+    err('command_key', 'No command-key provider (AGENT_COMMAND_KEY_PROVIDER): enrolment, commands and policy are refused.');
+  } else if (ck === 'file') {
+    if (production) err('command_key', 'AGENT_COMMAND_KEY_PROVIDER is the development file provider; use azure-keyvault (Managed HSM or Premium vault).');
+    else warn('command_key', 'The development file provider signs commands; production needs azure-keyvault.');
+  } else {
+    if (ck === 'azure-keyvault-wrapped') {
+      warn('command_key', 'azure-keyvault-wrapped is deprecated (decision 8); new tenants should use azure-keyvault.');
+    }
+    keyVaultUrlProblems(config, production, 'command_key', out);
+    if (!config.azureKeyVault.commandKey.includes('{tenant}')) {
+      warn('command_key', 'AGENT_AZURE_KV_COMMAND_KEY has no {tenant}: every tenant would share one command key.');
+    }
+  }
+
+  // Device CA: without one no client certificate is issued, so mTLS fails.
+  const ca = config.deviceCa.provider;
+  if (ca === 'none') {
+    err('device_ca', 'No device CA (AGENT_DEVICE_CA_PROVIDER): enrolled devices get no client certificate and every mTLS call fails.');
+  } else if (ca === 'file') {
+    if (production) err('device_ca', 'AGENT_DEVICE_CA_PROVIDER is the development file provider; use azure-keyvault.');
+    else warn('device_ca', 'The development file CA issues client certificates; production needs azure-keyvault.');
+  } else if (ck === 'file' || ck === 'none') {
+    keyVaultUrlProblems(config, production, 'device_ca', out);
+  }
+
+  // mTLS: the API listens on plain HTTP (main.ts), so a client certificate
+  // can only reach it as X-Client-Cert-Sha256 from a trusted reverse proxy.
+  if (!config.requireClientCert) {
+    err('mtls', 'Client certificates are not required (AGENT_REQUIRE_CLIENT_CERT): agent calls are authenticated by request signature alone.');
+  }
+  if (config.trustedProxies.length === 0) {
+    err('mtls', 'AGENT_TRUSTED_PROXY_ADDRESSES is empty. The API serves plain HTTP, so client certificates arrive only as X-Client-Cert-Sha256 '
+      + 'from the TLS-terminating proxy; without its address every agent call after enrolment is refused.');
+  }
+  for (const a of config.trustedProxies) {
+    const plain = a.replace(/^::ffff:/i, '');
+    if (!isIP(plain)) {
+      err('mtls', `AGENT_TRUSTED_PROXY_ADDRESSES entry '${a.slice(0, 64)}' is not an IP address (exact addresses only; no names or CIDR ranges).`);
+    } else if (/^(0\.0\.0\.0|::)$/.test(plain)) {
+      err('mtls', `AGENT_TRUSTED_PROXY_ADDRESSES entry '${a}' is a wildcard address.`);
+    }
+  }
+
+  // SR-02: how long a gate approval authorises a command.
+  if (!set(env, 'AGENT_APPROVAL_MAX_AGE_MINUTES')) {
+    err('approval_max_age', 'AGENT_APPROVAL_MAX_AGE_MINUTES is not set (the default is 60). Set it explicitly for the pilot.');
+  } else if (config.approvalMaxAgeMinutes > 240) {
+    warn('approval_max_age', `AGENT_APPROVAL_MAX_AGE_MINUTES=${config.approvalMaxAgeMinutes}: an approval stays usable for more than 4 hours.`);
+  }
+
+  // Development-only switches.
+  const authMode = (env.AUTH_MODE ?? 'dev').trim().toLowerCase();
+  if (authMode === 'dev') err('dev_flags', 'AUTH_MODE is dev (the default): locally issued development tokens are accepted.');
+  if ((env.AGENT_REQUIRE_CLIENT_CERT ?? '').trim().toLowerCase() === 'false') err('dev_flags', 'AGENT_REQUIRE_CLIENT_CERT=false.');
+  if ((env.AGENT_AZURE_KV_REQUIRE_HSM ?? '').trim().toLowerCase() === 'false') {
+    err('dev_flags', 'AGENT_AZURE_KV_REQUIRE_HSM=false: software-protected Key Vault keys would be accepted outside production.');
+  }
+  if (config.azureBlob.auth === 'shared-key' || set(env, 'AGENT_AZURE_BLOB_ACCOUNT_KEY')) {
+    err('dev_flags', 'Azure Blob shared-key auth (AGENT_AZURE_BLOB_AUTH=shared-key / AGENT_AZURE_BLOB_ACCOUNT_KEY): use managed identity.');
+  }
+  for (const k of ['AGENT_COMMAND_KEY_FILE', 'AGENT_DEVICE_CA_KEY_FILE', 'AGENT_COMMAND_KEY_ROTATION_DIR']) {
+    if (set(env, k) && production) err('dev_flags', `${k} is set: development key files must not exist on a production server.`);
+  }
+  if ((env.AGENT_ENROLMENT_SECRET ?? '') === 'dev-enrolment-secret' || !set(env, 'AGENT_ENROLMENT_SECRET')) {
+    err('dev_flags', 'AGENT_ENROLMENT_SECRET is unset or the public development value (the API refuses to start in production).');
+  }
+  if ((env.JWT_DEV_SECRET ?? '') === 'dev-only-not-for-any-shared-environment') {
+    err('dev_flags', 'JWT_DEV_SECRET is the public development value.');
+  }
+
+  // Storage configuration (reachability is probed separately).
+  if (config.storageBackend === 'filesystem') {
+    if (!config.artifactDir) {
+      err('storage_config', 'AGENT_ARTIFACT_DIR is empty: rule bundles, hash sets and software packages cannot be published or served.');
+    }
+    if (!config.artefactUploadDir) {
+      warn('storage_config', 'AGENT_ARTEFACT_UPLOAD_DIR is empty: COLLECT_ARTEFACT uploads are refused (503).');
+    }
+    if (production) {
+      warn('storage_config', 'AGENT_STORAGE_BACKEND=filesystem: acceptable for a single-instance pilot only; back the directories up and use azure-blob for more than one API instance.');
+    }
+  } else if (!config.azureBlob.accountUrl.startsWith('https://')) {
+    err('storage_config', 'AGENT_AZURE_BLOB_ACCOUNT_URL must be https://.');
+  }
+  return out;
+}
+
+function keyVaultUrlProblems(config: AgentControlConfig, production: boolean, check: ReadinessCheck, out: ReadinessProblem[]): void {
+  const url = config.azureKeyVault.url;
+  if (!url) {
+    out.push({ check, severity: 'error', detail: 'AGENT_AZURE_KEYVAULT_URL is empty.' });
+    return;
+  }
+  let host = '';
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:') out.push({ check, severity: 'error', detail: 'AGENT_AZURE_KEYVAULT_URL must be https://.' });
+    host = u.hostname;
+  } catch {
+    out.push({ check, severity: 'error', detail: 'AGENT_AZURE_KEYVAULT_URL is not a URL.' });
+    return;
+  }
+  if (production && !/\.(vault\.azure\.net|managedhsm\.azure\.net|vault\.azure\.cn|vault\.usgovcloudapi\.net|managedhsm\.azure\.cn|managedhsm\.usgovcloudapi\.net)$/i.test(host)) {
+    out.push({ check, severity: 'warning', detail: `AGENT_AZURE_KEYVAULT_URL host '${host}' is not an Azure Key Vault or Managed HSM host.` });
+  }
+}
+
+/**
+ * Agent-control migrations and the schema object each one leaves behind.
+ * Checked through pg_catalog (readable by the application role), not the
+ * TypeORM `migrations` table (which the application role may not read).
+ */
+export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> = [
+  { name: '1735870000000-AgentControl', marker: `to_regclass('public.agent_policy') IS NOT NULL AND to_regclass('public.agent_device_route') IS NOT NULL` },
+  { name: '1735880000000-AgentFleetEnrolmentTokens', marker: `to_regclass('public.agent_enrolment_token_use') IS NOT NULL` },
+  { name: '1735890000000-AgentCommandAccepted', marker: col('agent_command', 'final_deadline_at') },
+  { name: '1735900000000-ResponseAgentOperations', marker: `EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.response_action') AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%agent_operation%')` },
+  { name: '1735910000000-AgentArtefactUpload', marker: `to_regclass('public.agent_artefact_upload') IS NOT NULL` },
+  { name: '1735920000000-AgentTenantSettings', marker: `to_regclass('public.agent_tenant_settings') IS NOT NULL` },
+  { name: '1735930000000-AgentApprovalUse', marker: `to_regclass('public.agent_approval_use') IS NOT NULL` },
+  { name: '1735940000000-AgentSoftwarePackage', marker: `to_regclass('public.agent_software_package') IS NOT NULL` },
+  { name: '1735950000000-AgentArtifactRelease', marker: `to_regclass('public.agent_artifact_release') IS NOT NULL` },
+  { name: '1735960000000-AgentCommandKeyRotation', marker: `to_regclass('public.agent_command_key_rotation') IS NOT NULL` },
+  { name: '1735970000000-AgentKeyResign', marker: `to_regclass('public.agent_key_resign') IS NOT NULL` },
+  { name: '1735980000000-AgentDeviceGroupPolicy', marker: `${col('agent_policy', 'device_group')} AND ${col('device_agent', 'device_group')}` },
+];
+
+function col(table: string, column: string): string {
+  return `EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.${table}') AND attname = '${column}' AND NOT attisdropped)`;
+}
+
+/** One row per migration: name, applied (boolean). Fixed text: no parameters. */
+export const MIGRATION_MARKERS_SQL = `SELECT m.name, m.applied FROM (VALUES\n${
+  AGENT_CONTROL_MIGRATIONS.map((m) => `  ('${m.name}', (${m.marker}))`).join(',\n')
+}\n) AS m(name, applied)`;
+
+export function migrationProblems(rows: Array<{ name: string; applied: boolean | string }> | null | undefined): ReadinessProblem[] {
+  if (!rows || rows.length === 0) return [{ check: 'migrations', severity: 'error', detail: 'Could not read the schema to check migrations.' }];
+  const missing = AGENT_CONTROL_MIGRATIONS.map((m) => m.name)
+    .filter((name) => { const r = rows.find((x) => x.name === name); return !r || !(r.applied === true || r.applied === 't' || r.applied === 'true'); });
+  return missing.length
+    ? [{ check: 'migrations', severity: 'error', detail: `Not applied: ${missing.join(', ')}. Run the migrations (npm run migration:run) as the owner role.` }]
+    : [];
+}
+
+export function buildReport(problems: ReadinessProblem[], ran: readonly string[], now = new Date()): ReadinessReport {
+  return {
+    ready: !problems.some((p) => p.severity === 'error'),
+    checked_at: now.toISOString(),
+    checks: ran.map((check) => ({ check, ok: !problems.some((p) => p.check === check && p.severity === 'error') })),
+    problems,
+  };
+}
