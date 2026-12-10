@@ -41,6 +41,63 @@ const maxIsolationAllow = 1024
 // with policy drop. Other tables can still drop more; nothing can widen what
 // this table drops, because a packet dropped in any base chain is gone.
 func IsolationRuleset(allow []netip.Prefix, resolvers []netip.Addr) (string, error) {
+	return IsolationRulesetScoped(allow, resolvers, IsolationScope{})
+}
+
+// IsolationScope narrows who may use the isolation's permits (security
+// review 2, SR2-04). The zero value is the unscoped ruleset of
+// IsolationRuleset; the respond module always passes a scope built from
+// respond.isolation.
+type IsolationScope struct {
+	// HostUIDs, when non-empty, limits the allow list to sockets owned by
+	// these uids (the agent's): outbound "meta skuid" match, inbound only
+	// replies ("ct state established"), so nothing can connect in and no
+	// other local process can reach an allowed address. Connections that
+	// another uid had open to an allowed host before isolation are not
+	// closed by Firewall.Isolate (KeepFlow keeps allow-list flows), but
+	// their packets are dropped from then on.
+	HostUIDs []uint32
+	// DNSUIDs, when non-empty, limits DNS to the resolvers to sockets owned
+	// by these uids (root and systemd-resolved). Programs that query the
+	// resolvers directly then fail; lookups through the systemd-resolved
+	// stub on 127.0.0.53 (loopback) still work, and are the residual
+	// channel (a name the stub forwards).
+	DNSUIDs []uint32
+	// NoDNS drops the DNS permits (respond.isolation.allow_dns false).
+	NoDNS bool
+	// NoDHCP drops the DHCP permits (respond.isolation.allow_dhcp false).
+	// DHCP is not scoped by uid: binding ports 67/68 needs root (or
+	// CAP_NET_BIND_SERVICE) on Linux, so it is no user-level channel.
+	NoDHCP bool
+}
+
+// uidMatch renders " meta skuid 0" or " meta skuid { 0, 101 }".
+func uidMatch(uids []uint32) string {
+	seen := map[uint32]bool{}
+	var u []uint32
+	for _, x := range uids {
+		if !seen[x] {
+			seen[x] = true
+			u = append(u, x)
+		}
+	}
+	sort.Slice(u, func(i, j int) bool { return u[i] < u[j] })
+	switch len(u) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf(" meta skuid %d", u[0])
+	}
+	parts := make([]string, len(u))
+	for i, x := range u {
+		parts[i] = fmt.Sprint(x)
+	}
+	return " meta skuid { " + strings.Join(parts, ", ") + " }"
+}
+
+// IsolationRulesetScoped is IsolationRuleset with the permits narrowed by
+// scope.
+func IsolationRulesetScoped(allow []netip.Prefix, resolvers []netip.Addr, scope IsolationScope) (string, error) {
 	v4, v6, err := splitAllow(allow)
 	if err != nil {
 		return "", err
@@ -56,37 +113,43 @@ func IsolationRuleset(allow []netip.Prefix, resolvers []netip.Addr) (string, err
 	writeSet(&b, "allow_v6", "ipv6_addr", true, v6)
 	writeSet(&b, "dns_v4", "ipv4_addr", false, d4)
 	writeSet(&b, "dns_v6", "ipv6_addr", false, d6)
-	b.WriteString(`	chain input {
-		type filter hook input priority -10; policy drop;
-		iif "lo" accept
-		ip saddr @allow_v4 accept
-		ip6 saddr @allow_v6 accept
-		ip saddr @dns_v4 udp sport 53 ct state established accept
-		ip saddr @dns_v4 tcp sport 53 ct state established accept
-		ip6 saddr @dns_v6 udp sport 53 ct state established accept
-		ip6 saddr @dns_v6 tcp sport 53 ct state established accept
-		udp sport 67 udp dport 68 accept
-		udp sport 547 udp dport 546 accept
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-redirect } accept
+	hostIn, hostOut := " accept", " accept"
+	if len(scope.HostUIDs) > 0 {
+		hostIn, hostOut = " ct state established accept", uidMatch(scope.HostUIDs)+" accept"
 	}
-	chain output {
-		type filter hook output priority -10; policy drop;
-		oif "lo" accept
-		ip daddr @allow_v4 accept
-		ip6 daddr @allow_v6 accept
-		ip daddr @dns_v4 udp dport 53 accept
-		ip daddr @dns_v4 tcp dport 53 accept
-		ip6 daddr @dns_v6 udp dport 53 accept
-		ip6 daddr @dns_v6 tcp dport 53 accept
-		udp sport 68 udp dport 67 accept
-		udp sport 546 udp dport 547 accept
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
+	dnsOut := uidMatch(scope.DNSUIDs) + " accept"
+	var in, out []string
+	in = append(in, `iif "lo" accept`,
+		"ip saddr @allow_v4"+hostIn, "ip6 saddr @allow_v6"+hostIn)
+	out = append(out, `oif "lo" accept`,
+		"ip daddr @allow_v4"+hostOut, "ip6 daddr @allow_v6"+hostOut)
+	if !scope.NoDNS {
+		in = append(in,
+			"ip saddr @dns_v4 udp sport 53 ct state established accept",
+			"ip saddr @dns_v4 tcp sport 53 ct state established accept",
+			"ip6 saddr @dns_v6 udp sport 53 ct state established accept",
+			"ip6 saddr @dns_v6 tcp sport 53 ct state established accept")
+		out = append(out,
+			"ip daddr @dns_v4 udp dport 53"+dnsOut,
+			"ip daddr @dns_v4 tcp dport 53"+dnsOut,
+			"ip6 daddr @dns_v6 udp dport 53"+dnsOut,
+			"ip6 daddr @dns_v6 tcp dport 53"+dnsOut)
 	}
-	chain forward {
-		type filter hook forward priority -10; policy drop;
+	if !scope.NoDHCP {
+		in = append(in, "udp sport 67 udp dport 68 accept", "udp sport 547 udp dport 546 accept")
+		out = append(out, "udp sport 68 udp dport 67 accept", "udp sport 546 udp dport 547 accept")
 	}
-}
-`)
+	in = append(in, "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-redirect } accept")
+	out = append(out, "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept")
+	b.WriteString("\tchain input {\n\t\ttype filter hook input priority -10; policy drop;\n")
+	for _, r := range in {
+		b.WriteString("\t\t" + r + "\n")
+	}
+	b.WriteString("\t}\n\tchain output {\n\t\ttype filter hook output priority -10; policy drop;\n")
+	for _, r := range out {
+		b.WriteString("\t\t" + r + "\n")
+	}
+	b.WriteString("\t}\n\tchain forward {\n\t\ttype filter hook forward priority -10; policy drop;\n\t}\n}\n")
 	return b.String(), nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,6 +52,33 @@ type Firewall struct {
 	// OnCut, if set, is told how many connections were closed after an
 	// isolation and why closing stopped, if it did.
 	OnCut func(closed int, err error)
+	// Scope narrows the permits (IsolationScope); the zero value is the
+	// unscoped ruleset.
+	Scope IsolationScope
+}
+
+// passwdPath is read for the systemd-resolved account (tests override it).
+var passwdPath = "/etc/passwd"
+
+// ServiceUID returns the uid of a local account from /etc/passwd, for the
+// DNS scope (systemd-resolved runs as "systemd-resolve"). ok is false when
+// the account does not exist.
+func ServiceUID(name string) (uint32, bool) {
+	raw, err := os.ReadFile(passwdPath)
+	if err != nil || len(raw) > 4<<20 {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Split(line, ":")
+		if len(f) >= 3 && f[0] == name {
+			u, err := strconv.ParseUint(f[2], 10, 32)
+			if err != nil {
+				return 0, false
+			}
+			return uint32(u), true
+		}
+	}
+	return 0, false
 }
 
 // FindNFT returns the nft binary or an error if none of the fixed paths has
@@ -81,8 +109,11 @@ func (fw Firewall) Isolate(ctx context.Context, allow []netip.Prefix) error {
 	if find == nil {
 		find = Resolvers
 	}
-	resolvers := find()
-	rs, err := IsolationRuleset(allow, resolvers)
+	var resolvers []netip.Addr
+	if !fw.Scope.NoDNS {
+		resolvers = find()
+	}
+	rs, err := IsolationRulesetScoped(allow, resolvers, fw.Scope)
 	if err != nil {
 		return err
 	}

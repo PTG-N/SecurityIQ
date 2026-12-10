@@ -60,9 +60,12 @@ type wfpRecord struct {
 	Resolvers []string  `json:"resolvers,omitempty"`
 	// AgentApp is the agent's application id as text (the NT device path
 	// the agent permit matches), empty when no agent permit was added.
-	AgentApp  string           `json:"agent_app,omitempty"`
-	Options   IsolationOptions `json:"options"`
-	AppliedAt time.Time        `json:"applied_at"`
+	AgentApp string `json:"agent_app,omitempty"`
+	// AgentEndpoints are the control-plane address:port pairs the agent
+	// permit is limited to (empty: no agent permit).
+	AgentEndpoints []string         `json:"agent_endpoints,omitempty"`
+	Options        IsolationOptions `json:"options"`
+	AppliedAt      time.Time        `json:"applied_at"`
 }
 
 // wfpFirewall implements Isolate / Release / Verify over an engine.
@@ -71,7 +74,10 @@ type wfpFirewall struct {
 	resolvers func() ([]netip.Addr, error)
 	// appID returns the agent executable's WFP application id; nil (or an
 	// error) means no agent permit, which is stricter, never looser.
-	appID     func() ([]byte, error)
+	appID func() ([]byte, error)
+	// endpoints are the control plane's current addresses for the agent
+	// permit (set by the responder before Isolate; empty: no permit).
+	endpoints []netip.AddrPort
 	statePath string
 	newKey    func() (wfpGUID, error)
 }
@@ -124,12 +130,21 @@ func (f *wfpFirewall) Isolate(ctx context.Context, allow []netip.Prefix, opts Is
 		resolvers, _ = f.resolvers()
 	}
 	var appID []byte
-	if f.appID != nil && opts.AllowAgent {
+	// The image id is needed for the agent permit and for agent-only allow
+	// hosts (SR2-04). Unknown: no agent permit, and allow hosts limited to
+	// SYSTEM alone (never looser).
+	needID := (opts.AllowAgent && len(f.endpoints) > 0) || !opts.AllowHostsAnyProcess
+	if f.appID != nil && needID {
 		if id, err := f.appID(); err == nil && wfp.ValidAppID(id) {
 			appID = id
 		}
 	}
-	plan, err := buildWFPPlan(wfpPlanInput{Allow: allow, Resolvers: resolvers, AgentAppID: appID, Opts: opts})
+	var endpoints []netip.AddrPort
+	if appID != nil && opts.AllowAgent {
+		endpoints = f.endpoints
+	}
+	plan, err := buildWFPPlan(wfpPlanInput{Allow: allow, Resolvers: resolvers, AgentAppID: appID,
+		AgentEndpoints: endpoints, Opts: opts})
 	if err != nil {
 		return 0, err
 	}
@@ -162,6 +177,12 @@ func (f *wfpFirewall) Isolate(ctx context.Context, allow []netip.Prefix, opts Is
 	}
 	for _, r := range resolvers {
 		rec.Resolvers = append(rec.Resolvers, r.String())
+	}
+	if len(endpoints) > 0 {
+		eps, _ := normaliseEndpoints(endpoints)
+		for _, ep := range eps {
+			rec.AgentEndpoints = append(rec.AgentEndpoints, ep.String())
+		}
 	}
 	if old != nil {
 		rec.Stale = append(rec.Stale, old.Stale...)

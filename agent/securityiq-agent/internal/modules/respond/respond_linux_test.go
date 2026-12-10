@@ -260,3 +260,24 @@ func TestLinuxIsolationReapplyFailureKeepsIntent(t *testing.T) {
 		t.Fatal("intent dropped after a failed re-apply")
 	}
 }
+
+// TestLinuxIsolationScope (SR2-04): respond.isolation maps to the nftables
+// scope; the defaults limit allow hosts to the agent's uid and DNS to the
+// agent and systemd-resolved.
+func TestLinuxIsolationScope(t *testing.T) {
+	old := resolvedUID
+	resolvedUID = func() (uint32, bool) { return 991, true }
+	defer func() { resolvedUID = old }()
+	s := linuxScope(DefaultIsolationOptions(), 0)
+	if len(s.HostUIDs) != 1 || s.HostUIDs[0] != 0 || len(s.DNSUIDs) != 2 || s.DNSUIDs[1] != 991 || s.NoDNS || s.NoDHCP {
+		t.Fatalf("default scope %+v", s)
+	}
+	o := IsolationOptions{AllowHostsAnyProcess: true, DNSDHCPAnyProcess: true}
+	if s := linuxScope(o, 0); len(s.HostUIDs) != 0 || len(s.DNSUIDs) != 0 || !s.NoDNS || !s.NoDHCP {
+		t.Fatalf("open scope %+v", s)
+	}
+	resolvedUID = func() (uint32, bool) { return 0, false }
+	if s := linuxScope(DefaultIsolationOptions(), 0); len(s.DNSUIDs) != 1 {
+		t.Fatalf("no resolved account: %+v", s)
+	}
+}

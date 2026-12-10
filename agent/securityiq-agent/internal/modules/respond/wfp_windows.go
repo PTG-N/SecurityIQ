@@ -193,6 +193,14 @@ func condition(c wfpCondition, pins *[]interface{}) (wfp.FilterCondition0, error
 		blob := &wfp.ByteBlob{Size: uint32(len(data)), Data: &data[0]}
 		*pins = append(*pins, blob, data)
 		out.ConditionValue = wfp.Value0{Type: wfp.DataByteBlob, Value: uintptr(unsafe.Pointer(blob))}
+	case fieldUserID:
+		sd, err := wfp.MatchSecurityDescriptor(c.SIDs)
+		if err != nil {
+			return out, fmt.Errorf("user condition: %w", err)
+		}
+		blob := &wfp.ByteBlob{Size: uint32(len(sd)), Data: &sd[0]}
+		*pins = append(*pins, blob, sd)
+		out.ConditionValue = wfp.Value0{Type: wfp.DataSecurityDescriptor, Value: uintptr(unsafe.Pointer(blob))}
 	case fieldProtocol:
 		out.ConditionValue = wfp.Value0{Type: wfp.DataUint8, Value: uintptr(c.U8)}
 	case fieldLocalPort, fieldRemotePort:

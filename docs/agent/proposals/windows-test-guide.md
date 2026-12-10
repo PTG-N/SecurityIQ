@@ -131,18 +131,45 @@ What `TestWFPIsolationLive` does, in two phases:
    DNS to the VM's DNS servers and the allow address. Checks that
    `1.1.1.1:443` is unreachable and loopback still works; deletes one
    filter by hand and checks the agent re-adds exactly that one.
-2. **With the agent permit:** re-isolates with an extra permit for the
-   test program itself (it stands in for the agent executable, matched by
-   its WFP application id, printed as `agent app id: \device\…`). Checks
-   that the test program **can** still reach `1.1.1.1:443` while
-   `curl.exe`, a different program, **cannot**.
+2. **With the agent permit** (round 5, SR2-03): re-isolates with
+   `allow_agent` on and the permit limited to the test program's WFP
+   application id (it stands in for the agent executable, printed as
+   `agent app id: \device\…`), **the SYSTEM account**, and the
+   "control plane" `1.1.1.1:443` (and `[2606:4700:4700::1111]:443`).
+   From an administrator PowerShell the test is **not** SYSTEM, so it must
+   be blocked like any other program: this is the review's "a user starts
+   the agent exe" escape, now closed. `curl.exe` must be blocked too.
 
 Then it releases and checks nothing of ours is left. `TestIsolationLive`
 does the same for the netsh fallback.
 
 Expected lines in `siq-c.txt`: `isolated with N WFP filters (no agent
 permit)`, `re-isolated with N+2 WFP filters (with agent permit)`,
-`curl.exe blocked as expected`, `--- PASS: TestWFPIsolationLive`.
+`SYSTEM=false`, `agent executable as a non-SYSTEM user blocked as
+expected`, `curl.exe blocked as expected`, `--- PASS: TestWFPIsolationLive`.
+
+### (c1b) The agent permit as SYSTEM (round 5)
+
+This shows the other half: the same permit lets a SYSTEM process from the
+agent's image reach exactly its control-plane endpoint and nothing else.
+In an **administrator** PowerShell, replacing `192.168.1.1` as in (c1):
+
+```powershell
+cd $env:USERPROFILE\securityiq\agent\securityiq-agent
+go test -c -o C:\siq-test\respond.test.exe ./internal/modules/respond/
+Set-Content C:\siq-test\c1b.cmd "set SECURITYIQ_ISOLATION_TEST=1`r`nset SECURITYIQ_ISOLATION_ALLOW=192.168.1.1`r`nC:\siq-test\respond.test.exe -test.v -test.count=1 -test.run TestWFPIsolationLive > C:\siq-test\c1b.txt 2>&1"
+schtasks /Create /TN SIQIsoSystem /SC ONCE /ST 23:59 /RU SYSTEM /TR C:\siq-test\c1b.cmd /F
+schtasks /Run /TN SIQIsoSystem
+Start-Sleep 90
+schtasks /Delete /TN SIQIsoSystem /F
+Get-Content C:\siq-test\c1b.txt
+```
+
+Expected: `SYSTEM=true`, `agent permit limited to the control-plane
+endpoint as expected` (1.1.1.1:443 reachable; 1.0.0.1:443 and 1.1.1.1:80
+not), `curl.exe blocked as expected`, `--- PASS: TestWFPIsolationLive`.
+If the VM has no internet before isolation the reachability half is
+skipped; the "limited" half still runs.
 
 ### (c2) Look at the filters while isolated
 
@@ -179,9 +206,13 @@ Check:
 - In `wfp-isolated.xml`, each SecurityIQ filter has
   `<providerKey>{5e1a3c2b-7d4f-4b8e-9a61-0c2d3e4f5a6b}</providerKey>`,
   `<subLayerKey>{5e1a3c2b-7d4f-4b8e-9a61-0c2d3e4f5a6c}</subLayerKey>` and
-  `FWPM_FILTER_FLAG_PERSISTENT` in its flags; the `permit agent` filter
+  `FWPM_FILTER_FLAG_PERSISTENT` in its flags; each `permit agent` filter
   has a `FWPM_CONDITION_ALE_APP_ID` condition naming the test program's
-  `\device\…` path and `FWPM_CONDITION_IP_PROTOCOL` 6.
+  `\device\…` path, `FWPM_CONDITION_ALE_USER_ID` (a security descriptor,
+  `O:SYG:SYD:(A;;CC;;;SY)`), `FWPM_CONDITION_IP_REMOTE_ADDRESS` 1.1.1.1
+  (or 2606:4700:4700::1111), `FWPM_CONDITION_IP_REMOTE_PORT` 443 and
+  `FWPM_CONDITION_IP_PROTOCOL` 6. A `permit agent` filter without an
+  address or user condition is a failure (SR2-03).
 - The sublayer named `SecurityIQ Isolation` has weight `65535`.
 - `Test-NetConnection` (PowerShell is not the agent) shows
   `TcpTestSucceeded : False`.
@@ -222,6 +253,82 @@ Select-String -Path $env:USERPROFILE\wfp-filters.xml -Pattern "SecurityIQ isolat
 ```
 
 `Count` must be `0` after release.
+
+### (c4) Who may still talk while isolated (round 5, SR2-04), with and without a VPN client
+
+Since round 5 the isolation also checks **who** sends: the allow hosts are
+reachable by the agent only (its image running as SYSTEM, outbound), DNS to
+the configured resolvers only by the DNS client service (NETWORK SERVICE)
+and SYSTEM, and DHCP only by the DHCP client service (LOCAL SERVICE),
+NETWORK SERVICE and SYSTEM. Run this with the agent installed as a service
+and devcp as in TESTING.md W5–W6, on a snapshot.
+
+**Part 1, no VPN.** Load a policy whose `respond.allow_hosts` lists devcp
+and one more address you can test, for example the default gateway with a
+web UI, or a lab web server `10.0.0.80`:
+
+```json
+"respond": { "allow_hosts": ["127.0.0.1", "10.0.0.80"] }
+```
+
+Isolate (`.\devcp.exe send first ISOLATE_ENDPOINT`), then in a normal
+(standard-user) PowerShell:
+
+```powershell
+Test-NetConnection 10.0.0.80 -Port 80          # allow host, but not the agent
+Resolve-DnsName www.microsoft.com               # through the DNS client service
+nslookup www.microsoft.com <your DNS server>     # its own UDP socket to port 53
+ipconfig /renew                                  # administrator window
+```
+
+Expected: `TcpTestSucceeded : False` (SR2-04: only the agent reaches allow
+hosts); `Resolve-DnsName` **answers** (the residual DNS channel, documented
+in `windows-respond-policy.md`); `nslookup` **times out** (a raw DNS socket
+from a user process is blocked); `ipconfig /renew` succeeds (the lease still
+renews). `devcp devices` keeps showing LAST SEEN updating.
+
+Then load the same policy with `"isolation": {"allow_hosts_any_process": true}`
+and isolate again (release first): `Test-NetConnection 10.0.0.80 -Port 80`
+now succeeds. With `"dns_dhcp_any_process": true`, `nslookup` answers too.
+Release.
+
+**Part 2, with the corporate VPN or ZTNA client installed and connected**
+(GlobalProtect, AnyConnect, Zscaler, NetBird or whatever the pilot uses;
+review SR2-13). Record first:
+
+```powershell
+Get-NetAdapter | Format-Table Name, InterfaceDescription, Status | Out-File $env:USERPROFILE\siq-c4-vpn.txt
+route print | Out-File -Append $env:USERPROFILE\siq-c4-vpn.txt
+netsh wfp show sublayers file=$env:USERPROFILE\siq-c4-sublayers.xml
+```
+
+Find the VPN gateway's public address (VPN client "details" page, or
+`Get-NetRoute` for the host route the client adds).
+
+1. **Default policy** (`allow_hosts`: devcp or the control plane only).
+   Isolate. Expected: the VPN tunnel drops within a minute or so (its
+   client is not the agent and the gateway is not an allow host); internal
+   hosts are unreachable; the agent stays online if the control plane is
+   reachable without the VPN. If the control plane is reachable **only**
+   through the VPN, the device goes offline: that is why part 2 step 2
+   exists. Run the W16 escape check (standard user, agent exe, 1.1.1.1):
+   it must fail.
+2. **VPN policy**: `allow_hosts` = control plane (its address as seen
+   through the tunnel) **and** the VPN gateway's public address,
+   `"isolation": {"allow_hosts_any_process": true}`. Isolate. Expected:
+   the tunnel stays up; the agent stays online through it; any other
+   internal address (`Test-NetConnection <some intranet server> -Port 443`)
+   is blocked even though the tunnel is up (WFP sees the inner flow's
+   address); `Test-NetConnection 1.1.1.1 -Port 443` is blocked.
+3. In both steps, while isolated, save `netsh wfp show filters
+   file=$env:USERPROFILE\siq-c4-filters.xml`. Look for VPN-vendor filters
+   with `FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT` or a callout at a higher
+   sublayer weight than `SecurityIQ Isolation` (65535): either can override
+   our block, and must be reported.
+
+**Send back:** `siq-c4-vpn.txt`, `siq-c4-sublayers.xml`,
+`siq-c4-filters.xml` (both steps) and the PowerShell output of every
+command above, with which step it belongs to.
 
 ## Measuring CPU and memory (optional, any level)
 

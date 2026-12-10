@@ -5,7 +5,9 @@ package respond
 import (
 	"context"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/securityiq/agent/internal/module"
 	lx "github.com/securityiq/agent/internal/sensors/linux"
@@ -50,12 +52,46 @@ func newLinuxResponder(rt module.Runtime) (Responder, error) {
 		// A fake nft means a test: never touch real sockets.
 		fw.CutFlows = func(func(netip.AddrPort, netip.AddrPort) bool) (int, error) { return 0, nil }
 	}
+	fw.Scope = linuxScope(DefaultIsolationOptions(), uint32(os.Geteuid()))
 	return &linuxResponder{rt: rt, fw: fw}, nil
 }
 
 type linuxResponder struct {
 	rt module.Runtime
+	mu sync.Mutex
 	fw lx.Firewall
+}
+
+// resolvedUID finds the systemd-resolved account (replaced in tests).
+var resolvedUID = func() (uint32, bool) { return lx.ServiceUID("systemd-resolve") }
+
+// linuxScope maps respond.isolation to the nftables scope (SR2-04):
+//   - allow hosts: sockets of the agent's uid only, outbound, plus replies,
+//     unless allow_hosts_any_process;
+//   - DNS to the resolvers: the agent's uid and systemd-resolved, unless
+//     dns_dhcp_any_process; DHCP is root-only on Linux anyway.
+//
+// Linux has no agent permit (allow_agent): the agent reaches its control
+// plane through allow_hosts only.
+func linuxScope(o IsolationOptions, agentUID uint32) lx.IsolationScope {
+	s := lx.IsolationScope{NoDNS: !o.AllowDNS, NoDHCP: !o.AllowDHCP}
+	if !o.AllowHostsAnyProcess {
+		s.HostUIDs = []uint32{agentUID}
+	}
+	if !o.DNSDHCPAnyProcess {
+		s.DNSUIDs = []uint32{agentUID}
+		if u, ok := resolvedUID(); ok {
+			s.DNSUIDs = append(s.DNSUIDs, u)
+		}
+	}
+	return s
+}
+
+// SetIsolationOptions takes respond.isolation before each Isolate.
+func (r *linuxResponder) SetIsolationOptions(o IsolationOptions) {
+	r.mu.Lock()
+	r.fw.Scope = linuxScope(o, uint32(os.Geteuid()))
+	r.mu.Unlock()
 }
 
 // Terminate kills pid only if its comm or executable base name is name.
@@ -100,10 +136,16 @@ func (r *linuxResponder) Watch(ctx context.Context, fn func(ProcInfo)) error {
 
 // Isolate loads the isolation table in one nft transaction.
 func (r *linuxResponder) Isolate(ctx context.Context, allow []netip.Prefix) error {
-	return r.fw.Isolate(ctx, allow)
+	r.mu.Lock()
+	fw := r.fw
+	r.mu.Unlock()
+	return fw.Isolate(ctx, allow)
 }
 
 // ReleaseIsolation deletes the isolation table and nothing else.
 func (r *linuxResponder) ReleaseIsolation(ctx context.Context) error {
-	return r.fw.Release(ctx)
+	r.mu.Lock()
+	fw := r.fw
+	r.mu.Unlock()
+	return fw.Release(ctx)
 }

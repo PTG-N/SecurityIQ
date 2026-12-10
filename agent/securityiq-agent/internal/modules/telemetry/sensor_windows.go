@@ -72,6 +72,9 @@ const (
 	netDedupWindow = 60 * time.Second
 	dnsDedupWindow = 60 * time.Second
 	maxDedupKeys   = 16384
+	// dedupFlushEvery is how often closed de-duplication windows are
+	// flushed as summaries.
+	dedupFlushEvery = 10 * time.Second
 )
 
 type winSensor struct {
@@ -250,6 +253,18 @@ func (s *winSensor) Run(ctx context.Context, emit Emitter) error {
 	defer tick.Stop()
 	regTick := time.NewTicker(500 * time.Millisecond)
 	defer regTick.Stop()
+	// Summaries of de-duplicated connects and lookups whose window closed
+	// (SR2-06: counts are emitted, never held until the key recurs).
+	flushTick := time.NewTicker(dedupFlushEvery)
+	defer flushTick.Stop()
+	flushDedup := func() {
+		now := time.Now()
+		for _, d := range []*dedup{s.netDedup, s.dnsDedup} {
+			for _, e := range d.flush(now) {
+				emit(e)
+			}
+		}
+	}
 	releaseKeys := func(all bool) {
 		for _, e := range s.keys.release(all) {
 			emit(e)
@@ -266,6 +281,7 @@ func (s *winSensor) Run(ctx context.Context, emit Emitter) error {
 			case <-time.After(5 * time.Second):
 			}
 			releaseKeys(true)
+			flushDedup()
 			return nil
 		case err := <-done:
 			_ = sess.Close()
@@ -278,6 +294,8 @@ func (s *winSensor) Run(ctx context.Context, emit Emitter) error {
 			s.handle(r, emit)
 		case <-regTick.C:
 			releaseKeys(false)
+		case <-flushTick.C:
+			flushDedup()
 		case <-tick.C:
 			st := base
 			lost, kl, gated := sess.Lost(), sess.KernelLost(), sess.Gated()
@@ -352,16 +370,11 @@ func (s *winSensor) handle(r *etw.Record, emit Emitter) {
 		s.handleProcess(r, emit)
 	case etw.KernelNetworkGUID:
 		if e, ok := mapNetwork(r); ok && uint32(e.Process.PID) != s.self {
-			ok, rep := s.netDedup.allow(netDedupKey(e), r.Time)
-			if !ok {
-				return
-			}
-			if rep > 0 {
-				e.Raw["repeat_count"] = rep
-			}
 			p := s.lookup(uint32(e.Process.PID))
 			e.Process.Name, e.Process.Path = p.name, p.path
-			emit(e)
+			if out, ok := s.netDedup.observe(netDedupKey(e), r.Time, e); ok {
+				emit(out)
+			}
 		}
 	case etw.KernelFileGUID:
 		s.handleFile(r, emit)
@@ -369,15 +382,10 @@ func (s *winSensor) handle(r *etw.Record, emit Emitter) {
 		s.handleRegistry(r, emit)
 	case etw.DNSClientGUID:
 		if e, ok := mapDNS(r); ok {
-			ok, rep := s.dnsDedup.allow(dnsDedupKey(r.PID, e), r.Time)
-			if !ok {
-				return
-			}
-			if rep > 0 {
-				e.Raw["repeat_count"] = rep
-			}
 			e.Process = s.actor(r.PID)
-			emit(e)
+			if out, ok := s.dnsDedup.observe(dnsDedupKey(r.PID, e), r.Time, e); ok {
+				emit(out)
+			}
 		}
 	}
 }
@@ -641,6 +649,28 @@ func (s *winSensor) runLogons(ctx context.Context, wg *sync.WaitGroup, every tim
 		startWTS()
 	}
 	m := newSecLogonMapper(full)
+	// Failed-logon and network-logon summaries (SR2-06) are flushed on
+	// their own ticker: a burst that stops is still counted.
+	flushCtx, stopFlush := context.WithCancel(ctx)
+	flushed := make(chan struct{})
+	go func() {
+		defer close(flushed)
+		t := time.NewTicker(dedupFlushEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-flushCtx.Done():
+				return
+			case <-t.C:
+				for _, e := range m.Flush(time.Now().UTC()) {
+					if s.cfg.Wants(e.Type) {
+						emit(e)
+					}
+				}
+			}
+		}
+	}()
+	defer func() { stopFlush(); <-flushed }()
 	err = sub.Run(ctx, func(x string) {
 		se, perr := etw.ParseSecEvent(x)
 		if perr != nil {

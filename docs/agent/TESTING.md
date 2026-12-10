@@ -356,7 +356,12 @@ Select-String -Path C:\siq-test\wfp-after.xml -Pattern "SecurityIQ isolation" | 
 
 **Pass:** `w15.txt` contains `isolated with N WFP filters`,
 `re-isolated with N+2 WFP filters (with agent permit)`,
-`curl.exe blocked as expected` and `--- PASS: TestWFPIsolationLive`. The
+`agent executable as a non-SYSTEM user blocked as expected` (round 5,
+SR2-03: the agent permit is limited to SYSTEM and the control-plane
+endpoint, so an administrator's copy of the image gets nothing),
+`curl.exe blocked as expected` and `--- PASS: TestWFPIsolationLive`.
+For the SYSTEM half, run step (c1b) of
+`docs/agent/proposals/windows-test-guide.md` too. The
 last line shows `Count : 0` (nothing left behind).
 
 If the run was interrupted and the VM stays offline: run the same
@@ -385,13 +390,43 @@ Test-NetConnection www.microsoft.com -Port 443 | Tee-Object -FilePath C:\siq-tes
 Test-NetConnection www.microsoft.com -Port 443 | Tee-Object -FilePath C:\siq-test\w16.txt -Append
 ```
 
+Before the release, also run the SR2-03 escape check (round 5) from a
+**standard-user** PowerShell (not elevated), while still isolated. It
+starts a second copy of the agent executable as that user and makes it
+connect out:
+
+```powershell
+$env:SECURITYIQ_SERVER = "https://1.1.1.1"
+$env:SECURITYIQ_STATE_DIR = "$env:TEMP\siq-escape"
+$env:SECURITYIQ_ENROLMENT_SECRET = "escape-test"
+& "C:\Program Files\SecurityIQ\securityiq-agent.exe" enrol 2>&1 | Tee-Object -FilePath C:\siq-test\w16-escape.txt
+Remove-Item -Recurse -Force "$env:TEMP\siq-escape"
+```
+
 **Pass:** the first `send` prints `SUCCEEDED`; `devices` shows
 `ISOLATED true` with LAST SEEN still updating; the first
-`Test-NetConnection` shows `TcpTestSucceeded : False`. After the release:
+`Test-NetConnection` shows `TcpTestSucceeded : False`. `w16-escape.txt`
+shows a connection failure to `1.1.1.1:443` (for example "An attempt was
+made to access a socket in a way forbidden by its access permissions" or a
+timeout), **not** a TLS or HTTP error, which would mean it got through.
+After the release:
 `SUCCEEDED` and `TcpTestSucceeded : True`. If the release fails, revert
 the snapshot.
 
-**Send back:** `w16.txt`.
+Round 5 (SR2-04) also limits DNS, DHCP and the allow hosts by account.
+While isolated, before the release, in the same standard-user window:
+
+```powershell
+Resolve-DnsName www.microsoft.com 2>&1 | Tee-Object -FilePath C:\siq-test\w16-dns.txt
+nslookup www.microsoft.com (Get-DnsClientServerAddress -AddressFamily IPv4 | Select-Object -ExpandProperty ServerAddresses -First 1) 2>&1 | Tee-Object -FilePath C:\siq-test\w16-dns.txt -Append
+```
+
+Expected: `Resolve-DnsName` answers (through the DNS client service: the
+documented residual channel), `nslookup` times out (a user process's own
+DNS socket is blocked). If the VM has a VPN client, also run step (c4) of
+`docs/agent/proposals/windows-test-guide.md`.
+
+**Send back:** `w16.txt`, `w16-escape.txt` and `w16-dns.txt`.
 
 ### W17. Finish
 

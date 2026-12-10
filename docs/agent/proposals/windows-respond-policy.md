@@ -12,7 +12,8 @@ Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`
   "enforce_blocklist": false,
   "quarantine_max_bytes": 536870912,
   "hash_max_bytes": 268435456,
-  "isolation": {"allow_dns": true, "allow_dhcp": true, "allow_agent": true}
+  "isolation": {"allow_dns": true, "allow_dhcp": true, "allow_agent": false,
+                "allow_hosts_any_process": false, "dns_dhcp_any_process": false}
 }
 ```
 
@@ -24,13 +25,33 @@ Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`
 | `hash_max_bytes` | int | 256 MiB | Process images larger than this are not hashed for `BLOCK_HASH` |
 | `isolation.allow_dns` | bool | `true` | Permit outbound DNS (UDP/TCP 53) during isolation: to the host's configured resolvers only (WFP), to any server (netsh fallback) |
 | `isolation.allow_dhcp` | bool | `true` | Permit DHCPv4 (68↔67) and DHCPv6 (546↔547) during isolation |
-| `isolation.allow_agent` | bool | `true` | Permit outbound TCP from the agent's own executable to any address (WFP only; ALE application-id condition) |
+| `isolation.allow_agent` | bool | `false` | Round 5 (SR2-03): permit outbound TCP from the agent's executable running as SYSTEM to the control plane's current addresses on its port only (WFP only; app id AND user AND address AND port). Needs the Runtime capability in `windows-control-plane-endpoint.md`; without it no permit is added. Before round 5 it reached any address and defaulted to true |
+
+| `isolation.allow_hosts_any_process` | bool | `false` | Round 5 (SR2-04). `false`: the allow hosts are reachable by the agent only, outbound only (WFP: agent image AND SYSTEM; Linux: sockets of the agent's uid, replies in). `true`: every process, both directions (pre-round-5). Set it when an allow host is a VPN gateway or an IR host that connects in |
+| `isolation.dns_dhcp_any_process` | bool | `false` | Round 5 (SR2-04). `false`: DNS to the resolvers only from SYSTEM and NETWORK SERVICE (Dnscache) on Windows, root and `systemd-resolve` on Linux; DHCP only from SYSTEM, LOCAL SERVICE and NETWORK SERVICE on Windows (Linux DHCP needs root anyway). `true`: every process (escape hatch if a VM shows a DNS or DHCP client under another account) |
+
+### What stays open while isolated (round 5, SR2-04)
+
+| Channel | Who can use it (defaults) | Residual risk |
+| --- | --- | --- |
+| Loopback | everyone | none off-host |
+| Allow hosts | the agent only, outbound | none for other processes; an allow host on a shared front end (CDN, Front Door, shared App Gateway IPs) is reachable by the agent only. Prefer IP literals in `allow_hosts`; names are resolved through ordinary DNS at isolation time, so a DNS spoof at that moment can widen the list |
+| Agent permit (`allow_agent`, off by default) | agent image as SYSTEM, control-plane addresses and port only | see `windows-control-plane-endpoint.md` |
+| DNS to the configured resolvers | DNS client service and SYSTEM (Windows), root and systemd-resolved (Linux) | **Residual:** any process can still ask the DNS client service (or the 127.0.0.53 stub) to resolve a name, and a recursive resolver forwards it to the attacker's authoritative server: a slow DNS tunnel through the system resolver. Raw tunnels that open their own port-53 socket (iodine, dnscat2 direct mode) are blocked. For a high-confidence incident set `allow_dns: false` |
+| DHCP (UDP 68→67 / 546→547) | DHCP client service, SYSTEM (Windows); root (Linux) | none at user level |
+| ICMPv6 neighbour discovery | everyone | link-local only |
+
+The netsh fallback (used only when WFP fails, reported as degraded) cannot
+match on identity: there, allow hosts, DNS and DHCP stay open to every
+process.
 
 `isolation` (round 4) applies at the next `ISOLATE_ENDPOINT`. The options in
 force when the command ran are stored in the isolation intent record and
 re-used when the isolation is re-applied at start-up, so a reboot never
-loosens an isolation before the policy arrives. Linux and macOS ignore the
-object today. **Core lane:** please add the three keys to the `respond`
+loosens an isolation before the policy arrives. Linux honours `allow_dns`,
+`allow_dhcp` and the two `*_any_process` switches (round 5); macOS ignores
+the object. Intent records written by older agents lack the two switches and
+re-apply with the strict default. **Core lane:** please add the three keys to the `respond`
 section in `CONTRACTS.md`.
 
 Missing or `null` means the defaults. Invalid values reject the section and

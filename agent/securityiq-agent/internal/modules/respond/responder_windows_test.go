@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -395,14 +396,22 @@ func TestWFPIsolationLive(t *testing.T) {
 	}
 
 	// Phase 2: with the agent permit for THIS executable (the test binary
-	// stands in for the agent). It may connect out; another program may not.
+	// stands in for the agent), limited to 1.1.1.1:443 (and its IPv6 twin)
+	// and to the SYSTEM account (SR2-03). Run from an administrator
+	// PowerShell the test is NOT SYSTEM, so it must stay blocked: that is
+	// the "a user starts the agent exe" escape, closed. Run as SYSTEM
+	// (psexec -s, or a SYSTEM scheduled task) it must reach 1.1.1.1:443
+	// and nothing else.
 	fw.appID = agentAppID
+	fw.endpoints = []netip.AddrPort{netip.MustParseAddrPort("1.1.1.1:443"), netip.MustParseAddrPort("[2606:4700:4700::1111]:443")}
 	id, err := agentAppID()
 	if err != nil {
 		t.Fatalf("FwpmGetAppIdFromFileName0: %v", err)
 	}
 	t.Logf("agent app id: %s", wfpAppIDText(id))
-	if n, err = fw.Isolate(ctx, liveIsolationAllow(t), DefaultIsolationOptions()); err != nil {
+	agent := strict
+	agent.AllowAgent = true
+	if n, err = fw.Isolate(ctx, liveIsolationAllow(t), agent); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("re-isolated with %d WFP filters (with agent permit)", n)
@@ -414,8 +423,27 @@ func TestWFPIsolationLive(t *testing.T) {
 		t.Logf("holding the isolation for %s: inspect it now (record: %s)", hold, fw.statePath)
 		time.Sleep(hold)
 	}
-	if before && !dialOK("1.1.1.1:443") {
-		t.Error("agent executable blocked despite its permit")
+	asSystem := false
+	if u, err := user.Current(); err == nil {
+		asSystem = strings.EqualFold(u.Uid, wfp.SIDLocalSystem)
+		t.Logf("test runs as %s (%s), SYSTEM=%v", u.Username, u.Uid, asSystem)
+	}
+	switch {
+	case asSystem:
+		if before && !dialOK("1.1.1.1:443") {
+			t.Error("agent executable (SYSTEM) blocked from its control-plane endpoint")
+		}
+		if dialOK("1.0.0.1:443") || dialOK("1.1.1.1:80") {
+			t.Error("agent permit reached an address or port that is not the control plane")
+		} else {
+			t.Log("agent permit limited to the control-plane endpoint as expected")
+		}
+	default:
+		if dialOK("1.1.1.1:443") {
+			t.Error("SR2-03: the agent executable run by a non-SYSTEM user reached the control-plane endpoint")
+		} else {
+			t.Log("agent executable as a non-SYSTEM user blocked as expected")
+		}
 	}
 	curl := filepath.Join(etw.SystemRoot(), "System32", "curl.exe")
 	if _, err := os.Stat(curl); err == nil {

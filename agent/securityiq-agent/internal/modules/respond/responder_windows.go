@@ -29,10 +29,11 @@ type winResponder struct {
 	pollGap time.Duration
 	logf    func(string, ...interface{})
 
-	mu       sync.Mutex
-	opts     IsolationOptions
-	degraded string // why isolation runs on the netsh fallback, if it does
-	active   string // which mechanism enforces the isolation, for health
+	mu        sync.Mutex
+	opts      IsolationOptions
+	endpoints []netip.AddrPort // control plane, for the agent permit
+	degraded  string           // why isolation runs on the netsh fallback, if it does
+	active    string           // which mechanism enforces the isolation, for health
 }
 
 func newWindowsResponder(rt module.Runtime) (Responder, error) {
@@ -57,6 +58,14 @@ func newWindowsResponder(rt module.Runtime) (Responder, error) {
 func (w *winResponder) SetIsolationOptions(o IsolationOptions) {
 	w.mu.Lock()
 	w.opts = o
+	w.mu.Unlock()
+}
+
+// SetAgentEndpoints takes the control plane's current addresses before
+// each Isolate; the WFP agent permit is limited to them.
+func (w *winResponder) SetAgentEndpoints(eps []netip.AddrPort) {
+	w.mu.Lock()
+	w.endpoints = append([]netip.AddrPort(nil), eps...)
 	w.mu.Unlock()
 }
 
@@ -170,9 +179,10 @@ func (w *winResponder) Watch(ctx context.Context, fn func(ProcInfo)) error {
 // Repeating Isolate re-asserts it: missing WFP filters are re-added.
 func (w *winResponder) Isolate(ctx context.Context, allow []netip.Prefix) error {
 	w.mu.Lock()
-	opts := w.opts
+	opts, eps := w.opts, w.endpoints
 	w.mu.Unlock()
 	w.fw.opts = opts
+	w.wfp.endpoints = eps
 	added, werr := w.wfp.Isolate(ctx, allow, opts)
 	if werr == nil {
 		if added > 0 && w.logf != nil {

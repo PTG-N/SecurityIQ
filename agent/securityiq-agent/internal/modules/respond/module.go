@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -53,6 +54,10 @@ type Module struct {
 	now func() time.Time
 	// expiryTick is how often expired block entries are lifted.
 	expiryTick time.Duration
+	// isoRefresh is how often the agent permit's endpoints are re-checked
+	// while isolated (refreshIsolation); lastEndpoints is what was applied.
+	isoRefresh    time.Duration
+	lastEndpoints []netip.AddrPort
 	// selfHash is the SHA-256 of the agent executable, computed once.
 	selfHashOnce sync.Once
 	selfHash     string
@@ -75,7 +80,7 @@ func newWith(f ResponderFactory) *Module {
 		factory: f, lookup: defaultResolver, selfPID: int64(os.Getpid()),
 		protectedPath: platformProtectedPath,
 		cfg:           DefaultConfig(), since: time.Now().UTC(),
-		now: time.Now, expiryTick: 15 * time.Second,
+		now: time.Now, expiryTick: 15 * time.Second, isoRefresh: isoRefreshEvery,
 	}
 }
 
@@ -176,12 +181,17 @@ func (m *Module) startExpiryLoop(ctx context.Context) {
 		defer close(w.done)
 		t := time.NewTicker(tick)
 		defer t.Stop()
+		lastRefresh := time.Now()
 		for {
 			select {
 			case <-ectx.Done():
 				return
 			case <-t.C:
 				m.expireBlocks()
+				if m.isoRefresh > 0 && time.Since(lastRefresh) >= m.isoRefresh {
+					lastRefresh = time.Now()
+					m.refreshIsolation(ectx)
+				}
 			}
 		}
 	}()
@@ -653,10 +663,9 @@ func (m *Module) isolate(ctx context.Context, c command.Command) (events.Event, 
 	m.mu.Unlock()
 	out := map[string]interface{}{}
 	allow, err := resolveAllowHosts(ctx, hosts, m.lookup)
+	agentPermit := ""
 	if err == nil {
-		if o, ok := m.resp.(isolationOptioner); ok {
-			o.SetIsolationOptions(opts)
-		}
+		agentPermit = m.prepareIsolation(ctx, opts)
 		err = m.resp.Isolate(ctx, allow)
 	}
 	var list []string
@@ -679,7 +688,12 @@ func (m *Module) isolate(ctx context.Context, c command.Command) (events.Event, 
 			m.mu.Unlock()
 		}
 	}
-	ev := m.actionEvent(c.ID, map[string]string{"action": string(c.Type), "allow": strings.Join(list, ",")}, events.RespIsolated, err)
+	raw := map[string]string{"action": string(c.Type), "allow": strings.Join(list, ",")}
+	if agentPermit != "" {
+		raw["agent_permit"] = agentPermit
+		out["agentPermit"] = agentPermit
+	}
+	ev := m.actionEvent(c.ID, raw, events.RespIsolated, err)
 	return ev, out, err
 }
 
