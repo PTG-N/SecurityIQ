@@ -123,12 +123,22 @@ func LoadBundle(path string) (*Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read rule bundle: %w", err)
 	}
+	b, err := ParseBundle(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return b, nil
+}
+
+// ParseBundle decodes a rule bundle from bytes the caller already trusts
+// (the installed file, or a pushed bundle the agent re-verified).
+func ParseBundle(raw []byte) (*Bundle, error) {
 	var b Bundle
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return nil, fmt.Errorf("parse rule bundle: %w", err)
 	}
 	if len(b.Rules) == 0 {
-		return nil, fmt.Errorf("rule bundle %s contains no rules", path)
+		return nil, fmt.Errorf("rule bundle contains no rules")
 	}
 	return &b, nil
 }

@@ -57,15 +57,23 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 	if err != nil {
 		return fmt.Errorf("posture supervisor: %w", err)
 	}
+	var a *agent.Agent // set below, before any module starts
 	mods := []module.Module{
 		&posture.Module{
 			// A signed bundle pushed by the control plane wins over the
-			// bundle shipped with the installer.
+			// bundle shipped with the installer. It is re-verified with the
+			// command key on every sweep (SR-06); one that does not verify is
+			// an error, never silently replaced.
 			Bundle: func() (*rules.Bundle, error) {
-				if p := agent.ArtifactPath(cfg.StateDir, "ARTIFACT_KIND_RULE_BUNDLE"); fileExists(p) {
-					return rules.LoadBundle(p)
+				data, _, err := a.ReadVerifiedArtefact(module.ArtefactRuleBundle)
+				switch {
+				case err == nil:
+					return rules.ParseBundle(data)
+				case errors.Is(err, module.ErrNoArtefact):
+					return rules.LoadBundle(cfg.RuleBundlePath)
+				default:
+					return nil, fmt.Errorf("pushed rule bundle refused: %w", err)
 				}
-				return rules.LoadBundle(cfg.RuleBundlePath)
 			},
 			Deliver: func(snap *collect.Snapshot, results []rules.Result) error {
 				_, err := sup.Deliver(snap, results)
@@ -75,7 +83,7 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 	}
 	mods = append(mods, laneModules()...)
 
-	a, err := agent.New(agent.Config{
+	a, err = agent.New(agent.Config{
 		OnStarted:       notifyReady,
 		ServerURL:       cfg.ServerURL,
 		StateDir:        cfg.StateDir,

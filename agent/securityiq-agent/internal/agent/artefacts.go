@@ -106,3 +106,10 @@ func (a *Agent) readVerifiedArtefact(kind string) ([]byte, string, error) {
 	}
 	return ReadVerifiedArtifact(a.cfg.StateDir, key, kind)
 }
+
+// ReadVerifiedArtefact is module.VerifiedArtefacts for the agent's own
+// callers (cmd/agent's posture module reads the pushed rule bundle this
+// way): the bytes are re-verified with the command key on every call.
+func (a *Agent) ReadVerifiedArtefact(kind string) ([]byte, string, error) {
+	return a.readVerifiedArtefact(kind)
+}
