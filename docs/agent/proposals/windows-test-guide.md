@@ -1,5 +1,7 @@
 # Windows test guide (windows lane)
 
+> **For testers:** the ordered checklist for every OS is now `docs/agent/TESTING.md`. This guide stays as the detailed reference.
+
 Who this is for: anyone with a Windows 10/11 PC and Go installed who is
 asked to "run the Windows tests". No security or Go knowledge needed. Copy
 each command exactly, one line at a time, into **Windows PowerShell**

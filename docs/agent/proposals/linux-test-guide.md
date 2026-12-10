@@ -1,5 +1,7 @@
 # Linux VM test guide (telemetry and respond)
 
+> **For testers:** the ordered checklist for every OS is now `docs/agent/TESTING.md`. This guide stays as the detailed reference.
+
 For Ubuntu 22.04, Ubuntu 24.04 and RHEL 9, x86_64 or aarch64. It uses
 devcp (`agent/securityiq-agent/cmd/devcp/README.md`) as the control plane
 on the same VM. **Take a VM snapshot first**, and keep the hypervisor

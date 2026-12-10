@@ -62,9 +62,8 @@ func (a *Agent) fetchSoftwarePackage(ctx context.Context, id string) (module.Sof
 	if a.client == nil {
 		return none, errors.New("not connected to the control plane")
 	}
-	key, err := a.creds.commandKey()
-	if err != nil {
-		return none, fmt.Errorf("no command key: %w", err)
+	if !a.keys.Valid() {
+		return none, errors.New("no command key: device is not enrolled")
 	}
 	a.swMu.Lock()
 	defer a.swMu.Unlock()
@@ -73,7 +72,7 @@ func (a *Agent) fetchSoftwarePackage(ctx context.Context, id string) (module.Sof
 	if err != nil {
 		return none, fmt.Errorf("manifest download: %w", err)
 	}
-	man, err := checkManifest(key, id, runtime.GOOS, runtime.GOARCH, body, sig, a.cfg.MaxPackageBytes)
+	man, err := checkManifest(a.keys, id, runtime.GOOS, runtime.GOARCH, body, sig, a.cfg.MaxPackageBytes)
 	if err != nil {
 		return none, err
 	}
@@ -142,9 +141,9 @@ func (a *Agent) downloadPackage(ctx context.Context, id, dir, path string, man m
 
 // checkManifest verifies the manifest signature and that it describes the
 // requested id on this platform with sane fields.
-func checkManifest(key sigkey.PublicKey, id, goos, goarch string, body, sig []byte, maxSize int64) (module.SoftwareManifest, error) {
+func checkManifest(key sigkey.Verifier, id, goos, goarch string, body, sig []byte, maxSize int64) (module.SoftwareManifest, error) {
 	var man module.SoftwareManifest
-	if !key.Verify(ManifestSigningBytes(body), sig) {
+	if !sigkey.Usable(key) || !key.Verify(ManifestSigningBytes(body), sig) {
 		return man, errors.New("manifest signature does not verify")
 	}
 	if err := json.Unmarshal(body, &man); err != nil {

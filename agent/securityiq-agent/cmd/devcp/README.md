@@ -1,5 +1,7 @@
 # devcp: test control plane for the SecurityIQ agent
 
+> **For testers:** the ordered checklist for every OS is now `docs/agent/TESTING.md`. This guide stays as the detailed reference.
+
 **TEST ONLY. NOT FOR PRODUCTION.** Use devcp on a throwaway VM that you can
 reset from a snapshot.
 
@@ -369,6 +371,34 @@ devcp stores uploads under `devcp-state\uploads\<command_id>\`. It checks
 every chunk's hash, the total size and SHA-256, and the `sha256` in the
 command's final result; a mismatch is refused and shown on the console.
 Bundles are capped at 200 MiB (the agent's `max_artefact_upload_bytes`).
+
+### h) Rotate the command key
+
+devcp makes a new command key. Every agent gets a signed rotation on its
+next poll, switches to the new key at `not_before`, and still accepts the
+old key for 24 hours after that.
+
+```powershell
+.\devcp.exe devices
+.\devcp.exe rotate-key -not-before +2m
+```
+
+**Pass:**
+
+- `rotate-key` prints `new ... command key <hash>`, the time it takes over
+  and the time the old key is refused.
+- The devcp window shows `SENT ... key rotation`.
+- Before the take-over time, `devices` shows the old `command key:` hash.
+- About 2 minutes later `devices` shows the new hash, the devcp window
+  shows `KEY ... now uses command key` and `QUEUED ... policy version ...
+  re-signed`, and `.\devcp.exe send first REFRESH_POLICY` prints
+  `SUCCEEDED`.
+- Stop the agent (Ctrl+C) and start it again with the same command:
+  `devices` still shows the new hash and `send first REFRESH_POLICY`
+  still succeeds.
+
+Send back: the output of `rotate-key` and of `devices` before and after,
+and the agent window lines that mention `command key`.
 
 ---
 

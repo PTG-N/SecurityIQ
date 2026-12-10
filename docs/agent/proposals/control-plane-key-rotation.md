@@ -1,6 +1,20 @@
 # Control plane: command-key rotation (SR-22) — server side
 
 Status: **implemented on `lane/control-plane` (round 9, 10 Dec 2026)**.
+
+**Core triage (round 7, 10 Dec 2026):** no contract change needed; the
+agent matches. 1: the agent reports the OLD key hash until `not_before`
+(`commandKeys.currentAt`). 2: recorded in WIRE.md ("Server side"). 3: the
+server golden vector is pinned in Go
+(`TestKeyRotationSigningBytesServerGolden`), and the agent's own vector
+was checked with Node against `keyRotationSigningBytes`: byte-identical,
+and Node verifies the agent's Ed25519 signature. The agent accepts
+`not_before` as a decimal string or a number. Left for the control-plane
+lane: point `interop-key-rotation.ts` at `agent.KeyRotationSigningBytes`
+instead of the template (it now prints the expected WARN), and re-send
+`UpdateNotice`s for installed artefacts once a device reports the new key
+(WIRE.md "What the server does after the switch"), or the agent's stored
+artefact signatures stop verifying when the grace period ends.
 Contract fixed by the architect; the core lane implements the agent side in
 parallel. This note asks the core lane for no contract change. It records
 what the server does, so WIRE.md can describe both halves; the points under

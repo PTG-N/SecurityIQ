@@ -8,6 +8,7 @@
 package policy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,8 +69,8 @@ func (d Document) Number() (uint64, error) {
 var ErrStale = errors.New("policy version is not newer than the one in force")
 
 // Verify checks the signature and that each section is valid JSON.
-func Verify(d Document, key sigkey.PublicKey) error {
-	if !key.Valid() {
+func Verify(d Document, key sigkey.Verifier) error {
+	if !sigkey.Usable(key) {
 		return errors.New("no command key: refusing policy")
 	}
 	if _, err := d.Number(); err != nil {
@@ -94,7 +95,7 @@ type Store struct {
 
 // OpenStore loads the last applied policy from dir, re-verifying it.
 // A file that no longer verifies is ignored (and reported), never trusted.
-func OpenStore(dir string, key sigkey.PublicKey) (*Store, error) {
+func OpenStore(dir string, key sigkey.Verifier) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -110,7 +111,7 @@ func OpenStore(dir string, key sigkey.PublicKey) (*Store, error) {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return s, fmt.Errorf("stored policy unreadable: %w", err)
 	}
-	if key.Valid() {
+	if sigkey.Usable(key) {
 		if err := Verify(d, key); err != nil {
 			return s, fmt.Errorf("stored policy rejected: %w", err)
 		}
@@ -131,17 +132,33 @@ func (s *Store) CurrentVersion() string {
 }
 
 // Accept verifies d, checks it is newer, and persists it atomically.
-func (s *Store) Accept(d Document, key sigkey.PublicKey) error {
+//
+// The same version with byte-identical sections and a different, valid
+// signature is a re-signature (after a command-key rotation the control
+// plane re-sends the policy in force signed with the new key): the stored
+// signature is replaced so the policy still verifies once the old key's
+// grace period ends, and ErrStale is returned because nothing changed.
+func (s *Store) Accept(d Document, key sigkey.Verifier) error {
 	if err := Verify(d, key); err != nil {
 		return err
 	}
 	if s.cur != nil {
 		next, _ := d.Number()
 		cur, _ := s.cur.Number()
+		if next == cur && bytes.Equal(d.SigningBytes(), s.cur.SigningBytes()) && !bytes.Equal(d.Signature, s.cur.Signature) {
+			if err := s.persist(d); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w (version %d re-signed)", ErrStale, cur)
+		}
 		if next <= cur {
 			return fmt.Errorf("%w (have %d, got %d)", ErrStale, cur, next)
 		}
 	}
+	return s.persist(d)
+}
+
+func (s *Store) persist(d Document) error {
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return err

@@ -60,6 +60,10 @@ type Config struct {
 	// MaxUploadBytes caps one artefact upload; default 200 MiB
 	// (DefaultMaxUploadBytes). A larger artefact is refused before sending.
 	MaxUploadBytes int64
+	// KeyClock, if set, is the clock for command-key rotation: which keys
+	// are accepted and which is current (tests jump it past not_before and
+	// the grace period). Command expiry always uses the real clock.
+	KeyClock func() time.Time
 }
 
 // Agent is one running agent.
@@ -68,6 +72,7 @@ type Agent struct {
 	log      *log.Logger
 	id       *identity.Identity
 	creds    *credentials
+	keys     *commandKeys // command-key ring; nil until enrolled
 	client   *controlplane.Client
 	registry *module.Registry
 	swMu     sync.Mutex // one software package download at a time
@@ -146,9 +151,18 @@ func New(cfg Config) (*Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("event spool: %w", err)
 	}
+	if cfg.KeyClock == nil {
+		cfg.KeyClock = time.Now
+	}
+	var keys *commandKeys
+	if creds != nil {
+		if keys, err = loadCommandKeys(cfg.StateDir, id.DeviceID, creds, cfg.KeyClock); err != nil {
+			return nil, fmt.Errorf("command key: %w", err)
+		}
+	}
 	hostname, _ := os.Hostname()
 	a := &Agent{
-		cfg: cfg, log: logger, id: id, creds: creds, replay: replay, spool: sp,
+		cfg: cfg, log: logger, id: id, creds: creds, keys: keys, replay: replay, spool: sp,
 		registry:  module.NewRegistry(logger),
 		sendHello: true,
 		sem:       make(chan struct{}, cfg.CommandWorkers),
@@ -235,25 +249,40 @@ func (a *Agent) Enrol(ctx context.Context) error {
 	if err := a.client.SetClientCertificate(resp.ClientCertificate); err != nil {
 		return fmt.Errorf("issued certificate unusable: %w", err)
 	}
+	// The enrolment key is the only trust anchor: drop any rotation record
+	// left by an earlier enrolment of this state directory.
+	if err := forgetRotation(a.cfg.StateDir); err != nil {
+		return err
+	}
+	keys, err := loadCommandKeys(a.cfg.StateDir, a.id.DeviceID, creds, a.cfg.KeyClock)
+	if err != nil {
+		return err
+	}
 	if err := creds.save(a.cfg.StateDir); err != nil {
 		return err
 	}
 	if err := a.id.MarkEnrolled(a.cfg.StateDir, resp.TenantID); err != nil {
 		return err
 	}
-	a.creds = creds
+	a.creds, a.keys = creds, keys
 	a.log.Printf("enrolled device %s with tenant %s", a.id.DeviceID, resp.TenantID)
 	return nil
 }
 
+// keyBackend reports where the device key really lives (SR-22). DPAPI
+// with machine scope is not an OS keystore: any process on the host can
+// unseal it, and the real protection is the state directory's ACL, so it
+// has its own value.
 func keyBackend(b string) string {
 	switch b {
 	case "tpm2":
 		return "KEY_BACKEND_TPM2"
 	case "secure_enclave":
 		return "KEY_BACKEND_SECURE_ENCLAVE"
-	case "os_keystore", "dpapi_machine":
+	case "os_keystore":
 		return "KEY_BACKEND_OS_KEYSTORE"
+	case "dpapi_machine":
+		return "KEY_BACKEND_DPAPI_MACHINE"
 	default:
 		return "KEY_BACKEND_SOFTWARE"
 	}
@@ -278,12 +307,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	key, err := a.creds.commandKey()
-	if err != nil {
-		return err
-	}
-	a.verifier = &command.Verifier{DeviceID: a.id.DeviceID, ServerKey: key, Seen: a.replay.Seen}
-	a.policies, err = policy.OpenStore(filepath.Join(a.cfg.StateDir, "policy"), key)
+	a.verifier = &command.Verifier{DeviceID: a.id.DeviceID, ServerKey: a.keys, Seen: a.replay.Seen}
+	var err error
+	a.policies, err = policy.OpenStore(filepath.Join(a.cfg.StateDir, "policy"), a.keys)
 	if err != nil {
 		a.log.Printf("stored policy ignored: %v", err)
 	}
@@ -354,6 +380,9 @@ func (a *Agent) sessionLoop(ctx context.Context) {
 		if a.cfg.OnSessionOK != nil {
 			a.cfg.OnSessionOK()
 		}
+		if resp.KeyRotation != nil {
+			a.handleKeyRotation(*resp.KeyRotation)
+		}
 		for _, m := range resp.Messages {
 			a.handleMessage(ctx, m)
 		}
@@ -387,6 +416,7 @@ func (a *Agent) buildSession() (controlplane.SessionRequest, sentState) {
 			EventsDropped: dropped, CPUPercent: cpu, RSSBytes: mem,
 		},
 		CommandResults: s.results, PolicyAck: s.ack, UpdateStatus: s.updates,
+		CommandKeySHA256: a.keys.CurrentSHA256(),
 	}
 	if req.CommandResults == nil {
 		req.CommandResults = []controlplane.CommandResult{}
@@ -500,10 +530,23 @@ func (a *Agent) resultsPending(id string) bool {
 	return a.undelivered[id] > 0
 }
 
+// handleKeyRotation checks and stores a key_rotation from a poll response
+// (keyring.go). A refusal is logged; the agent keeps its current key.
+func (a *Agent) handleKeyRotation(r controlplane.KeyRotation) {
+	changed, err := a.keys.Accept(r)
+	switch {
+	case err != nil:
+		a.log.Printf("%v", err)
+	case changed:
+		a.log.Printf("command key rotation accepted: new key %s from %s; the old key is accepted until %s",
+			KeySHA256(r.NewPublicKey)[:16], time.Unix(int64(r.NotBefore), 0).UTC().Format(time.RFC3339),
+			time.Unix(int64(r.NotBefore), 0).Add(KeyRotationGrace).UTC().Format(time.RFC3339))
+	}
+}
+
 func (a *Agent) handlePolicy(d policy.Document) {
-	key, _ := a.creds.commandKey()
 	ack := &controlplane.PolicyAck{Version: d.Version}
-	if err := a.policies.Accept(d, key); err != nil {
+	if err := a.policies.Accept(d, a.keys); err != nil {
 		if errors.Is(err, policy.ErrStale) {
 			return // a re-send of what is already in force
 		}

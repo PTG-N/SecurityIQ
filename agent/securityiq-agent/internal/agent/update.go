@@ -77,14 +77,45 @@ func ArtifactSigningBytes(kind, version, platform, arch string, sum []byte) []by
 }
 
 // verifyArtifactSignature accepts a signature made for this device's
-// platform and arch, or for "any" in either field.
-func verifyArtifactSignature(key sigkey.PublicKey, kind, version string, sum, sig []byte) bool {
-	if !key.Valid() || len(sig) == 0 {
-		return false
+// platform and arch, or for "any" in either field. It returns the signature
+// in the form to store: canonical (low S, sigkey.PublicKey.Canonical) when
+// key is the agent's key ring.
+func verifyArtifactSignature(key sigkey.Verifier, kind, version string, sum, sig []byte) ([]byte, bool) {
+	if !sigkey.Usable(key) || len(sig) == 0 {
+		return nil, false
 	}
 	for _, p := range []string{runtime.GOOS, ""} {
 		for _, a := range []string{runtime.GOARCH, ""} {
-			if key.Verify(ArtifactSigningBytes(kind, version, p, a, sum), sig) {
+			msg := ArtifactSigningBytes(kind, version, p, a, sum)
+			if ring, ok := key.(*commandKeys); ok {
+				if c, ok := ring.verify(msg, sig); ok {
+					return c, true
+				}
+				continue
+			}
+			if key.Verify(msg, sig) {
+				return append([]byte(nil), sig...), true
+			}
+		}
+	}
+	return nil, false
+}
+
+// signedByCurrentKey reports whether the stored signature of an installed
+// version verifies with the current command key alone. After a key
+// rotation, a version signed only by the old key is re-fetched for its new
+// signature (same bytes) so it still verifies after the grace period.
+func (a *Agent) signedByCurrentKey(kind, version string, sum []byte) bool {
+	sig, err := readLimited(filepath.Join(a.cfg.StateDir, "artifacts", kind, version+".sig"), 1024)
+	return err == nil && a.currentKeySigned(kind, version, sum, sig)
+}
+
+// currentKeySigned reports whether sig is an artefact signature by the
+// current command key alone.
+func (a *Agent) currentKeySigned(kind, version string, sum, sig []byte) bool {
+	for _, p := range []string{runtime.GOOS, ""} {
+		for _, ar := range []string{runtime.GOARCH, ""} {
+			if a.keys.verifyCurrent(ArtifactSigningBytes(kind, version, p, ar, sum), sig) {
 				return true
 			}
 		}
@@ -222,17 +253,22 @@ func (a *Agent) handleUpdate(ctx context.Context, n controlplane.UpdateNotice) {
 		report("failed", "update notice carries no SHA-256")
 		return
 	}
+	resign := false
 	if err := checkNewer(a.cfg.StateDir, n.Kind, n.Version); err != nil {
-		if errors.Is(err, errSameVersion) {
-			if sum, ferr := fileSHA256(ArtifactPath(a.cfg.StateDir, n.Kind)); ferr == nil && bytes.Equal(sum, n.SHA256) {
-				report("applied", "already installed")
-				return
-			}
+		if !errors.Is(err, errSameVersion) {
+			report("failed", err.Error())
+			return
+		}
+		sum, ferr := fileSHA256(ArtifactPath(a.cfg.StateDir, n.Kind))
+		if ferr != nil || !bytes.Equal(sum, n.SHA256) {
 			report("failed", "version "+n.Version+" is already installed with different content; refused")
 			return
 		}
-		report("failed", err.Error())
-		return
+		if a.signedByCurrentKey(n.Kind, n.Version, sum) {
+			report("applied", "already installed")
+			return
+		}
+		resign = true // same bytes; fetch the signature made by the current key
 	}
 	if wait := time.Until(n.NotBefore); wait > 0 {
 		if wait > 24*time.Hour {
@@ -243,9 +279,8 @@ func (a *Agent) handleUpdate(ctx context.Context, n controlplane.UpdateNotice) {
 		return
 	}
 
-	key, err := a.creds.commandKey()
-	if err != nil {
-		report("failed", "no command key: "+err.Error())
+	if !a.keys.Valid() {
+		report("failed", "no command key: device is not enrolled")
 		return
 	}
 	tmp, sum, sig, err := a.download(ctx, n.Kind, n.Version, limit)
@@ -258,8 +293,22 @@ func (a *Agent) handleUpdate(ctx context.Context, n controlplane.UpdateNotice) {
 		report("failed", "SHA-256 does not match the update notice")
 		return
 	}
-	if !verifyArtifactSignature(key, n.Kind, n.Version, sum, sig) {
+	sig, ok := verifyArtifactSignature(a.keys, n.Kind, n.Version, sum, sig)
+	if !ok {
 		report("failed", "artifact signature does not verify")
+		return
+	}
+	if resign {
+		if !a.currentKeySigned(n.Kind, n.Version, sum, sig) {
+			report("applied", "already installed (the server sent no signature by the current command key)")
+			return
+		}
+		sigPath := filepath.Join(a.cfg.StateDir, "artifacts", n.Kind, n.Version+".sig")
+		if err := writeFileAtomic(sigPath, sig); err != nil {
+			report("failed", "storing the new signature: "+err.Error())
+			return
+		}
+		report("applied", "already installed; signature by the current command key stored")
 		return
 	}
 	if n.Kind == kindRuleBundle {

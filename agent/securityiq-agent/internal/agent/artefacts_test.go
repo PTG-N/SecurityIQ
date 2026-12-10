@@ -105,6 +105,10 @@ func TestModulesReadVerifiedArtefacts(t *testing.T) {
 		t.Fatalf("not enrolled, artefact present: want refusal, got %v", err)
 	}
 	a.creds = &credentials{CommandPublicKey: hex.EncodeToString(pub)}
+	var err error
+	if a.keys, err = loadCommandKeys(state, "DEV-1", a.creds, nil); err != nil {
+		t.Fatal(err)
+	}
 	data, version, err := rt.ReadVerifiedArtefact(kind)
 	if err != nil || version != "1" || string(data) != string(cat) {
 		t.Fatalf("got %q %q %v", data, version, err)

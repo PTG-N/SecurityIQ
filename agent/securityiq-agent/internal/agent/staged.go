@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // ErrNothingStaged means no agent binary is waiting to be applied.
@@ -26,7 +27,8 @@ type StagedBinary struct {
 
 // StagedAgentBinary copies <state>/artifacts/ARTIFACT_KIND_AGENT_BINARY/current
 // into a private file while hashing it, then verifies that digest against a
-// signed <version> with the command key stored at enrolment. It fails
+// signed <version> with the command key ring (the enrolment key, or the
+// keys a stored rotation allows now; keyring.go). It fails
 // closed: no credentials, no matching version, or a bad signature all return
 // an error. Memory use does not depend on the binary's size (SR-19).
 func StagedAgentBinary(stateDir string) (*StagedBinary, error) {
@@ -43,7 +45,7 @@ func StagedAgentBinary(stateDir string) (*StagedBinary, error) {
 	if creds == nil {
 		return nil, errors.New("device is not enrolled: no command key to verify against")
 	}
-	key, err := creds.commandKey()
+	key, err := loadCommandKeys(stateDir, "", creds, time.Now)
 	if err != nil {
 		return nil, err
 	}

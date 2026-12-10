@@ -18,6 +18,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/securityiq/agent/internal/sigkey"
@@ -31,6 +32,11 @@ const (
 	serverCertFile = "server.pem"
 	serverKeyFile  = "server-key.pem"
 	commandKeyFile = "command-key.pem"
+	// A rotation started by `devcp rotate-key` (rotate.go): the new key and
+	// its not_before. command-key.pem stays the key that signs rotations
+	// until the next rotate-key promotes the new key into it.
+	nextKeyFile  = "command-key-next.pem"
+	rotationFile = "command-key-rotation.json"
 )
 
 // keyset is the test control plane's CA (which issues both the server
@@ -40,18 +46,32 @@ type keyset struct {
 	caKey     *ecdsa.PrivateKey
 	caPEM     []byte
 	serverTLS tls.Certificate
+	// cmd is the command key that was current before any pending rotation
+	// (and that signs rotation messages).
 	cmd       crypto.Signer // ed25519.PrivateKey or *ecdsa.PrivateKey
-	cmdPub    []byte        // command_public_key as sent at enrolment
+	cmdPub    []byte        // its public key in the command_public_key encoding
 	verifyKey sigkey.PublicKey
+
+	dir string
+	now func() time.Time
+	mu  sync.Mutex
+	rot *devRotation // set by rotate-key (rotate.go)
 }
 
 // alg returns "Ed25519" or "ES256".
 func (k *keyset) alg() string { return k.verifyKey.Algorithm() }
 
-// sign signs msg with the command key: Ed25519, or ES256 as 64-byte r||s
-// (the Azure Key Vault form; docs/agent/WIRE.md "Signing keys").
+// sign signs msg with the command key in force now: the new key from a
+// rotation's not_before on, otherwise cmd.
 func (k *keyset) sign(msg []byte) ([]byte, error) {
-	switch p := k.cmd.(type) {
+	signer, _, _ := k.active()
+	return signWith(signer, msg)
+}
+
+// signWith signs msg: Ed25519, or ES256 as 64-byte r||s (the Azure Key
+// Vault form; docs/agent/WIRE.md "Signing keys").
+func signWith(signer crypto.Signer, msg []byte) ([]byte, error) {
+	switch p := signer.(type) {
 	case ed25519.PrivateKey:
 		return ed25519.Sign(p, msg), nil
 	case *ecdsa.PrivateKey:
@@ -82,7 +102,7 @@ func loadOrCreateKeys(dir, alg string, hosts []string, out io.Writer) (*keyset, 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	k := &keyset{}
+	k := &keyset{dir: dir, now: time.Now}
 
 	// CA.
 	if fileExists(filepath.Join(dir, caCertFile)) {
@@ -142,45 +162,50 @@ func loadOrCreateKeys(dir, alg string, hosts []string, out io.Writer) (*keyset, 
 				"use -key %s, or delete the state directory and re-enrol every agent", dir, have, alg, have)
 		}
 	} else {
-		if alg == "ed25519" {
-			_, priv, err := ed25519.GenerateKey(rand.Reader)
-			if err != nil {
-				return nil, err
-			}
-			k.cmd = priv
-		} else {
-			priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				return nil, err
-			}
-			k.cmd = priv
+		if k.cmd, err = newCommandKey(alg); err != nil {
+			return nil, err
 		}
 		if err := writePEM(path, "PRIVATE KEY", mustPKCS8(k.cmd)); err != nil {
 			return nil, err
 		}
 		fmt.Fprintf(out, "generated %s command key    %s\n", alg, path)
 	}
-	switch p := k.cmd.(type) {
-	case ed25519.PrivateKey:
-		k.cmdPub = append([]byte(nil), p.Public().(ed25519.PublicKey)...)
-	case *ecdsa.PrivateKey:
-		der, err := x509.MarshalPKIXPublicKey(&p.PublicKey)
-		if err != nil {
-			return nil, err
-		}
-		k.cmdPub = der
-	default:
-		return nil, errors.New("command key: unsupported key type")
+	if k.cmdPub, err = publicKeyBytes(k.cmd); err != nil {
+		return nil, fmt.Errorf("command key: %w", err)
 	}
 	if k.verifyKey, err = sigkey.Parse(k.cmdPub); err != nil {
 		return nil, fmt.Errorf("command key: %w", err)
 	}
+	if k.rot, err = loadRotation(dir, alg); err != nil {
+		return nil, err
+	}
 	// Self-check: what we sign must verify the way the agent verifies it.
-	sig, err := k.sign([]byte("devcp self-check"))
+	sig, err := signWith(k.cmd, []byte("devcp self-check"))
 	if err != nil || !k.verifyKey.Verify([]byte("devcp self-check"), sig) {
 		return nil, errors.New("command key self-check failed")
 	}
 	return k, nil
+}
+
+// publicKeyBytes is the command_public_key encoding of a signer: 32 raw
+// bytes for Ed25519, DER SubjectPublicKeyInfo for P-256.
+func publicKeyBytes(signer crypto.Signer) ([]byte, error) {
+	switch p := signer.(type) {
+	case ed25519.PrivateKey:
+		return append([]byte(nil), p.Public().(ed25519.PublicKey)...), nil
+	case *ecdsa.PrivateKey:
+		return x509.MarshalPKIXPublicKey(&p.PublicKey)
+	}
+	return nil, errors.New("unsupported key type")
+}
+
+// newCommandKey generates a command key of the given type.
+func newCommandKey(alg string) (crypto.Signer, error) {
+	if alg == "ed25519" {
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		return priv, err
+	}
+	return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 }
 
 func newCA() (*x509.Certificate, *ecdsa.PrivateKey, error) {

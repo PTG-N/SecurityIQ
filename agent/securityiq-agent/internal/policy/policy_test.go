@@ -75,3 +75,46 @@ func TestRejectsTamperingAndBadInput(t *testing.T) {
 		}
 	}
 }
+
+// After a command-key rotation the same version, signed by the new key,
+// replaces the stored signature without being applied again.
+func TestStoreAcceptsReSignature(t *testing.T) {
+	oldPub, oldPriv, _ := ed25519.GenerateKey(nil)
+	newPub, newPriv, _ := ed25519.GenerateKey(nil)
+	both := keys{sigkey.FromEd25519(oldPub), sigkey.FromEd25519(newPub)}
+	dir := t.TempDir()
+	s, _ := OpenStore(dir, both)
+	if err := s.Accept(sign(oldPriv, doc("5")), both); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Accept(sign(newPriv, doc("5")), both); !errors.Is(err, ErrStale) {
+		t.Fatalf("re-signature: %v", err)
+	}
+	// A changed body under the same version is never a re-signature.
+	changed := doc("5")
+	changed.Sections["respond"] = json.RawMessage(`{}`)
+	if err := s.Accept(sign(newPriv, changed), both); !errors.Is(err, ErrStale) {
+		t.Fatalf("changed body under the same version: %v", err)
+	}
+	reopened, err := OpenStore(dir, sigkey.FromEd25519(newPub))
+	if err != nil || reopened.CurrentVersion() != "5" {
+		t.Fatalf("stored policy does not verify with the new key alone: %v", err)
+	}
+	if string(reopened.Current().Sections["respond"]) != `{"allow_hosts":["10.0.0.5:443"]}` {
+		t.Fatal("changed body was stored")
+	}
+}
+
+// keys accepts a signature from any of its keys (a stand-in for the
+// agent's key ring).
+type keys []sigkey.PublicKey
+
+func (k keys) Valid() bool { return len(k) > 0 }
+func (k keys) Verify(m, s []byte) bool {
+	for _, x := range k {
+		if x.Verify(m, s) {
+			return true
+		}
+	}
+	return false
+}

@@ -2,6 +2,34 @@
 
 Status: proposed, 10 Dec 2026. Owner of the change: core (`internal/events/redact.go`).
 
+**Status (core round 7, 10 Dec 2026):** item 1 APPLIED, item 3 APPLIED,
+item 2 PARTLY APPLIED.
+
+- Item 1: `RedactCommandLine` finds every rule's literal keywords in one
+  pass over the value (a bigram table, then a check per candidate) and
+  runs only the expressions whose keywords occur. Values with a non-ASCII
+  byte take the full path, because Go's `(?i)` folds the Kelvin sign and
+  the long s to `k` and `s`. Output is unchanged:
+  `TestRedactMatchesReference` compares it with the round 6 redactor on
+  8,000 generated lines plus hand-written ones (Unicode look-alikes,
+  every SR-10 form, 32 KB values). `isCommandKey` no longer uses a regexp.
+- Item 3: `BenchmarkRedactCommandLine` and `BenchmarkRedactReference`.
+  Measured on the 2-vCPU sandbox without `-race`: 32 KB of plain text
+  80 µs (was 16.7 ms), a 32 KB Java command line 122 µs (was 18 ms), 2 KB
+  3 µs (was 0.9 ms). `TestRedactPlainValueIsFast` fails if the 32 KB case
+  is not at least 20 times faster than the reference on the same machine
+  (an absolute limit would be flaky under `-race`). A value that does
+  contain a keyword still pays for its expression (a 32 KB line ending in
+  `--password=x` takes about 9 ms).
+- Item 2: the SR-10 forms (URL userinfo, `Authorization`/`Bearer`,
+  `-u user:pass`, `mysql -p`, `sshpass -p`, `az -p`, `/pass:`, `/p:`,
+  `/rp`, positional `net use` passwords, JWT, GitHub, Slack and AWS key
+  formats) were already in `events` since core round 6. NOT moved: the
+  collect lane's high-entropy token scanner and its `net user` rule. They
+  would change what every telemetry event carries, which this round was
+  asked not to do (identical output). The collect lane keeps its copy;
+  adopting them in `events` is a separate, output-changing change.
+
 ## Why
 
 1. **Cost.** `events.RedactCommandLine` runs on every event, in

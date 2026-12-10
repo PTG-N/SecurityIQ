@@ -33,6 +33,7 @@ Usage:
   devcp policy  <device|first> <file.json> [-wait 60]
   devcp package add <softwareId> <file.msi> --product-code {GUID} --name NAME [--version V] [--publisher P]
   devcp update  <device|first> <ARTIFACT_KIND_...> <version>
+  devcp rotate-key [-not-before +1m]   (new command key; agents switch at not_before, old key accepted 24 h more)
   devcp results [-n 20] [-json]
   devcp events  [-n 20] [-f] [-type TYPE] [-json]
   devcp uploads [-json]   (artefact bundles uploaded by COLLECT_ARTEFACT)
@@ -79,6 +80,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = cmdPackage(rest, stdout)
 	case "update":
 		err = cmdUpdate(rest, stdout)
+	case "rotate-key":
+		err = cmdRotateKey(rest, stdout)
 	case "results":
 		err = cmdResults(ctx, rest, stdout)
 	case "events":

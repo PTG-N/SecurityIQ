@@ -56,9 +56,15 @@ Replaces the bidirectional `Session` stream for v1:
 ```
 SessionRequest  { hello?: Hello, heartbeat: Heartbeat,
                   command_results: CommandResult[], policy_ack?: PolicyAck,
-                  update_status: UpdateStatus[] }
-SessionResponse { messages: ServerMessage[], poll_after_seconds: number }
+                  update_status: UpdateStatus[], command_key_sha256: string }
+SessionResponse { messages: ServerMessage[], poll_after_seconds: number,
+                  key_rotation?: KeyRotation }
 ```
+
+Both are proto messages too (`SessionRequest`, `SessionResponse`,
+`KeyRotation` in `agent.proto`); `TestSessionWireMatchesProto` keeps the
+Go types and the proto in step. `command_key_sha256` and `key_rotation`
+are described in "Command key rotation" below.
 
 - The server holds the request open for up to **25 seconds** and returns as
   soon as a message is queued for the device (or empty at timeout).
@@ -70,6 +76,14 @@ SessionResponse { messages: ServerMessage[], poll_after_seconds: number }
   makes execution at most once.
 - A command not acknowledged within its `expires_at` is marked expired by the
   server and never re-sent.
+- A `CommandResult` is the device's own report and is **self-reported
+  evidence** (security review SR-24): a compromised host can report
+  `SUCCEEDED` for an isolation it did not apply. The server must store it
+  as self-reported (not "authoritative", not confidence 1.0) and confirm
+  containment from another source, such as missing heartbeats and network
+  telemetry from other hosts, before treating it as verified. Results are
+  not signed by the device beyond the request signature, which proves only
+  that the enrolled key sent them.
 
 ## Signing keys: Ed25519 or P-256 (decision 8)
 
@@ -78,10 +92,146 @@ DER SubjectPublicKeyInfo holding an ECDSA P-256 key. Every signature below
 (commands, policy, artefacts) is then either a 64-byte Ed25519 signature, or
 an ES256 signature: ECDSA P-256 over SHA-256 of the signed bytes, as the
 64-byte `r||s` form that Azure Key Vault returns. **Only** that form is
-accepted; ASN.1 DER is refused (security review SR-21). Servers should
-normalise to low S (`s <= n/2`, replace `s` with `n - s` otherwise); devcp
-does, and a later agent may require it. P-256 lets the key stay inside a Key
-Vault Managed HSM. Agent: `internal/sigkey`.
+accepted; ASN.1 DER is refused (security review SR-21). P-256 lets the key
+stay inside a Key Vault Managed HSM. Agent: `internal/sigkey`.
+
+**Low S (SR-21).** Both `(r, s)` and `(r, n - s)` verify. The agent
+accepts either and does not require low S, on purpose:
+
+- Key Vault returns whichever S its nonce gives, so about half of its
+  signatures have a high S. Requiring low S would refuse them unless every
+  signer normalised first, and the control plane does not yet.
+- Nothing in the agent is keyed on signature bytes: commands are replayed
+  by id, artefacts by kind and version, policy by version, rotations by
+  `not_before`. A second valid form gains an attacker nothing.
+- The agent normalises instead: `sigkey.PublicKey.Canonical` maps both
+  forms to low S, and the agent stores only that form (artefact `.sig`
+  files, the rotation record). Accepting either S is exactly what checking
+  the normalised form accepts.
+
+Servers should still normalise to low S (`s <= n/2`; otherwise replace `s`
+with `n - s`). devcp does.
+
+## Command key rotation (security review SR-22)
+
+The command key learned at enrolment can be replaced without re-enrolment.
+The contract below is fixed; the control plane implements the same text.
+
+**Every session poll request** carries `command_key_sha256`: the lowercase
+hex SHA-256 of the bytes of the command key the agent treats as current
+(the encoding of `command_public_key`). Before any rotation that is the
+enrolment key; once a rotation's `not_before` has passed, it is the new
+key.
+
+**A session poll response** may carry an optional `key_rotation`:
+
+```
+KeyRotation { new_public_key: base64,   // bytes for sigkey.Parse: 32-byte Ed25519 or DER P-256
+              not_before: number,       // Unix seconds (a decimal string is also accepted)
+              signature: base64 }
+```
+
+The signature is made by the agent's **current** command key over
+length-prefixed fields, each `<decimal byte length>:<bytes>\n`, in this
+order:
+
+1. the literal `securityiq-key-rotation-v1`
+2. `device_id`
+3. the lowercase hex SHA-256 of the new key bytes (as sent in `new_public_key`)
+4. `not_before` as a decimal string
+
+The agent (`internal/agent/keyring.go`):
+
+- verifies the signature with its current key only (never with a key that
+  is merely inside a grace period);
+- refuses a rotation whose `not_before` is less than or equal to the last
+  accepted rotation's `not_before` (a replayed or older rotation). The
+  exact rotation already accepted is a silent no-op, so the server may
+  repeat it on every poll until the agent reports the new key;
+- refuses a rotation to its current key, a `not_before` that is not a
+  positive Unix time, and a key `sigkey.Parse` refuses;
+- stores the accepted rotation durably in `<state>/command-key-rotation.json`
+  (0600, written atomically; previous key, new key, `not_before`, device id
+  and the signature in canonical form). On every load the file must pass
+  the same trust checks as the other key files (`config.CheckPrivateFile`:
+  a regular file, not a link, owned by the agent's account or the
+  administrators, writable by nobody else) and its signature must verify.
+  A record that fails is an error, never ignored: the agent does not fall
+  back to the old key;
+- before `not_before`, accepts only the old key;
+- from `not_before`, for **24 hours**, accepts command, policy, artefact and
+  software-manifest signatures from **either** key, and reports the new
+  key in `command_key_sha256`;
+- after those 24 hours, accepts only the new key.
+
+One rotation is tracked at a time. A rotation accepted while the previous
+one is still before its `not_before` replaces it (it must then be signed by
+the old key, which is still current). A rotation accepted during a grace
+period ends that grace period: the oldest key is dropped at once. A fresh
+enrolment deletes any stored rotation; the enrolment key is the only trust
+anchor.
+
+**Golden vector** (also pinned by `TestKeyRotationSigningBytesGolden`):
+device `DEV-0123456789ABCDEF`, `not_before` 1765195200, current key the
+Ed25519 key with seed 32 × `0x07` (public key
+`6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=`, so `command_key_sha256` =
+`fe812c12f3ab4ce6ac5db69ac352f906cb1b11ef43fb33e252ef7ff552263889`), new
+key the Ed25519 public key with seed 32 × `0x08`
+(`E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o=`). Signed bytes:
+
+```
+26:securityiq-key-rotation-v1
+20:DEV-0123456789ABCDEF
+64:5c29b78f10a35a49a6231d08ee840a04bcc3a37a4f9d46df327dec56b8a9b7c9
+10:1765195200
+```
+
+Ed25519 signature (deterministic):
+`tL+fV4bx5S8iOHHjafR6iQ7MxWxQ2huVjE/4hkU/mYx79LZT6L7m1JvyQeCJkONry9+jPDBGt5wywIYLLlTsDQ==`.
+
+The control plane's own vector (`wire/key-rotation.ts`,
+`GOLDEN_KEY_ROTATION`; new key = the RFC 8032 test 1 Ed25519 public key
+`d75a9801…f707511a`, `not_before` 1765281600) gives
+`64:21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9` as the
+key hash field; the agent pins it too
+(`TestKeyRotationSigningBytesServerGolden`). Cross-checked on 10 Dec 2026
+(core round 7) with Node 22: the server's `keyRotationSigningBytes` gives
+the agent's vector above byte for byte, Node verifies the agent's Ed25519
+signature over it, and `interop-key-rotation.ts` passes. The server sends
+`not_before` as a decimal string (proto JSON int64); the agent accepts a
+string or a number.
+
+**Server side** (control-plane round 9,
+`proposals/control-plane-key-rotation.md`): one active rotation per tenant,
+started through `POST admin/command-key/rotations`; Key Vault creates a new
+non-exportable HSM key. The server chooses the signing key per device:
+the old key before `not_before`; during the grace period the new key only
+for devices that report its hash; after the grace period nothing at all
+for a device that never reported the new key, which must re-enrol.
+
+**What the server does after the switch.** Things signed earlier and kept
+by the agent were signed by the old key, so they stop verifying when the
+grace period ends. Once a device reports the new key in
+`command_key_sha256`, the server should, within the 24 hours:
+
+- re-send the policy in force: same version, same sections, signed by the
+  new key (the control plane re-signs a stored policy at delivery when its
+  signature is by another key than the device's). The agent replaces the stored signature and does not re-apply
+  the policy (`policy.Store.Accept`);
+- re-send an `UpdateNotice` for each artefact kind installed on the device,
+  same version and SHA-256. The agent sees the stored signature is not by
+  the current key, downloads the artefact again and stores only the new
+  signature (`applied`, "signature by the current command key stored").
+
+An agent restarted after the grace period with an old-key policy ignores
+it, announces an empty policy version in `hello`, and the server re-sends
+the policy as usual.
+
+devcp: `devcp rotate-key [-not-before +1m]` generates a new key of the same
+type, sends the rotation on every poll until the device reports the new key,
+signs with the new key from `not_before`, and re-sends the stored policy
+when the device switches (`cmd/devcp/rotate.go`). It does not re-send
+artefact notices; use `devcp update` again.
 
 ## Long-running commands (decision 3)
 
@@ -208,9 +358,18 @@ bytes exactly as sent (base64-decoded).
 
 | Key | Holder | Use |
 | --- | --- | --- |
-| Device key (Ed25519) | Agent, in TPM / Secure Enclave / OS keystore | Request signatures; CSR |
+| Device key (Ed25519) | Agent: today a 0600 file, sealed with DPAPI machine scope on Windows (`KEY_BACKEND_DPAPI_MACHINE`, SR-22); TPM / Secure Enclave later | Request signatures; CSR |
 | Device CA | Control plane, per tenant, in a KMS/HSM | Issues client certificates |
-| Command key (ES256 P-256 in production; Ed25519 accepted) | Control plane, per tenant, in a KMS/HSM | Signs commands, policy and artefacts |
+| Command key (ES256 P-256 in production; Ed25519 accepted) | Control plane, per tenant, in a KMS/HSM | Signs commands, policy, artefacts and key rotations; rotated with a signed `key_rotation` (see "Command key rotation") |
+
+`EnrolRequest.key_backend` says honestly where the device key lives
+(SR-22): `KEY_BACKEND_SOFTWARE` for a plain 0600 file;
+`KEY_BACKEND_DPAPI_MACHINE` (5, added 10 Dec 2026) on Windows, where the
+file is sealed with DPAPI machine scope, which any process on the host can
+unseal, so the file ACL is the real protection; `KEY_BACKEND_OS_KEYSTORE`,
+`KEY_BACKEND_TPM2` and `KEY_BACKEND_SECURE_ENCLAVE` only for keys that
+really live there (none today). A server that does not know value 5 must
+score it like `SOFTWARE`.
 
 The command key never leaves the KMS in production. Development may use a
 key file referenced by `AGENT_COMMAND_KEY_FILE`, refused when

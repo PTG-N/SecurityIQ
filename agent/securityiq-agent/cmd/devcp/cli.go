@@ -134,6 +134,9 @@ func cmdDevices(args []string, out io.Writer) error {
 			mods = append(mods, s)
 		}
 		fmt.Fprintf(out, "  %s modules: %s\n", d.DeviceID, strings.Join(mods, ", "))
+		if d.CommandKeySHA256 != "" {
+			fmt.Fprintf(out, "  %s command key: %s\n", d.DeviceID, shortHash(d.CommandKeySHA256))
+		}
 		if p := d.Posture; p != nil {
 			fmt.Fprintf(out, "  %s posture: %s (received %s ago)\n", d.DeviceID, summaryLine(p.Summary),
 				time.Since(p.ReceivedAt).Round(time.Second))

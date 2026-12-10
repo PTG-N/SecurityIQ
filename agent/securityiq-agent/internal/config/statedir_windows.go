@@ -147,6 +147,16 @@ func secureStateDir(dir string) error {
 // daclIsSafe: the DACL is protected (no inheritance from the parent) and no
 // allow entry grants write access to anyone but the trusted accounts.
 func daclIsSafe(path string, trusted func(string) bool) (bool, error) {
+	return daclAllowsOnly(path, trusted, true)
+}
+
+// daclIsSafeFile: like daclIsSafe, but the DACL may be inherited (a file
+// inside the protected state directory).
+func daclIsSafeFile(path string, trusted func(string) bool) (bool, error) {
+	return daclAllowsOnly(path, trusted, false)
+}
+
+func daclAllowsOnly(path string, trusted func(string) bool, mustBeProtected bool) (bool, error) {
 	_, dacl, sd, err := securityInfo(path, daclSecurityInformation)
 	if err != nil {
 		return false, err
@@ -157,7 +167,7 @@ func daclIsSafe(path string, trusted func(string) bool) (bool, error) {
 	if r, _, e := procGetSecurityDescriptorCtrl.Call(sd, uintptr(unsafe.Pointer(&control)), uintptr(unsafe.Pointer(&rev))); r == 0 {
 		return false, fmt.Errorf("GetSecurityDescriptorControl: %v", e)
 	}
-	if control&seDaclProtected == 0 || dacl == nil {
+	if (mustBeProtected && control&seDaclProtected == 0) || dacl == nil {
 		return false, nil // inherits, or a NULL DACL (everyone has full access)
 	}
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
@@ -208,6 +218,41 @@ func setProtectedDACL(path, self string) error {
 	if r, _, _ := procSetNamedSecurityInfoW.Call(uintptr(unsafe.Pointer(p)), seFileObject,
 		daclSecurityInformation|protectedDaclSecurityInfo, 0, 0, dacl, 0); r != 0 {
 		return fmt.Errorf("SetNamedSecurityInfo: %v", syscall.Errno(r))
+	}
+	return nil
+}
+
+func checkPrivateFile(path string, fi os.FileInfo) error {
+	if d, ok := fi.Sys().(*syscall.Win32FileAttributeData); ok && d.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("%w: %s is a reparse point", ErrUnsafeStateDir, path)
+	}
+	self, err := selfSID()
+	if err != nil {
+		return fmt.Errorf("%w: cannot read the agent's account: %v", ErrUnsafeStateDir, err)
+	}
+	owner, _, sd, err := securityInfo(path, ownerSecurityInformation)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsafeStateDir, err)
+	}
+	defer localFree(sd)
+	o, err := owner.String()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsafeStateDir, err)
+	}
+	trusted := func(sid string) bool {
+		return sid == sidSystem || sid == sidAdministrators || sid == sidTrustedInstaller || sid == self
+	}
+	if !trusted(o) {
+		return fmt.Errorf("%w: %s is owned by %s", ErrUnsafeStateDir, path, o)
+	}
+	// The file inherits the state directory's protected DACL; refuse one
+	// that grants write access to anybody else.
+	ok, err := daclIsSafeFile(path, trusted)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsafeStateDir, err)
+	}
+	if !ok {
+		return fmt.Errorf("%w: %s grants write access to an untrusted account", ErrUnsafeStateDir, path)
 	}
 	return nil
 }

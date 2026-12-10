@@ -33,7 +33,7 @@ var moduleReadable = func() map[string]bool {
 // It fails closed: an unknown kind, a missing key, a current file that
 // matches no signed version, or a bad signature is an error. When no
 // artefact of the kind was ever installed it returns module.ErrNoArtefact.
-func ReadVerifiedArtifact(stateDir string, key sigkey.PublicKey, kind string) ([]byte, string, error) {
+func ReadVerifiedArtifact(stateDir string, key sigkey.Verifier, kind string) ([]byte, string, error) {
 	limit, ok := artifactLimits[kind]
 	if !ok {
 		return nil, "", fmt.Errorf("unknown artefact kind %q", kind)
@@ -55,8 +55,8 @@ func ReadVerifiedArtifact(stateDir string, key sigkey.PublicKey, kind string) ([
 
 // signedVersionFor finds the <kind>/<version> file with this digest and size
 // and verifies its signature. Only files of the right size are hashed.
-func signedVersionFor(stateDir string, key sigkey.PublicKey, kind string, sum []byte, size int64) (string, error) {
-	if !key.Valid() {
+func signedVersionFor(stateDir string, key sigkey.Verifier, kind string, sum []byte, size int64) (string, error) {
+	if !sigkey.Usable(key) {
 		return "", errors.New("no command key to verify the artefact against")
 	}
 	dir := filepath.Join(stateDir, "artifacts", kind)
@@ -81,7 +81,7 @@ func signedVersionFor(stateDir string, key sigkey.PublicKey, kind string, sum []
 		if err != nil {
 			return "", fmt.Errorf("signature for %s %s: %w", kind, name, err)
 		}
-		if !verifyArtifactSignature(key, kind, name, sum, sig) {
+		if _, ok := verifyArtifactSignature(key, kind, name, sum, sig); !ok {
 			return "", fmt.Errorf("%s %s: signature does not verify", kind, name)
 		}
 		return name, nil
@@ -94,17 +94,13 @@ func (a *Agent) readVerifiedArtefact(kind string) ([]byte, string, error) {
 	if !moduleReadable[kind] {
 		return nil, "", fmt.Errorf("artefact kind %q is not readable by modules", kind)
 	}
-	if a.creds == nil {
+	if a.keys == nil {
 		if _, err := os.Stat(ArtifactPath(a.cfg.StateDir, kind)); errors.Is(err, os.ErrNotExist) {
 			return nil, "", module.ErrNoArtefact
 		}
 		return nil, "", errors.New("device is not enrolled: no command key to verify against")
 	}
-	key, err := a.creds.commandKey()
-	if err != nil {
-		return nil, "", err
-	}
-	return ReadVerifiedArtifact(a.cfg.StateDir, key, kind)
+	return ReadVerifiedArtifact(a.cfg.StateDir, a.keys, kind)
 }
 
 // ReadVerifiedArtefact is module.VerifiedArtefacts for the agent's own
