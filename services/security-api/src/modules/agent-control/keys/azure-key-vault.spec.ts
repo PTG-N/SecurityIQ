@@ -1,18 +1,18 @@
 import { loadAgentControlConfig } from '../agent-control.config';
 import {
-  KeyObject, X509Certificate, constants, createPublicKey, generateKeyPairSync, privateDecrypt, publicEncrypt,
+  KeyObject, X509Certificate, constants, createHash, createPublicKey, generateKeyPairSync, privateDecrypt, publicEncrypt, sign,
 } from 'crypto';
 import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { verifyEd25519 } from '../wire/ed25519';
-import { buildCsr, buildSelfSignedCa, parseAndVerifyCsr } from '../wire/x509';
+import { buildCsr, buildSelfSignedCa, buildSelfSignedCaWith, ecdsaRawToDer, parseAndVerifyCsr, parseCaCertificate } from '../wire/x509';
 import {
   AzureCredential, KeyVaultClient, KeyVaultCommandKeyProvider, KeyVaultDeviceCaProvider, KeyVaultWrappedCommandKeyProvider,
   createWrappedCommandKey, keyVaultName,
 } from './azure-key-vault';
 import { commandSigningBytes } from '../wire/canonical';
-import { parseCommandPublicKey, verifyCommandSignature } from '../wire/sigkey';
+import { p256SpkiFromXY, parseCommandPublicKey, verifyCommandSignature } from '../wire/sigkey';
 import { CommandKeyUnavailableError, DeviceCaUnavailableError } from './providers';
 
 const VAULT = 'https://siq-test.vault.azure.net';
@@ -50,6 +50,10 @@ function fakeVault(opts: { ecKty?: string; rsaKty?: string; cmdKty?: string; cmd
     const u = new URL(url);
     if (u.searchParams.get('api-version') !== '7.4') return json(400, { error: { code: 'BadParameter' } });
     const parts = u.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'secrets' && init.method === 'PUT') {
+      secrets.set(parts[1], JSON.parse(init.body).value);
+      return json(200, { id: `${VAULT}/secrets/${parts[1]}/v1` });
+    }
     if (parts[0] === 'secrets') {
       const v = secrets.get(parts[1]);
       return v ? json(200, { value: v }) : json(404, { error: { code: 'SecretNotFound' } });
@@ -205,6 +209,44 @@ describe('KeyVaultDeviceCaProvider (EC-HSM P-256, ES256)', () => {
     v.secrets.set(`siq-device-ca-cert-${TENANT}`, buildSelfSignedCa(generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey, 'x', new Date(), 86400));
     await expect(provider(v).caFor(TENANT)).rejects.toThrow(/does not match/);
     await expect(provider(fakeVault()).caFor('22222222-2222-4222-8222-222222222222')).rejects.toThrow(/SecretNotFound|404/);
+  });
+});
+
+describe('tools/make-device-ca: a CA certificate for a non-exportable HSM key', () => {
+  it('is signed inside the vault, accepted by the API parser and the provider, and issues verifiable client certificates', async () => {
+    const v = fakeVault();
+    v.secrets.clear(); // a fresh tenant: key only, no certificate yet
+    const key = await v.client.getKey(`siq-device-ca-${TENANT}`);
+    const spki = p256SpkiFromXY(key.x as Buffer, key.y as Buffer);
+    const pem = await buildSelfSignedCaWith(spki, {
+      algorithm: 'ecdsa-p256-sha256',
+      sign: async (tbs) => ecdsaRawToDer(await v.client.sign(key.kid, 'ES256', createHash('sha256').update(tbs).digest())),
+    }, `SecurityIQ Device CA ${TENANT}`, new Date(), 1825 * 86400);
+    const parsed = parseCaCertificate(Buffer.from(pem));
+    expect(parsed.keyAlgorithm).toBe('ecdsa-p256');
+    expect(parsed.x509.ca).toBe(true);
+    expect(new X509Certificate(pem).verify(createPublicKey(v.ec))).toBe(true);
+    await v.client.setSecret(`siq-device-ca-cert-${TENANT}`, pem);
+    const ca = await new KeyVaultDeviceCaProvider({
+      client: v.client, keyTemplate: 'siq-device-ca-{tenant}', certSecretTemplate: 'siq-device-ca-cert-{tenant}',
+      lifetimeSeconds: 30 * 86400, cacheSeconds: 3600, requireHsm: true,
+    }).caFor(TENANT);
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const cert = await ca!.issue(parseAndVerifyCsr(buildCsr(privateKey, 'DEV-0123456789ABCDEF')).spki, 'DEV-0123456789ABCDEF', TENANT, new Date());
+    expect(new X509Certificate(cert.der).verify(createPublicKey(v.ec))).toBe(true);
+    expect(new X509Certificate(cert.der).checkIssued(new X509Certificate(pem))).toBe(true);
+  });
+
+  it('refuses a signer whose signature does not match the CA key, and a non-P-256 key', async () => {
+    const v = fakeVault();
+    const key = await v.client.getKey(`siq-device-ca-${TENANT}`);
+    const spki = p256SpkiFromXY(key.x as Buffer, key.y as Buffer);
+    const other = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+    await expect(buildSelfSignedCaWith(spki, { algorithm: 'ecdsa-p256-sha256', sign: async (tbs) => sign('sha256', tbs, other) },
+      'x', new Date(), 86400)).rejects.toThrow(/does not verify/);
+    const ed = createPublicKey(generateKeyPairSync('ed25519').privateKey).export({ format: 'der', type: 'spki' }) as Buffer;
+    await expect(buildSelfSignedCaWith(ed, { algorithm: 'ecdsa-p256-sha256', sign: async () => Buffer.alloc(0) }, 'x', new Date(), 86400))
+      .rejects.toThrow(/P-256/);
   });
 });
 

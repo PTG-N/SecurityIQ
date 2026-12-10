@@ -377,6 +377,41 @@ function finish(tbs: Buffer, alg: CaSigner['algorithm'], signature: Buffer, seri
 }
 
 /**
+ * Self-signed P-256 device CA whose private key stays in an HSM (Key Vault /
+ * Managed HSM): the same certificate shape as buildSelfSignedCa, signed by
+ * `signer` (ES256, DER signature) over the CA's own SPKI. The signature is
+ * verified with that SPKI before the PEM is returned. Used once per tenant by
+ * tools/make-device-ca.ts.
+ */
+export async function buildSelfSignedCaWith(
+  spki: Buffer, signer: CaSigner, commonName: string, now: Date, lifetimeSeconds: number,
+): Promise<string> {
+  if (signer.algorithm !== 'ecdsa-p256-sha256') throw new Error('an HSM device CA must be ECDSA P-256 (ES256)');
+  const key = createPublicKey({ key: spki, format: 'der', type: 'spki' });
+  if (key.asymmetricKeyType !== 'ec' || (key.asymmetricKeyDetails as { namedCurve?: string } | undefined)?.namedCurve !== 'prime256v1') {
+    throw new Error('the CA public key must be P-256');
+  }
+  const name = SEQ(SET(SEQ(OID_CN, UTF8(commonName))));
+  const tbs = SEQ(
+    tlv(0xa0, tlv(0x02, Buffer.from([2]))),
+    positiveSerial(),
+    ALG_ECDSA_SHA256,
+    name,
+    SEQ(time(new Date(now.getTime() - 60_000)), time(new Date(now.getTime() + lifetimeSeconds * 1000))),
+    name,
+    spki,
+    tlv(0xa3, SEQ(
+      ext(OID_BASIC_CONSTRAINTS, true, SEQ(BOOL_TRUE)),
+      ext(OID_KEY_USAGE, true, tlv(0x03, Buffer.from([0x01, 0x06]))), // keyCertSign, cRLSign
+      ext(OID_SKI, false, OCTETS(keyId(spki))),
+    )),
+  );
+  const sig = await signer.sign(tbs);
+  if (!verify('sha256', tbs, { key, dsaEncoding: 'der' }, sig)) throw new Error('the HSM signature does not verify with the CA public key');
+  return toPem(SEQ(tbs, ALG_ECDSA_SHA256, BITS(sig)), 'CERTIFICATE');
+}
+
+/**
  * Self-signed CA for development and tests (Ed25519 or P-256 KeyObject).
  * Never used in production: there the CA certificate is made once, offline or
  * by Key Vault, and only its PEM is configured.

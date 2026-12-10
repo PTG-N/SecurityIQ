@@ -222,6 +222,15 @@ export class KeyVaultClient {
     return body.value;
   }
 
+  /**
+   * Store a secret (operator tooling only: tools/make-device-ca.ts). The API
+   * itself never writes secrets and needs no secrets/set permission.
+   */
+  async setSecret(name: string, value: string, contentType = 'application/x-pem-file'): Promise<void> {
+    if (!NAME_RE.test(name)) throw new Error('invalid secret name');
+    await this.request('PUT', `${this.vaultUrl}/secrets/${name}`, { value, contentType });
+  }
+
   /** A kid must point into THIS vault: a blob or response naming another vault is refused. */
   checkKid(kid: string): void {
     if (typeof kid !== 'string' || !kid.startsWith(`${this.vaultUrl}/keys/`)
