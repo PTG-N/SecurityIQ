@@ -78,7 +78,17 @@ type ArchivePolicy struct {
 	MaxMemberMB int64    `json:"max_member_mb,omitempty"`
 	MaxRatio    int64    `json:"max_ratio,omitempty"`
 	MaxTime     Duration `json:"max_time,omitempty"`
+	// Unscannable: "report" (default) raises SIQ.Heuristics.Archive.Incomplete
+	// or .Encrypted when part of an archive could not be inspected; "ignore"
+	// raises neither. Either way the verdict is "incomplete", never clean.
+	Unscannable string `json:"unscannable,omitempty"`
 }
+
+// Values of archives.unscannable.
+const (
+	UnscannableReport = "report"
+	UnscannableIgnore = "ignore"
+)
 
 // AllowListPolicy is the device-group allow-list. It complements the
 // allow entries and ignore_rules of signed hash sets.
@@ -363,6 +373,8 @@ func (a ArchivePolicy) validate() error {
 		return fmt.Errorf("max_ratio must be %d..%d", floorArchiveRatio, ceilArchiveRatio)
 	case time.Duration(a.MaxTime) > ceilArchiveTime:
 		return fmt.Errorf("max_time must not exceed %s", ceilArchiveTime)
+	case a.Unscannable != "" && a.Unscannable != UnscannableReport && a.Unscannable != UnscannableIgnore:
+		return fmt.Errorf("unscannable must be %q or %q", UnscannableReport, UnscannableIgnore)
 	}
 	return nil
 }
@@ -448,6 +460,8 @@ func (a ArchivePolicy) limits() ArchiveLimits {
 		MaxMember:   a.MaxMemberMB << 20,
 		MaxRatio:    a.MaxRatio,
 		MaxDuration: time.Duration(a.MaxTime),
+
+		IgnoreUnscannable: a.Unscannable == UnscannableIgnore,
 	}
 }
 

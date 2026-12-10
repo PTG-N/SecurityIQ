@@ -118,7 +118,17 @@
 // library, nested up to archives.max_depth (3), within a member count, a
 // total and per-member decompressed size, a ratio to the size on disk (a
 // larger ratio raises SIQ.Heuristics.Archive.Bomb, medium) and a time
-// budget per file. Encrypted zip members are counted, not opened.
+// budget per file. Encrypted zip members are counted, not opened. An
+// archive that could not be fully inspected (a limit hit, a member skipped
+// for size, corruption or depth, or an encrypted member) is never reported
+// clean (SR2-08): its verdict is "incomplete" with archive.reasons (size,
+// ratio, depth, time, members, encrypted, corrupt, budget), unless a
+// detection makes it suspicious or malicious. With archives.unscannable
+// "report" (default) it carries SIQ.Heuristics.Archive.Incomplete (low)
+// and/or SIQ.Heuristics.Archive.Encrypted (low; medium when an encrypted
+// member has an executable or script extension) and a scan_result event is
+// emitted; "ignore" drops those findings and the event, but the verdict stays
+// "incomplete" and the file is never cached as clean.
 //
 // Scheduled scans: schedule is the full scan; quick_schedule scans the
 // platform's drop locations (downloads, desktop, temp, startup folders) to

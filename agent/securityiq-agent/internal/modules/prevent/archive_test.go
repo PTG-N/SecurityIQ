@@ -157,7 +157,7 @@ func TestArchiveDepthLimit(t *testing.T) {
 		data = mkZip(t, member{name: fmt.Sprintf("level%d.zip", i), data: data})
 	}
 	r := scanBytesAsFile(t, e, "deep.zip", data, Limits{})
-	if r.Verdict != VerdictClean || r.Archive == nil || !strings.Contains(r.Archive.Incomplete, "nesting deeper than 3") {
+	if r.Verdict != VerdictIncomplete || r.Archive == nil || !strings.Contains(r.Archive.Incomplete, "nesting deeper than 3") {
 		t.Fatalf("deep = %+v %+v", r, r.Archive)
 	}
 	r = scanBytesAsFile(t, e, "deep.zip", data, Limits{Archive: ArchiveLimits{MaxDepth: 6}})
@@ -279,7 +279,7 @@ func manyMembers(n int) []member {
 func TestArchiveEncryptedAndCorrupt(t *testing.T) {
 	e := markerEngine(t)
 	r := scanBytesAsFile(t, e, "enc.zip", mkZip(t, member{name: "secret.bin", data: sample(), enc: true}, member{name: "ok.txt", data: []byte("x")}), Limits{})
-	if r.Archive.Encrypted != 1 || r.Verdict != VerdictClean {
+	if r.Archive.Encrypted != 1 || r.Verdict != VerdictIncomplete {
 		t.Fatalf("encrypted: %+v %+v", r, r.Archive)
 	}
 	// Truncated archives never panic and still report what was readable.
@@ -314,7 +314,7 @@ func TestArchivePacedByBudget(t *testing.T) {
 	calls := 0
 	sb := &scanBuffer{pace: func() bool { calls++; return calls < 2 }}
 	r := e.ScanFile(p, Limits{}, sb)
-	if r.Archive == nil || r.Archive.Incomplete != "resource budget unavailable" || r.Verdict != VerdictClean {
+	if r.Archive == nil || r.Archive.Incomplete != "resource budget unavailable" || r.Verdict != VerdictIncomplete {
 		t.Fatalf("paced = %+v %+v", r, r.Archive)
 	}
 	// An incomplete archive is never cached as clean.

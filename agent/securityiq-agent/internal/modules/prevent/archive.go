@@ -22,12 +22,44 @@ import (
 // file. Nested archives are followed up to ArchiveLimits.MaxDepth. Every
 // byte decompressed counts against a total cap, a ratio to the size of the
 // file on disk (zip bombs), and a per-file time budget; members are paced
-// with the resource governor. When a limit is hit the archive is reported
-// as incomplete and what was scanned so far still counts.
+// with the resource governor. When a limit is hit, or a member is skipped
+// (too large, corrupt, encrypted, nested too deep), what was scanned so far
+// still counts but the file is never reported clean (SR2-08): the verdict is
+// "incomplete" unless a detection makes it suspicious or malicious, and
+// ArchiveInfo.Reasons says why. With archives.unscannable "report" (the
+// default) a SIQ.Heuristics.Archive.Incomplete (low) and/or
+// SIQ.Heuristics.Archive.Encrypted (low, medium for an executable or script
+// member) finding is raised; "ignore" raises neither but keeps the verdict.
 
 // RuleArchiveBomb is the finding raised when an archive expands past
 // ArchiveLimits.MaxRatio times its size on disk.
 const RuleArchiveBomb = "SIQ.Heuristics.Archive.Bomb"
+
+// RuleArchiveIncomplete is raised when a limit or a skipped member left part
+// of an archive uninspected (SR2-08).
+const RuleArchiveIncomplete = "SIQ.Heuristics.Archive.Incomplete"
+
+// RuleArchiveEncrypted is raised when an archive holds encrypted members,
+// which cannot be inspected (SR2-08).
+const RuleArchiveEncrypted = "SIQ.Heuristics.Archive.Encrypted"
+
+// Reasons an archive could not be fully inspected (ArchiveInfo.Reasons).
+const (
+	ReasonSize      = "size"      // total or per-member decompressed size, or a nested zip too large to expand
+	ReasonRatio     = "ratio"     // expansion ratio (also raises RuleArchiveBomb)
+	ReasonDepth     = "depth"     // nesting deeper than max_depth
+	ReasonTime      = "time"      // per-file time budget
+	ReasonMembers   = "members"   // member count
+	ReasonEncrypted = "encrypted" // encrypted member
+	ReasonCorrupt   = "corrupt"   // unreadable container or member
+	ReasonBudget    = "budget"    // resource governor refused
+)
+
+// unscannableRule reports whether rule is one of the findings that only
+// say an archive was not fully inspected.
+func unscannableRule(rule string) bool {
+	return rule == RuleArchiveIncomplete || rule == RuleArchiveEncrypted
+}
 
 // ArchiveLimits bound the expansion of one file on disk.
 type ArchiveLimits struct {
@@ -38,6 +70,9 @@ type ArchiveLimits struct {
 	MaxMember   int64         // larger members are skipped
 	MaxRatio    int64         // decompressed bytes / bytes on disk
 	MaxDuration time.Duration // per file on disk
+	// IgnoreUnscannable (archives.unscannable "ignore") suppresses the
+	// Incomplete and Encrypted findings; the verdict is still incomplete.
+	IgnoreUnscannable bool
 }
 
 // DefaultArchiveLimits fill zero fields.
@@ -89,7 +124,33 @@ type ArchiveInfo struct {
 	Bytes      int64  `json:"bytes"`
 	Encrypted  int    `json:"encrypted,omitempty"`
 	Skipped    int    `json:"skipped,omitempty"`
-	Incomplete string `json:"incomplete,omitempty"` // first limit hit
+	Incomplete string `json:"incomplete,omitempty"` // first limit hit or member skipped, in words
+	// Reasons lists, once each and in order of occurrence, why part of the
+	// archive was not inspected (Reason* constants). Empty means complete.
+	Reasons []string `json:"reasons,omitempty"`
+	// EncryptedNames are the first encrypted member names, for reporting.
+	EncryptedNames []string `json:"encrypted_names,omitempty"`
+}
+
+// maxEncryptedNames caps ArchiveInfo.EncryptedNames.
+const maxEncryptedNames = 8
+
+// executableExt are member extensions that run or script when opened.
+var executableExt = map[string]bool{
+	".exe": true, ".dll": true, ".scr": true, ".com": true, ".pif": true, ".cpl": true, ".sys": true,
+	".msi": true, ".msp": true, ".bat": true, ".cmd": true, ".ps1": true, ".psm1": true, ".vbs": true,
+	".vbe": true, ".js": true, ".jse": true, ".wsf": true, ".wsh": true, ".hta": true, ".lnk": true,
+	".jar": true, ".sh": true, ".py": true, ".pl": true, ".app": true, ".dmg": true, ".pkg": true,
+	".iso": true, ".img": true, ".docm": true, ".xlsm": true, ".pptm": true, ".elf": true, ".so": true,
+	".dylib": true,
+}
+
+func executableName(name string) bool {
+	i := strings.LastIndexByte(name, '.')
+	if i < 0 || strings.ContainsAny(name[i:], "/\\") {
+		return false
+	}
+	return executableExt[strings.ToLower(name[i:])]
 }
 
 var errArchStop = errors.New("archive limit")
@@ -108,19 +169,80 @@ type archScan struct {
 	halt     bool // a limit stopped the expansion
 }
 
-func (s *archScan) stop(reason string) error {
+// note records that part of the archive was not inspected.
+func (s *archScan) note(code, detail string) {
+	if s.info.Incomplete == "" {
+		s.info.Incomplete = detail
+	}
+	for _, r := range s.info.Reasons {
+		if r == code {
+			return
+		}
+	}
+	s.info.Reasons = append(s.info.Reasons, code)
+}
+
+// stop halts the expansion; only the first limit is recorded, as later
+// stops are its consequences.
+func (s *archScan) stop(code, detail string) error {
 	if !s.halt {
 		s.halt = true
-		s.info.Incomplete = reason
+		s.note(code, detail)
 	}
 	return errArchStop
 }
 
 func (s *archScan) bomb(detail string) error {
-	s.findings = append(s.findings, Finding{Source: "heuristic", Rule: RuleArchiveBomb,
-		Description: "archive expands beyond its limits: " + detail, Severity: events.SevMedium,
-		Technique: "T1499", Tactic: "impact"})
-	return s.stop(detail)
+	if !s.halt {
+		s.findings = append(s.findings, Finding{Source: "heuristic", Rule: RuleArchiveBomb,
+			Description: "archive expands beyond its limits: " + detail, Severity: events.SevMedium,
+			Technique: "T1499", Tactic: "impact"})
+	}
+	return s.stop(ReasonRatio, detail)
+}
+
+// encrypted records an encrypted member, which cannot be inspected.
+func (s *archScan) encrypted(name string) {
+	s.info.Encrypted++
+	if len(s.info.EncryptedNames) < maxEncryptedNames {
+		s.info.EncryptedNames = append(s.info.EncryptedNames, name)
+	}
+	s.note(ReasonEncrypted, "encrypted member "+name)
+}
+
+// unscannableFindings returns the findings that say the archive was not
+// fully inspected; none when complete or when the policy ignores them.
+func (s *archScan) unscannableFindings() []Finding {
+	if len(s.info.Reasons) == 0 || s.al.IgnoreUnscannable {
+		return nil
+	}
+	var out []Finding
+	var other []string
+	for _, r := range s.info.Reasons {
+		// A ratio stop already raised RuleArchiveBomb; encrypted members
+		// get their own finding.
+		if r != ReasonRatio && r != ReasonEncrypted {
+			other = append(other, r)
+		}
+	}
+	if len(other) > 0 {
+		out = append(out, Finding{Source: "heuristic", Rule: RuleArchiveIncomplete,
+			Description: fmt.Sprintf("archive not fully inspected (%s): %s", strings.Join(other, ", "), s.info.Incomplete),
+			Severity:    events.SevLow, Technique: "T1027", Tactic: "defense-evasion"})
+	}
+	if s.info.Encrypted > 0 {
+		sev, first := events.SevLow, s.info.EncryptedNames[0]
+		for _, n := range s.info.EncryptedNames {
+			if executableName(n) {
+				sev, first = events.SevMedium, n
+				break
+			}
+		}
+		out = append(out, Finding{Source: "heuristic", Rule: RuleArchiveEncrypted,
+			Description: fmt.Sprintf("%d encrypted archive member(s) could not be inspected", s.info.Encrypted),
+			Severity:    sev, Member: first, Technique: "T1027.013", Tactic: "defense-evasion"})
+	}
+	return out
 }
 
 // countReader charges every decompressed byte to the scan and enforces the
@@ -138,10 +260,10 @@ func (c *countReader) Read(p []byte) (int, error) {
 		return n, s.bomb(fmt.Sprintf("expanded more than %dx its %d bytes on disk", s.al.MaxRatio, s.onDisk))
 	}
 	if s.info.Bytes > s.al.MaxTotal {
-		return n, s.stop(fmt.Sprintf("more than %d decompressed bytes", s.al.MaxTotal))
+		return n, s.stop(ReasonSize, fmt.Sprintf("more than %d decompressed bytes", s.al.MaxTotal))
 	}
 	if s.now().After(s.deadline) {
-		return n, s.stop("archive time budget spent")
+		return n, s.stop(ReasonTime, "archive time budget spent")
 	}
 	return n, err
 }
@@ -184,7 +306,7 @@ func (e *Engine) scanArchive(res *FileResult, f string, ra io.ReaderAt, size int
 	s.deadline = s.now().Add(al.MaxDuration)
 	_ = s.container(f, ra, io.NewSectionReader(ra, 0, size), size, "", 1)
 	res.Archive = s.info
-	res.Findings = dropContainerEchoes(append(res.Findings, s.findings...))
+	res.Findings = dropContainerEchoes(append(append(res.Findings, s.findings...), s.unscannableFindings()...))
 }
 
 // dropContainerEchoes removes a rule finding on a container (the file
@@ -232,6 +354,7 @@ func (s *archScan) container(f string, ra io.ReaderAt, r io.Reader, size int64, 
 		// skip. Member names are only reported, never used as paths.
 		if err != nil && !(errors.Is(err, zip.ErrInsecurePath) && zr != nil) {
 			s.info.Skipped++
+			s.note(ReasonCorrupt, "unreadable zip "+displayContainer(prefix))
 			return nil
 		}
 		for _, zf := range zr.File {
@@ -240,7 +363,7 @@ func (s *archScan) container(f string, ra io.ReaderAt, r io.Reader, size int64, 
 			}
 			name := prefix + cleanMemberName(zf.Name)
 			if zf.Flags&1 != 0 {
-				s.info.Encrypted++
+				s.encrypted(name)
 				continue
 			}
 			if zf.CompressedSize64 > 0 && zf.UncompressedSize64/zf.CompressedSize64 > uint64(s.al.MaxRatio) &&
@@ -249,11 +372,13 @@ func (s *archScan) container(f string, ra io.ReaderAt, r io.Reader, size int64, 
 			}
 			if zf.UncompressedSize64 > uint64(s.al.MaxMember) {
 				s.info.Skipped++
+				s.note(ReasonSize, fmt.Sprintf("member %s larger than %d bytes", name, s.al.MaxMember))
 				continue
 			}
 			rc, err := zf.Open()
 			if err != nil {
 				s.info.Skipped++
+				s.note(ReasonCorrupt, "unreadable member "+name)
 				continue
 			}
 			err = s.member(rc, name, depth)
@@ -266,6 +391,7 @@ func (s *archScan) container(f string, ra io.ReaderAt, r io.Reader, size int64, 
 		gz, err := gzip.NewReader(r)
 		if err != nil {
 			s.info.Skipped++
+			s.note(ReasonCorrupt, "unreadable gzip "+displayContainer(prefix))
 			return nil
 		}
 		defer gz.Close()
@@ -287,6 +413,7 @@ func (s *archScan) container(f string, ra io.ReaderAt, r io.Reader, size int64, 
 					return errArchStop
 				}
 				s.info.Skipped++
+				s.note(ReasonCorrupt, "unreadable tar "+displayContainer(prefix))
 				return nil
 			}
 			if h.Typeflag != tar.TypeReg {
@@ -294,6 +421,7 @@ func (s *archScan) container(f string, ra io.ReaderAt, r io.Reader, size int64, 
 			}
 			if h.Size > s.al.MaxMember {
 				s.info.Skipped++
+				s.note(ReasonSize, fmt.Sprintf("member %s larger than %d bytes", prefix+cleanMemberName(h.Name), s.al.MaxMember))
 				continue
 			}
 			if err := s.member(tr, prefix+cleanMemberName(h.Name), depth); err != nil {
@@ -304,18 +432,27 @@ func (s *archScan) container(f string, ra io.ReaderAt, r io.Reader, size int64, 
 	return nil
 }
 
+// displayContainer names a container for a message: the file itself or a
+// nested member (prefix ends with '!').
+func displayContainer(prefix string) string {
+	if prefix == "" {
+		return "file"
+	}
+	return strings.TrimSuffix(prefix, "!")
+}
+
 // member scans one decompressed member: hash, rules, and expansion when
 // it is itself an archive.
 func (s *archScan) member(r io.Reader, name string, depth int) error {
 	s.info.Members++
 	if s.info.Members > s.al.MaxMembers {
-		return s.stop(fmt.Sprintf("more than %d members", s.al.MaxMembers))
+		return s.stop(ReasonMembers, fmt.Sprintf("more than %d members", s.al.MaxMembers))
 	}
 	if s.now().After(s.deadline) {
-		return s.stop("archive time budget spent")
+		return s.stop(ReasonTime, "archive time budget spent")
 	}
 	if s.sb.pace != nil && !s.sb.pace() {
-		return s.stop("resource budget unavailable")
+		return s.stop(ReasonBudget, "resource budget unavailable")
 	}
 	br := bufio.NewReaderSize(&countReader{r: r, s: s}, 4096)
 	head, _ := br.Peek(512)
@@ -325,9 +462,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 	inner := archiveFormat(head)
 	if inner != "" && depth >= s.al.MaxDepth {
 		s.info.Skipped++
-		if s.info.Incomplete == "" {
-			s.info.Incomplete = fmt.Sprintf("nesting deeper than %d", s.al.MaxDepth)
-		}
+		s.note(ReasonDepth, fmt.Sprintf("nesting deeper than %d", s.al.MaxDepth))
 		inner = ""
 	}
 	switch inner {
@@ -368,6 +503,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 			total += int64(n)
 			if total > s.al.MaxMember {
 				s.info.Skipped++
+				s.note(ReasonSize, fmt.Sprintf("member %s larger than %d bytes", name, s.al.MaxMember))
 				s.sb.member = buf[:0]
 				return nil
 			}
@@ -381,6 +517,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 				return errArchStop
 			}
 			s.info.Skipped++ // corrupt member: what was read is not judged
+			s.note(ReasonCorrupt, "unreadable member "+name)
 			return nil
 		}
 	}
@@ -394,6 +531,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 	}
 	if inner == "zip" {
 		s.info.Skipped++ // too large to expand in memory; scanned as a member
+		s.note(ReasonSize, fmt.Sprintf("nested zip %s larger than %d bytes, not expanded", name, nestedZipCap))
 	}
 	content := buf
 	if int64(len(content)) > s.lim.MaxScanBytes {
