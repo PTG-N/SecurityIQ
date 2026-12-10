@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -556,4 +557,28 @@ func sameFile(a, b string) bool {
 	fa, err1 := os.Stat(a)
 	fb, err2 := os.Stat(b)
 	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
+}
+
+// Concurrent installs and uninstalls each update installs.json as one
+// step: no record is lost to a stale load-modify-save.
+func TestInstallRecordsConcurrentUpdates(t *testing.T) {
+	m, dir := &Module{}, t.TempDir()
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			id := fmt.Sprintf("pkg-%02d", i)
+			if err := m.updateRecords(dir, func(r *installRecords) { r.Installs[id] = installRecord{SoftwareID: id} }); err != nil {
+				t.Error(err)
+			}
+			if _, err := m.readRecords(dir); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if recs, err := loadRecords(dir); err != nil || len(recs.Installs) != 20 {
+		t.Fatalf("%d records, err %v", len(recs.Installs), err)
+	}
 }
