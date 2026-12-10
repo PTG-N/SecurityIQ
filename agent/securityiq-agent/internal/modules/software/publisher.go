@@ -46,53 +46,67 @@ func (c Config) publisherPolicy() publisherPolicy {
 	return p
 }
 
+// errNoAllowedPublishers is the refusal when the policy names no publisher
+// (security review SR2-07): with no allow-list, any code-signing
+// certificate would do, so INSTALL_SOFTWARE fails closed.
+const errNoAllowedPublishers = "software.allowed_publishers is empty: INSTALL_SOFTWARE is refused until the software policy names the allowed publishers " +
+	"(cn:<exact signer CN>, sha256:<leaf certificate SHA-256> or ca-sha256:<issuing CA certificate SHA-256>)"
+
 // decidePublisher decides whether a package may be installed given its
 // verified signature, the publisher its signed manifest claims, and policy.
-// Comparisons are exact (case and spaces count): the signer CN is the one
-// fact here that the uploader cannot type.
+// It returns the allowed_publishers entry that matched.
 //
 //   - An invalid signature is always refused, whatever the policy.
-//   - An unsigned package is refused when signatures are required (the
-//     default), when the manifest claims a publisher, or when
-//     allowed_publishers is set; nothing could confirm any of those.
-//   - A valid signature with no subject CN is refused.
+//   - An empty allowed_publishers refuses every install (SR2-07).
+//   - An unsigned package is refused: nothing could match an entry.
+//   - A valid signature whose leaf subject has no CN, several CNs, or a CN
+//     that checkCN refuses (control characters, mixed scripts) is refused.
 //   - When the manifest names a publisher, the signer CN must equal it.
-//   - When allowed_publishers is non-empty, the signer CN must be in it.
-func decidePublisher(sig PackageSignature, manifestPublisher string, p publisherPolicy) error {
-	switch sig.Status {
-	case SigValid:
-		if strings.TrimSpace(sig.Signer) == "" {
-			return errors.New("the package signature verified but its signer has no subject CN")
-		}
-	case SigUnsigned:
-		switch {
-		case p.RequireSigned:
-			return fmt.Errorf("the package is not signed and software.require_signed_packages is on (%s)", sig.Reason)
-		case manifestPublisher != "":
-			return fmt.Errorf("the manifest names publisher %q but the package is not signed, so nothing confirms it", manifestPublisher)
-		case len(p.Allowed) > 0:
-			return errors.New("the package is not signed and software.allowed_publishers is set")
-		}
-		return nil
-	default:
+//   - The signature must match an entry: cn: by exact CN, sha256: by the
+//     leaf thumbprint, ca-sha256: by a non-leaf certificate of the chain.
+//     A non-ASCII CN is accepted only through an explicit cn: or sha256:
+//     entry, never through a CA pin alone.
+func decidePublisher(sig PackageSignature, manifestPublisher string, p publisherPolicy) (string, error) {
+	if sig.Status != SigValid && sig.Status != SigUnsigned {
 		reason := sig.Reason
 		if reason == "" {
 			reason = "no reason given"
 		}
-		return fmt.Errorf("the package signature is not valid: %s", reason)
+		return "", fmt.Errorf("the package signature is not valid: %s", reason)
+	}
+	if len(p.Allowed) == 0 {
+		return "", errors.New(errNoAllowedPublishers)
+	}
+	pins, err := parsePublishers(p.Allowed)
+	if err != nil {
+		return "", fmt.Errorf("software policy: %v", err)
+	}
+	if sig.Status == SigUnsigned {
+		if p.RequireSigned {
+			return "", fmt.Errorf("the package is not signed and software.require_signed_packages is on (%s)", sig.Reason)
+		}
+		return "", fmt.Errorf("the package is not signed, so it cannot match software.allowed_publishers (%s)", sig.Reason)
+	}
+	switch {
+	case strings.TrimSpace(sig.Signer) == "":
+		return "", errors.New("the package signature verified but its signer has no subject CN")
+	case sig.SignerCNCount > 1:
+		return "", fmt.Errorf("the signer certificate's subject has %d CN values; refusing an ambiguous signer", sig.SignerCNCount)
+	}
+	if err := checkCN(sig.Signer); err != nil {
+		return "", fmt.Errorf("the signer CN %q is refused: %v", sig.Signer, err)
 	}
 	if manifestPublisher != "" && sig.Signer != manifestPublisher {
-		return fmt.Errorf("the package is signed by %q, not by %q as its manifest says", sig.Signer, manifestPublisher)
+		return "", fmt.Errorf("the package is signed by %q, not by %q as its manifest says", sig.Signer, manifestPublisher)
 	}
-	if len(p.Allowed) > 0 {
-		for _, a := range p.Allowed {
-			if a == sig.Signer {
-				return nil
-			}
-		}
-		return fmt.Errorf("signer %q is not in software.allowed_publishers", sig.Signer)
+	pin, ok := matchPin(sig, pins)
+	if !ok {
+		return "", fmt.Errorf("signer %q (leaf sha256:%s) is not in software.allowed_publishers", sig.Signer, sig.leafHex())
 	}
-	return nil
+	if pin.kind == pinCA && !isASCII(sig.Signer) {
+		return "", fmt.Errorf("signer CN %q is not ASCII: list it explicitly as cn: or pin its sha256: thumbprint", sig.Signer)
+	}
+	return pin.raw, nil
 }
 
 // checkMSIProperties compares the package's own ProductCode with the one the

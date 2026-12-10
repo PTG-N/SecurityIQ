@@ -1,6 +1,7 @@
 package software
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unsafe"
@@ -16,6 +17,7 @@ func TestWinTrustLayouts(t *testing.T) {
 	var sg cryptProviderSgnr
 	var ch cryptProviderCertHead
 	var g winGUID
+	var cc certContext
 	cases := []struct {
 		name           string
 		got            uintptr
@@ -54,6 +56,12 @@ func TestWinTrustLayouts(t *testing.T) {
 		{"CRYPT_PROVIDER_SGNR.pChainContext", unsafe.Offsetof(sg.PChainContext), 56, 40},
 
 		{"CRYPT_PROVIDER_CERT.pCert", unsafe.Offsetof(ch.PCert), 8, 4},
+
+		{"CERT_CONTEXT size", unsafe.Sizeof(cc), 40, 20},
+		{"CERT_CONTEXT.pbCertEncoded", unsafe.Offsetof(cc.PbCertEncoded), 8, 4},
+		{"CERT_CONTEXT.cbCertEncoded", unsafe.Offsetof(cc.CbCertEncoded), 16, 8},
+		{"CERT_CONTEXT.pCertInfo", unsafe.Offsetof(cc.PCertInfo), 24, 12},
+		{"CERT_CONTEXT.hCertStore", unsafe.Offsetof(cc.HCertStore), 32, 16},
 	}
 	is64 := unsafe.Sizeof(uintptr(0)) == 8
 	for _, c := range cases {
@@ -103,41 +111,71 @@ func TestClassifyTrust(t *testing.T) {
 }
 
 func TestDecidePublisher(t *testing.T) {
-	valid := func(cn string) PackageSignature { return PackageSignature{Status: SigValid, Signer: cn} }
+	leaf, ca := [32]byte{1}, [32]byte{2}
+	chain := []ChainCert{{SHA256: leaf}, {SHA256: ca}, {SHA256: [32]byte{3}}}
+	valid := func(cn string) PackageSignature {
+		return PackageSignature{Status: SigValid, Signer: cn, SignerCNCount: 1, Chain: chain}
+	}
 	unsigned := PackageSignature{Status: SigUnsigned, Code: trustENoSignature, Reason: "TRUST_E_NOSIGNATURE"}
 	tampered := PackageSignature{Status: SigInvalid, Code: trustEBadDigest, Reason: "TRUST_E_BAD_DIGEST"}
+	hexOf := func(b [32]byte) string { return fmt.Sprintf("%x", b) }
 	def := publisherPolicy{RequireSigned: true}
 	open := publisherPolicy{RequireSigned: false}
-	allow := publisherPolicy{RequireSigned: true, Allowed: []string{"Igor Pavlov", "Mozilla Corporation"}}
+	allow := publisherPolicy{RequireSigned: true, Allowed: []string{"Igor Pavlov", "cn:Mozilla Corporation"}}
+	leafPin := publisherPolicy{RequireSigned: true, Allowed: []string{"sha256:" + hexOf(leaf)}}
+	caPin := publisherPolicy{RequireSigned: true, Allowed: []string{"ca-sha256:" + strings.ToUpper(hexOf(ca))}}
+	leafAsCA := publisherPolicy{RequireSigned: true, Allowed: []string{"ca-sha256:" + hexOf(leaf)}}
+	caAsLeaf := publisherPolicy{RequireSigned: true, Allowed: []string{"sha256:" + hexOf(ca)}}
+	cyr := "\u041Cicrosoft Corporation" // Cyrillic capital EM, then Latin
 	cases := []struct {
 		name      string
 		sig       PackageSignature
 		publisher string
 		pol       publisherPolicy
 		wantErr   string // "" = allowed
+		wantMatch string
 	}{
-		{"signed, no manifest publisher, default", valid("Igor Pavlov"), "", def, ""},
-		{"signed, matching publisher", valid("Igor Pavlov"), "Igor Pavlov", def, ""},
-		{"signed, publisher differs", valid("Evil Ltd"), "Igor Pavlov", def, "not by \"Igor Pavlov\""},
-		{"signed, publisher differs in case only", valid("igor pavlov"), "Igor Pavlov", def, "not by"},
-		{"signed, publisher with trailing space", valid("Igor Pavlov"), "Igor Pavlov ", def, "not by"},
-		{"signed, in allow-list", valid("Mozilla Corporation"), "", allow, ""},
-		{"signed, not in allow-list", valid("Evil Ltd"), "", allow, "not in software.allowed_publishers"},
-		{"signed, matches manifest but not allow-list", valid("Evil Ltd"), "Evil Ltd", allow, "not in software.allowed_publishers"},
-		{"signed, empty CN", valid(" "), "", def, "no subject CN"},
-		{"unsigned, default policy", unsigned, "", def, "not signed"},
-		{"unsigned, signatures optional", unsigned, "", open, ""},
-		{"unsigned, optional, manifest claims publisher", unsigned, "Igor Pavlov", open, "nothing confirms"},
-		{"unsigned, optional, allow-list set", unsigned, "", publisherPolicy{Allowed: []string{"x"}}, "allowed_publishers is set"},
-		{"tampered, default", tampered, "", def, "not valid: TRUST_E_BAD_DIGEST"},
-		{"tampered, signatures optional", tampered, "", open, "not valid"},
-		{"zero value", PackageSignature{}, "", open, "not valid"},
+		{"empty allow-list refuses (SR2-07)", valid("Igor Pavlov"), "", def, "allowed_publishers is empty", ""},
+		{"empty allow-list, signatures optional", valid("Igor Pavlov"), "", open, "names the allowed publishers", ""},
+		{"empty allow-list, unsigned", unsigned, "", open, "allowed_publishers is empty", ""},
+		{"plain CN entry", valid("Igor Pavlov"), "Igor Pavlov", allow, "", "Igor Pavlov"},
+		{"cn: entry", valid("Mozilla Corporation"), "", allow, "", "cn:Mozilla Corporation"},
+		{"not in allow-list", valid("Evil Ltd"), "", allow, "not in software.allowed_publishers", ""},
+		{"matches manifest but not allow-list", valid("Evil Ltd"), "Evil Ltd", allow, "not in software.allowed_publishers", ""},
+		{"manifest publisher differs", valid("Igor Pavlov"), "Mozilla Corporation", allow, "not by \"Mozilla Corporation\"", ""},
+		{"CN differs in case only", valid("igor pavlov"), "", allow, "not in", ""},
+		{"leaf thumbprint", valid("Anyone"), "", leafPin, "", "sha256:" + hexOf(leaf)},
+		{"leaf thumbprint, other leaf", PackageSignature{Status: SigValid, Signer: "Anyone", SignerCNCount: 1,
+			Chain: []ChainCert{{SHA256: [32]byte{9}}, {SHA256: ca}}}, "", leafPin, "not in", ""},
+		{"issuing CA thumbprint (upper-case hex)", valid("Quest Build Signing"), "", caPin, "", caPin.Allowed[0]},
+		{"ca-sha256 never matches the leaf", valid("Anyone"), "", leafAsCA, "not in", ""},
+		{"sha256 never matches a CA", valid("Anyone"), "", caAsLeaf, "not in", ""},
+		{"CA pin, no chain", PackageSignature{Status: SigValid, Signer: "Anyone", SignerCNCount: 1}, "", caPin, "not in", ""},
+		{"CA pin, leaf-only chain", PackageSignature{Status: SigValid, Signer: "Anyone", SignerCNCount: 1,
+			Chain: []ChainCert{{SHA256: ca}}}, "", caPin, "not in", ""},
+		{"CA pin, non-ASCII CN", valid("\u00C9diteur SA"), "", caPin, "not ASCII", ""},
+		{"leaf pin, non-ASCII CN", valid("\u00C9diteur SA"), "", leafPin, "", "sha256:" + hexOf(leaf)},
+		{"cn: entry, non-ASCII CN", valid("\u00C9diteur SA"), "", publisherPolicy{Allowed: []string{"cn:\u00C9diteur SA"}}, "", "cn:\u00C9diteur SA"},
+		{"mixed-script signer", valid(cyr), "", caPin, "mixes scripts", ""},
+		{"mixed-script signer vs Latin entry", valid(cyr), "", publisherPolicy{Allowed: []string{"Microsoft Corporation"}}, "mixes scripts", ""},
+		{"control character in signer", valid("Igor\x1bPavlov"), "", caPin, "control character", ""},
+		{"bidi override in signer", valid("Igor \u202EPavlov"), "", caPin, "invisible", ""},
+		{"several CNs", PackageSignature{Status: SigValid, Signer: "Igor Pavlov", SignerCNCount: 2, Chain: chain}, "", allow, "2 CN values", ""},
+		{"empty CN", valid(" "), "", allow, "no subject CN", ""},
+		{"unsigned, default policy", unsigned, "", allow, "not signed", ""},
+		{"unsigned, signatures optional", unsigned, "", publisherPolicy{Allowed: []string{"x"}}, "not signed", ""},
+		{"tampered", tampered, "", allow, "not valid: TRUST_E_BAD_DIGEST", ""},
+		{"tampered, empty policy", tampered, "", open, "not valid", ""},
+		{"zero value", PackageSignature{}, "", allow, "not valid", ""},
+		{"bad entry refuses", valid("Igor Pavlov"), "", publisherPolicy{Allowed: []string{"sha256:abc"}}, "64 hex digits", ""},
 	}
 	for _, c := range cases {
-		err := decidePublisher(c.sig, c.publisher, c.pol)
+		got, err := decidePublisher(c.sig, c.publisher, c.pol)
 		switch {
 		case c.wantErr == "" && err != nil:
 			t.Errorf("%s: refused: %v", c.name, err)
+		case c.wantErr == "" && got != c.wantMatch:
+			t.Errorf("%s: matched %q, want %q", c.name, got, c.wantMatch)
 		case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)):
 			t.Errorf("%s: got %v, want error containing %q", c.name, err, c.wantErr)
 		}
@@ -197,4 +235,6 @@ var (
 	_ [unsafe.Sizeof(cryptProviderSgnr{}) - (44 + (64-44)*(ptr-4)/4)]struct{}            = [0]struct{}{}
 	_ [unsafe.Offsetof(cryptProviderSgnr{}.DwError) - (28 + (40-28)*(ptr-4)/4)]struct{}  = [0]struct{}{}
 	_ [unsafe.Offsetof(cryptProviderCertHead{}.PCert) - (4 + (8-4)*(ptr-4)/4)]struct{}   = [0]struct{}{}
+	_ [unsafe.Sizeof(certContext{}) - (20 + (40-20)*(ptr-4)/4)]struct{}                  = [0]struct{}{}
+	_ [unsafe.Offsetof(certContext{}.CbCertEncoded) - (8 + (16-8)*(ptr-4)/4)]struct{}    = [0]struct{}{}
 )

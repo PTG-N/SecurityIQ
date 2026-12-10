@@ -60,8 +60,12 @@ type Config struct {
 	// Authenticode signature. Absent means true. An invalid signature is
 	// refused whatever this says (security review SR-08).
 	RequireSignedPackages *bool `json:"require_signed_packages,omitempty"`
-	// AllowedPublishers, when non-empty, lists the signer subject CNs whose
-	// packages INSTALL_SOFTWARE may install (exact, case-sensitive match).
+	// AllowedPublishers lists the signers whose packages INSTALL_SOFTWARE
+	// may install (security review SR2-07). Empty refuses every install.
+	// Entries: "cn:<exact CN>", "sha256:<leaf certificate SHA-256>",
+	// "ca-sha256:<SHA-256 of an intermediate or root in the verified
+	// chain>", or a plain string, which is an exact CN. The internal CA
+	// deployment pins the company's issuing CA with ca-sha256.
 	AllowedPublishers []string `json:"allowed_publishers,omitempty"`
 }
 
@@ -188,6 +192,9 @@ func (m *Module) ApplyPolicy(section json.RawMessage) error {
 				return fmt.Errorf("software policy: invalid pattern %q", p)
 			}
 		}
+	}
+	if _, err := parsePublishers(cfg.AllowedPublishers); err != nil {
+		return fmt.Errorf("software policy: %w", err)
 	}
 	norm, _ := json.Marshal(struct {
 		A, P, D []string
