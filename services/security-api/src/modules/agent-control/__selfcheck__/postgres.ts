@@ -33,6 +33,8 @@ import * as SW from '../wire/software-registry-sql';
 import * as REL from '../wire/artifact-release-sql';
 import { checkRelease, selectUpdateNotices } from '../wire/artifact-version';
 import * as KR from '../wire/key-rotation-sql';
+import * as RS from '../wire/key-resign-sql';
+import { resignDueAt } from '../wire/key-resign';
 import { chooseDeviceKey, commandKeySha256, keyRotationFromRow } from '../wire/key-rotation';
 const other0 = '99999999-9999-4999-8999-999999999999';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
@@ -475,6 +477,55 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
       new Date(nb.getTime() + 2 * 86400_000).toISOString(), 'op']) + ';'));
     check('SR-22: a new rotation starts after the previous one completed; CURRENT picks the active one',
       psql(asApp(t, sub(KR.KEY_ROTATION_CURRENT_SQL, [t]) + ';')).split('|')[1] === 'active');
+  }
+
+  // SR-22 re-sign after a key switch: agent_key_resign + agent_heartbeat.artifacts_held
+  // (migration 1735970000000), SQL in wire/key-resign-sql.ts.
+  {
+    const t = psql(`INSERT INTO tenant (slug, name) VALUES ('rs-${Date.now()}', 'RS') RETURNING id`).split('\n')[0];
+    const [dA, dB, dC] = ['DEV-RS00000000000001', 'DEV-RS00000000000002', 'DEV-RS00000000000003'];
+    const oldKey = randomBytes(32); const newKey = randomBytes(32);
+    const oldSha = commandKeySha256(oldKey); const newSha = commandKeySha256(newKey);
+    const nb = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+    const grace = new Date(nb.getTime() + 86400_000);
+    const rotId = psql(asApp(t, sub(KR.KEY_ROTATION_INSERT_SQL, [t, 'file', 'file:default', oldSha, `file:${t}/x`, newSha, newKey.toString('base64'), nb.toISOString(), 'op']) + ';')).split('|')[0];
+    const now = new Date();
+    psql(asApp(t, [dA, dC].map((d) => sub(KR.DEVICE_KEY_REPORT_SQL, [t, d, oldSha, now.toISOString()]) + ';').join('\n')));
+    psql(asApp(t, sub(KR.DEVICE_KEY_ENROLLED_SQL, [t, dB, newSha, now.toISOString()]) + ';'));
+    const queue = (d: string, due: Date, at = now) => psql(asApp(t, sub(RS.RESIGN_QUEUE_SQL, [t, d, rotId, newSha, at.toISOString(), due.toISOString(), grace.toISOString()]) + ';'));
+    const dueA = resignDueAt(rotId, dA, now, grace, 6 * 3600);
+    check('re-sign: queued when a device that reported the OLD key first reports the new one', queue(dA, dueA).startsWith(dA));
+    check('re-sign: queue is idempotent per device and rotation', queue(dA, dueA) === '');
+    check('re-sign: nothing queued for a device enrolled on the new key', queue(dB, now) === '');
+    const race = await Promise.all(Array.from({ length: 8 }, () => runScript(asApp(t, sub(RS.RESIGN_QUEUE_SQL, [t, dC, rotId, newSha, now.toISOString(), now.toISOString(), grace.toISOString()]) + ';'))));
+    check('re-sign: 8 concurrent queues for one device create exactly one job',
+      psql(`SELECT count(*) FROM agent_key_resign WHERE tenant_id = '${t}' AND device_id = '${dC}'`) === '1' && race.filter((r) => r.out.includes(dC)).length === 1,
+      race.map((r) => r.out.trim() + r.err.trim()).join(' / '));
+    mustFail('re-sign: CHECK: due_at inside [switched_at, grace end]', asApp(t, sub(RS.RESIGN_QUEUE_SQL, [t, 'DEV-RS00000000000009', rotId, newSha, now.toISOString(), new Date(grace.getTime() + 1000).toISOString(), grace.toISOString()]) + ';'), /agent_key_resign_due_ck/);
+    const due = (d: string, at: Date) => psql(asApp(t, sub(RS.RESIGN_DUE_SQL, [t, d, at.toISOString()]) + ';'));
+    check('re-sign: not due before its spread time', dueA.getTime() <= now.getTime() || due(dA, new Date(dueA.getTime() - 1000)) === '');
+    const row = due(dA, dueA).split('|');
+    check('re-sign: due at its time, with the rotation\'s new key and state', row[0] === dA && row[1] === rotId && row[11] === newSha && row[12] === 'active', row.join('|'));
+    const plan = JSON.stringify({ policy: { version: '12', state: 'pending', sends: 1, sentAt: now.toISOString() }, artifacts: {}, plannedAt: now.toISOString() });
+    psql(asApp(t, sub(RS.RESIGN_SAVE_SQL, [t, dA, rotId, plan, now.toISOString(), true]) + ';'));
+    check('re-sign: a delivery stores the plan and counts', psql(`SELECT deliveries, plan->'policy'->>'version' FROM agent_key_resign WHERE device_id = '${dA}'`) === '1|12');
+    check('re-sign: OPEN finds the planned job', psql(asApp(t, sub(RS.RESIGN_OPEN_SQL, [t, dA]) + ';')).startsWith(dA));
+    const prog = psql(asApp(t, sub(RS.RESIGN_PROGRESS_SQL, [t, rotId]) + ';'));
+    check('re-sign: progress counts queued/in progress/done/abandoned', prog === '2|1|0|0', prog);
+    check('re-sign: finished once', psql(asApp(t, sub(RS.RESIGN_FINISH_SQL, [t, dA, rotId, 'done', plan, now.toISOString(), 'ok']) + ';')) === dA
+      && psql(asApp(t, sub(RS.RESIGN_FINISH_SQL, [t, dA, rotId, 'abandoned', null, now.toISOString(), 'x']) + ';')) === '');
+    mustFail('re-sign: a finished job is immutable (trigger)', asApp(t, `UPDATE agent_key_resign SET state = 'queued', completed_at = NULL WHERE device_id = '${dA}';`), /immutable/);
+    mustFail('re-sign: due_at cannot be changed by the app (column grant)', asApp(t, `UPDATE agent_key_resign SET due_at = now() WHERE device_id = '${dC}';`), /permission denied/);
+    mustFail('re-sign: no DELETE for the app', asApp(t, `DELETE FROM agent_key_resign WHERE tenant_id = '${t}';`), /permission denied/);
+    check('re-sign: RLS: invisible to another tenant', psql(asApp(other0, 'SELECT count(*) FROM agent_key_resign;')) === '0');
+    mustFail('re-sign: RLS: cannot queue for another tenant', asApp(other0, sub(RS.RESIGN_QUEUE_SQL, [t, 'DEV-RS0000000000000A', rotId, newSha, now.toISOString(), now.toISOString(), grace.toISOString()]) + ';'), /row-level security|violates|foreign key/);
+    check('re-sign: EXPIRE abandons nothing inside the grace period', psql(asApp(t, sub(RS.RESIGN_EXPIRE_SQL, [t, now.toISOString()]) + ';')) === '');
+    const expired = psql(asApp(t, sub(RS.RESIGN_EXPIRE_SQL, [t, grace.toISOString()]) + ';'));
+    check('re-sign: EXPIRE abandons the queued job at the grace end, once', expired === `${dC}|${rotId}` && psql(asApp(t, sub(RS.RESIGN_EXPIRE_SQL, [t, grace.toISOString()]) + ';')) === '', expired);
+    check('re-sign: the abandoned job is complete', psql(`SELECT state, completed_at IS NOT NULL FROM agent_key_resign WHERE device_id = '${dC}'`) === 'abandoned|t');
+    psql(`INSERT INTO agent_heartbeat (tenant_id, device_id) VALUES ('${t}', '${dA}')`);
+    psql(asApp(t, `UPDATE agent_heartbeat SET artifacts_held = '{"ARTIFACT_KIND_HASH_SET":{"version":"2026.12.10.1","at":"x"}}' WHERE device_id = '${dA}';`));
+    check('re-sign: agent_heartbeat.artifacts_held is writable by the app', psql(`SELECT artifacts_held->'ARTIFACT_KIND_HASH_SET'->>'version' FROM agent_heartbeat WHERE device_id = '${dA}'`) === '2026.12.10.1');
   }
 
   console.log(failures ? `\n${failures} FAILED` : '\nall Postgres checks passed');

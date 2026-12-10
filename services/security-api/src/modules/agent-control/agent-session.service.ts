@@ -13,6 +13,8 @@ import { selectUpdateNotices } from './wire/artifact-version';
 import type { WireUpdateNotice } from './wire/artifact-version';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
 import { AgentKeyRotationService } from './agent-key-rotation.service';
+import { AgentKeyResignService } from './agent-key-resign.service';
+import { heldFromStatus } from './wire/key-resign';
 import { CommandKeyUnavailableError } from './keys/command-key.service';
 import type { WireKeyRotation } from './wire/key-rotation';
 
@@ -79,6 +81,7 @@ export class AgentSessionService {
     private readonly audit: AuditService,
     @Optional() private readonly releases?: AgentArtifactReleaseService,
     @Optional() private readonly rotations?: AgentKeyRotationService,
+    @Optional() private readonly resign?: AgentKeyResignService,
   ) {}
 
   async poll(device: AgentDeviceContext, body: unknown, signal?: AbortSignal): Promise<SessionResponse> {
@@ -86,8 +89,12 @@ export class AgentSessionService {
     await withTenant(this.dataSource, device.tenantId, (m) => this.apply(m, device, body));
 
     const deadline = Date.now() + this.config.sessionHoldSeconds * 1000;
+    // Re-sign work (SR-22) is looked at once per poll, not on every check while holding.
+    let first = true;
     for (;;) {
-      const messages = await withTenant(this.dataSource, device.tenantId, (m) => this.collect(m, device));
+      const withResign = first;
+      first = false;
+      const messages = await withTenant(this.dataSource, device.tenantId, (m) => this.collect(m, device, withResign));
       const remaining = deadline - Date.now();
       if (messages.length || remaining <= 0 || signal?.aborted) {
         return this.withKeyRotation(device, { messages, poll_after_seconds: 0 });
@@ -120,6 +127,9 @@ export class AgentSessionService {
 
     // SR-22: the hash of the command key the agent treats as current.
     if (body.command_key_sha256 !== undefined && this.rotations) {
+      // First report of a rotated key: queue the re-sign of what the device
+      // holds (before the report is stored: it compares with the previous one).
+      if (this.resign) await this.resign.queueOnSwitch(manager, device.tenantId, device.deviceId, body.command_key_sha256, now);
       await this.rotations.recordReported(manager, device.tenantId, device.deviceId, body.command_key_sha256, now);
     }
 
@@ -203,17 +213,22 @@ export class AgentSessionService {
         });
       }
       hb.updateStatus = state;
+      // What the device holds per kind (re-signed after a key switch, SR-22).
+      hb.artifactsHeld = heldFromStatus(hb.artifactsHeld, updates, now);
+      if (this.resign) await this.resign.observeUpdates(manager, device, updates, now);
     }
 
     await manager.save(AgentHeartbeat, hb);
   }
 
   /** The outbound half: commands due, then a newer policy if there is one. */
-  async collect(manager: EntityManager, device: AgentDeviceContext): Promise<ServerMessage[]> {
+  async collect(manager: EntityManager, device: AgentDeviceContext, withResign = true): Promise<ServerMessage[]> {
     const now = new Date();
     const messages: ServerMessage[] = (await this.commands.takeDeliverable(manager, device, now))
       .map((c) => ({ command: toWireCommand(c) }));
 
+    let policySent = false;
+    const noticeKinds: string[] = [];
     const latest = await manager.findOne(AgentPolicy, { where: { tenantId: device.tenantId }, order: { version: 'DESC' } });
     if (latest) {
       const hb = await this.heartbeatRow(manager, device);
@@ -232,6 +247,7 @@ export class AgentSessionService {
           this.logger.warn(`policy ${latest.version} not sent to ${device.deviceId}: ${err.message}`);
         }
         if (policy) {
+          policySent = true;
           messages.push({ policy });
           await manager.update(AgentHeartbeat, { id: hb.id }, { policyVersionSent: String(latest.version), policySentAt: now });
         }
@@ -249,11 +265,25 @@ export class AgentSessionService {
         if (notices.length) {
           const sent = { ...(hb.updateNotices ?? {}) };
           for (const n of notices) {
+            noticeKinds.push(n.kind);
             messages.push({ update: n });
             sent[n.kind] = { version: n.version, at: now.toISOString() };
           }
           await manager.update(AgentHeartbeat, { id: hb.id }, { updateNotices: sent });
         }
+      }
+    }
+
+    // SR-22: after a key switch, what the device holds again, signed by the
+    // new key at the same version (spread, budgeted, bounded repeats).
+    if (this.resign && withResign) {
+      try {
+        const r = await this.resign.messagesFor(manager, device, { policySent, noticeKinds }, now);
+        if (r.policy) messages.push({ policy: r.policy });
+        for (const update of r.notices) messages.push({ update });
+      } catch (err) {
+        if (!(err instanceof CommandKeyUnavailableError)) throw err;
+        this.logger.warn(`re-sign for ${device.deviceId} not sent: ${err.message}`);
       }
     }
     return messages;

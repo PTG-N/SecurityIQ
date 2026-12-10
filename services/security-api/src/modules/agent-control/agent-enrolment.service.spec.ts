@@ -85,7 +85,7 @@ function fakeDb(tokenHash: string, opts: {
   return { dataSource, state };
 }
 
-function agentRequest(token: string) {
+function agentRequest(token: string, keyBackend: unknown = 'KEY_BACKEND_TPM2') {
   const { privateKey } = generateKeyPairSync('ed25519');
   const pub = rawPublicKey(privateKey);
   const deviceId = deviceIdFromPublicKey(pub);
@@ -93,7 +93,7 @@ function agentRequest(token: string) {
     device_id: deviceId, public_key: pub.toString('base64'),
     csr: buildCsr(privateKey, deviceId).toString('base64'),
     hostname: 'laptop-1', platform: 'windows', agent_version: '1.0.0',
-    enrolment_token: token, key_backend: 'KEY_BACKEND_TPM2',
+    enrolment_token: token, key_backend: keyBackend,
   };
   const raw = Buffer.from(JSON.stringify(body));
   const sig = {
@@ -129,6 +129,17 @@ function build(dataSource: any, opts: { ca?: boolean; key?: boolean } = {}) {
 }
 
 describe('enrolment', () => {
+  it('stores KEY_BACKEND_DPAPI_MACHINE (5) as dpapi_machine and an unknown backend as software', async () => {
+    for (const [sent, stored] of [['KEY_BACKEND_DPAPI_MACHINE', 'dpapi_machine'], [5, 'dpapi_machine'], ['KEY_BACKEND_FUTURE_HSM', 'software'], [null, 'software']] as const) {
+      const { token, hash } = generateEnrolmentToken(TENANT);
+      const { dataSource, state } = fakeDb(hash);
+      const { service } = build(dataSource);
+      const req = agentRequest(token, sent);
+      expect((await service.enrol(req.body, req.sig)).accepted).toBe(true);
+      expect(state.agents[0].keyBackend).toBe(stored);
+    }
+  });
+
   it('burns the token, binds the key, issues a certificate and returns the command key', async () => {
     const { token, hash } = generateEnrolmentToken(TENANT);
     const { dataSource, state } = fakeDb(hash);

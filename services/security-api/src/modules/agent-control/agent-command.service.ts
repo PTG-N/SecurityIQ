@@ -72,6 +72,54 @@ export class CommandRefusedError extends Error {}
  *   device's platform: a valid manifest and bytes matching it (decision 4);
  * - the lifetime is at most 15 minutes and the signature covers it.
  */
+/**
+ * SR-24 (security review): an agent's CommandResult is the endpoint's own
+ * report. It is stored as self-reported evidence, additively:
+ *
+ * - `authority: 'self_reported'` (a new value; the column is free text with
+ *   no CHECK constraint, so no migration), never 'authoritative';
+ * - `subject_type: 'endpoint_self_report'` with the device id as subject:
+ *   still found by the incident view (which reads by subject id), but NOT by
+ *   the identity-confidence rescoring, which reads only subject_type
+ *   'endpoint' per source system (connectors/normalizer.service.ts) and would
+ *   otherwise count it as fresh, authoritative identity evidence;
+ * - `confidence` 0.5 and `body.selfReported` / `body.verification`, so a
+ *   reader that does not know the new authority still sees what it is.
+ *
+ * The response action's `verification_status` is left alone: "the agent
+ * says it did it" is not "verified". Rows written before this change keep
+ * their values (proposal control-plane-sr24-self-reported-results.md).
+ */
+export const SELF_REPORTED_AUTHORITY = 'self_reported';
+export const SELF_REPORT_SUBJECT_TYPE = 'endpoint_self_report';
+export const SELF_REPORTED_VERIFICATION = 'unverified_self_report';
+export const SELF_REPORTED_CONFIDENCE = 0.5;
+
+export function agentResultEvidence(
+  tenantId: string, action: { actionKey: string; actionType: string; targetType: string; targetId: string },
+  commandId: string, status: string, succeeded: boolean, detail: string, now = new Date(),
+) {
+  return {
+    tenantId,
+    evidenceType: 'remediation_result',
+    subjectType: SELF_REPORT_SUBJECT_TYPE,
+    subjectId: action.targetId,
+    sourceSystem: 'securityiq-agent',
+    authority: SELF_REPORTED_AUTHORITY,
+    body: {
+      actionKey: action.actionKey, actionType: action.actionType, commandId, status, succeeded, detail,
+      targetType: action.targetType,
+      selfReported: true,
+      verification: SELF_REPORTED_VERIFICATION,
+      note: 'Reported by the endpoint itself (SR-24). Confirm containment from another source before treating it as verified.',
+    },
+    sensitivity: 'internal' as const,
+    validFrom: now, validTo: null, observedAt: now,
+    source: `agent-command/${commandId}`,
+    confidence: SELF_REPORTED_CONFIDENCE,
+  };
+}
+
 @Injectable()
 export class AgentCommandService {
   private readonly logger = new Logger('agent-command');
@@ -688,24 +736,17 @@ export class AgentCommandService {
       ...(action.outcome ?? {}),
       agentCommandId: commandId,
       agentStatus: status,
+      // SR-24: the device's own word, not independent confirmation.
+      selfReported: true,
+      verification: SELF_REPORTED_VERIFICATION,
       detail: succeeded
         ? `The SecurityIQ agent reported command ${commandId} succeeded.`
         : `The SecurityIQ agent reported command ${commandId} as '${status}'. The action did NOT take effect. ${detail}`,
     };
     await manager.save(ResponseAction, action);
-    await manager.save(Evidence, manager.create(Evidence, {
-      tenantId,
-      evidenceType: 'remediation_result',
-      subjectType: action.targetType,
-      subjectId: action.targetId,
-      sourceSystem: 'securityiq-agent',
-      authority: 'authoritative',
-      body: { actionKey: action.actionKey, actionType: action.actionType, commandId, status, succeeded, detail },
-      sensitivity: 'internal',
-      validFrom: new Date(), validTo: null, observedAt: new Date(),
-      source: `agent-command/${commandId}`,
-      confidence: 1.0,
-    } as any));
+    // SR-24: stored as SELF-REPORTED evidence (agentResultEvidence): a
+    // compromised host can report SUCCEEDED for an isolation it never applied.
+    await manager.save(Evidence, manager.create(Evidence, agentResultEvidence(tenantId, action, commandId, status, succeeded, detail) as any));
     await this.audit.append(manager, {
       tenantId, actor: 'system', action: succeeded ? 'response.completed' : 'response.failed',
       targetType: 'response_action', targetId: action.actionKey,

@@ -152,7 +152,8 @@ check('params: accepts valid, rejects undeclared, missing and malformed', () => 
   assert.match(validateAgentParams('QUARANTINE_FILE', { path: 'relative/x' }).join(), /absolute/);
   assert.match(validateAgentParams('QUARANTINE_FILE', { path: '/tmp/../etc/passwd' }).join(), /\.\./);
   // SR-04: local_abs_path (pathsafe.LocalAbs port): UNC, device and namespace paths never reach an agent.
-  for (const unc of ['\\\\attacker\\share\\x.exe', '//attacker/share', '\\\\?\\UNC\\a\\b', '\\\\.\\pipe\\x', '\\??\\C:\\x', '/??/C:/x', '\\/a\\b']) {
+  for (const unc of ['\\\\attacker\\share\\x.exe', '//attacker/share', '\\\\?\\UNC\\a\\b', '\\\\.\\pipe\\x', '\\??\\C:\\x', '/??/C:/x', '\\/a\\b',
+    '/??\\UNC\\host\\x', '\\GLOBAL??\\C:\\x', '/global??/x', '/??']) {
     assert.match(validateAgentParams('SCAN_PATH', { path: unc }).join(), /network \(UNC\)/, unc);
   }
   assert.match(validateAgentParams('SCAN_PATH', { path: 'C:\\x:ads' }).join(), /forbidden character/);

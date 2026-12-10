@@ -11,7 +11,7 @@ function wireCommand(id: string) {
   };
 }
 
-function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: any; heartbeat?: any; rotations?: any } = {}) {
+function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: any; heartbeat?: any; rotations?: any; resign?: any } = {}) {
   const config = loadAgentControlConfig({
     NODE_ENV: 'test',
     AGENT_SESSION_HOLD_SECONDS: String(opts.hold ?? 1),
@@ -37,7 +37,7 @@ function build(opts: { hold?: number; poll?: number; queue?: any[][]; policy?: a
     update: async (e: any, where: any, v: any) => { manager.updates.push({ entity: e?.name, where, v }); return { affected: 1 }; },
   };
   const dataSource: any = { transaction: async (fn: any) => fn(manager) };
-  const service = new AgentSessionService(dataSource, config, commands as any, policies as any, wakeup, audit as any, undefined, opts.rotations);
+  const service = new AgentSessionService(dataSource, config, commands as any, policies as any, wakeup, audit as any, undefined, opts.rotations, opts.resign);
   return { service, commands, wakeup, manager, hb, audit };
 }
 
@@ -173,5 +173,40 @@ describe('session: command-key rotation (SR-22)', () => {
     const res = await service.poll(device, {});
     expect(res.messages).toEqual([]);
     expect(manager.updates.filter((u: any) => u.v?.policyVersionSent)).toHaveLength(0);
+  });
+});
+
+describe('session: re-sign after a key switch (SR-22)', () => {
+  const resignNotice = { kind: 'ARTIFACT_KIND_HASH_SET', version: '2026.12.10.1', ring: 'broad', sha256: 'q83v', not_before: '2026-12-10T12:00:00.000Z' };
+
+  it('queues on the reported key before recording it, tracks held artefacts, confirms statuses and adds re-sign messages once per poll', async () => {
+    const order: string[] = [];
+    const rotations = {
+      recordReported: jest.fn(async () => { order.push('record'); }), noticeFor: jest.fn(async () => null),
+    };
+    const resign = {
+      queueOnSwitch: jest.fn(async () => { order.push('queue'); return true; }),
+      observeUpdates: jest.fn(async () => undefined),
+      messagesFor: jest.fn(async () => ({ policy: { version: '12', sections: {}, signature: 'TkVX' }, notices: [resignNotice] })),
+    };
+    const { service, hb } = build({ hold: 0, rotations, resign });
+    const res = await service.poll(device, {
+      command_key_sha256: 'ab'.repeat(32),
+      update_status: [{ kind: 'ARTIFACT_KIND_HASH_SET', version: '2026.12.10.1', state: 'applied', detail: 'already installed; signature by the current command key stored' }],
+    });
+    expect(order).toEqual(['queue', 'record']);
+    expect(hb.artifactsHeld.ARTIFACT_KIND_HASH_SET.version).toBe('2026.12.10.1');
+    expect(resign.observeUpdates).toHaveBeenCalledWith(expect.anything(), device, expect.any(Array), expect.any(Date));
+    expect(resign.messagesFor).toHaveBeenCalledWith(expect.anything(), device, { policySent: false, noticeKinds: [] }, expect.any(Date));
+    expect(res.messages).toEqual([{ policy: { version: '12', sections: {}, signature: 'TkVX' } }, { update: resignNotice }]);
+  });
+
+  it('looks at re-sign work only on the first check of a held poll, and never fails the poll over an unavailable key', async () => {
+    const { CommandKeyUnavailableError } = require('./keys/command-key.service');
+    const resign = { queueOnSwitch: jest.fn(), observeUpdates: jest.fn(), messagesFor: jest.fn(async () => { throw new CommandKeyUnavailableError('vault down'); }) };
+    const { service } = build({ hold: 1, poll: 100, resign });
+    const res = await service.poll(device, {});
+    expect(res.messages).toEqual([]);
+    expect(resign.messagesFor).toHaveBeenCalledTimes(1);
   });
 });
