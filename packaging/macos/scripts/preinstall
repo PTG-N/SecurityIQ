@@ -1,8 +1,41 @@
 #!/bin/sh
-# .pkg preinstall: stop the running agent before its binary is replaced.
+# .pkg preinstall: refuse to install without a CA pin, then stop the running
+# agent before its binary is replaced.
 # A pkg script gets only $1 (package path), $2 (install location),
 # $3 (target volume) — never deployment parameters or a token.
+#
+# CA pin (review SR-05): the agent refuses to start without its control
+# plane's CA and never uses the system roots, and the LaunchDaemon always
+# passes --ca /Library/SecurityIQ/etc/ca.pem. So the install fails here,
+# before anything is copied, unless one of these exists:
+#   - ca.pem in the same folder as the .pkg (copied in by postinstall);
+#   - /Library/SecurityIQ/etc/ca.pem, staged by the MDM beforehand;
+#   - SECURITYIQ_CA_FILE=... in /Library/SecurityIQ/etc/enrol.env.
 set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+ETC=/Library/SecurityIQ/etc
+PKG="${PACKAGE_PATH:-${1:-}}"
+staged=""
+if [ -n "$PKG" ] && [ -f "$(dirname "$PKG")/ca.pem" ]; then
+  staged="$(dirname "$PKG")/ca.pem"
+fi
+if [ -n "$staged" ]; then
+  if ! grep -q -- "-----BEGIN CERTIFICATE-----" "$staged"; then
+    echo "securityiq-agent: ERROR: $staged holds no PEM certificate; refusing to install." >&2
+    exit 1
+  fi
+elif [ ! -s "$ETC/ca.pem" ] && ! grep -qs '^SECURITYIQ_CA_FILE=.' "$ETC/enrol.env"; then
+  cat >&2 <<MSG
+securityiq-agent: ERROR: no CA pin. The agent refuses to start without the
+control plane's CA certificate (review SR-05), so nothing was installed.
+Provide it, then install again: put ca.pem in the same folder as the .pkg,
+or have the MDM stage $ETC/ca.pem (root:wheel, 0644) first.
+MSG
+  exit 1
+fi
+
 launchctl bootout system/com.securityiq.agent.updater 2>/dev/null || true
 launchctl bootout system/com.securityiq.agent 2>/dev/null || true
 exit 0

@@ -18,4 +18,5 @@ args=(--version "$VERSION" --out "$ROOT/dist/packages")
 "$ROOT/packaging/macos/build-pkg.sh" "${args[@]}"
 
 echo "Upload dist/packages/securityiq-agent-$VERSION.pkg in Jamf Pro under Settings > Computer Management > Packages."
-echo "Then add enrol-agent.sh as a Script payload with priority After in the same Policy."
+echo "Then add stage-ca.sh (priority Before, Parameter 4 = base64 of ca.pem) and enrol-agent.sh"
+echo "(priority After) as Script payloads in the same Policy: the .pkg refuses to install without the CA."
