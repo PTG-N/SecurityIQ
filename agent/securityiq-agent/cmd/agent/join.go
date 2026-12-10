@@ -32,6 +32,7 @@ func join(cfg config.Config, caFile string) int {
 		fmt.Fprintf(os.Stderr, "securityiq-agent: %v\n", err)
 		return 1
 	}
+	defer a.Close() // release the replay log on every exit path
 	if a.Enrolled() {
 		fmt.Printf("device %s is already enrolled\n", a.DeviceID())
 		return 0
