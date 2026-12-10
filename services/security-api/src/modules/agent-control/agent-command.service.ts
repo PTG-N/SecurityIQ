@@ -138,6 +138,11 @@ export class AgentCommandService {
 
     const agent = await manager.findOne(DeviceAgent, { where: { tenantId, deviceId } });
     if (!agent || agent.status !== 'active') throw new CommandRefusedError(`Device ${deviceId} has no active enrolled agent.`);
+    // SR-04: paths again, in the absolute form of the device's own OS
+    // (pathsafe.ForOS): a POSIX path for a Windows agent, or a drive path
+    // for a Linux one, is refused here rather than by the agent.
+    const osErrors = validateAgentParams(type, params, agent.platform);
+    if (osErrors.length) throw new CommandRefusedError(`Invalid parameters for ${type} on ${agent.platform}: ${osErrors.join('; ')}.`);
 
     if ((type === 'INSTALL_SOFTWARE' || type === 'UNINSTALL_SOFTWARE') && this.catalog
       && !(await this.catalog.publishedFor(manager, tenantId, params.softwareId, agent.platform))) {

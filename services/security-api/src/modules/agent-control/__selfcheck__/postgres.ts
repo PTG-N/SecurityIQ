@@ -30,6 +30,8 @@ import { NO_FINAL_RESULT_DETAIL, acceptedDeadline, failOverdueAcceptedSql } from
 import * as U from '../wire/artefact-upload-sql';
 import * as TS from '../wire/tenant-settings';
 import * as SW from '../wire/software-registry-sql';
+import * as REL from '../wire/artifact-release-sql';
+import { checkRelease, selectUpdateNotices } from '../wire/artifact-version';
 const other0 = '99999999-9999-4999-8999-999999999999';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
 
@@ -346,6 +348,58 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
   mustFail('tenant settings: CHECK refuses 0 bytes', asApp(tenant, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, 0, null, null, 'x']) + ';'), /agent_tenant_settings_upload_ck/);
   mustFail('tenant settings: CHECK refuses retention over 3650 days', asApp(tenant, sub(TS.UPSERT_TENANT_SETTINGS_SQL, [tenant, null, null, 4000, 'x']) + ';'), /agent_tenant_settings_retention_ck/);
   mustFail('tenant settings: no DELETE for securityiq_app', asApp(tenant, `DELETE FROM agent_tenant_settings WHERE tenant_id = '${tenant}';`), /permission denied/);
+
+  // SR-07: agent_artifact_release (migration 1735950000000), SQL in wire/artifact-release-sql.ts.
+  const rel = (t: string, kind: string, version: string, platform = 'any', arch = 'any', sha = 'ab'.repeat(32)) =>
+    asApp(t, sub(REL.RELEASE_INSERT_SQL, [t, kind, version, platform, arch, sha, 10, 'op']) + ';');
+  const HS = 'ARTIFACT_KIND_HASH_SET';
+  psql(rel(tenant, HS, '2026.12.10.1'));
+  check('SR-07: a release is recorded as securityiq_app; the trigger derives version_key (trailing zeros trimmed)',
+    psql(`SELECT version_key::text FROM agent_artifact_release WHERE tenant_id = '${tenant}' AND kind = '${HS}'`) === '{2026,12,10,1}');
+  for (const [v, why] of [['2026.12.9', 'lower'], ['2026.12.10.1', 'equal, same platform'], ['2026.12.10.1.0', 'numerically equal, other spelling'],
+    ['v2026.12.10.1', 'numerically equal with v']] as const) {
+    mustFail(`SR-07: the trigger refuses ${v} after 2026.12.10.1 (${why}), SQLSTATE ${REL.RELEASE_CONFLICT_SQLSTATE}`, rel(tenant, HS, v), /agent_artifact_release/);
+  }
+  mustFail('SR-07: an overlapping build of the same version (linux-any under any-any) is refused', rel(tenant, HS, '2026.12.10.1', 'linux'), /overlapping/);
+  psql(rel(tenant, HS, '2026.12.10.2', 'linux'));
+  psql(rel(tenant, HS, '2026.12.10.2', 'windows', 'any', 'cd'.repeat(32)));
+  check('SR-07: further non-overlapping platform builds of the highest version are accepted', true);
+  mustFail('SR-07: version CHECK refuses a non-numeric version', rel(tenant, HS, 'latest'), /not dotted numeric|agent_artifact_release_version_ck/);
+  mustFail('SR-07: kind CHECK refuses software kinds', rel(tenant, 'ARTIFACT_KIND_SOFTWARE_PACKAGE', '1'), /agent_artifact_release_kind_ck/);
+  const tenant2 = psql(`INSERT INTO tenant (slug, name) VALUES ('t2-${Date.now()}', 'T2') RETURNING id`).split('\n')[0];
+  psql(rel(tenant2, HS, '1'));
+  check('SR-07: versions are per tenant: another tenant starts at 1', true);
+  mustFail('SR-07: a release cannot be rewritten or removed (no UPDATE/DELETE for the app)',
+    asApp(tenant, `UPDATE agent_artifact_release SET version = '9' WHERE kind = '${HS}';`), /permission denied/);
+  mustFail('SR-07: no DELETE for the app', asApp(tenant, `DELETE FROM agent_artifact_release WHERE kind = '${HS}';`), /permission denied/);
+  check('SR-07: invisible to another tenant (RLS)', psql(asApp(other0, sub(REL.RELEASE_BUILDS_SQL, [tenant, HS]) + ';')) === '');
+
+  // 10 concurrent publishes for one kind, versions 1..10 in random order:
+  // every accepted one must be higher than all accepted before it.
+  const RB = 'ARTIFACT_KIND_RULE_BUNDLE';
+  const order = Array.from({ length: 10 }, (_, i) => String(i + 1)).sort(() => Math.random() - 0.5);
+  const raced = await Promise.all(order.map((v) => runScript(asApp(tenant,
+    `SELECT pg_sleep(0.1) \\g /dev/null\n${sub(REL.RELEASE_INSERT_SQL, [tenant, RB, v, 'any', 'any', 'ab'.repeat(32), 1, 'op'])} RETURNING version, clock_timestamp();`))));
+  const relWon = raced.filter((r) => r.code === 0).map((r) => r.out.trim().split('|')).sort((a, b) => a[1].localeCompare(b[1]));
+  const lost = raced.filter((r) => r.code !== 0);
+  const monotonic = relWon.every((w, i) => i === 0 || Number(w[0]) > Number(relWon[i - 1][0]));
+  check('SR-07: 10 concurrent publishes: accepted versions strictly increase in commit order; the rest SQ409',
+    relWon.length >= 1 && monotonic && lost.every((r) => /lower than the highest|overlapping/.test(r.err)),
+    `accepted ${relWon.map((w) => w[0]).join(',')}; refused ${lost.length}: ${lost.slice(0, 2).map((r) => r.err.trim()).join(' / ')}`);
+  const top = psql(asApp(tenant, `SELECT max(version_key)::text FROM agent_artifact_release WHERE kind = '${RB}';`));
+  check('SR-07: the highest accepted is the last accepted', top === `{${relWon[relWon.length - 1][0]}}`, top);
+
+  // The rule the application checks first agrees with what the trigger stored.
+  const builds = psql(asApp(tenant, sub(REL.RELEASE_BUILDS_SQL, [tenant, HS]) + ';')).split('\n')
+    .map((l) => { const [kind, version, platform, arch, sha256, size] = l.split('|'); return { kind, version, platform, arch, sha256, size: Number(size) }; });
+  check('SR-07: checkRelease agrees: lower refused, next accepted',
+    !!checkRelease(builds, { version: '2026.12.10.1', platform: 'darwin', arch: 'any' }) && checkRelease(builds, { version: '2026.12.10.3', platform: 'any', arch: 'any' }) === null);
+  const dev = psql(asApp(tenant, sub(REL.RELEASE_FOR_DEVICE_SQL, [tenant, 'linux']) + ';')).split('\n')
+    .map((l) => { const [kind, version, platform, arch, sha256, size] = l.split('|'); return { kind, version, platform, arch, sha256, size: Number(size) }; });
+  const notices = selectUpdateNotices(dev, 'linux', {}, {}, new Date());
+  check('SR-07: RELEASE_FOR_DEVICE_SQL + selectUpdateNotices announce the highest per kind for the platform',
+    JSON.stringify(notices.map((n) => [n.kind, n.version])) === JSON.stringify([[RB, relWon[relWon.length - 1][0]], [HS, '2026.12.10.2']]),
+    JSON.stringify(notices.map((n) => [n.kind, n.version])));
 
   console.log(failures ? `\n${failures} FAILED` : '\nall Postgres checks passed');
   process.exit(failures ? 1 : 0);

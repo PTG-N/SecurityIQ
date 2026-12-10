@@ -148,6 +148,13 @@ check('params: accepts valid, rejects undeclared, missing and malformed', () => 
   assert.deepEqual(validateAgentParams('QUARANTINE_FILE', { path: '/tmp/x' }), []);
   assert.match(validateAgentParams('QUARANTINE_FILE', { path: 'relative/x' }).join(), /absolute/);
   assert.match(validateAgentParams('QUARANTINE_FILE', { path: '/tmp/../etc/passwd' }).join(), /\.\./);
+  // SR-04: local_abs_path (pathsafe.LocalAbs port): UNC, device and namespace paths never reach an agent.
+  for (const unc of ['\\\\attacker\\share\\x.exe', '//attacker/share', '\\\\?\\UNC\\a\\b', '\\\\.\\pipe\\x', '\\??\\C:\\x', '/??/C:/x', '\\/a\\b']) {
+    assert.match(validateAgentParams('SCAN_PATH', { path: unc }).join(), /network \(UNC\)/, unc);
+  }
+  assert.match(validateAgentParams('SCAN_PATH', { path: 'C:\\x:ads' }).join(), /forbidden character/);
+  assert.match(validateAgentParams('SCAN_PATH', { path: '/usr/x' }, 'windows').join(), /absolute/);
+  assert.deepEqual(validateAgentParams('SCAN_PATH', { path: 'C:/data/x' }, 'windows'), []);
   assert.match(validateAgentParams('BLOCK_HASH', { sha256: 'AB'.repeat(32) }).join(), /lowercase/);
   assert.match(validateAgentParams('ISOLATE_ENDPOINT', { cmd: 'rm -rf /' }).join(), /undeclared/);
   assert.match(validateAgentParams('TERMINATE_PROCESS', { pid: '4', processName: 'x.exe' }).join(), /user-space/);

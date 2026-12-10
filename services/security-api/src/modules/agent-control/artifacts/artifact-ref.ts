@@ -16,8 +16,28 @@ export const ARTIFACT_KINDS = [
   // securityiq-software-manifest-v1 signing bytes, not raw. See
   // wire/software-manifest.ts.
   'ARTIFACT_KIND_SOFTWARE_MANIFEST',
+  // Proto 8 (core round 6): a prevent hash set, pushed and signed over the
+  // securityiq-artifact-v1 bytes like kinds 1-5; modules read it through
+  // module.VerifiedArtefacts.
+  'ARTIFACT_KIND_HASH_SET',
 ] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+
+/**
+ * Kinds announced to agents by an UpdateNotice and installed under the SR-07
+ * rollback rule (internal/agent/update.go artifactLimits): every kind except
+ * software packages and manifests, which INSTALL_SOFTWARE fetches on demand.
+ * Published through the release registry (artifacts/artifact-release.ts).
+ */
+export const PUSHED_ARTIFACT_KINDS = [
+  'ARTIFACT_KIND_AGENT_BINARY', 'ARTIFACT_KIND_RULE_BUNDLE', 'ARTIFACT_KIND_YARA_SET',
+  'ARTIFACT_KIND_PATCH_CATALOGUE', 'ARTIFACT_KIND_QUERY_CATALOGUE', 'ARTIFACT_KIND_HASH_SET',
+] as const satisfies readonly ArtifactKind[];
+export type PushedArtifactKind = (typeof PUSHED_ARTIFACT_KINDS)[number];
+
+export function isPushedKind(kind: string): kind is PushedArtifactKind {
+  return (PUSHED_ARTIFACT_KINDS as readonly string[]).includes(kind);
+}
 
 /** The streamed kind. Every other kind is read into memory and signed raw. */
 export const SOFTWARE_PACKAGE_KIND: ArtifactKind = 'ARTIFACT_KIND_SOFTWARE_PACKAGE';
@@ -42,6 +62,7 @@ export const ARTIFACT_MAX_BYTES: Record<ArtifactKind, number> = {
   ARTIFACT_KIND_QUERY_CATALOGUE: 5 * 1024 * 1024,
   ARTIFACT_KIND_SOFTWARE_PACKAGE: DEFAULT_MAX_PACKAGE_BYTES,
   ARTIFACT_KIND_SOFTWARE_MANIFEST: 64 * 1024,
+  ARTIFACT_KIND_HASH_SET: 50 * 1024 * 1024,
 };
 
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
@@ -53,6 +74,20 @@ export interface ArtifactRef {
   version: string;
   platform: string;
   arch: string;
+  /**
+   * Set for a release published through the registry: its bytes live under
+   * the tenant's own prefix (`tenants/<uuid>/...`), so tenants never share or
+   * squat versions. Unset: the shared layout (software, hand-placed files).
+   */
+  tenant?: string;
+}
+
+const TENANT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The storage path segment for a ref: `tenants/<uuid>/` or '' (shared); null if the tenant id is malformed. */
+export function tenantPrefix(ref: ArtifactRef): string | null {
+  if (ref.tenant === undefined) return '';
+  return TENANT_RE.test(ref.tenant) ? `tenants/${ref.tenant}/` : null;
 }
 
 /** Validate an artefact request. Null when any part is outside the closed sets. */

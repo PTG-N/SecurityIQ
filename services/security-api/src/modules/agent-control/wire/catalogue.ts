@@ -10,6 +10,8 @@
  * Dependency-free (plain TS) so the self-check can run it without node_modules.
  */
 
+import { checkLocalAbsPath } from './pathsafe';
+
 export type AgentCommandType =
   | 'TERMINATE_PROCESS' | 'BLOCK_PROCESS' | 'QUARANTINE_FILE' | 'BLOCK_HASH' | 'ISOLATE_ENDPOINT'
   | 'UNBLOCK_PROCESS' | 'RESTORE_FILE' | 'UNBLOCK_HASH' | 'RELEASE_ISOLATION'
@@ -17,7 +19,15 @@ export type AgentCommandType =
   | 'INSTALL_SOFTWARE' | 'UNINSTALL_SOFTWARE';
 
 export type ParamKind =
-  | 'pid' | 'process_name' | 'abs_path' | 'sha256' | 'catalog_id' | 'catalog_id_list'
+  | 'pid' | 'process_name'
+  /**
+   * An absolute path on a local volume of the device (Go KindLocalPath,
+   * pathsafe.Local; SR-04). Replaced `abs_path`, which accepted UNC. Checked
+   * with wire/pathsafe.ts: UNC, device and namespace paths, relative paths,
+   * `..`, NUL/CR/LF and a second ':' are refused.
+   */
+  | 'local_abs_path'
+  | 'sha256' | 'catalog_id' | 'catalog_id_list'
   /** Unix seconds, 1_000_000_000..9_999_999_999 (e.g. a block's expiry; decision 1). */
   | 'unix_time';
 
@@ -44,7 +54,7 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   BLOCK_PROCESS: { type: 'BLOCK_PROCESS', needsApproval: true, reversible: true, reversedBy: 'UNBLOCK_PROCESS',
     params: [p('processName', 'process_name', true), p('expiresAt', 'unix_time', false)] },
   QUARANTINE_FILE: { type: 'QUARANTINE_FILE', needsApproval: true, reversible: true, reversedBy: 'RESTORE_FILE',
-    params: [p('path', 'abs_path', true), p('sha256', 'sha256', false)] },
+    params: [p('path', 'local_abs_path', true), p('sha256', 'sha256', false)] },
   BLOCK_HASH: { type: 'BLOCK_HASH', needsApproval: true, reversible: true, reversedBy: 'UNBLOCK_HASH',
     params: [p('sha256', 'sha256', true), p('expiresAt', 'unix_time', false)] },
   ISOLATE_ENDPOINT: { type: 'ISOLATE_ENDPOINT', needsApproval: true, reversible: true, reversedBy: 'RELEASE_ISOLATION',
@@ -63,7 +73,7 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   COLLECT_ARTEFACT: { type: 'COLLECT_ARTEFACT', needsApproval: true, reversible: false,
     params: [p('artefactId', 'catalog_id', true)] },
   SCAN_PATH: { type: 'SCAN_PATH', needsApproval: false, reversible: false,
-    params: [p('path', 'abs_path', true)] },
+    params: [p('path', 'local_abs_path', true)] },
   INSTALL_PATCHES: { type: 'INSTALL_PATCHES', needsApproval: true, reversible: false,
     params: [p('patchIds', 'catalog_id_list', true)] },
   REFRESH_POLICY: { type: 'REFRESH_POLICY', needsApproval: false, reversible: false, params: [] },
@@ -137,16 +147,12 @@ const CATALOG_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 // code points, which matches Go's rune count for valid UTF-8.
 const PROC_NAME_FORBIDDEN_RE = /[/\\:*?"<>|\x00-\x1f]/;
 
-function isWindowsAbs(v: string): boolean {
-  if (v.length >= 3 && v[1] === ':' && (v[2] === '\\' || v[2] === '/')) {
-    const c = v.charCodeAt(0) | 0x20;
-    return c >= 0x61 && c <= 0x7a;
-  }
-  return v.startsWith('\\\\');
-}
-
-/** Mirrors Go `checkKind`. The server validates as the strictest agent would. */
-export function checkKind(kind: ParamKind, v: string): string | null {
+/**
+ * Mirrors Go `checkKind`. The server validates as the strictest agent would.
+ * `goos` (the device's enrolled platform), when known, adds the per-OS form
+ * of pathsafe.ForOS to `local_abs_path`; without it, pathsafe.LocalAbs.
+ */
+export function checkKind(kind: ParamKind, v: string, goos?: string): string | null {
   switch (kind) {
     case 'pid': {
       // Go: strconv.ParseInt(v, 10, 64) and n > 4. ParseInt accepts a leading
@@ -161,14 +167,10 @@ export function checkKind(kind: ParamKind, v: string): string | null {
       if (runes < 1 || runes > 255 || PROC_NAME_FORBIDDEN_RE.test(v)) return 'must be a bare executable name';
       return null;
     }
-    case 'abs_path': {
-      // The agent accepts filepath.IsAbs for its own OS or a Windows absolute
-      // path. The server cannot know which OS the agent's IsAbs follows, so it
-      // accepts `/...` (POSIX) and Windows forms, and the agent re-checks.
-      if (!(v.startsWith('/') || isWindowsAbs(v)) || /[\x00\r\n]/.test(v)) return 'must be an absolute path';
-      if (v.includes('../') || v.includes('..\\')) return "must not contain '..'";
-      return null;
-    }
+    case 'local_abs_path':
+      // pathsafe.LocalAbs (or ForOS for the device's OS). The agent's
+      // pathsafe.Local also checks the drive type on Windows.
+      return checkLocalAbsPath(v, goos && ['windows', 'linux', 'darwin'].includes(goos) ? goos : undefined);
     case 'sha256':
       return SHA256_RE.test(v) ? null : 'must be lowercase hex SHA-256';
     case 'catalog_id':
@@ -192,7 +194,7 @@ export function checkKind(kind: ParamKind, v: string): string | null {
 }
 
 /** Mirrors Go `checkParams`: declared, required and well-formed; nothing else. */
-export function validateAgentParams(type: string, params: Record<string, unknown>): string[] {
+export function validateAgentParams(type: string, params: Record<string, unknown>, goos?: string): string[] {
   if (!isAgentCommandType(type)) return [`unknown command type "${type}"`];
   const spec = AGENT_COMMAND_CATALOGUE[type];
   const errors: string[] = [];
@@ -208,7 +210,7 @@ export function validateAgentParams(type: string, params: Record<string, unknown
       errors.push(`parameter "${param.name}": must be a string`);
       continue;
     }
-    const err = checkKind(param.kind, raw);
+    const err = checkKind(param.kind, raw, goos);
     if (err) errors.push(`parameter "${param.name}": ${err}`);
   }
   for (const name of Object.keys(params)) {

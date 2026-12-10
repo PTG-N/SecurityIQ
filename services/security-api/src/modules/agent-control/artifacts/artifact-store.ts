@@ -3,13 +3,13 @@ import { AGENT_CONTROL_CONFIG, AgentControlConfig } from '../agent-control.confi
 import type { ArtifactKind, ArtifactRef } from './artifact-ref';
 import { ArtifactFiles, PublishError } from './artifact-files';
 import type { AzureBlobArtifactFiles } from './azure-blob-stores';
-import type { OpenedArtifact, PublishSoftwareInput, PublishedSoftware } from './artifact-files';
+import type { OpenedArtifact, PublishArtifactInput, PublishSoftwareInput, PublishedArtifact, PublishedSoftware } from './artifact-files';
 
 export { ARTIFACT_KINDS, ARTIFACT_MAX_BYTES, parseArtifactRef } from './artifact-ref';
 export type { ArtifactKind, ArtifactRef } from './artifact-ref';
 export { artifactToSign, prepareSoftwarePackage, sendSoftwarePackage, softwarePackageAvailable } from './artifact-serving';
 export { PublishError } from './artifact-files';
-export type { OpenedArtifact, PublishSoftwareInput, PublishedSoftware } from './artifact-files';
+export type { OpenedArtifact, PublishArtifactInput, PublishSoftwareInput, PublishedArtifact, PublishedSoftware } from './artifact-files';
 
 /**
  * Where artefact bytes come from. The control plane signs whatever the store
@@ -37,6 +37,16 @@ export abstract class ArtifactStore {
     throw new PublishError(501, 'This artefact store does not accept uploads.');
   }
 
+  /** Store the bytes of a pushed-artefact release under its tenant's prefix (artifact-release.ts). */
+  async publishArtifact(_input: PublishArtifactInput): Promise<PublishedArtifact> {
+    throw new PublishError(501, 'This artefact store does not accept uploads.');
+  }
+
+  /** Remove the bytes of a release the registry refused after they were stored. */
+  async unpublishArtifact(_ref: ArtifactRef): Promise<void> {
+    return undefined;
+  }
+
   /** Whether an artefact would be served, without reading it. */
   async exists(ref: ArtifactRef): Promise<boolean> {
     return (await this.stat(ref)) !== null;
@@ -61,6 +71,8 @@ export class FilesystemArtifactStore extends ArtifactStore {
   stat(ref: ArtifactRef) { return this.files.stat(ref); }
   maxBytes(kind: ArtifactKind) { return this.files.maxBytes(kind); }
   publishSoftwarePackage(input: PublishSoftwareInput) { return this.files.publishSoftwarePackage(input); }
+  publishArtifact(input: PublishArtifactInput) { return this.files.publishArtifact(input); }
+  unpublishArtifact(ref: ArtifactRef) { return this.files.unpublishArtifact(ref); }
 }
 
 /**
@@ -78,4 +90,6 @@ export class BlobArtifactStore extends ArtifactStore {
   stat(ref: ArtifactRef) { return this.files.stat(ref); }
   maxBytes(kind: ArtifactKind) { return this.files.maxBytes(kind); }
   publishSoftwarePackage(input: PublishSoftwareInput) { return this.files.publishSoftwarePackage(input); }
+  publishArtifact(input: PublishArtifactInput) { return this.files.publishArtifact(input); }
+  unpublishArtifact(ref: ArtifactRef) { return this.files.unpublishArtifact(ref); }
 }

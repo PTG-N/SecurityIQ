@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
@@ -9,10 +9,14 @@ import { AgentPolicyService, WirePolicy } from './agent-policy.service';
 import { AgentWakeupService } from './agent-wakeup.service';
 import { AgentDeviceContext, withTenant } from './agent-tenancy';
 import { normaliseHealthState } from './wire/queue';
+import { selectUpdateNotices } from './wire/artifact-version';
+import type { WireUpdateNotice } from './wire/artifact-version';
+import { AgentArtifactReleaseService } from './agent-artifact-release.service';
 
 export interface ServerMessage {
   command?: WireCommand;
   policy?: WirePolicy;
+  update?: WireUpdateNotice;
 }
 
 export interface SessionResponse {
@@ -68,6 +72,7 @@ export class AgentSessionService {
     private readonly policies: AgentPolicyService,
     private readonly wakeup: AgentWakeupService,
     private readonly audit: AuditService,
+    @Optional() private readonly releases?: AgentArtifactReleaseService,
   ) {}
 
   async poll(device: AgentDeviceContext, body: unknown, signal?: AbortSignal): Promise<SessionResponse> {
@@ -191,6 +196,25 @@ export class AgentSessionService {
       if (BigInt(latest.version) > applied && !recentlySent) {
         messages.push({ policy: this.policies.toWire(latest) });
         await manager.update(AgentHeartbeat, { id: hb.id }, { policyVersionSent: String(latest.version), policySentAt: now });
+      }
+    }
+
+    // Pushed artefacts (SR-07): the tenant's highest release per kind for the
+    // device's platform, unless the device already reported it or newer.
+    if (this.releases) {
+      const agent = await manager.findOne(DeviceAgent, { where: { tenantId: device.tenantId, deviceId: device.deviceId } });
+      const rows = agent?.platform ? await this.releases.forDevice(manager, device.tenantId, agent.platform) : [];
+      if (rows.length) {
+        const hb = await this.heartbeatRow(manager, device);
+        const notices = selectUpdateNotices(rows, agent!.platform, (hb.updateStatus ?? {}) as any, hb.updateNotices ?? {}, now);
+        if (notices.length) {
+          const sent = { ...(hb.updateNotices ?? {}) };
+          for (const n of notices) {
+            messages.push({ update: n });
+            sent[n.kind] = { version: n.version, at: now.toISOString() };
+          }
+          await manager.update(AgentHeartbeat, { id: hb.id }, { updateNotices: sent });
+        }
       }
     }
     return messages;

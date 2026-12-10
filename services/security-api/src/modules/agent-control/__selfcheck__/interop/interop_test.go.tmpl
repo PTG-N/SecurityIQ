@@ -32,6 +32,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -46,12 +47,15 @@ import (
 	"time"
 
 	"github.com/securityiq/agent/internal/agent"
+	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/command"
+	"github.com/securityiq/agent/internal/config"
 	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/policy"
 	"github.com/securityiq/agent/internal/sigkey"
+	"github.com/securityiq/agent/internal/supervisor"
 )
 
 type deviceKey struct {
@@ -62,6 +66,24 @@ type deviceKey struct {
 func (k deviceKey) Public() ed25519.PublicKey      { return k.priv.Public().(ed25519.PublicKey) }
 func (k deviceKey) Sign(m []byte) []byte           { return ed25519.Sign(k.priv, m) }
 func (k deviceKey) SigningKey() ed25519.PrivateKey { return k.priv }
+
+// tlsPool trusts an httptest TLS server's certificate: the agent refuses
+// plain http and an unpinned CA (SR-05), so every test server is https.
+func tlsPool(srv *httptest.Server) *x509.CertPool {
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return pool
+}
+
+// interopCA is the CA pin for the Node (TypeScript) servers: interop.ts
+// issues their TLS certificate and passes the CA in $INTEROP_CA.
+func interopCA(t *testing.T) *x509.CertPool {
+	pool, err := controlplane.LoadCA(os.Getenv("INTEROP_CA"))
+	if err != nil {
+		t.Fatalf("INTEROP_CA: %v", err)
+	}
+	return pool
+}
 
 type recorded struct {
 	Method    string `json:"method"`
@@ -98,7 +120,7 @@ func TestAgentRequests(t *testing.T) {
 	d := dir(t)
 	key := loadKey(t, d)
 	var reqs []recorded
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		reqs = append(reqs, recorded{
 			Method: r.Method, URI: r.RequestURI, Device: r.Header.Get("X-SecurityIQ-Device"),
@@ -117,7 +139,7 @@ func TestAgentRequests(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := controlplane.New(controlplane.Options{BaseURL: srv.URL, DeviceID: key.id, Key: key})
+	c, err := controlplane.New(controlplane.Options{BaseURL: srv.URL, DeviceID: key.id, Key: key, RootCAs: tlsPool(srv)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,11 +256,11 @@ type serverOutput struct {
 // enrolWith runs the REAL controlplane.Client.Enrol against a server that
 // answers with the TypeScript command_public_key: the agent must accept it.
 func enrolWith(t *testing.T, key deviceKey, cmdKey []byte) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"accepted": true, "command_public_key": cmdKey})
 	}))
 	defer srv.Close()
-	c, err := controlplane.New(controlplane.Options{BaseURL: srv.URL, DeviceID: key.id, Key: key})
+	c, err := controlplane.New(controlplane.Options{BaseURL: srv.URL, DeviceID: key.id, Key: key, RootCAs: tlsPool(srv)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +396,7 @@ func TestVerifyServer(t *testing.T) {
 			t.Fatalf("%s: CN %q, want %q", c.Name, leaf.Subject.CommonName, key.id)
 		}
 		// The agent's own acceptance check (key match, PEM chain parsing).
-		cl, err := controlplane.New(controlplane.Options{BaseURL: "https://unused.invalid", DeviceID: key.id, Key: key})
+		cl, err := controlplane.New(controlplane.Options{BaseURL: "https://unused.invalid", DeviceID: key.id, Key: key, RootCAs: x509.NewCertPool()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -417,7 +439,7 @@ func TestStreamedPackage(t *testing.T) {
 	}
 	state := t.TempDir()
 	p := &probe{rt: make(chan module.Runtime, 1)}
-	a, err := agent.New(agent.Config{ServerURL: server, StateDir: state, EnrolmentToken: os.Getenv("INTEROP_TOKEN"),
+	a, err := agent.New(agent.Config{ServerURL: server, StateDir: state, EnrolmentToken: os.Getenv("INTEROP_TOKEN"), RootCAs: interopCA(t),
 		Modules: []module.Module{p}, Logger: log.New(io.Discard, "", 0)})
 	if err != nil {
 		t.Fatal(err)
@@ -512,5 +534,57 @@ func TestStreamedPackage(t *testing.T) {
 	// An unknown id: no manifest, refused.
 	if _, err := sp.FetchSoftwarePackage(ctx, "no-such-package"); err == nil {
 		t.Fatal("agent accepted a package with no manifest")
+	}
+
+	// Kind 8 (ARTIFACT_KIND_HASH_SET): the TS session announces the release
+	// with an UpdateNotice; the agent's own update path downloads it, checks
+	// the notice SHA-256, verifies the securityiq-artifact-v1 signature,
+	// applies the SR-07 rollback rule and installs it. A module then reads
+	// it through module.VerifiedArtefacts, which verifies it again.
+	if wantVer := os.Getenv("INTEROP_HASHSET_VERSION"); wantVer != "" {
+		va, ok := rt.(module.VerifiedArtefacts)
+		if !ok {
+			t.Fatal("the real runtime does not offer module.VerifiedArtefacts")
+		}
+		want, _ := base64.StdEncoding.DecodeString(os.Getenv("INTEROP_HASHSET_B64"))
+		deadline := time.Now().Add(60 * time.Second)
+		for {
+			data, ver, err := va.ReadVerifiedArtefact(module.ArtefactHashSet)
+			if err == nil {
+				if ver != wantVer || string(data) != string(want) {
+					t.Fatalf("hash set: version %q, %d bytes; want %q, %d bytes", ver, len(data), wantVer, len(want))
+				}
+				t.Logf("hash set %s (kind 8) announced, fetched, signature-verified and installed by the real agent; ReadVerifiedArtefact re-verified %d bytes", ver, len(data))
+				break
+			}
+			if !errors.Is(err, module.ErrNoArtefact) {
+				t.Fatalf("hash set installed but not verifiable: %v", err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the agent did not install the announced hash set within 60 s")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+
+	// SR-01: a real posture report (collect.Sweep on this machine, the
+	// supervisor's batch) delivered by Agent.ReportPosture to
+	// POST /api/v1/agent-control/posture over the pinned, signed client.
+	if os.Getenv("INTEROP_POSTURE") == "1" {
+		sup, err := supervisor.New(config.Config{ServerURL: server, StateDir: state, CAFile: os.Getenv("INTEROP_CA"),
+			MaxSpoolBytes: 16 << 20, MaxBatchEvents: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sup.UseReporter(func(batch interface{}) (int, error) { return a.ReportPosture(ctx, batch) })
+		snap := collect.Sweep(a.DeviceID())
+		rep, err := sup.Deliver(snap, nil)
+		if err != nil {
+			t.Fatalf("posture delivery: %v", err)
+		}
+		if sup.SpoolDepth() != 0 {
+			t.Fatalf("posture report still queued (%d)", sup.SpoolDepth())
+		}
+		t.Logf("posture report for %s (%s, %d tables) delivered to /api/v1/agent-control/posture and accepted", rep.Hostname, rep.Platform, len(snap.Tables))
 	}
 }

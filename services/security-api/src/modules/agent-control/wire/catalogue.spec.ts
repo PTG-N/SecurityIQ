@@ -140,7 +140,18 @@ describe('parameter validation mirrors the agent', () => {
     ['TERMINATE_PROCESS', { pid: '100', processName: 'C:\\x.exe' }, /bare executable/],
     ['QUARANTINE_FILE', { path: 'relative.exe' }, /absolute path/],
     ['QUARANTINE_FILE', { path: '/tmp/../etc/shadow' }, /'\.\.'/],
-    ['QUARANTINE_FILE', { path: '/tmp/x\nrm' }, /absolute path/],
+    ['QUARANTINE_FILE', { path: '/tmp/x\nrm' }, /forbidden character/],
+    // SR-04: UNC, device and namespace paths never reach an agent.
+    ['QUARANTINE_FILE', { path: '\\\\attacker\\share\\x.exe' }, /network \(UNC\)/],
+    ['QUARANTINE_FILE', { path: '//attacker/share/x' }, /network \(UNC\)/],
+    ['QUARANTINE_FILE', { path: '\\\\?\\UNC\\attacker\\share' }, /network \(UNC\)/],
+    ['QUARANTINE_FILE', { path: '\\\\.\\PhysicalDrive0' }, /network \(UNC\)/],
+    ['QUARANTINE_FILE', { path: '\\??\\C:\\x' }, /network \(UNC\)/],
+    ['SCAN_PATH', { path: '\\\\srv\\share' }, /network \(UNC\)/],
+    ['SCAN_PATH', { path: 'C:x' }, /absolute path/],
+    ['SCAN_PATH', { path: '\\Windows\\x' }, /absolute path/],
+    ['SCAN_PATH', { path: 'C:\\a\\..' }, /'\.\.'/],
+    ['QUARANTINE_FILE', { path: 'C:\\Users\\a\\evil.exe:Zone.Identifier' }, /forbidden character/],
     ['BLOCK_HASH', { sha256: 'AB'.repeat(32) }, /lowercase hex/],
     ['RUN_APPROVED_QUERY', { queryId: 'SELECT * FROM users' }, /catalogue id/],
     ['INSTALL_PATCHES', { patchIds: 'kb1,,kb2' }, /catalogue id/],
@@ -155,6 +166,16 @@ describe('parameter validation mirrors the agent', () => {
     ['UNINSTALL_SOFTWARE', { softwareId: 'C:\\x.msi' }, /catalogue id/],
   ])('%s %j is rejected', (type, params, re) => {
     expect(validateAgentParams(type as string, params as any).join('; ')).toMatch(re as RegExp);
+  });
+
+  it('applies the device OS form of local_abs_path when the platform is known (pathsafe.ForOS)', () => {
+    expect(validateAgentParams('SCAN_PATH', { path: 'C:\\x' }, 'windows')).toEqual([]);
+    expect(validateAgentParams('SCAN_PATH', { path: '/usr/bin/x' }, 'linux')).toEqual([]);
+    expect(validateAgentParams('SCAN_PATH', { path: '/usr/bin/x' }, 'windows').join()).toMatch(/absolute path/);
+    expect(validateAgentParams('SCAN_PATH', { path: 'C:\\x' }, 'darwin').join()).toMatch(/absolute path/);
+    expect(validateAgentParams('SCAN_PATH', { path: '/tmp/a\\b' }, 'linux').join()).toMatch(/forbidden character/);
+    // Without a platform the server accepts both forms (LocalAbs).
+    expect(validateAgentParams('SCAN_PATH', { path: '/tmp/a\\b' })).toEqual([]);
   });
 
   it('converts numeric response parameters to strings and drops empty optionals', () => {

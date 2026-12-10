@@ -26,7 +26,7 @@ import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { ARTIFACT_MAX_BYTES, SOFTWARE_MANIFEST_KIND, SOFTWARE_PACKAGE_KIND, parseArtifactRef } from './artifact-ref';
+import { ARTIFACT_MAX_BYTES, SOFTWARE_MANIFEST_KIND, SOFTWARE_PACKAGE_KIND, parseArtifactRef, tenantPrefix } from './artifact-ref';
 import type { ArtifactKind, ArtifactRef } from './artifact-ref';
 import { DEFAULT_MAX_PACKAGE_BYTES, SOFTWARE_FORMATS, parseSoftwareManifest } from '../wire/software-manifest';
 import type { SoftwareManifest } from '../wire/software-manifest';
@@ -57,6 +57,21 @@ export interface PublishSoftwareInput {
   /** The uploader tenant's max_software_package_bytes: lowers the server cap, never raises it. */
   maxBytes?: number | null;
 }
+
+export interface PublishArtifactInput {
+  /** kind, version, platform, arch and tenant (required) of the release. */
+  ref: ArtifactRef;
+  body: Readable | AsyncIterable<Buffer>;
+  declaredLength?: number;
+}
+
+export interface PublishedArtifact {
+  sha256: string;
+  size: number;
+  leaf: string;
+}
+
+export const artefactTooLarge = (max: number) => new PublishError(413, `Artefact is larger than the ${max}-byte limit for its kind.`);
 
 export interface PublishedSoftware {
   manifest: SoftwareManifest;
@@ -95,10 +110,12 @@ export class ArtifactFiles {
   /** Candidate files, most specific first; null if any would escape the root. */
   private candidates(ref: ArtifactRef): string[] | null {
     if (!this.root) return null;
+    const scope = tenantPrefix(ref);
+    if (scope === null) return null;
     const base = path.resolve(this.root);
     const out: string[] = [];
     for (const leaf of [`${ref.platform}-${ref.arch}`, `${ref.platform}-any`, 'any-any']) {
-      const file = path.resolve(base, ref.kind, ref.version, leaf);
+      const file = path.resolve(base, scope + ref.kind, ref.version, leaf);
       if (!file.startsWith(base + path.sep)) return null;
       out.push(file);
     }
@@ -193,6 +210,57 @@ export class ArtifactFiles {
     this.digests.delete(file);
     this.digests.set(file, { key, sha256 });
     if (this.digests.size > DIGEST_CACHE_MAX) this.digests.delete(this.digests.keys().next().value as string);
+  }
+
+  /**
+   * Store the bytes of a pushed-artefact release (artifacts/artifact-release.ts)
+   * at `tenants/<tenant>/<KIND>/<version>/<platform>-<arch>`: streamed to a
+   * 0600 temporary file through SHA-256 and a byte counter (the kind's cap),
+   * then linked into place without overwriting (409 if present). Returns
+   * the computed SHA-256 and size; the caller records them in the registry.
+   */
+  async publishArtifact(input: PublishArtifactInput): Promise<PublishedArtifact> {
+    if (!this.root) throw new PublishError(503, 'No artefact store is configured (AGENT_ARTIFACT_DIR).');
+    const files = this.candidates(input.ref);
+    if (!files || input.ref.tenant === undefined) throw new PublishError(400, 'Invalid artefact reference.');
+    const dest = files[0];
+    const max = this.maxBytes(input.ref.kind);
+    if (input.declaredLength !== undefined && input.declaredLength > max) throw artefactTooLarge(max);
+    const conflict = () => new PublishError(409, `${input.ref.kind} ${input.ref.version} (${input.ref.platform}-${input.ref.arch}) is already stored.`);
+    if (await present(dest)) throw conflict();
+    await fs.mkdir(path.dirname(dest), { recursive: true, mode: 0o750 });
+    const tmp = path.join(path.dirname(dest), `.upload-${randomUUID()}.tmp`);
+    try {
+      const h = createHash('sha256');
+      let size = 0;
+      const meter = new Transform({
+        transform(chunk: Buffer, _enc, cb) {
+          size += chunk.length;
+          if (size > max) return cb(artefactTooLarge(max));
+          h.update(chunk);
+          cb(null, chunk);
+        },
+      });
+      const source = input.body instanceof Readable ? input.body : Readable.from(input.body);
+      await pipeline(source, meter, createWriteStream(tmp, { flags: 'wx', mode: 0o600 }));
+      if (size === 0) throw new PublishError(400, 'Artefact is empty.');
+      if (input.declaredLength !== undefined && input.declaredLength !== size) throw new PublishError(400, 'Artefact body is shorter than its Content-Length.');
+      const fh = await fs.open(tmp, 'r');
+      try { await fh.sync(); } finally { await fh.close(); }
+      await linkNoClobber(tmp, dest, conflict);
+      return { sha256: h.digest('hex'), size, leaf: `${input.ref.platform}-${input.ref.arch}` };
+    } catch (err) {
+      if (err instanceof PublishError) throw err;
+      throw publishFailed(err);
+    } finally {
+      await fs.unlink(tmp).catch(() => undefined);
+    }
+  }
+
+  /** Remove a release's bytes that the registry then refused (never a recorded one). */
+  async unpublishArtifact(ref: ArtifactRef): Promise<void> {
+    const files = this.candidates(ref);
+    if (files && ref.tenant !== undefined) await fs.unlink(files[0]).catch(() => undefined);
   }
 
   /**

@@ -34,11 +34,14 @@
 import { strict as assert } from 'node:assert';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import { ArtifactFiles } from '../artifacts/artifact-files';
-import { parseArtifactRef } from '../artifacts/artifact-ref';
+import { isPushedKind, parseArtifactRef } from '../artifacts/artifact-ref';
+import { MemoryReleaseRegistry, publishRelease, releaseToServe } from '../artifacts/artifact-release';
+import { selectUpdateNotices } from '../wire/artifact-version';
+import type { ReportedUpdates, SentNotices } from '../wire/artifact-version';
+import { isPostureRefusal, parsePostureBatch } from '../wire/posture';
 import { artifactToSign, prepareSoftwarePackage, sendSoftwarePackage } from '../artifacts/artifact-serving';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,6 +53,9 @@ import { verifyCommandSignature } from '../wire/sigkey';
 import { manifestSigningBytes, parseSoftwareManifest } from '../wire/software-manifest';
 import { fakeKeyVault } from './fake-key-vault';
 import { artefactUpload } from './interop-upload';
+import { pathsafeCrossCheck } from './interop-pathsafe';
+import { createInteropServer, interopTls } from './interop-tls';
+import type { InteropTls } from './interop-tls';
 import { validateAgentParams } from '../wire/catalogue';
 import { commandSigningBytes, policySigningBytes } from '../wire/canonical';
 import { signCommand, toWireCommand } from '../wire/command-wire';
@@ -77,6 +83,8 @@ function ok(msg: string) {
 }
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
+const HOST_GOOS = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'darwin' : 'linux';
+const HOST_PATH = HOST_GOOS === 'windows' ? 'C:\\Users\\x\\évil.exe' : '/tmp/x/évil.bin';
 
 async function main() {
   const root = repoRoot();
@@ -99,10 +107,20 @@ async function main() {
     writeFileSync(join(mod, 'internal/interop/interop_test.go'), readFileSync(join(root, SELF, 'interop/interop_test.go.tmpl')));
     const hasUploadClient = existsSync(join(mod, 'internal/controlplane/upload.go'));
     if (hasUploadClient) writeFileSync(join(mod, 'internal/interop/upload_test.go'), readFileSync(join(root, SELF, 'interop/upload_test.go.tmpl')));
-    const go = (test: string) => execFileSync('go', ['test', '-count=1', '-v', '-run', `^${test}$`, './internal/interop/'], {
-      cwd: mod, encoding: 'utf8',
-      env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', INTEROP_DIR: data, INTEROP_DEVICE_ID: deviceId, INTEROP_TOKEN: token },
-    });
+    const go = (test: string) => {
+      try {
+        return execFileSync('go', ['test', '-count=1', '-v', '-run', `^${test}$`, './internal/interop/'], {
+          cwd: mod, encoding: 'utf8',
+          env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', INTEROP_DIR: data, INTEROP_DEVICE_ID: deviceId, INTEROP_TOKEN: token },
+        });
+      } catch (err: any) {
+        throw new Error(`go test ${test} failed:\n${err?.stdout ?? ''}\n${err?.stderr ?? ''}`);
+      }
+    };
+
+    // ── 0. SR-04: the TS path rules against the real Go pathsafe ──
+    pathsafeCrossCheck(mod, work, join(root, SELF, 'interop/pathsafe_vectors_test.go.tmpl'), ok);
+    const tls = interopTls(work);
 
     // ── 1. Go signs, TypeScript verifies ──
     const log1 = go('TestAgentRequests');
@@ -169,7 +187,9 @@ async function main() {
 
     const now = Math.floor(Date.now() / 1000);
     const specs: Array<{ type: string; params: Record<string, string>; approvalRef: string }> = [
-      { type: 'QUARANTINE_FILE', params: { path: 'C:\\Users\\x\\évil.exe', sha256: 'ab'.repeat(32) }, approvalRef: randomUUID() },
+      // A path absolute on the OS the Go verifier runs on (pathsafe.Local, SR-04).
+      { type: 'QUARANTINE_FILE', params: { path: HOST_PATH, sha256: 'ab'.repeat(32) }, approvalRef: randomUUID() },
+      { type: 'SCAN_PATH', params: { path: HOST_PATH }, approvalRef: '' },
       { type: 'TERMINATE_PROCESS', params: { pid: '4242', processName: 'évil & co.exe' }, approvalRef: randomUUID() },
       { type: 'ISOLATE_ENDPOINT', params: {}, approvalRef: randomUUID() },
       { type: 'BLOCK_HASH', params: { sha256: 'cd'.repeat(32), expiresAt: String(now + 7 * 86400) }, approvalRef: randomUUID() },
@@ -198,7 +218,7 @@ async function main() {
       assert.equal(signer.algorithm, algorithm, name);
       const messages: unknown[] = [];
       for (const s of specs) {
-        assert.deepEqual(validateAgentParams(s.type, s.params), [], s.type);
+        assert.deepEqual(validateAgentParams(s.type, s.params, HOST_GOOS), [], s.type);
         const signed = await signCommand((b) => signer.sign(b), {
           id: randomUUID(), type: s.type, deviceId, approvalRef: s.approvalRef, params: s.params, issuedAtSec: now, lifetimeSeconds: 300,
         });
@@ -256,10 +276,10 @@ async function main() {
     ok('go: certificates issued from the Go CSR by Ed25519 and P-256 CAs verify for clientAuth and Client.SetClientCertificate accepts them');
 
     // ── 3. The real agent fetches a streamed ~50 MB package from the control plane's artefact code ──
-    await streamedPackage(mod, keyDir, deviceId, token);
+    await streamedPackage(mod, keyDir, deviceId, token, tls);
 
     // ── 4. Artefact upload: the real agent and client against the control plane's upload code ──
-    if (hasUploadClient) await artefactUpload(mod, work, TENANT, token, ok);
+    if (hasUploadClient) await artefactUpload(mod, work, TENANT, token, ok, tls);
     else console.log('SKIP artefact upload interop: this agent tree has no upload client (internal/controlplane/upload.go); set INTEROP_AGENT_SRC');
 
     console.log(`\n${passed} interop check(s) passed`);
@@ -278,7 +298,7 @@ async function main() {
  * (agent.New + Run) enrols, starts modules, and Runtime.FetchSoftwarePackage
  * downloads and verifies it.
  */
-async function streamedPackage(mod: string, keyDir: string, deviceId: string, token: string) {
+async function streamedPackage(mod: string, keyDir: string, deviceId: string, token: string, tls: InteropTls) {
   const goarch = execFileSync('go', ['env', 'GOARCH'], { encoding: 'utf8', env: { ...process.env, GOTOOLCHAIN: 'local' } }).trim();
   const goos = execFileSync('go', ['env', 'GOOS'], { encoding: 'utf8', env: { ...process.env, GOTOOLCHAIN: 'local' } }).trim();
   const store = join(keyDir, 'artifacts');
@@ -312,6 +332,20 @@ async function streamedPackage(mod: string, keyDir: string, deviceId: string, to
   });
   writeFileSync(join(store, 'ARTIFACT_KIND_SOFTWARE_PACKAGE', 'interop-tampered', bad.leaf), Buffer.alloc(4096, 2));
 
+  // Kind 8: a hash set release published through the release flow (the
+  // admin route's code), tenant-scoped, version monotonic per kind (SR-07).
+  const releases = new MemoryReleaseRegistry();
+  const HASH_SET_VERSION = '2026.12.10.1';
+  const hashSet = Buffer.from(JSON.stringify({ name: 'interop', entries: [{ sha256: 'ab'.repeat(32), action: 'block' }] }));
+  const hsRow = await publishRelease(files, releases, { tenant: TENANT, kind: 'ARTIFACT_KIND_HASH_SET', version: HASH_SET_VERSION, body: Readable.from([hashSet]), actor: 'interop' });
+  assert.equal(hsRow.sha256, createHash('sha256').update(hashSet).digest('hex'));
+  await assert.rejects(publishRelease(files, releases, { tenant: TENANT, kind: 'ARTIFACT_KIND_HASH_SET', version: '2026.12.9', body: Readable.from([hashSet]), actor: 'interop' }),
+    /lower than 2026\.12\.10\.1/);
+  const reported: ReportedUpdates = {};
+  const sentNotices: SentNotices = {};
+  const updateStatuses: Array<{ kind: string; version: string; state: string; detail?: string }> = [];
+  const postures: Array<{ accepted: number; refused: string[] }> = [];
+
   const vault = fakeKeyVault(TENANT);
   const signer = await new KeyVaultCommandKeyProvider({ client: vault.client, keyTemplate: 'siq-command-key-{tenant}', requireHsm: true }).signerFor(TENANT);
   const caKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
@@ -322,7 +356,7 @@ async function streamedPackage(mod: string, keyDir: string, deviceId: string, to
   let enrolledHex = '';
   const served: Array<{ kind: string; status: number; contentLength: unknown; signature: unknown }> = [];
   const API = '/api/v1/agent-control/';
-  const server = createServer((req, res) => {
+  const server = createInteropServer(tls, (req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', async () => {
@@ -346,7 +380,25 @@ async function streamedPackage(mod: string, keyDir: string, deviceId: string, to
             client_certificate: Buffer.from(cert.chainPem).toString('base64'), command_public_key: signer.publicKeyBytes().toString('base64') });
         }
         if (!enrolledHex || !verifyRequestSignature(input, enrolledHex).ok) return reply(401, {});
-        if (url === `${API}session`) return setTimeout(() => reply(200, { messages: [], poll_after_seconds: 1 }), 200);
+        if (url === `${API}session`) {
+          // The session service's update half: status in, notices out.
+          const sreq = JSON.parse(body.toString('utf8'));
+          for (const u of sreq.update_status ?? []) {
+            updateStatuses.push(u);
+            reported[u.kind] = { version: u.version, state: u.state };
+          }
+          const now = new Date();
+          const notices = selectUpdateNotices(releases.forTenant(TENANT), goos, reported, sentNotices, now);
+          for (const n of notices) sentNotices[n.kind] = { version: n.version, at: now.toISOString() };
+          return setTimeout(() => reply(200, { messages: notices.map((update) => ({ update })), poll_after_seconds: 1 }), 200);
+        }
+        if (url === `${API}posture`) {
+          // SR-01: the controller's posture route checks (wire/posture.ts), for the authenticated device.
+          const parsed = parsePostureBatch(JSON.parse(body.toString('utf8')), deviceIdFromPublicKey(Buffer.from(enrolledHex, 'hex')));
+          if (isPostureRefusal(parsed)) return reply(parsed.status, { message: parsed.reason });
+          postures.push({ accepted: parsed.reports.length, refused: parsed.refused });
+          return reply(200, { accepted: parsed.reports.length, message: parsed.refused.join('; ') });
+        }
         if (url === `${API}events`) return reply(200, { accepted: (JSON.parse(body.toString('utf8')).events ?? []).length, rejected: 0 });
         const m = /^\/api\/v1\/agent-control\/artifacts\/([^/?]+)\/([^/?]+)\?(.*)$/.exec(url);
         const q = new URLSearchParams(m?.[3] ?? '');
@@ -356,11 +408,23 @@ async function streamedPackage(mod: string, keyDir: string, deviceId: string, to
         if (ref.kind === 'ARTIFACT_KIND_SOFTWARE_PACKAGE') {
           const pkg = await prepareSoftwarePackage(files, ref);
           if ('refused' in pkg) { served.push({ kind: ref.kind, status: 404, contentLength: null, signature: null }); return reply(404, {}); }
-          served.push({ kind: ref.kind, status: 200, contentLength: res.getHeader('Content-Length'), signature: undefined });
+          const entry = { kind: ref.kind, status: 200, contentLength: res.getHeader('Content-Length'), signature: undefined as unknown };
+          served.push(entry); // other requests (session, hash set) may be served meanwhile
           await sendSoftwarePackage(res, pkg.opened);
-          served[served.length - 1].contentLength = res.getHeader('Content-Length');
-          served[served.length - 1].signature = res.getHeader('X-SecurityIQ-Artifact-Signature');
+          entry.contentLength = res.getHeader('Content-Length');
+          entry.signature = res.getHeader('X-SecurityIQ-Artifact-Signature');
           return;
+        }
+        if (isPushedKind(ref.kind)) {
+          // The controller's pushed-kind branch: the device tenant's release only.
+          const rel = await releaseToServe(files, releases.forTenant(TENANT), TENANT, ref);
+          if ('refused' in rel) { served.push({ kind: ref.kind, status: 404, contentLength: null, signature: null }); return reply(404, {}); }
+          const sig = (await signer.sign(rel.toSign)).toString('base64');
+          served.push({ kind: ref.kind, status: 200, contentLength: rel.bytes.length, signature: sig });
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/octet-stream');
+          res.setHeader('X-SecurityIQ-Artifact-Signature', sig);
+          return res.end(rel.bytes);
         }
         const bytes = await files.get(ref);
         const prepared = bytes ? await artifactToSign(files, ref, bytes) : { refused: 'none' };
@@ -378,7 +442,7 @@ async function streamedPackage(mod: string, keyDir: string, deviceId: string, to
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = `https://127.0.0.1:${(server.address() as AddressInfo).port}`;
   global.gc?.();
   const rssBefore = process.memoryUsage().rss;
   let rssPeak = rssBefore;
@@ -387,9 +451,10 @@ async function streamedPackage(mod: string, keyDir: string, deviceId: string, to
     const log = await new Promise<string>((resolve, reject) => {
       execFile('go', ['test', '-count=1', '-v', '-run', '^TestStreamedPackage$', './internal/interop/'], {
         cwd: mod, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 600_000,
-        env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', INTEROP_SERVER: url, INTEROP_TOKEN: token,
+        env: { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', INTEROP_SERVER: url, INTEROP_CA: tls.caFile, INTEROP_TOKEN: token,
           INTEROP_SOFTWARE_ID: 'interop-tool-1.0', INTEROP_SOFTWARE_SHA256: sha256, INTEROP_SOFTWARE_SIZE: String(SIZE),
-          INTEROP_TAMPERED_ID: 'interop-tampered' },
+          INTEROP_TAMPERED_ID: 'interop-tampered',
+          INTEROP_HASHSET_VERSION: HASH_SET_VERSION, INTEROP_HASHSET_B64: hashSet.toString('base64'), INTEROP_POSTURE: '1' },
       }, (err, stdout, stderr) => (err ? reject(new Error(`${err.message}\n${stdout}\n${stderr}`)) : resolve(stdout)));
     });
     if (!/--- PASS: TestStreamedPackage/.test(log)) throw new Error(log);
@@ -409,6 +474,14 @@ async function streamedPackage(mod: string, keyDir: string, deviceId: string, to
   assert.ok(growthMb < 40, `server RSS grew ${growthMb.toFixed(1)} MB while streaming a ${SIZE >> 20} MB package`);
   ok(`go+ts: the REAL agent (agent.New + Run, enrolled against the TS server) fetched a ${SIZE >> 20} MB package published through publishSoftwarePackage, streamed by prepareSoftwarePackage/sendSoftwarePackage with Content-Length and no signature, and verified it against the Key Vault ES256-signed manifest with flat heap`);
   ok('go+ts: a package changed in storage after publishing is refused by the server (404) and the agent fails closed; an unknown id is refused');
+  const hsServed = served.filter((s) => s.kind === 'ARTIFACT_KIND_HASH_SET' && s.status === 200);
+  assert.equal(hsServed.length, 1, 'the hash set was served once');
+  assert.ok(updateStatuses.some((u) => u.kind === 'ARTIFACT_KIND_HASH_SET' && u.version === HASH_SET_VERSION && u.state === 'applied'),
+    `agent reported the hash set applied: ${JSON.stringify(updateStatuses)}`);
+  ok(`go+ts: kind 8 (ARTIFACT_KIND_HASH_SET) ${HASH_SET_VERSION}, published through publishRelease (a lower version refused), announced by selectUpdateNotices, served by releaseToServe and signed over securityiq-artifact-v1 bytes by the Key Vault ES256 key, was verified, installed and reported "applied" by the REAL agent; ReadVerifiedArtefact returns the same bytes`);
+  assert.equal(postures.length, 1, 'one posture batch');
+  assert.ok(postures[0].accepted === 1 && postures[0].refused.length === 0, JSON.stringify(postures));
+  ok('go+ts: SR-01: a real posture report (collect.Sweep + supervisor batch) sent by Agent.ReportPosture to POST /api/v1/agent-control/posture, signed and over pinned TLS, passes the server\'s parsePostureBatch for the authenticated device');
 }
 
 main().catch((err) => {

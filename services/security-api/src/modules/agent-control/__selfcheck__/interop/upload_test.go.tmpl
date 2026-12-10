@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -72,7 +73,7 @@ func TestArtefactUpload(t *testing.T) {
 	// ── 1. The real agent: enrol, then Runtime.UploadArtefact ──
 	state := t.TempDir()
 	p := &probe{rt: make(chan module.Runtime, 1)}
-	a, err := agent.New(agent.Config{ServerURL: server, StateDir: state, EnrolmentToken: os.Getenv("INTEROP_TOKEN"),
+	a, err := agent.New(agent.Config{ServerURL: server, StateDir: state, EnrolmentToken: os.Getenv("INTEROP_TOKEN"), RootCAs: interopCA(t),
 		Modules: []module.Module{p}, Logger: log.New(io.Discard, "", 0)})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +118,7 @@ func TestArtefactUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl, err := controlplane.New(controlplane.Options{BaseURL: server, DeviceID: id.DeviceID, Key: id})
+	cl, err := controlplane.New(controlplane.Options{BaseURL: server, DeviceID: id.DeviceID, Key: id, RootCAs: interopCA(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +190,8 @@ func TestArtefactUpload(t *testing.T) {
 	hr.Header.Set("X-SecurityIQ-Device", id.DeviceID)
 	hr.Header.Set("X-SecurityIQ-PublicKey", hex.EncodeToString(id.Public()))
 	hr.Header.Set("X-SecurityIQ-Signature", hex.EncodeToString(id.Sign(append([]byte("x"), body...))))
-	if resp, err := http.DefaultClient.Do(hr); err != nil || resp.StatusCode != http.StatusUnauthorized {
+	pinned := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: interopCA(t), MinVersion: tls.VersionTLS13}}}
+	if resp, err := pinned.Do(hr); err != nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("chunk signed over other bytes: %v %v (want 401)", resp, err)
 	} else {
 		resp.Body.Close()
