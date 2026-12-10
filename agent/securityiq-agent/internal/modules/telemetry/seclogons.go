@@ -6,11 +6,16 @@ package telemetry
 // OS-neutral and unit-tested everywhere; fed by sensor_windows.go.
 //
 // Rules:
-//   - Logons of the machine itself and of service identities are dropped:
-//     SYSTEM, LOCAL SERVICE, NETWORK SERVICE (S-1-5-18/19/20), accounts
-//     ending in "$" (computer accounts), the Window Manager (DWM-n) and
-//     Font Driver Host (UMFD-n) virtual accounts, and logon type 5
-//     (service). Failed logons (4625) are never dropped by these rules.
+//   - Logons of service identities are dropped, decided by SID, never by
+//     name: SYSTEM, LOCAL SERVICE, NETWORK SERVICE (S-1-5-18/19/20) and
+//     service/virtual accounts (S-1-5-80/82/83/90/96), on non-interactive
+//     logon types; the per-session DWM-n and UMFD-n accounts always; and
+//     logon type 5 (service). Logon types 2, 7, 10 and 11 of any other
+//     account are never dropped. Failed logons (4625) are never dropped.
+//   - Accounts whose name ends in "$" are reported (SR2-05), with
+//     raw_event.account_class = "machine"; an interactive or RDP logon by
+//     one is severity medium with raw_event.anomaly. Every logon carries account_class (user, service,
+//     machine).
 //   - Network logons (types 3 and 8) are de-duplicated per user, source
 //     address and type for one minute; failed logons per user, source,
 //     type and sub-status. repeat_count carries what was suppressed.
@@ -51,21 +56,75 @@ func newSecLogonMapper(success bool) *secLogonMapper {
 
 var serviceSIDs = map[string]bool{"S-1-5-18": true, "S-1-5-19": true, "S-1-5-20": true}
 
-// isServiceIdentity reports logons that are the machine talking to itself.
-func isServiceIdentity(e etw.SecEvent) bool {
-	if serviceSIDs[strings.ToUpper(e.UserSID)] || strings.HasSuffix(e.User, "$") {
-		return true
-	}
-	switch strings.ToLower(e.Domain) {
-	case "window manager", "font driver host":
-		return true
-	case "nt authority":
-		switch strings.ToLower(e.User) {
-		case "system", "local service", "network service", "anonymous logon":
+// virtualAccountPrefixes are SID prefixes the OS assigns to service and
+// virtual accounts. Only the OS can issue them, so unlike an account NAME
+// they cannot be chosen by an attacker: NT SERVICE\* (S-1-5-80), IIS
+// application pools (S-1-5-82), Hyper-V VMs (S-1-5-83), Window Manager
+// DWM-n (S-1-5-90) and Font Driver Host UMFD-n (S-1-5-96).
+var virtualAccountPrefixes = []string{"S-1-5-80-", "S-1-5-82-", "S-1-5-83-", "S-1-5-90-", "S-1-5-96-"}
+
+// desktopVirtualPrefixes are the virtual accounts every interactive logon
+// creates (DWM-n, UMFD-n), with logon type 2: dropped even then.
+var desktopVirtualPrefixes = []string{"S-1-5-90-", "S-1-5-96-"}
+
+// Account classes (raw_event.account_class).
+const (
+	accountUser    = "user"
+	accountService = "service" // SYSTEM, LOCAL/NETWORK SERVICE, service and virtual accounts (by SID)
+	accountMachine = "machine" // name ends in "$": a computer account, or something named like one
+)
+
+func hasPrefixAny(s string, ps []string) bool {
+	for _, p := range ps {
+		if strings.HasPrefix(s, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// accountClass classifies the target account. The SID decides "service":
+// it is issued by the OS and cannot be spoofed. A trailing "$" in the NAME
+// only marks "machine" for the console: a domain or local admin can create
+// a human account called "backdoor$", so the name never decides a drop
+// (security review 2, SR2-05). Without a SID (old records), the reserved
+// NT AUTHORITY names stand in for it.
+func accountClass(e etw.SecEvent) string {
+	sid := strings.ToUpper(e.UserSID)
+	switch {
+	case serviceSIDs[sid] || hasPrefixAny(sid, virtualAccountPrefixes):
+		return accountService
+	case sid == "" && strings.EqualFold(e.Domain, "NT AUTHORITY"):
+		switch strings.ToLower(e.User) {
+		case "system", "local service", "network service", "anonymous logon":
+			return accountService
+		}
+	}
+	if strings.HasSuffix(e.User, "$") {
+		return accountMachine
+	}
+	return accountUser
+}
+
+// interactiveLogon reports logon types a person uses: interactive (2),
+// unlock (7), remote interactive / RDP (10) and cached interactive (11).
+// These are never dropped as noise, whoever the account is, except the
+// desktop's own virtual accounts.
+func interactiveLogon(t int) bool { return t == 2 || t == 7 || t == 10 || t == 11 }
+
+// isServiceIdentity reports logons that are the machine talking to itself:
+// an OS-issued service or virtual account SID, on a non-interactive logon
+// type (or the per-session DWM/UMFD accounts, whatever the type).
+// Machine accounts ("name$") are never dropped here: they are reported and
+// classified, and network logons are de-duplicated like any other.
+func isServiceIdentity(e etw.SecEvent) bool {
+	if accountClass(e) != accountService {
+		return false
+	}
+	if hasPrefixAny(strings.ToUpper(e.UserSID), desktopVirtualPrefixes) {
+		return true
+	}
+	return !interactiveLogon(e.LogonType)
 }
 
 // logonKey turns a logon id ("0x9c41b2") into a table key.
@@ -146,6 +205,7 @@ func (m *secLogonMapper) MapWhy(e etw.SecEvent, now time.Time) (events.Event, st
 		}
 		ev.Type, ev.Severity = events.Logon, events.SevLow
 		raw["outcome"] = "failure"
+		raw["account_class"] = accountClass(e)
 		raw["failure_reason"] = etw.FailureReason(e.Status, e.SubStatus)
 		raw["status"], raw["sub_status"] = e.Status, e.SubStatus
 		if rep > 0 {
@@ -176,6 +236,15 @@ func (m *secLogonMapper) MapWhy(e etw.SecEvent, now time.Time) (events.Event, st
 		ev.Type = events.Logon
 		raw["outcome"] = "success"
 		raw["elevated"] = e.Elevated
+		class := accountClass(e)
+		raw["account_class"] = class
+		if interactiveLogon(e.LogonType) && class == accountMachine {
+			// No computer account logs on at a console or over RDP: a
+			// "name$" account doing so is a hidden user or a stolen
+			// machine account (SR2-05).
+			ev.Severity = events.SevMedium
+			raw["anomaly"] = class + "_account_interactive_logon"
+		}
 		setSource()
 		return ev, ""
 	case etw.SecLogoff, etw.SecLogoffInitiated:

@@ -91,8 +91,10 @@ func TestSecLogonMapping(t *testing.T) {
 	// Noise is dropped.
 	for _, n := range []etw.SecEvent{
 		secEv(4624, 5, "svc_backup", "CORP", "S-1-5-21-1-2-3-2000", "0x2", ""), // service logon
-		secEv(4624, 2, "SYSTEM", "NT AUTHORITY", "S-1-5-18", "0x3e7", ""),
-		secEv(4624, 3, "WIN-VM01$", "CORP", "S-1-5-21-1-2-3-1000", "0x3", "10.0.0.5"),
+		secEv(4624, 3, "SYSTEM", "NT AUTHORITY", "S-1-5-18", "0x3e7", ""),
+		secEv(4624, 0, "SYSTEM", "NT AUTHORITY", "S-1-5-18", "0x3e7", ""),
+		secEv(4624, 3, "NETWORK SERVICE", "NT AUTHORITY", "", "0x3e4", ""),
+		secEv(4624, 3, "MSSQLSERVER", "NT SERVICE", "S-1-5-80-1-2-3-4-5", "0x6", ""),
 		secEv(4624, 2, "DWM-1", "Window Manager", "S-1-5-90-0-1", "0x4", ""),
 		secEv(4624, 2, "UMFD-0", "Font Driver Host", "S-1-5-96-0-0", "0x5", ""),
 		secEv(4634, 3, "carol", "CORP", "S-1-5-21-1-2-3-1106", "0x77", ""), // logoff of an unreported logon
@@ -106,6 +108,59 @@ func TestSecLogonMapping(t *testing.T) {
 	e, _ = m.Map(secEv(4624, 2, "dave", "CORP", "S-1-5-21-1-2-3-1107", "0x9", "::1"), now)
 	if e.Network != nil {
 		t.Fatalf("loopback as source: %+v", e.Network)
+	}
+}
+
+// TestSecLogonDollarAccounts (SR2-05): accounts named "x$" are reported and
+// classified, never dropped by their name; interactive and RDP logons by
+// them are flagged; service identities are recognised by SID only.
+func TestSecLogonDollarAccounts(t *testing.T) {
+	m := newSecLogonMapper(true)
+	now := time.Now()
+	for i, lt := range []int{2, 3, 7, 10, 11} {
+		e, why := m.MapWhy(secEv(4624, lt, "backdoor$", "CORP", "S-1-5-21-1-2-3-1337", "0x12"+string(rune('a'+i)), "10.9.9.9"), now)
+		if why != "" {
+			t.Fatalf("type %d by CORP\\backdoor$ dropped: %s", lt, why)
+		}
+		if e.Raw["account_class"] != accountMachine {
+			t.Fatalf("type %d class %v", lt, e.Raw["account_class"])
+		}
+		if interactiveLogon(lt) != (e.Severity == events.SevMedium && e.Raw["anomaly"] == "machine_account_interactive_logon") {
+			t.Fatalf("type %d severity %q anomaly %v", lt, e.Severity, e.Raw["anomaly"])
+		}
+		if err := finish(e).Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A real computer account's network logons: reported once per minute
+	// per account and source (the noise control), class machine.
+	n := 0
+	for i := 0; i < 30; i++ {
+		x := secEv(4624, 3, "WIN-VM01$", "CORP", "S-1-5-21-1-2-3-1000", "0x3", "10.0.0.5")
+		x.Time = x.Time.Add(time.Duration(i) * time.Second)
+		if _, ok := m.Map(x, now); ok {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("30 machine-account network logons -> %d events, want 1", n)
+	}
+	// A name that LOOKS like a service identity is not one without its SID.
+	e, why := m.MapWhy(secEv(4624, 3, "SYSTEM", "CORP", "S-1-5-21-1-2-3-1400", "0x40", "10.9.9.9"), now)
+	if why != "" || e.Raw["account_class"] != accountUser {
+		t.Fatalf("CORP\\SYSTEM: %s %v", why, e.Raw["account_class"])
+	}
+	// Service SIDs are never dropped on interactive types (except DWM/UMFD).
+	if _, why := m.MapWhy(secEv(4624, 10, "SYSTEM", "NT AUTHORITY", "S-1-5-18", "0x3e7", "10.9.9.9"), now); why != "" {
+		t.Fatalf("RDP as SYSTEM dropped: %s", why)
+	}
+	// Logoff of a reported "$" logon is reported too.
+	if _, ok := m.Map(secEv(4634, 2, "backdoor$", "CORP", "S-1-5-21-1-2-3-1337", "0x12a", ""), now); !ok {
+		t.Fatal("logoff of a reported $ logon dropped")
+	}
+	// Failures carry the class as well.
+	if e, ok := m.Map(secEv(4625, 3, "WIN-VM02$", "CORP", "S-1-0-0", "", "10.9.9.9"), now); !ok || e.Raw["account_class"] != accountMachine {
+		t.Fatalf("failure %v %+v", ok, e.Raw)
 	}
 }
 
