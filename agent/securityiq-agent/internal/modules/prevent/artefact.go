@@ -113,17 +113,30 @@ func OpenArtefact(data []byte, keys []ed25519.PublicKey, wantKind string) (*Arte
 // a malformed envelope or a signature that no key verifies all return an
 // error wrapping ErrUnverified.
 func OpenArtefactKeys(data []byte, keys []sigkey.PublicKey, wantKind string) (*Artefact, error) {
-	refuse := func(format string, a ...interface{}) error {
-		return fmt.Errorf("%w: %s", ErrUnverified, fmt.Sprintf(format, a...))
+	if validKeys(keys) == 0 {
+		return nil, fmt.Errorf("%w: no signing public key configured", ErrUnverified)
 	}
-	valid := 0
+	a, err := parseEnvelope(data, wantKind)
+	if err != nil {
+		return nil, err
+	}
+	return a, verifyEnvelope(a, keys)
+}
+
+func validKeys(keys []sigkey.PublicKey) int {
+	n := 0
 	for _, k := range keys {
 		if k.Valid() {
-			valid++
+			n++
 		}
 	}
-	if valid == 0 {
-		return nil, refuse("no signing public key configured")
+	return n
+}
+
+// parseEnvelope decodes and checks an envelope without its signature.
+func parseEnvelope(data []byte, wantKind string) (*Artefact, error) {
+	refuse := func(format string, a ...interface{}) error {
+		return fmt.Errorf("%w: %s", ErrUnverified, fmt.Sprintf(format, a...))
 	}
 	if len(data) > maxArtefactBytes {
 		return nil, refuse("larger than %d bytes", maxArtefactBytes)
@@ -134,6 +147,9 @@ func OpenArtefactKeys(data []byte, keys []sigkey.PublicKey, wantKind string) (*A
 	if err := dec.Decode(&a); err != nil {
 		return nil, refuse("malformed envelope: %v", err)
 	}
+	if dec.More() {
+		return nil, refuse("trailing data after the envelope")
+	}
 	switch {
 	case a.Format != ArtefactFormat:
 		return nil, refuse("format %q is not %q", a.Format, ArtefactFormat)
@@ -143,16 +159,42 @@ func OpenArtefactKeys(data []byte, keys []sigkey.PublicKey, wantKind string) (*A
 		return nil, refuse("invalid version %q", a.Version)
 	case a.IssuedAt.IsZero():
 		return nil, refuse("issued_at is required")
-	case len(a.Signature) < 8 || len(a.Signature) > maxSignatureBytes:
-		return nil, refuse("unsigned or malformed signature")
+	}
+	return &a, nil
+}
+
+// verifyEnvelope checks the envelope signature against keys.
+func verifyEnvelope(a *Artefact, keys []sigkey.PublicKey) error {
+	if len(a.Signature) < 8 || len(a.Signature) > maxSignatureBytes {
+		return fmt.Errorf("%w: unsigned or malformed signature", ErrUnverified)
 	}
 	msg := a.SigningBytes()
 	for _, k := range keys {
 		if k.Verify(msg, a.Signature) {
-			return &a, nil
+			return nil
 		}
 	}
-	return nil, refuse("bad signature on %s %s", a.Kind, a.Version)
+	return fmt.Errorf("%w: bad signature on %s %s", ErrUnverified, a.Kind, a.Version)
+}
+
+// OpenPushedArtefact opens an envelope the agent served through
+// module.VerifiedArtefacts. The agent has already verified the bytes
+// against the command key, the root every policy key also derives from,
+// so the module does not require a second signature. When policy pins
+// signing_public_keys the envelope must also verify with one of them
+// (publisher pinning, a different key and signing domain); without pinned
+// keys only the envelope structure is checked.
+func OpenPushedArtefact(data []byte, keys []sigkey.PublicKey, wantKind string) (*Artefact, error) {
+	a, err := parseEnvelope(data, wantKind)
+	if err != nil {
+		return nil, err
+	}
+	if validKeys(keys) > 0 {
+		if err := verifyEnvelope(a, keys); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
 }
 
 // LoadArtefactFile reads and verifies an artefact from disk.

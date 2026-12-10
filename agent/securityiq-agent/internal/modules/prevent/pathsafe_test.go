@@ -25,6 +25,8 @@ var remotePaths = []string{
 	`\\.\PhysicalDrive0`,
 	`\??\UNC\attacker\share`,
 	`\??\C:\x`,
+	`\??/UNC/attacker/share`, // mixed-slash NT prefixes; pathsafe.LocalAbs accepts `/??\x` as a POSIX path
+	`/??\UNC\attacker\share`,
 }
 
 func TestCheckPathSyntax(t *testing.T) {
@@ -42,7 +44,7 @@ func TestCheckPathSyntax(t *testing.T) {
 			t.Errorf("artefact path %q accepted", p)
 		}
 	}
-	for _, p := range []string{"", "relative/dir", `C:relative`, `\rooted`, `C:\x\..`, `/a/../b`, "/a\x00b"} {
+	for _, p := range []string{"", "relative/dir", `C:relative`, `\rooted`, `C:\x\..`, `/a/../b`, "/a\x00b", "/a\nb", "/a\rb", `C:\x:ads`, `C:\x\y.txt:Zone.Identifier`} {
 		if err := checkPathSyntax(p); err == nil {
 			t.Errorf("%q accepted", p)
 		}
@@ -92,6 +94,20 @@ func TestPreventPolicyRefusesUNC(t *testing.T) {
 			if _, err := ParsePolicy([]byte(`{` + key + `,` + field + `}`)); err == nil {
 				t.Errorf("accepted %s", field)
 			}
+		}
+	}
+	// Exclusions that are paths follow the policy path rules; globs and
+	// absolute prefixes stay valid.
+	for _, ex := range []string{`/a/../b`, `C:\x:ads`, "/var/log/x\ny", `D:\data\..\x`} {
+		js, _ := json.Marshal(ex)
+		if _, err := ParsePolicy([]byte(`{"exclusions":[` + string(js) + `]}`)); err == nil {
+			t.Errorf("exclusion %q accepted", ex)
+		}
+	}
+	for _, ex := range []string{`*.iso`, `/var/cache/*`, `C:\Windows\WinSxS`, `node_modules`} {
+		js, _ := json.Marshal(ex)
+		if _, err := ParsePolicy([]byte(`{"exclusions":[` + string(js) + `]}`)); err != nil {
+			t.Errorf("exclusion %q refused: %v", ex, err)
 		}
 	}
 }

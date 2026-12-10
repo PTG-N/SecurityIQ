@@ -262,7 +262,7 @@ func TestNewPolicyKeysValidation(t *testing.T) {
 		`"allow_list":{"paths":["/*"]}`:                            "too broad",
 		`"allow_list":{"paths":["/opt/*"]}`:                        "too broad",
 		`"allow_list":{"paths":["C:\\Users\\*\\AppData"]}`:         "too broad",
-		`"allow_list":{"paths":["*.exe"]}`:                         "not absolute",
+		`"allow_list":{"paths":["*.exe"]}`:                         "must be absolute",
 		`"allow_list":{"paths":["\\\\srv\\share\\tools\\x"]}`:      "UNC",
 		`"allow_list":{"ignore_rules":["bad rule"]}`:               "not a rule name",
 		`"quick_schedule":{"interval":"10m"}`:                      "at least",

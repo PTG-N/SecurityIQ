@@ -74,7 +74,15 @@ type Module struct {
 	now func() time.Time
 
 	canaryDirs []string // agent-owned canary folders in use
-	corr       correlation
+
+	// pushed: versions of the pushed sets the current engine was built
+	// from; pushedFailed: the probe of the last refused load, so a poll
+	// does not retry a set that already failed. artefactPoll is how often
+	// the loop asks the agent for newer pushed sets.
+	pushed       pushedState
+	pushedFailed pushedState
+	artefactPoll time.Duration
+	corr         correlation
 
 	// firstRunDelay is the minimum wait before the first scheduled scan.
 	firstRunDelay time.Duration
@@ -89,6 +97,7 @@ func New() *Module {
 		now:           time.Now,
 		pol:           &Policy{},
 		firstRunDelay: time.Minute,
+		artefactPoll:  defaultArtefactPoll,
 	}
 	m.massmod.Store(NewMassModDetector(MassModConfig{}))
 	m.health = module.Health{State: module.Degraded, Detail: "not started", Since: time.Now().UTC()}
@@ -205,13 +214,18 @@ func (m *Module) apply(p *Policy) error {
 	var eng *Engine
 	if p.IsEnabled() {
 		var err error
-		eng, err = p.loadEngine(rt.StateDir())
+		var pushed pushedState
+		eng, pushed, err = p.loadEngine(rt)
 		if err != nil {
 			m.mu.Lock()
+			m.pushedFailed = probePushed(rt)
 			m.setHealth(module.Degraded, "signature sets refused, previous sets kept: "+err.Error())
 			m.mu.Unlock()
 			return err
 		}
+		m.mu.Lock()
+		m.pushed, m.pushedFailed = pushed, nil
+		m.mu.Unlock()
 	}
 	mm := p.MassModification
 	m.massmod.Store(NewMassModDetector(MassModConfig{Window: time.Duration(mm.Window),
@@ -822,11 +836,15 @@ func (m *Module) loop(ctx context.Context) {
 			}
 		}()
 	}
+	poll := time.NewTicker(m.artefactPoll)
+	defer poll.Stop()
 	reset()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-poll.C:
+			m.pollPushed()
 		case <-m.reload:
 			reset()
 		case <-m.checkNow:
@@ -839,6 +857,66 @@ func (m *Module) loop(ctx context.Context) {
 		case <-ch(timers[kindQuick]):
 			start(kindQuick)
 		}
+	}
+}
+
+// defaultArtefactPoll is how often the module asks the agent whether a
+// newer hash or YARA set was pushed. Each probe re-verifies the installed
+// sets (module.VerifiedArtefacts reads and checks them on every call).
+const defaultArtefactPoll = 5 * time.Minute
+
+// probePushed returns the version of each pushed set, "" when none is
+// installed, or "!" and the error when one does not verify.
+func probePushed(rt module.Runtime) pushedState {
+	out := pushedState{}
+	va, ok := rt.(module.VerifiedArtefacts)
+	for _, k := range pushedKinds {
+		if !ok {
+			out[k.artefact] = "!unavailable"
+			continue
+		}
+		_, v, err := va.ReadVerifiedArtefact(k.artefact)
+		switch {
+		case errors.Is(err, module.ErrNoArtefact):
+			out[k.artefact] = ""
+		case err != nil:
+			out[k.artefact] = "!" + err.Error()
+		default:
+			out[k.artefact] = v
+		}
+	}
+	return out
+}
+
+func samePushed(a, b pushedState) bool {
+	if a == nil || b == nil || len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
+// pollPushed rebuilds the engine when the agent installed, replaced or
+// removed a pushed set. A set that does not verify is refused and the
+// previous engine, verified when it was loaded, stays in force.
+func (m *Module) pollPushed() {
+	p := m.policy()
+	m.mu.Lock()
+	rt, cur, failed := m.rt, m.pushed, m.pushedFailed
+	m.mu.Unlock()
+	if rt == nil || !p.IsEnabled() {
+		return
+	}
+	now := probePushed(rt)
+	if samePushed(now, cur) || samePushed(now, failed) {
+		return
+	}
+	if err := m.apply(p); err != nil {
+		rt.Logger().Printf("prevent: pushed signature sets: %v", err)
 	}
 }
 

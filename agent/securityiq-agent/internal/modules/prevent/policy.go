@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/sigkey"
 )
 
@@ -259,6 +261,14 @@ func (p *Policy) validate() error {
 		if err := checkPatternSafe(ex); err != nil {
 			return fmt.Errorf("exclusions: %v", err)
 		}
+		// An exclusion that is a path follows the policy path rules
+		// (pathsafe.LocalAbs, CONTRACTS.md "Path safety"); a bare glob
+		// such as "*.iso" is only a pattern.
+		if strings.HasPrefix(ex, "/") || strings.HasPrefix(ex, `\`) || isWindowsDriveAbs(ex) {
+			if err := checkPathSyntax(ex); err != nil {
+				return fmt.Errorf("exclusions: %v", err)
+			}
+		}
 	}
 	l := &p.Limits
 	if l.MaxFiles < 0 || l.MaxDepth < 0 || l.MaxFileSizeMB < 0 || l.MaxScanMB < 0 || l.MaxFindings < 0 {
@@ -479,12 +489,60 @@ func (p *Policy) queueSize() int {
 	return defaultQueue
 }
 
-// loadEngine verifies and compiles every configured artefact. Any failure
-// refuses the whole set: a partially verified engine is never returned.
-func (p *Policy) loadEngine(stateDir string) (*Engine, error) {
-	if len(p.HashSets)+len(p.RuleSets) == 0 {
-		return nil, nil
+// pushedKinds maps each pushed artefact kind to its envelope kind.
+var pushedKinds = []struct{ artefact, envelope string }{
+	{module.ArtefactHashSet, KindHashSet},
+	{module.ArtefactYaraSet, KindYaraSet},
+}
+
+// pushedState records which pushed set versions an engine was built from
+// ("" for none), so a poll can tell when the agent installed a new one.
+type pushedState map[string]string
+
+// readPushed reads every pushed set through module.VerifiedArtefacts. It
+// fails closed: a runtime without the capability, or any error other than
+// module.ErrNoArtefact (a set that exists but does not verify), refuses.
+func readPushed(rt module.Runtime) (map[string][]byte, pushedState, error) {
+	va, ok := rt.(module.VerifiedArtefacts)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: the runtime cannot serve verified artefacts; refusing to load signature sets", ErrUnverified)
 	}
+	data, state := map[string][]byte{}, pushedState{}
+	for _, k := range pushedKinds {
+		b, version, err := va.ReadVerifiedArtefact(k.artefact)
+		switch {
+		case errors.Is(err, module.ErrNoArtefact):
+			state[k.artefact] = ""
+		case err != nil:
+			return nil, nil, fmt.Errorf("%w: pushed %s: %v", ErrUnverified, k.artefact, err)
+		default:
+			data[k.artefact], state[k.artefact] = b, version
+		}
+	}
+	return data, state, nil
+}
+
+// loadEngine verifies and compiles every configured and pushed artefact.
+// Any failure refuses the whole set: a partially verified engine is never
+// returned. Pushed sets (ARTIFACT_KIND_HASH_SET, ARTIFACT_KIND_YARA_SET)
+// come only from module.VerifiedArtefacts; the files policy lists are
+// verified here with signing_public_keys.
+func (p *Policy) loadEngine(rt module.Runtime) (*Engine, pushedState, error) {
+	pushed, state, err := readPushed(rt)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(p.HashSets)+len(p.RuleSets)+len(pushed) == 0 {
+		return nil, state, nil
+	}
+	eng, err := p.buildEngine(rt.StateDir(), pushed)
+	if err != nil {
+		return nil, nil, err
+	}
+	return eng, state, nil
+}
+
+func (p *Policy) buildEngine(stateDir string, pushed map[string][]byte) (*Engine, error) {
 	resolve := func(f string) (string, error) {
 		if !isAbs(f) {
 			f = filepath.Join(stateDir, f)
@@ -506,7 +564,25 @@ func (p *Policy) loadEngine(stateDir string) (*Engine, error) {
 		}
 		eng.Versions = append(eng.Versions, KindHashSet+":"+a.Version)
 	}
+	if b, ok := pushed[module.ArtefactHashSet]; ok {
+		a, err := OpenPushedArtefact(b, p.keys, KindHashSet)
+		if err != nil {
+			return nil, fmt.Errorf("pushed %s: %w", module.ArtefactHashSet, err)
+		}
+		if err := eng.Hashes.Add(a); err != nil {
+			return nil, err
+		}
+		eng.Versions = append(eng.Versions, KindHashSet+":"+a.Version)
+	}
 	var srcs []RuleSource
+	if b, ok := pushed[module.ArtefactYaraSet]; ok {
+		a, err := OpenPushedArtefact(b, p.keys, KindYaraSet)
+		if err != nil {
+			return nil, fmt.Errorf("pushed %s: %w", module.ArtefactYaraSet, err)
+		}
+		srcs = append(srcs, RuleSource{Name: KindYaraSet + ":" + a.Version, Text: string(a.Payload)})
+		eng.Versions = append(eng.Versions, KindYaraSet+":"+a.Version)
+	}
 	for _, f := range p.RuleSets {
 		path, err := resolve(f)
 		if err != nil {
