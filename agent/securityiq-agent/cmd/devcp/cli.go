@@ -170,6 +170,138 @@ func cmdToken(args []string, out io.Writer) error {
 	return nil
 }
 
+// statusReport is `devcp status -json`: everything a script needs to start
+// the agent and to check a run, in one machine-readable object.
+type statusReport struct {
+	serverStatus
+	Dir          string            `json:"dir"`
+	Devices      []deviceStatus    `json:"devices"`
+	EventsTotal  int               `json:"events_total"`
+	EventsByType map[string]int    `json:"events_by_type"`
+	Commands     map[string]int    `json:"command_results_by_status"`
+	Errors       map[string]string `json:"errors,omitempty"`
+}
+
+type deviceStatus struct {
+	DeviceID      string            `json:"device_id"`
+	Hostname      string            `json:"hostname"`
+	Platform      string            `json:"platform"`
+	AgentVersion  string            `json:"agent_version"`
+	LastSeen      time.Time         `json:"last_seen"`
+	LastSeenAgoS  float64           `json:"last_seen_ago_seconds"`
+	PolicyVersion string            `json:"policy_version"`
+	Modules       map[string]string `json:"modules"` // module -> healthy, degraded, ...
+	ModuleDetail  map[string]string `json:"module_detail,omitempty"`
+	CPUPercent    float64           `json:"cpu_percent"`
+	RSSMB         float64           `json:"rss_mb"`
+	SpoolDepth    uint32            `json:"spool_depth"`
+}
+
+func cmdStatus(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	dir := dirFlag(fs)
+	asJSON := fs.Bool("json", false, "print JSON")
+	if _, err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	c, err := newAdminClient(*dir)
+	if err != nil {
+		return err
+	}
+	var rep statusReport
+	if err := c.do(http.MethodGet, "/admin/status", nil, &rep.serverStatus); err != nil {
+		return err
+	}
+	rep.Dir, _ = filepath.Abs(*dir)
+	var list []device
+	if err := c.do(http.MethodGet, "/admin/devices", nil, &list); err != nil {
+		return err
+	}
+	rep.Devices = []deviceStatus{}
+	for _, d := range list {
+		ds := deviceStatus{DeviceID: d.DeviceID, Hostname: d.Hostname, Platform: d.Platform, AgentVersion: d.AgentVersion,
+			LastSeen: d.LastSeen, LastSeenAgoS: time.Since(d.LastSeen).Round(time.Second).Seconds(), PolicyVersion: d.PolicyVersion,
+			Modules: map[string]string{}, CPUPercent: d.CPUPercent, RSSMB: float64(d.RSSBytes) / (1 << 20), SpoolDepth: d.SpoolDepth}
+		for _, m := range d.Modules {
+			ds.Modules[m.Module] = moduleState(m.State)
+			if m.Detail != "" {
+				if ds.ModuleDetail == nil {
+					ds.ModuleDetail = map[string]string{}
+				}
+				ds.ModuleDetail[m.Module] = m.Detail
+			}
+		}
+		rep.Devices = append(rep.Devices, ds)
+	}
+	rep.EventsByType = map[string]int{}
+	rep.Commands = map[string]int{}
+	countJSONL(filepath.Join(*dir, "events.jsonl"), func(line []byte) {
+		var e struct {
+			Type string `json:"event_type"`
+		}
+		if json.Unmarshal(line, &e) == nil && e.Type != "" {
+			rep.EventsByType[e.Type]++
+			rep.EventsTotal++
+		}
+	}, &rep)
+	countJSONL(filepath.Join(*dir, "results.jsonl"), func(line []byte) {
+		var r record
+		if json.Unmarshal(line, &r) == nil && r.Kind == "command_result" && r.Result != nil {
+			rep.Commands[moduleState(r.Result.Status)]++
+		}
+	}, &rep)
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	fmt.Fprintf(out, "agent URL        %s\nCA to pin        %s\nenrolment token  %s\ndevices          %d\nevents           %d\n",
+		rep.AgentURL, rep.CAPath, rep.EnrolmentToken, len(rep.Devices), rep.EventsTotal)
+	types := make([]string, 0, len(rep.EventsByType))
+	for k := range rep.EventsByType {
+		types = append(types, k)
+	}
+	sort.Strings(types)
+	for _, k := range types {
+		fmt.Fprintf(out, "  %-22s %d\n", k, rep.EventsByType[k])
+	}
+	return nil
+}
+
+// moduleState turns HEALTH_STATE_HEALTHY, MODULE_STATE_DEGRADED,
+// COMMAND_STATUS_SUCCEEDED or healthy into its short lower-case form.
+func moduleState(s string) string {
+	s = strings.ToLower(s)
+	for _, p := range []string{"health_state_", "module_state_", "command_status_"} {
+		s = strings.TrimPrefix(s, p)
+	}
+	return s
+}
+
+// countJSONL calls fn for every complete line of a JSONL file. A missing
+// file counts as empty; other read errors are noted in rep.Errors.
+func countJSONL(path string, fn func([]byte), rep *statusReport) {
+	f, err := os.Open(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			if rep.Errors == nil {
+				rep.Errors = map[string]string{}
+			}
+			rep.Errors[filepath.Base(path)] = err.Error()
+		}
+		return
+	}
+	defer f.Close()
+	rd := bufio.NewReaderSize(f, 1<<20)
+	for {
+		line, err := rd.ReadBytes('\n')
+		if err != nil {
+			return // EOF, or a line still being written
+		}
+		fn(bytes.TrimSpace(line))
+	}
+}
+
 func cmdTypes(out io.Writer) {
 	types := command.Types()
 	sort.Slice(types, func(i, j int) bool { return types[i] < types[j] })

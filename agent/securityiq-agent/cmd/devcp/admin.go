@@ -56,6 +56,7 @@ func (s *server) adminMux() http.Handler {
 	mux.HandleFunc("/admin/rotate-key", s.adminAuth(s.adminRotateKey))
 	mux.HandleFunc("/admin/records", s.adminAuth(s.adminRecords))
 	mux.HandleFunc("/admin/token", s.adminAuth(s.adminTokenHandler))
+	mux.HandleFunc("/admin/status", s.adminAuth(s.adminStatusHandler))
 	return mux
 }
 
@@ -136,6 +137,22 @@ func (s *server) adminTokenHandler(w http.ResponseWriter, _ *http.Request) {
 	tok := s.token
 	s.mu.Unlock()
 	writeJSON(w, map[string]string{"enrolment_token": tok})
+}
+
+// serverStatus is what a script needs to start an agent against this devcp:
+// the agent URL, the CA to pin and the current enrolment token.
+type serverStatus struct {
+	AgentURL       string `json:"agent_url"`
+	CAPath         string `json:"ca_path"`
+	EnrolmentToken string `json:"enrolment_token"`
+}
+
+func (s *server) adminStatusHandler(w http.ResponseWriter, _ *http.Request) {
+	ca, _ := filepath.Abs(filepath.Join(s.opts.Dir, caCertFile))
+	s.mu.Lock()
+	tok := s.token
+	s.mu.Unlock()
+	writeJSON(w, serverStatus{AgentURL: s.URL(), CAPath: ca, EnrolmentToken: tok})
 }
 
 // buildCommand makes a signed catalogue command and checks it with the

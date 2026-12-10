@@ -319,8 +319,20 @@ again.
 Budget: **under 2% average CPU** (of the whole machine) and **under 150 MB
 memory**.
 
-Let the agent run normally. In a PowerShell window, run this one line. It
-takes a sample every 10 seconds for 30 minutes and writes a CSV file:
+**Windows: use the script.** `scripts\windows-soak.ps1` does the whole
+step from one administrator window. It builds new programs, starts devcp
+and the agent hidden, loads the test policy, generates activity, samples
+the agent every 10 s, writes a PASS or FAIL summary and stops both programs
+cleanly. See `docs/agent/TESTING.md` W14. It uses two devcp commands:
+
+- `devcp status -json` gives the agent URL, the CA path, the enrolment
+  token, device and module health, and event counts by type;
+- `devcp interrupt <pid>` sends Ctrl+Break to the process's own console
+  on Windows, or SIGINT elsewhere.
+
+Manual fallback: let the agent run normally. In a PowerShell window, run
+this one line. It takes a sample every 10 seconds for 30 minutes and writes
+a CSV file:
 
 ```powershell
 $n=[Environment]::ProcessorCount; $prev=(Get-Process securityiq-agent).TotalProcessorTime.TotalSeconds; 1..180 | ForEach-Object { Start-Sleep 10; $g=Get-Process securityiq-agent; $cpu=$g.TotalProcessorTime.TotalSeconds; [pscustomobject]@{Time=(Get-Date -Format s); CpuPercent=[math]::Round(($cpu-$prev)/10/$n*100,2); WorkingSetMB=[math]::Round($g.WorkingSet64/1MB,1); PrivateMB=[math]::Round($g.PrivateMemorySize64/1MB,1)}; $prev=$cpu } | Export-Csv C:\siq-test\agent-usage.csv -NoTypeInformation

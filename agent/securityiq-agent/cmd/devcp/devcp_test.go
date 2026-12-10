@@ -306,6 +306,28 @@ func testAgentAgainstDevcp(t *testing.T, alg string) {
 	if code, out := cli(t, "events", "-dir", dir, "-type", "response_action"); code != 0 || !strings.Contains(out, "EVENT response_action") {
 		t.Fatalf("events: %d %s", code, out)
 	}
+	// status -json: what windows-soak.ps1 reads.
+	code, out = cli(t, "status", "-dir", dir, "-json")
+	if code != 0 {
+		t.Fatalf("status: %d %s", code, out)
+	}
+	var st statusReport
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatalf("status -json: %v\n%s", err, out)
+	}
+	if st.AgentURL != s.URL() || st.EnrolmentToken == "" || !filepath.IsAbs(st.CAPath) || filepath.Base(st.CAPath) != caCertFile {
+		t.Fatalf("status: url %q token %q ca %q", st.AgentURL, st.EnrolmentToken, st.CAPath)
+	}
+	if len(st.Devices) != 1 || st.Devices[0].Modules["software"] != "healthy" {
+		t.Fatalf("status devices: %+v", st.Devices)
+	}
+	if st.EventsTotal == 0 || st.EventsByType["response_action"] == 0 || st.Commands["succeeded"] == 0 {
+		t.Fatalf("status counts: total %d by type %v commands %v", st.EventsTotal, st.EventsByType, st.Commands)
+	}
+	if code, out := cli(t, "status", "-dir", dir); code != 0 || !strings.Contains(out, "response_action") {
+		t.Fatalf("status text: %d %s", code, out)
+	}
+
 	res := readFile(t, filepath.Join(dir, "results.jsonl"))
 	for _, want := range []string{`"kind":"policy_ack"`, `"COMMAND_STATUS_ACCEPTED"`, `"COMMAND_STATUS_SUCCEEDED"`} {
 		if !strings.Contains(res, want) {
