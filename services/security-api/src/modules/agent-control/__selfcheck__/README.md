@@ -61,12 +61,24 @@ with the `openssl` CLI (`interop-tls.ts`), pinned through `$INTEROP_CA`.
    and `key_rotation` notices signed by the OLD key of each provider
    (Ed25519 file → rotated file key, P-256 file → rotated file key, Key Vault
    HSM ES256) are checked by Go: the signing bytes are re-implemented in Go
-   from the contract text and must equal the TS bytes, and the REAL agent
-   `sigkey` verifies the signature with the old key and refuses the new key,
-   another device, another new key and not_before+1. The core lane's
-   agent-side code was not on `feature/endpoint-agent` when this was written;
-   once the agent tree contains `securityiq-key-rotation-v1`, the check prints
-   a WARN until its own encoding is wired in here.
+   from the contract text AND taken from the agent's own
+   `agent.KeyRotationSigningBytes` (core round 7); both must equal the TS
+   bytes, and the REAL agent `sigkey` verifies the signature with the old key
+   and refuses the new key, another device, another new key and not_before+1.
+
+0c. **SR-22 re-sign after the switch** (`interop-key-resign.ts`,
+   `interop/keyresign_test.go.tmpl`; also runs alone): a Node TLS server runs
+   the control plane's key choice, `key_rotation` notice, release serving and
+   the re-sign flow of `wire/key-resign.ts` (P-256 file provider, ES256). The
+   REAL agent (with `Config.KeyClock` injected and moved together with the
+   server's clock) installs a hash set, a query catalogue and policy 3 under
+   the old key, takes the rotation, switches at not_before, and receives the
+   spread re-sign (policy twice, one UpdateNotice per held artefact, same
+   version and SHA-256). Before the re-sign nothing verifies with the new key
+   alone; after not_before + 24 h and an agent restart the policy (announced
+   in hello) and both artefacts verify with the new key alone and no longer
+   with the old one. With the re-sign disabled the Go test fails (checked by
+   hand, 10 Dec 2026).
 
 1. the **real Go `controlplane.Client`** signs enrol, renew, session, events
    and artefact requests against a recording server; TypeScript verifies them
@@ -171,3 +183,10 @@ progress counts, the sweep after not_before + 24 h flagging exactly the live
 devices that never reported the new key and completing the rotation
 (idempotent, then immutable), re-enrolment clearing the flag, and a new
 rotation after completion.
+Re-sign after a key switch (migration `1735970000000-AgentKeyResign`, SQL in
+`wire/key-resign-sql.ts`): queued only for a device that reported the old
+key before (not one enrolled on the new key), idempotent, 8 concurrent
+queues create one job, the due-time CHECK, due only at its spread time with
+the rotation's new key, plan and delivery count stored, finish once then
+immutable, no change of due_at and no DELETE for the app, RLS both ways,
+expiry at the grace end once, and `agent_heartbeat.artifacts_held` writable.

@@ -3,11 +3,10 @@
  * (wire/key-rotation.ts keyRotationSigningBytes, signed by each provider's
  * OLD key) against Go.
  *
- * Until the core lane lands the agent side, `interop/keyrotation_test.go.tmpl`
- * re-implements the signing bytes in Go from the contract text and verifies
- * the signatures with the REAL agent `sigkey`. When the agent tree contains
- * the domain string, this check says so loudly: the core encoding must then
- * be wired in here (it is NOT silently treated as checked).
+ * `interop/keyrotation_test.go.tmpl` re-implements the signing bytes in Go
+ * from the contract text AND calls the agent's own
+ * `agent.KeyRotationSigningBytes` (core round 7); both must equal the TS
+ * bytes, and the REAL agent `sigkey` verifies the signatures.
  *
  * Runs inside interop.ts (after the SR-04 check), or alone:
  *
@@ -98,11 +97,8 @@ export async function keyRotationCrossCheck(mod: string, work: string, tmpl: str
     + 'are byte-identical to a Go encoding written from the contract text; the REAL agent sigkey verifies each with the old key and refuses the new key, '
     + 'another device, another new key and not_before+1');
   const agentFiles = agentKeyRotationFiles(mod);
-  if (agentFiles.length) {
-    console.log(`WARN SR-22: the agent now implements key rotation (${agentFiles.join(', ')}); cross-check its own encoding here (not yet wired).`);
-  } else {
-    ok('note: the agent tree has no key-rotation code yet (core lane); checked against the contract text only');
-  }
+  assert.ok(agentFiles.length, 'the agent tree implements key rotation (core round 7)');
+  ok(`go+ts: SR-22 the agent's own agent.KeyRotationSigningBytes (${agentFiles.filter((f) => !f.endsWith('_test.go')).join(', ')}) equals the TS bytes for every vector`);
 }
 
 // Standalone run (no import.meta: the API's tsconfig is CommonJS and includes this folder).
