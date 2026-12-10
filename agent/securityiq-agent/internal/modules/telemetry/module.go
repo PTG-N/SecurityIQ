@@ -41,6 +41,13 @@ type Module struct {
 	sensorErr error
 	since     time.Time
 	lastState module.HealthState
+	sumGen    *generation // periodic shed summary
+	// shed counts rate and budget drops by type; decodeBase holds the
+	// before-decode counts of sensors that have been replaced.
+	shed         *shedCounter
+	decodeBase   map[events.Type]ShedCount
+	lastSummary  map[events.Type]ShedCount
+	summaryEvery time.Duration
 
 	emitted     atomic.Uint64
 	droppedRate atomic.Uint64
@@ -71,7 +78,9 @@ func (g *generation) stop(ctx context.Context) error {
 func New() *Module { return newWith(platformSensor) }
 
 func newWith(f SensorFactory) *Module {
-	return &Module{factory: f, now: time.Now, cfg: DefaultConfig(), since: time.Now().UTC()}
+	return &Module{factory: f, now: time.Now, cfg: DefaultConfig(), since: time.Now().UTC(),
+		shed: newShedCounter(), decodeBase: map[events.Type]ShedCount{},
+		lastSummary: map[events.Type]ShedCount{}, summaryEvery: shedSummaryEvery}
 }
 
 func (m *Module) Name() string { return Name }
@@ -99,18 +108,20 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 	m.started, m.rt, m.baseCtx = true, rt, ctx
 	m.limiter = newLimiter(m.cfg.RateLimit, m.now)
 	m.startPipelinesLocked(true, true)
+	m.sumGen = m.spawn(m.runShedSummary)
 	return nil
 }
 
 // Stop cancels both pipelines and waits for them.
 func (m *Module) Stop(ctx context.Context) error {
 	m.mu.Lock()
-	g, fg := m.gen, m.fimGen
-	m.gen, m.fimGen, m.stopped = nil, nil, true
+	g, fg, sg := m.gen, m.fimGen, m.sumGen
+	m.gen, m.fimGen, m.sumGen, m.stopped = nil, nil, nil, true
 	m.mu.Unlock()
 	err1 := g.stop(ctx)
 	err2 := fg.stop(ctx)
-	return errors.Join(err1, err2)
+	err3 := sg.stop(ctx)
+	return errors.Join(err1, err2, err3)
 }
 
 // ApplyPolicy swaps the configuration. Pipelines whose inputs changed are
@@ -162,6 +173,7 @@ func (m *Module) ApplyPolicy(section json.RawMessage) error {
 func (m *Module) startPipelinesLocked(sensor, fimToo bool) {
 	cfg := m.cfg
 	if sensor {
+		m.foldSensorLocked()
 		m.sensor, m.sensorErr = nil, nil
 		if cfg.Enabled {
 			m.gen = m.spawn(func(ctx context.Context) { m.runSensor(ctx, cfg) })
@@ -203,6 +215,7 @@ func (m *Module) runSensor(ctx context.Context, cfg Config) {
 		s, err := m.factory(m.rt, cfg)
 		if err == nil {
 			m.mu.Lock()
+			m.foldSensorLocked()
 			m.sensor, m.sensorErr = s, nil
 			m.mu.Unlock()
 			started := time.Now()
@@ -232,10 +245,12 @@ func (m *Module) runSensor(ctx context.Context, cfg Config) {
 	}
 }
 
-// essential event types survive budget pressure; everything else is
-// optional work that the governor may shed.
-func essential(t events.Type) bool {
-	return t == events.ProcessStart || t == events.ProcessExit || t == events.FIMChange
+// foldSensorLocked adds the before-decode counts of the sensor about to be
+// replaced to decodeBase, so the totals since start never go back.
+func (m *Module) foldSensorLocked() {
+	if r, ok := m.sensor.(decodeShedReporter); ok {
+		m.decodeBase = mergeShed(m.decodeBase, r.DecodeShed())
+	}
 }
 
 // emit is the Emitter handed to sensors and FIM.
@@ -251,11 +266,13 @@ func (m *Module) emit(e events.Event) {
 	}
 	if !essential(e.Type) && !rt.Budget().Allow() {
 		m.droppedBudg.Add(1)
+		m.shed.add(e.Type, shedBudget)
 		m.lastDrop.Store(m.now().UnixNano())
 		return
 	}
 	if lim != nil && !lim.allow(e.Type) {
 		m.droppedRate.Add(1)
+		m.shed.add(e.Type, shedRate)
 		m.lastDrop.Store(m.now().UnixNano())
 		return
 	}
@@ -286,6 +303,67 @@ type Stats struct {
 // Stats returns the counters since start.
 func (m *Module) Stats() Stats {
 	return Stats{m.emitted.Load(), m.droppedRate.Load(), m.droppedBudg.Load(), m.droppedEmit.Load()}
+}
+
+// Shed returns the events shed since start, by type and reason: rate and
+// budget drops in emit, and drops before decoding by the sensor's gates.
+func (m *Module) Shed() map[events.Type]ShedCount {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shedLocked()
+}
+
+func (m *Module) shedLocked() map[events.Type]ShedCount {
+	out := mergeShed(m.decodeBase, m.shed.snapshot())
+	if r, ok := m.sensor.(decodeShedReporter); ok {
+		out = mergeShed(out, r.DecodeShed())
+	}
+	return out
+}
+
+// runShedSummary emits a summary of the events shed every summaryEvery.
+func (m *Module) runShedSummary(ctx context.Context) {
+	m.mu.Lock()
+	every := m.summaryEvery
+	m.mu.Unlock()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			m.emitShedSummary()
+		}
+	}
+}
+
+// emitShedSummary emits one agent_health event (raw_event.summary =
+// "telemetry_shed") with the counts shed since the previous summary, when
+// any were. agent_health is essential to the runtime, so the summary is
+// not itself shed.
+func (m *Module) emitShedSummary() {
+	m.mu.Lock()
+	rt, every := m.rt, m.summaryEvery
+	now := m.now().UTC()
+	total := m.shedLocked()
+	delta := map[events.Type]ShedCount{}
+	for t, c := range total {
+		delta[t] = c.sub(m.lastSummary[t])
+	}
+	m.lastSummary = total
+	m.mu.Unlock()
+	if rt == nil {
+		return
+	}
+	e, ok := shedSummaryEvent(delta, every, now)
+	if !ok {
+		return
+	}
+	e.DeviceID, e.Hostname, e.Module = rt.DeviceID(), rt.Hostname(), Name
+	if err := rt.Emit(e); err != nil {
+		m.droppedEmit.Add(1)
+	}
 }
 
 // lossWindow: a drop within this window makes the module Degraded.
@@ -326,6 +404,9 @@ func (m *Module) Health() module.Health {
 			state = module.Degraded
 			s := Stats{m.emitted.Load(), m.droppedRate.Load(), m.droppedBudg.Load(), m.droppedEmit.Load()}
 			parts = append(parts, fmt.Sprintf("events dropped (rate %d, budget %d, invalid/queue %d)", s.DroppedRate, s.DroppedBudget, s.DroppedEmit))
+		}
+		if d := shedDetail(m.shedLocked()); d != "" {
+			parts = append(parts, d)
 		}
 		for i, p := range parts {
 			if i > 0 {

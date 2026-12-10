@@ -97,11 +97,13 @@ func TestLimiter(t *testing.T) {
 	if !l.allow(events.ImageLoad) || l.allow(events.ImageLoad) {
 		t.Fatal("per-type cap not enforced")
 	}
-	if !l.allow(events.ProcessStart) || l.allow(events.ProcessStart) {
+	// network_connect, not process_start: essential types are never
+	// refused by the global bucket (shed order).
+	if !l.allow(events.NetConnect) || l.allow(events.NetConnect) {
 		t.Fatal("global cap not enforced")
 	}
 	now = now.Add(time.Second)
-	if !l.allow(events.ProcessStart) || !l.allow(events.ImageLoad) {
+	if !l.allow(events.NetConnect) || !l.allow(events.ImageLoad) {
 		t.Fatal("bucket did not refill")
 	}
 }
