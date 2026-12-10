@@ -17,10 +17,9 @@
  */
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
 import { KeyVaultCommandKeyProvider } from '../keys/azure-key-vault';
 import { FileCommandKeyProvider, generateDevCommandKeyPem } from '../keys/providers';
 import type { CommandSigner } from '../keys/providers';
@@ -106,10 +105,14 @@ export async function keyRotationCrossCheck(mod: string, work: string, tmpl: str
   }
 }
 
-// Standalone run.
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const root = join(here, '../../../../../..');
+// Standalone run (no import.meta: the API's tsconfig is CommonJS and includes this folder).
+if (process.argv[1] && /interop-key-rotation\.ts$/.test(process.argv[1])) {
+  const here = dirname(resolve(process.argv[1]));
+  let root = process.cwd();
+  while (!existsSync(join(root, 'agent/securityiq-agent/go.mod'))) {
+    if (dirname(root) === root) throw new Error('run from inside the repository');
+    root = dirname(root);
+  }
   const work = mkdtempSync(join(tmpdir(), 'siq-keyrot-'));
   const mod = join(work, 'agent');
   let passed = 0;
