@@ -338,6 +338,12 @@ and the `patch_status` payload are specified in `proposals/patch-policy.md`
 | `allow` | `[]` | Product-name globs, case-insensitive, `*` only wildcard; ≤ 256 chars each |
 | `allow_publishers` | `[]` | Publisher globs |
 | `deny` | `[]` | Product-name globs; deny wins over allow, and refuses `INSTALL_SOFTWARE` of a denied product |
+| `require_signed_packages` | `true` | `INSTALL_SOFTWARE` refuses a package with no Authenticode signature. An invalid signature (tampered, revoked, untrusted root, revocation not checkable) is refused whatever this says |
+| `allowed_publishers` | `[]` | Exact, case-sensitive signer subject CNs; when non-empty `INSTALL_SOFTWARE` installs only packages signed by one of them. ≤ 256 chars each |
+
+When a manifest sets `product.publisher`, the package's verified signer CN
+must equal it exactly. The ProductCode recorded for `UNINSTALL_SOFTWARE` is
+read from the MSI and must equal the manifest's (SR-08).
 
 With `allow` and `allow_publishers` both empty only `deny` applies. Drift
 events: `policy_drift`, `rule.rule_id` `software.denied` (high) or
