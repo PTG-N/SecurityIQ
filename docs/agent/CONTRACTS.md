@@ -273,6 +273,7 @@ original command id and `raw_event.trigger: "isolation_reapply"`); only
 | `archives.max_member_mb` | 64 | ≤ 1024; larger members are skipped and counted |
 | `archives.max_ratio` | 100 | 10–1000; exceeding it raises `SIQ.Heuristics.Archive.Bomb` (medium) and stops the expansion |
 | `archives.max_time` | `30s` | ≤ `10m` per file |
+| `archives.unscannable` | `report` | `report` or `ignore`. When part of an archive could not be inspected, `report` raises `SIQ.Heuristics.Archive.Incomplete` (low) and/or `SIQ.Heuristics.Archive.Encrypted` (low; medium when an encrypted member has an executable or script extension) and emits a `scan_result`. `ignore` raises neither and emits nothing, but the verdict is still `incomplete` and the file is never cached as clean. Any other value refuses the policy. |
 | `allow_list.hashes` | none | ≤ 10000; lowercase hex SHA-256, SHA-1 or MD5 |
 | `allow_list.paths` | none | ≤ 256; absolute, local, prefix or glob with two fixed levels before any wildcard. Rules, heuristics and archive expansion are skipped there; a block-listed hash still flags |
 | `allow_list.ignore_rules` | none | ≤ 1000 rule names |
@@ -353,7 +354,7 @@ and the `patch_status` payload are specified in `proposals/patch-policy.md`
 | `allow_publishers` | `[]` | Publisher globs |
 | `deny` | `[]` | Product-name globs; deny wins over allow, and refuses `INSTALL_SOFTWARE` of a denied product |
 | `require_signed_packages` | `true` | `INSTALL_SOFTWARE` refuses a package with no Authenticode signature. An invalid signature (tampered, revoked, untrusted root, revocation not checkable) is refused whatever this says |
-| `allowed_publishers` | `[]` | Exact, case-sensitive signer subject CNs; when non-empty `INSTALL_SOFTWARE` installs only packages signed by one of them. ≤ 256 chars each |
+| `allowed_publishers` | `[]` (**refuses every `INSTALL_SOFTWARE`**) | Each entry is one of: `cn:<exact CN>` (leaf signer subject CN, byte for byte, case-sensitive); `sha256:<64 hex>` (SHA-256 of the leaf signing certificate's DER); `ca-sha256:<64 hex>` (SHA-256 of an intermediate or root certificate in the chain WinVerifyTrust verified; never matches the leaf). A plain string with no prefix is an exact CN (compatibility). Hex is case-insensitive. CNs with control, invisible or combining characters, outer spaces or mixed scripts refuse the policy. ≤ 256 chars each |
 
 When a manifest sets `product.publisher`, the package's verified signer CN
 must equal it exactly. The ProductCode recorded for `UNINSTALL_SOFTWARE` is
