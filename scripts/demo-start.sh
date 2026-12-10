@@ -95,23 +95,12 @@ else
 fi
 
 # ── 5 · Endpoint agent ──────────────────────────────────────────────────────
-step "Enrolling the endpoint agent on this Mac"
-if [ ! -x bin/securityiq-agent ]; then
-  if command -v docker >/dev/null 2>&1; then
-    ./scripts/build-agent.sh >/tmp/siq-agent-build.log 2>&1
-    cp dist/agent/securityiq-agent-darwin-"$(uname -m | sed 's/x86_64/amd64/')" bin/securityiq-agent 2>/dev/null
-    chmod +x bin/securityiq-agent 2>/dev/null
-  fi
-fi
-if [ -x bin/securityiq-agent ]; then
-  mkdir -p agent-state
-  SECURITYIQ_ENROLMENT_SECRET=dev-enrolment-secret \
-    ./bin/securityiq-agent enrol --state ./agent-state --server http://localhost:8000 2>&1 | sed 's/^/  /'
-  ./bin/securityiq-agent run --once --state ./agent-state \
-    --rules agent/securityiq-agent/rules/baseline.json --server http://localhost:8000 2>&1 | tail -2 | sed 's/^/  /'
-else
-  red "  agent binary unavailable — endpoint telemetry will be limited to connector data"
-fi
+step "Endpoint agent"
+# The agent talks only to an https:// server whose CA it pins (review SR-05:
+# no system roots, no plain http). The local demo API is plain
+# http://localhost:8000, so the agent cannot enrol with it; run the endpoint
+# agent against devcp instead (agent/securityiq-agent/cmd/devcp/README.md).
+red "  skipped: the agent needs https:// and a pinned CA; the demo API is plain http (see cmd/devcp/README.md)"
 
 # ── 6 · Populate from the external systems ──────────────────────────────────
 step "Syncing Wazuh / AWX / GVM evidence"
