@@ -273,9 +273,12 @@ jobs:
           WINDOWS_SIGNING_CA_CHAIN: ${{ vars.WINDOWS_SIGNING_CA_CHAIN }}
           WINDOWS_SIGNING_THUMBPRINT: ${{ vars.WINDOWS_SIGNING_THUMBPRINT }}
         run: .\scripts\sign\windows-sign.ps1 -Action Import
-      - name: Authenticode-sign securityiq-agent.exe (SHA-256, RFC 3161 timestamp)
+      # The two PowerShell scripts the MSI installs are signed too: under
+      # WDAC script enforcement an unsigned script runs in
+      # ConstrainedLanguage mode and the install or self-update breaks.
+      - name: Authenticode-sign securityiq-agent.exe and the MSI's PowerShell scripts (SHA-256, RFC 3161 timestamp)
         if: steps.gate.outputs.sign == 'true'
-        run: .\scripts\sign\windows-sign.ps1 -Action Sign -Path 'bin\*.exe' -TimestampUrl $env:TIMESTAMP_URL
+        run: .\scripts\sign\windows-sign.ps1 -Action Sign -Path 'bin\*.exe', 'scripts\install-agent.ps1', 'packaging\windows\apply-update.ps1' -TimestampUrl $env:TIMESTAMP_URL
 
       - name: install WiX v4
         run: |
