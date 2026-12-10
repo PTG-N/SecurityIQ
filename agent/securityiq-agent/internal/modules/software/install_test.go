@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module/moduletest"
+	"github.com/securityiq/agent/internal/modules/patch/lockedfile"
 	"github.com/securityiq/agent/internal/modules/patch/runner"
 )
 
@@ -99,9 +101,47 @@ func (r *msiRunner) Calls() []runner.Request {
 	return append([]runner.Request(nil), r.calls...)
 }
 
+// fakeChecker stands in for WinVerifyTrust and the MSI Property table.
+type fakeChecker struct {
+	mu       sync.Mutex
+	sig      PackageSignature
+	sigErr   error
+	props    MSIProperties
+	propsErr error
+	// during runs inside Signature, while the package is locked.
+	during func(path string)
+	seen   []string
+}
+
+func validChecker() *fakeChecker {
+	return &fakeChecker{sig: PackageSignature{Status: SigValid, Signer: "Igor Pavlov"},
+		props: MSIProperties{ProductCode: testProductCode, ProductName: "7-Zip 23.01 (x64 edition)", Manufacturer: "Igor Pavlov"}}
+}
+
+func (c *fakeChecker) Signature(f *lockedfile.File) (PackageSignature, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seen = append(c.seen, f.Path())
+	if c.during != nil {
+		c.during(f.Path())
+	}
+	return c.sig, c.sigErr
+}
+
+func (c *fakeChecker) MSIProperties(*lockedfile.File) (MSIProperties, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.props, c.propsErr
+}
+
 func startSoftware(t *testing.T, f PackageFetcher, r runner.Runner, goos string, deny bool) (*Module, *moduletest.Runtime) {
 	t.Helper()
-	m := &Module{Providers: []Provider{stubProvider{}}, Runner: r, Packages: f, GOOS: goos,
+	return startSoftwareWith(t, f, r, goos, deny, validChecker())
+}
+
+func startSoftwareWith(t *testing.T, f PackageFetcher, r runner.Runner, goos string, deny bool, ck PackageChecker) (*Module, *moduletest.Runtime) {
+	t.Helper()
+	m := &Module{Providers: []Provider{stubProvider{}}, Runner: r, Packages: f, GOOS: goos, Checker: ck,
 		FirstDelay: time.Hour, BudgetPoll: 5 * time.Millisecond}
 	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: "software", Deny: deny}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -156,14 +196,19 @@ func TestInstallAndUninstallMsi(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	calls := r.Calls()
-	if len(calls) != 1 || calls[0].Bin != runner.Msiexec ||
-		!reflect.DeepEqual(calls[0].Args, []string{"/i", pkg.Path, "/qn", "/norestart"}) {
+	if len(calls) != 1 || calls[0].Bin != runner.Msiexec || len(calls[0].Args) != 4 ||
+		!reflect.DeepEqual([]string{calls[0].Args[0], calls[0].Args[2], calls[0].Args[3]}, []string{"/i", "/qn", "/norestart"}) ||
+		!sameFile(calls[0].Args[1], pkg.Path) {
 		t.Fatalf("install call %+v", calls)
 	}
 	recs, err := loadRecords(rt.Dir)
-	if err != nil || recs.Installs["pkg-7zip-23.01-win-x64"].ProductCode != testProductCode ||
-		recs.Installs["pkg-7zip-23.01-win-x64"].CommandID != "cmd-i" {
+	rec := recs.Installs["pkg-7zip-23.01-win-x64"]
+	if err != nil || rec.ProductCode != testProductCode || !rec.ProductCodeFromPackage ||
+		rec.Signer != "Igor Pavlov" || rec.CommandID != "cmd-i" {
 		t.Fatalf("record %+v %v", recs, err)
+	}
+	if res.Output["signer"] != "Igor Pavlov" || res.Output["signature"] != "valid" || res.Output["msi_product_code"] != testProductCode {
+		t.Fatalf("output %+v", res.Output)
 	}
 
 	res = runSW(t, m, rt, swCmd("cmd-u", command.UninstallSoftware, "pkg-7zip-23.01-win-x64"))
@@ -335,4 +380,180 @@ func TestWaitsForBudget(t *testing.T) {
 	if done := rt.Completed(); len(done) != 1 || done[0].Detail != "agent stopping" {
 		t.Fatalf("%+v", done)
 	}
+}
+
+// SR-08: what the package itself says decides, not the manifest.
+func TestInstallRefusedOnSignerOrProductCode(t *testing.T) {
+	other := "{11111111-2222-3333-4444-555555555555}"
+	cases := map[string]struct {
+		policy string
+		mutPkg func(*SignedPackage)
+		mutCk  func(*fakeChecker)
+		want   string
+	}{
+		"unsigned by default": {mutCk: func(c *fakeChecker) {
+			c.sig = PackageSignature{Status: SigUnsigned, Code: trustENoSignature, Reason: "TRUST_E_NOSIGNATURE"}
+		}, want: "not signed"},
+		"tampered signature": {policy: `{"require_signed_packages":false}`, mutCk: func(c *fakeChecker) {
+			c.sig = PackageSignature{Status: SigInvalid, Code: trustEBadDigest, Reason: "TRUST_E_BAD_DIGEST (0x80096010)"}
+		}, want: "TRUST_E_BAD_DIGEST"},
+		"verification error": {mutCk: func(c *fakeChecker) { c.sigErr = errors.New("wintrust.dll missing") }, want: "cannot verify"},
+		"manifest publisher mismatch": {mutPkg: func(p *SignedPackage) { p.Manifest.Product.Publisher = "Microsoft Corporation" },
+			want: "not by \"Microsoft Corporation\""},
+		"not in allowed publishers":       {policy: `{"allowed_publishers":["Mozilla Corporation"]}`, want: "not in software.allowed_publishers"},
+		"product code of another product": {mutCk: func(c *fakeChecker) { c.props.ProductCode = other }, want: "does not match the manifest"},
+		"property table unreadable":       {mutCk: func(c *fakeChecker) { c.propsErr = errors.New("bad MSI") }, want: "Property table"},
+		"MSI product name denied": {policy: `{"deny":["*CrowdStrike*"]}`,
+			mutCk: func(c *fakeChecker) { c.props.ProductName = "CrowdStrike Windows Sensor" }, want: "own product name"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pkg := newPackage(t, "pkg-a")
+			if tc.mutPkg != nil {
+				tc.mutPkg(&pkg)
+			}
+			ck := validChecker()
+			if tc.mutCk != nil {
+				tc.mutCk(ck)
+			}
+			r := &msiRunner{}
+			m, rt := startSoftwareWith(t, &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}, r, "windows", false, ck)
+			if tc.policy != "" {
+				if err := m.ApplyPolicy(json.RawMessage(tc.policy)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := runSW(t, m, rt, swCmd("c", command.InstallSoftware, "pkg-a"))
+			if res.Status != command.Failed || !strings.Contains(res.Detail, "refused") || !strings.Contains(res.Detail, tc.want) {
+				t.Fatalf("%+v", res)
+			}
+			if len(r.Calls()) != 0 {
+				t.Fatal("installer ran")
+			}
+			if recs, _ := loadRecords(rt.Dir); len(recs.Installs) != 0 {
+				t.Fatal("recorded")
+			}
+		})
+	}
+}
+
+func TestInstallAllowedCases(t *testing.T) {
+	cases := map[string]struct {
+		policy string
+		mutPkg func(*SignedPackage)
+		mutCk  func(*fakeChecker)
+	}{
+		"matching manifest publisher and allow-list": {policy: `{"allowed_publishers":["Igor Pavlov"]}`,
+			mutPkg: func(p *SignedPackage) { p.Manifest.Product.Publisher = "Igor Pavlov" }},
+		"unsigned with signatures optional": {policy: `{"require_signed_packages":false}`, mutCk: func(c *fakeChecker) {
+			c.sig = PackageSignature{Status: SigUnsigned, Code: trustENoSignature}
+		}},
+		"product code differs only in case": {mutCk: func(c *fakeChecker) { c.props.ProductCode = strings.ToLower(testProductCode) }},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pkg := newPackage(t, "pkg-a")
+			if tc.mutPkg != nil {
+				tc.mutPkg(&pkg)
+			}
+			ck := validChecker()
+			if tc.mutCk != nil {
+				tc.mutCk(ck)
+			}
+			r := &msiRunner{}
+			m, rt := startSoftwareWith(t, &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}, r, "windows", false, ck)
+			if tc.policy != "" {
+				if err := m.ApplyPolicy(json.RawMessage(tc.policy)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := runSW(t, m, rt, swCmd("c", command.InstallSoftware, "pkg-a"))
+			if res.Status != command.Succeeded || len(r.Calls()) != 1 {
+				t.Fatalf("%+v", res)
+			}
+			recs, _ := loadRecords(rt.Dir)
+			if rec := recs.Installs["pkg-a"]; rec.ProductCode != ck.props.ProductCode || !rec.ProductCodeFromPackage {
+				t.Fatalf("%+v", rec)
+			}
+		})
+	}
+}
+
+// A package changed after its hash was checked is refused: on Windows the
+// lock makes the write fail; elsewhere the re-hash after verification
+// catches it.
+func TestPackageChangedDuringVerificationRefused(t *testing.T) {
+	pkg := newPackage(t, "pkg-a")
+	ck := validChecker()
+	writeFailed := false
+	ck.during = func(string) {
+		if err := os.WriteFile(pkg.Path, []byte("MSI package bytes for pkg-b"), 0o600); err != nil {
+			writeFailed = true
+		}
+	}
+	r := &msiRunner{}
+	m, rt := startSoftwareWith(t, &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}, r, "windows", false, ck)
+	res := runSW(t, m, rt, swCmd("c", command.InstallSoftware, "pkg-a"))
+	if writeFailed {
+		if res.Status != command.Succeeded {
+			t.Fatalf("locked file: %+v", res)
+		}
+		return
+	}
+	if res.Status != command.Failed || !strings.Contains(res.Detail, "changed during verification") || len(r.Calls()) != 0 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// msiexec is given the path of the handle that was verified.
+func TestMsiexecGetsVerifiedPath(t *testing.T) {
+	pkg := newPackage(t, "pkg-a")
+	ck := validChecker()
+	r := &msiRunner{}
+	m, rt := startSoftwareWith(t, &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}, r, "windows", false, ck)
+	if res := runSW(t, m, rt, swCmd("c", command.InstallSoftware, "pkg-a")); res.Status != command.Succeeded {
+		t.Fatalf("%+v", res)
+	}
+	calls := r.Calls()
+	if len(ck.seen) != 1 || len(calls) != 1 || calls[0].Args[1] != ck.seen[0] {
+		t.Fatalf("verified %v, ran %+v", ck.seen, calls)
+	}
+}
+
+// Records written before SR-08 hold the manifest's product code: refused.
+func TestUninstallRefusesUnverifiedProductCode(t *testing.T) {
+	r := &msiRunner{}
+	m, rt := startSoftware(t, &fakeFetcher{}, r, "windows", false)
+	recs := &installRecords{Version: 1, Installs: map[string]installRecord{
+		"pkg-x": {SoftwareID: "pkg-x", Format: "msi", ProductCode: testProductCode},
+	}}
+	if err := saveRecords(rt.Dir, recs); err != nil {
+		t.Fatal(err)
+	}
+	res := m.Execute(context.Background(), swCmd("c", command.UninstallSoftware, "pkg-x"))
+	if res.Status != command.Failed || !strings.Contains(res.Detail, "not read from the package") || len(r.Calls()) != 0 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// Without a fake, a non-Windows build refuses rather than skipping checks.
+func TestPlatformCheckerRefusesOffWindows(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("real checker on windows")
+	}
+	pkg := newPackage(t, "pkg-a")
+	r := &msiRunner{}
+	m, rt := startSoftwareWith(t, &fakeFetcher{pkgs: map[string]SignedPackage{"pkg-a": pkg}}, r, "windows", false, nil)
+	res := runSW(t, m, rt, swCmd("c", command.InstallSoftware, "pkg-a"))
+	if res.Status != command.Failed || !strings.Contains(res.Detail, "only be verified on windows") || len(r.Calls()) != 0 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// sameFile: on Windows msiexec gets the final path of the locked handle,
+// which may spell the temp directory differently from pkg.Path.
+func sameFile(a, b string) bool {
+	fa, err1 := os.Stat(a)
+	fb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
 }

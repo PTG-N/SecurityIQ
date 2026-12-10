@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/modules/patch/lockedfile"
 	"github.com/securityiq/agent/internal/modules/patch/runner"
 )
 
@@ -50,27 +51,35 @@ func (w *WUA) Available() error {
 	return nil
 }
 
-// scriptPath writes the embedded script and returns its path. Writing it on
+// lockedScript writes the embedded script, opens it write-locked and checks
+// its bytes through that handle. The caller keeps the handle open while
+// powershell.exe runs the returned path, so the script cannot be swapped
+// between the check and the run (security review SR-06). Writing it on
 // every run means a modified copy on disk never survives to the next run.
-func (w *WUA) scriptPath() (string, error) {
+func (w *WUA) lockedScript() (*lockedfile.File, error) {
 	if w.Dir == "" {
-		return "", errors.New("no state directory for the WUA script")
+		return nil, errors.New("no state directory for the WUA script")
 	}
 	p := filepath.Join(w.Dir, "wua.ps1")
 	// UTF-8 with BOM so Windows PowerShell 5.1 reads the file as UTF-8.
 	data := append([]byte{0xEF, 0xBB, 0xBF}, wuaScript...)
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := os.Rename(tmp, p); err != nil {
-		return "", err
+		return nil, err
 	}
-	got, err := os.ReadFile(p)
+	lf, err := lockedfile.Open(p)
+	if err != nil {
+		return nil, fmt.Errorf("WUA script: %w", err)
+	}
+	got, err := lf.ReadAll(int64(len(data)) + 1)
 	if err != nil || !bytes.Equal(got, data) {
-		return "", errors.New("WUA script on disk does not match the embedded copy")
+		lf.Close()
+		return nil, errors.New("WUA script on disk does not match the embedded copy")
 	}
-	return p, nil
+	return lf, nil
 }
 
 func (w *WUA) run(ctx context.Context, timeout time.Duration, mode string, ids ...string) ([]byte, error) {
@@ -79,11 +88,12 @@ func (w *WUA) run(ctx context.Context, timeout time.Duration, mode string, ids .
 			return nil, fmt.Errorf("invalid WUA update id %q", id)
 		}
 	}
-	path, err := w.scriptPath()
+	script, err := w.lockedScript()
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path, mode}
+	defer script.Close()
+	args := []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.Path(), mode}
 	args = append(args, ids...)
 	res, err := w.Run.Run(ctx, runner.Request{Bin: runner.PowerShell, Args: args, Timeout: timeout, MaxOutput: 8 << 20})
 	if err != nil {
