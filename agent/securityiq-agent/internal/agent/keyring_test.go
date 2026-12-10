@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"os"
@@ -49,6 +50,26 @@ func TestKeyRotationSigningBytesGolden(t *testing.T) {
 	}
 	if KeySHA256(cur.Public().(ed25519.PublicKey)) != "fe812c12f3ab4ce6ac5db69ac352f906cb1b11ef43fb33e252ef7ff552263889" {
 		t.Fatal("command_key_sha256 of the current key changed")
+	}
+}
+
+// The control plane's golden vector (services/security-api/src/modules/
+// agent-control/wire/key-rotation.ts, GOLDEN_KEY_ROTATION): new key = the
+// RFC 8032 test 1 Ed25519 public key. Byte-identical on both sides.
+func TestKeyRotationSigningBytesServerGolden(t *testing.T) {
+	key, _ := hex.DecodeString("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+	want := "26:securityiq-key-rotation-v1\n20:DEV-0123456789ABCDEF\n" +
+		"64:21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9\n10:1765281600\n"
+	if got := string(KeyRotationSigningBytes("DEV-0123456789ABCDEF", key, 1765281600)); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	// The server sends not_before as a decimal string (proto JSON int64).
+	var r controlplane.KeyRotation
+	if err := json.Unmarshal([]byte(`{"new_public_key":"AA==","not_before":"1765281600","signature":"AA=="}`), &r); err != nil || r.NotBefore != 1765281600 {
+		t.Fatalf("string not_before: %v %v", r.NotBefore, err)
+	}
+	if err := json.Unmarshal([]byte(`{"not_before":1765281600}`), &r); err != nil || r.NotBefore != 1765281600 {
+		t.Fatalf("number not_before: %v %v", r.NotBefore, err)
 	}
 }
 

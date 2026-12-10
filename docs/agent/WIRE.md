@@ -189,13 +189,34 @@ key the Ed25519 public key with seed 32 × `0x08`
 Ed25519 signature (deterministic):
 `tL+fV4bx5S8iOHHjafR6iQ7MxWxQ2huVjE/4hkU/mYx79LZT6L7m1JvyQeCJkONry9+jPDBGt5wywIYLLlTsDQ==`.
 
+The control plane's own vector (`wire/key-rotation.ts`,
+`GOLDEN_KEY_ROTATION`; new key = the RFC 8032 test 1 Ed25519 public key
+`d75a9801…f707511a`, `not_before` 1765281600) gives
+`64:21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9` as the
+key hash field; the agent pins it too
+(`TestKeyRotationSigningBytesServerGolden`). Cross-checked on 10 Dec 2026
+(core round 7) with Node 22: the server's `keyRotationSigningBytes` gives
+the agent's vector above byte for byte, Node verifies the agent's Ed25519
+signature over it, and `interop-key-rotation.ts` passes. The server sends
+`not_before` as a decimal string (proto JSON int64); the agent accepts a
+string or a number.
+
+**Server side** (control-plane round 9,
+`proposals/control-plane-key-rotation.md`): one active rotation per tenant,
+started through `POST admin/command-key/rotations`; Key Vault creates a new
+non-exportable HSM key. The server chooses the signing key per device:
+the old key before `not_before`; during the grace period the new key only
+for devices that report its hash; after the grace period nothing at all
+for a device that never reported the new key, which must re-enrol.
+
 **What the server does after the switch.** Things signed earlier and kept
 by the agent were signed by the old key, so they stop verifying when the
 grace period ends. Once a device reports the new key in
 `command_key_sha256`, the server should, within the 24 hours:
 
 - re-send the policy in force: same version, same sections, signed by the
-  new key. The agent replaces the stored signature and does not re-apply
+  new key (the control plane re-signs a stored policy at delivery when its
+  signature is by another key than the device's). The agent replaces the stored signature and does not re-apply
   the policy (`policy.Store.Accept`);
 - re-send an `UpdateNotice` for each artefact kind installed on the device,
   same version and SHA-256. The agent sees the stored signature is not by
