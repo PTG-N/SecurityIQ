@@ -1,93 +1,81 @@
 # Endpoint agent — status
 
-As of 9 Dec 2026, branch `feature/endpoint-agent`. Update this file at every
-integration.
+As of 10 Dec 2026, branch `lane/core-r6` (core round 6) on top of
+`feature/endpoint-agent` ec36864. Update this file at every integration.
 
-## Merged and building
+All six targets build (`windows`, `darwin`, `linux` × `amd64`, `arm64`);
+27 Go test packages pass with `-race` on Linux.
 
-All six targets build (`windows`, `darwin`, `linux` × `amd64`, `arm64`); 19 Go
-test packages pass with `-race`. Nothing below has run on a real Windows or
-macOS machine yet.
+## Where each module stands
 
-| Area | Lane | State | Verified where |
-| --- | --- | --- | --- |
-| Contracts: module, events, commands, proto, wire format | core | Done | Unit and drift tests |
-| Runtime, governor, replay store, signed policy | core | Done | Unit tests |
-| Control-plane client, enrolment (CSR, mTLS), session, uploads, signed artefacts, artefact upload (chunked, resumable) | core | Done | E2E test over real mTLS against a fake control plane |
-| Device key sealed with DPAPI on Windows | core | Done | Compiles; Windows test runs in CI only |
-| `posture` module (existing sweep + rules, drift events; reports over mTLS) | core | Done | Unit tests; devcp E2E over real mTLS |
-| `telemetry` + `respond`, Linux | linux | Done | **Run for real** on Linux 6.18: netlink process events, /proc network, inotify FIM, kill, nftables isolation in a private namespace. 60 s soak: 0.83% of machine CPU, 22 MiB RSS |
-| `telemetry` + `respond`, Windows | windows | Verified on a real machine (except isolation) | 9 Dec, Windows Server 2025 build 26100: all 19 packages pass non-elevated. Elevated: ETW process start with parent and SHA-256; file create, modify, rename (old and new path), delete; registry set with full key path; sessions and listening sockets; block-list enforcement in 2.3 s; quarantine DACL; WFP engine read-only. `collect` correct, including BitLocker-absent and patch dates. Isolation (WFP) still needs a disposable VM; CPU and memory over a soak not yet measured on Windows |
-| `telemetry` + `respond`, macOS | macos | Not started | Waits on Apple Endpoint Security entitlement |
-| `prevent` (hash sets, YARA subset, ransomware) + `inventory` | prevent | Done | Unit tests; 151–545 MB/s scan throughput |
-| `patch` + `software` | patch | Done | Fixture tests; apt read-only check on Linux. Windows Update and macOS need VMs |
-| `agent-control` server module, migration, dispatcher branch | control-plane | Written | 184 specs run with a stand-in runner; Go↔TS signatures cross-checked. Not yet run with Nest + Postgres |
+"VM" means a real Windows, Linux or Mac machine, not the development
+sandbox. **Only one VM run exists so far:** the Windows Server 2025 run
+of 9 Dec 2026 (build 26100, `windows-test-guide.md`). Linux results below
+come from the Linux 6.18 development sandbox (root, no systemd); macOS
+has not run anywhere.
+
+| Module | Windows | Linux | macOS | Verified on a real machine |
+| --- | --- | --- | --- | --- |
+| `agent` (core: enrolment, session, commands, policy, artefacts, uploads) | yes | yes | yes | Windows Server 2025 (9 Dec): all test packages pass non-elevated. Linux sandbox: 10-minute soak with devcp (`soak/2026-12-10-linux.md`) |
+| `posture` (core) | yes | yes | yes | Unit tests and devcp end-to-end; Linux sandbox. Not checked on a VM |
+| `telemetry` | ETW process, file, registry, network; Security log or WTS logons; DNS client | netlink process, sock_diag network, inotify FIM, wtmp/btmp logons, resolved DNS (systemd 252+) | user mode: sysctl polling, kqueue FIM, network and logon polling; no `dns_query`, `image_load` | Windows Server 2025, elevated (9 Dec): process, file, registry, sessions, listening sockets. Round 4 sources (Security log logons, DNS) not yet on a VM. Linux sandbox only; `linux-test-guide.md` lists what still needs a VM |
+| `respond` | kill, block-list, quarantine (protected DACL), WFP isolation, netsh fallback | kill, block-list, quarantine, nftables isolation that cuts open TCP flows (SOCK_DESTROY) | kill after start, quarantine, pf isolation | Windows Server 2025: block-list enforcement in 2.3 s, quarantine DACL, WFP read-only. **WFP isolation not run on a VM.** Linux isolation in a sandbox network namespace |
+| `prevent` (hashes, YARA subset, archives, cache, canaries) | yes | yes | yes | Unit tests and benchmarks only. Windows canary folder DACL not run |
+| `inventory` | yes | yes | yes | Unit tests only |
+| `patch` | Windows Update Agent | apt, dnf | softwareupdate | Fixture tests; apt read-only check in the sandbox. Windows Update and softwareupdate not run on a VM |
+| `software` | inventory; install and uninstall **MSI only** | inventory; install and uninstall refused | inventory; install and uninstall refused | Fixture tests only |
+| `collect` | yes | yes (`services` needs systemd, `logged_in_users` needs utmp) | yes | Windows Server 2025: queries correct, incl. BitLocker-absent and patch dates. Linux sandbox: queries and a triage upload in the soak |
+
+Test guides: `proposals/windows-test-guide.md`, `proposals/linux-test-guide.md`,
+`proposals/macos-status.md` section 4, `cmd/devcp/README.md`.
+
+## Security review of 10 Dec 2026 — core lane part
+
+| Finding | State |
+| --- | --- |
+| SR-05 TLS fails open | Fixed: CA pin mandatory with no waiver, `https://` only, `InsecureSkipVerify` only in `-tags devtls` builds, no redirects (SR-16) |
+| SR-04 UNC and device paths | Fixed in the agent: `local_abs_path` kind, `pathsafe.LocalAbs` / `ForOS` / `Local`. The server mirror (`wire/catalogue.ts` still accepts UNC as `abs_path`) is open |
+| SR-07 artefact signatures | Fixed in the agent: `securityiq-artifact-v1` signing bytes, rollback protection, streamed artefacts. Byte-identical with the server's signer |
+| SR-01 posture endpoint | Agent switched to `POST /api/v1/agent-control/posture` |
+| SR-06 state directory | Fixed in the agent: start-up check and repair, macOS default path, pushed rule bundle re-verified. Windows check compiles only; not run on Windows |
+| SR-10, SR-12, SR-19, SR-21, SR-23 | Fixed (SR-21: one encoding; low S not enforced yet) |
+
+## Open work
+
+- **Run on VMs.** Everything except the Windows Server 2025 run above.
+  First: WFP isolation, the SR-06 Windows ACL check, Windows CPU and memory
+  over 30 minutes, and every macOS step.
+- **Server (control-plane lane):** mirror `local_abs_path` (refuse UNC,
+  device and namespace paths) in `wire/catalogue.ts`; add
+  `ARTIFACT_KIND_HASH_SET` (8) to `ARTIFACT_KINDS`; add `collect` to
+  `POLICY_SECTIONS`. The agent already refuses what the server would let
+  through.
+- **Architect:** the `main.ts` part of `control-plane-agent-body-limits.md`
+  (outside every lane); a written decision for the isolation re-apply at
+  start-up (a rule 7 exception that is implemented but not recorded); the
+  decision asked for in `prevent-auto-quarantine.md`; the linux row of the
+  CLAUDE.md ownership table (`internal/sensors/linux/`); a Quest Global
+  security lead's countersignature on decisions 1–4, 8 and 9.
+- **collect lane:** read the query catalogue through
+  `module.VerifiedArtefacts` instead of checking that a `.sig` file exists.
+- **prevent lane:** replace the local `pathsafe.go` stand-in with
+  `internal/command/pathsafe`; read pushed YARA and hash sets through
+  `module.VerifiedArtefacts`.
+- **windows lane:** make `etw.CheckLocalAbs` call `pathsafe.LocalAbs`;
+  add `file_modify` to the default telemetry event types; let
+  `Responder.Isolate` report closed flows; chown quarantined samples to
+  SYSTEM or root (`release-state-dir-trust.md` ask 3, with the linux and
+  macos lanes).
+- **release lane:** remove the system-roots and plain-http waivers from the
+  installers (`core-ca-pin.md`); update the macOS path in
+  `docs/AGENT-DEPLOYMENT.md`.
+- **macOS:** blocked programs are killed after they start; no `dns_query`
+  or `image_load`. Blocking before execution needs the Endpoint Security
+  entitlement.
 
 ## Decisions
 
-Decisions 1–4, 8 and 9 were approved on 9 Dec 2026, with safeguards
-recorded in `docs/agent/decisions/2026-12-09-decisions-1-4-8-9.md`. A Quest
-Global security lead must countersign them before production. Agent side of all six is merged (round 3):
-
-- respond: blocks expire on their own, and killing happens only with
-  `enforce_blocklist`.
-- prevent: canaries live only in agent-owned folders.
-- patch and software: long jobs report later through `CompleteCommand`.
-- software: packages are fetched on demand from a signed manifest (WIRE.md,
-  "Software packages").
-
-Server side merged too:
-
-- fleet enrolment tokens with expiry, a device cap and revocation
-- Key Vault ES256 signing
-- the accepted status with a 24-hour deadline
-- signed software manifests
-
-Software, patch and collection commands can now be approved through the
-decision gates as `agent_operation` response actions and reach agents
-(`proposals/control-plane-gated-operations.md`, applied).
-
-Moving a tenant to the HSM key re-keys it, so its agents must re-enrol. Still to verify on a real VM:
-
-- Windows: fixed-drive canary folders, msiexec install and uninstall, and
-  blocked-process kills.
-- Mac: the canary folder.
-
-## Known gaps
-
-- macOS (user mode, merged 9 Dec 2026): blocked programs are killed after
-  they start; there are no network, DNS or logon events, and file changes are
-  seen by kqueue plus a 60 s rescan. Blocking before execution needs the
-  Endpoint Security entitlement. Not yet run on a Mac.
-
-- Server: Azure Key Vault providers are tested against a fake vault only.
-- Windows isolation leaves existing outbound allow rules in effect; full
-  isolation needs WFP filters.
-- Linux isolation is re-applied at start-up after a reboot (fixed, core
-  round 4; `TestLinuxIsolationSurvivesReboot`). It is not in force between
-  boot and the agent service starting; the release lane's systemd unit
-  should start early, not after `network-online.target`.
-- `collect` uploads bundles to the server (WIRE.md "Artefact upload"). The
-  server stores them on local disk only, and the 200 MiB cap is server-wide
-  because there are no per-tenant settings. The agent cannot check the query
-  catalogue signature itself (`proposals/collect-policy-and-catalogue.md`).
-  Windows and macOS collectors have not run yet.
-- Software packages are streamed to disk and verified against the signed
-  manifest's SHA-256 and size; cap configurable, default 2 GB (fixed, core
-  round 4). Still open: the server reads packages into memory and caps them
-  at 100 MB, and the `software` module refuses files over 100 MB
-  (`proposals/core-streamed-packages.md`, control-plane and patch lanes).
-- Posture reports travel over the agent's mTLS client to the v1 report
-  path (fixed, core round 4); devcp shows them (`devcp posture`). Not yet
-  run against the Nest server with a TLS-terminating proxy, which must route
-  `/api/v1/agent/report` like `/api/v1/agent-control/*`.
-
-## Next lanes
-
-- **release:** service wrappers (Windows service, systemd, launchd), signed
-  installers, staged binary apply, API CI.
-- **windows (round 2):** run every Windows test on a VM; WFP isolation;
-  logon, network listen and file modify events.
-- **control-plane (round 2):** run with Nest + Postgres; KMS; renewal.
-- **macos:** run section 4 of `proposals/macos-status.md` on a Mac; ES
-  sensor once the entitlement is granted.
+Decisions 1–4, 8 and 9 were approved on 9 Dec 2026
+(`decisions/2026-12-09-decisions-1-4-8-9.md`). They must be countersigned
+by a Quest Global security lead before production. Moving a tenant to the
+HSM key re-keys it, so its agents must re-enrol.

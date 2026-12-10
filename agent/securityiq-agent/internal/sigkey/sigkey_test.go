@@ -22,7 +22,7 @@ func TestEd25519(t *testing.T) {
 	}
 }
 
-func TestP256RawAndDER(t *testing.T) {
+func TestP256RawOnly(t *testing.T) {
 	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	der, _ := x509.MarshalPKIXPublicKey(&priv.PublicKey)
 	k, err := Parse(der)
@@ -35,8 +35,11 @@ func TestP256RawAndDER(t *testing.T) {
 	raw := make([]byte, 64)
 	r.FillBytes(raw[:32])
 	s.FillBytes(raw[32:])
-	if !k.Verify([]byte("m"), asn1Sig) || !k.Verify([]byte("m"), raw) {
-		t.Fatal("valid P-256 signature refused")
+	if !k.Verify([]byte("m"), raw) {
+		t.Fatal("valid P-256 r||s signature refused")
+	}
+	if k.Verify([]byte("m"), asn1Sig) {
+		t.Fatal("ASN.1 DER signature accepted; only r||s is allowed (SR-21)")
 	}
 	if k.Verify([]byte("x"), raw) || k.Verify([]byte("m"), raw[:63]) {
 		t.Fatal("bad P-256 signature accepted")

@@ -75,13 +75,18 @@ func (k PublicKey) Verify(msg, sig []byte) bool {
 	case k.ed != nil:
 		return len(sig) == ed25519.SignatureSize && ed25519.Verify(k.ed, msg, sig)
 	case k.ec != nil:
-		h := sha256.Sum256(msg)
-		if len(sig) == 64 {
-			r := new(big.Int).SetBytes(sig[:32])
-			s := new(big.Int).SetBytes(sig[32:])
-			return ecdsa.Verify(k.ec, h[:], r, s)
+		// One encoding only: the 64-byte r||s form Azure Key Vault returns.
+		// ASN.1 DER is refused so one signature has one byte form (security
+		// review SR-21). ECDSA is still malleable ((r, n-s) also verifies)
+		// until the control plane normalises to low S; never use a
+		// signature as an identifier.
+		if len(sig) != 64 {
+			return false
 		}
-		return ecdsa.VerifyASN1(k.ec, h[:], sig)
+		h := sha256.Sum256(msg)
+		r := new(big.Int).SetBytes(sig[:32])
+		s := new(big.Int).SetBytes(sig[32:])
+		return ecdsa.Verify(k.ec, h[:], r, s)
 	}
 	return false
 }

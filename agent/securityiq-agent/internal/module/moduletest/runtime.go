@@ -2,6 +2,7 @@
 package moduletest
 
 import (
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -13,16 +14,32 @@ import (
 	"github.com/securityiq/agent/internal/module"
 )
 
-var _ module.Runtime = (*Runtime)(nil)
+var (
+	_ module.Runtime           = (*Runtime)(nil)
+	_ module.VerifiedArtefacts = (*Runtime)(nil)
+)
+
+// Artefact is a pushed artefact the test pretends the agent has verified.
+type Artefact struct {
+	Data    []byte
+	Version string
+	// Err, when set, is returned instead (e.g. a signature failure).
+	Err error
+}
 
 // Runtime records emitted events and rejects invalid ones exactly as the real
 // runtime does, so a module that passes here will not be dropped in the field.
 type Runtime struct {
-	Device    string
-	Host      string
-	Dir       string
-	Module    string // module name stamped on events; default "test-module"
-	Deny      bool   // when true, Budget().Allow() returns false
+	Device string
+	Host   string
+	Dir    string
+	Module string // module name stamped on events; default "test-module"
+	Deny   bool   // when true, Budget().Allow() returns false
+	// Artefacts are served by ReadVerifiedArtefact, keyed by kind
+	// (module.ArtefactQueryCatalogue, ...). A missing kind returns
+	// module.ErrNoArtefact; a kind not in module.ReadableArtefactKinds is
+	// refused, as in the real runtime.
+	Artefacts map[string]Artefact
 	mu        sync.Mutex
 	events    []events.Event
 	invalid   []error
@@ -118,3 +135,24 @@ func (r *Runtime) Invalid() []error {
 type budget struct{ ok bool }
 
 func (b budget) Allow() bool { return b.ok }
+
+// ReadVerifiedArtefact implements module.VerifiedArtefacts from Artefacts.
+func (r *Runtime) ReadVerifiedArtefact(kind string) ([]byte, string, error) {
+	readable := false
+	for _, k := range module.ReadableArtefactKinds {
+		readable = readable || k == kind
+	}
+	if !readable {
+		return nil, "", errors.New("artefact kind " + kind + " is not readable by modules")
+	}
+	r.mu.Lock()
+	a, ok := r.Artefacts[kind]
+	r.mu.Unlock()
+	if !ok {
+		return nil, "", module.ErrNoArtefact
+	}
+	if a.Err != nil {
+		return nil, "", a.Err
+	}
+	return append([]byte(nil), a.Data...), a.Version, nil
+}

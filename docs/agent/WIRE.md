@@ -10,6 +10,19 @@ snake_case names, enums as their string names, timestamps as RFC 3339 UTC,
 All endpoints live under `/api/v1/agent-control/`, served by the NestJS module
 `services/security-api/src/modules/agent-control/`.
 
+## Transport trust (security review SR-05, SR-16)
+
+- The server URL must be `https://`; the agent refuses anything else.
+- The agent trusts only the pinned control-plane CA (`--ca` or `ca_file`),
+  never the operating system's roots. Without a pin, `serve`, `join` and
+  the legacy commands refuse to start. The command key is learned at
+  enrolment, so this pin is what protects it.
+- TLS verification cannot be skipped in a release build: the only code that
+  sets `InsecureSkipVerify` is behind `//go:build devtls`
+  (`internal/controlplane/devtls_on.go`), and `TestNoSkipVerifyInReleaseBuild`
+  enforces it.
+- Redirects are never followed; a 3xx answer is a failed request.
+
 ## Authentication
 
 Every request after enrolment carries both:
@@ -34,7 +47,7 @@ A request failing either check gets `401` with no detail beyond a request id.
 | `POST renew` | `RenewRequest` | `RenewResponse` | Renew when less than 30% of the certificate lifetime remains. |
 | `POST session` | `SessionRequest` | `SessionResponse` | Long poll, see below. |
 | `POST events` | `EventBatch` | `UploadAck` | Up to 1,000 events or 5 MB per batch. Validates every event against the closed type list; invalid events are counted in `rejected`, never stored. |
-| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 command-key signature (Ed25519, or ES256 r||s; see "Signing keys") over the bytes (software packages, kind 6, are bound by their signed manifest instead; see "Software packages"). The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are placed at `<state>/artifacts/<KIND>/current` for their module; agent binaries are staged for the service wrapper (release lane). |
+| `GET artifacts/{kind}/{version}?platform=&arch=` | — | raw bytes | Header `X-SecurityIQ-Artifact-Signature` = base64 command-key signature (Ed25519, or ES256 r||s; see "Signing keys") over the artefact signing bytes (see "Artefact signature"; software manifests, kind 7, use their own domain and packages, kind 6, are bound by their signed manifest; see "Software packages"). The agent also checks the bytes against the SHA-256 in the `UpdateNotice`. Rule bundles are applied at once; other kinds are installed at `<state>/artifacts/<KIND>/current` next to `<KIND>/<version>` and its `.sig`. Modules read rule bundles, YARA sets, hash sets and the patch and query catalogues only through `module.VerifiedArtefacts`, which re-verifies the signature on every read; agent binaries are staged for the service wrapper (release lane). |
 
 ### Session long poll
 
@@ -64,9 +77,11 @@ SessionResponse { messages: ServerMessage[], poll_after_seconds: number }
 DER SubjectPublicKeyInfo holding an ECDSA P-256 key. Every signature below
 (commands, policy, artefacts) is then either a 64-byte Ed25519 signature, or
 an ES256 signature: ECDSA P-256 over SHA-256 of the signed bytes, as the
-64-byte `r||s` form that Azure Key Vault returns (ASN.1 DER is also
-accepted). P-256 lets the key stay inside a Key Vault Managed HSM. Agent:
-`internal/sigkey`.
+64-byte `r||s` form that Azure Key Vault returns. **Only** that form is
+accepted; ASN.1 DER is refused (security review SR-21). Servers should
+normalise to low S (`s <= n/2`, replace `s` with `n - s` otherwise); devcp
+does, and a later agent may require it. P-256 lets the key stay inside a Key
+Vault Managed HSM. Agent: `internal/sigkey`.
 
 ## Long-running commands (decision 3)
 
@@ -129,6 +144,59 @@ Server rules before issuing a command:
   gates pass; `approval_ref` is the `decision_gate_evaluation` id.
 - Lifetime at most 15 minutes. Params exactly as declared in the agent spec.
 
+## Artefact signature (security review SR-07)
+
+Every pushed artefact kind (agent binary, rule bundle, YARA set, patch and
+query catalogues, hash set) is signed over length-prefixed fields, each
+`<decimal byte length>:<bytes>\n`, in this order:
+
+1. the literal `securityiq-artifact-v1`
+2. the kind enum name, e.g. `ARTIFACT_KIND_RULE_BUNDLE`
+3. the version
+4. the platform (`linux`, `windows`, `darwin`), or `""` for any
+5. the arch (`amd64`, `arm64`), or `""` for any
+6. the lowercase hex SHA-256 of the body
+
+The agent accepts a signature for its own platform and arch, or for `""` in
+either field. Software manifests (kind 7) keep their own domain and
+packages (kind 6) are bound by the manifest. Golden vectors (also pinned by
+`TestArtifactSigningBytesGolden`), body `{"id":"x"}`:
+
+```
+22:securityiq-artifact-v1
+25:ARTIFACT_KIND_RULE_BUNDLE
+12:2026.12.09.1
+5:linux
+5:amd64
+64:5e2b92cc57ce618dfbb54844a31775e4b95c6fb552ee6bf5a068133c12d2ad90
+```
+
+```
+22:securityiq-artifact-v1
+29:ARTIFACT_KIND_QUERY_CATALOGUE
+1:7
+0:
+0:
+64:5e2b92cc57ce618dfbb54844a31775e4b95c6fb552ee6bf5a068133c12d2ad90
+```
+
+The control plane's signer (`wire/canonical.ts` `artifactSigningBytes`,
+which encodes platform or arch `any` as `""`) was run with Node on 9 Dec 2026
+against both vectors above and its own (`{"rules":[]}`): byte-identical
+with the Go encoder. The server signs with the platform and arch the agent
+asked for.
+
+Because only the digest is signed, every kind is streamed to disk while
+hashed; no artefact is held in memory to verify it.
+
+**Rollback protection.** Pushed artefact versions must be dotted numeric
+(`2026.12.09.1`, `1.4.0`). The agent refuses a version that is not newer
+than the highest it ever installed for that kind (recorded in
+`<kind>/.highest`, kept even when old version files are removed). The same
+version again with the same SHA-256 answers `applied` ("already
+installed"); with other content it is refused. At most one `not_before`
+notice waits per kind; a newer one replaces it.
+
 ## Policy signature
 
 `Policy.signature` is a command-key signature (Ed25519 or ES256) over the same
@@ -148,34 +216,36 @@ The command key never leaves the KMS in production. Development may use a
 key file referenced by `AGENT_COMMAND_KEY_FILE`, refused when
 `NODE_ENV=production`.
 
-## Posture reports (transition)
+## Posture reports
 
-The `posture` module still delivers full posture reports (snapshot, every
-rule result, summary) to the existing v1 endpoint `POST /api/v1/agent/report`,
-so server-side compliance and identity scoring keep working unchanged. Its
-real-time signal is the `policy_drift` event, sent like every other event.
+The `posture` module delivers full posture reports (snapshot, every rule
+result, summary) so server-side compliance and identity scoring keep
+working. Its real-time signal is the `policy_drift` event, sent like every
+other event.
 
-**Decision (core round 4, 9 Dec 2026):** the report travels over the
-**agent's control-plane client**, not the old v1 transport. Same base URL,
-pinned CA (`--ca`), mTLS client certificate from enrolment and request
-signature over the raw body as every `agent-control` call; only the path is
-the v1 one. Body: `{device_id, reports: Report[]}`, answer
-`{accepted, message}`. Agent: `controlplane.Client.ReportPosture`, wired in
-`cmd/agent/serve.go` through `supervisor.UseReporter`.
+**Route (security review SR-01, core round 6):**
+`POST /api/v1/agent-control/posture`, an authenticated agent-control route
+like every other: pinned CA, mTLS client certificate from enrolment and
+request signature over the raw body. Body `{device_id, reports: Report[]}`
+(unchanged from v1), answer `{accepted, message}`. The server takes the
+tenant from the authenticated device and refuses a body whose `device_id`
+is not that device. Agent: `controlplane.Client.ReportPosture`
+(`controlplane.PostureReportPath`), wired in `cmd/agent/serve.go` through
+`supervisor.UseReporter`.
+
+The old `POST /api/v1/agent/report` took no credentials (SR-01) and is no
+longer used by `serve`. Only the legacy `run` command still posts there,
+and only over the pinned CA.
 
 - Before enrolment there is no client certificate: reports stay queued in the
   supervisor spool (`<state>/spool`) and are delivered with the next sweep.
 - A failed delivery leaves the report queued and sets `posture` to
   `degraded` ("delivery queued: ..."); the next successful sweep delivers
   the backlog and sets it `healthy` again.
-- No server change was needed: the v1 controller already accepts the body
-  and routes agent-control devices to their tenant (`agent_device_route`,
-  proposal `control-plane-posture-transition.md`, applied). A deployment that
-  terminates mTLS at a proxy must route `/api/v1/agent/report` like
-  `/api/v1/agent-control/*`.
-- `devcp` implements the path, so posture is visible in VM tests
+- A deployment that terminates mTLS at a proxy routes this path like the
+  rest of `/api/v1/agent-control/*`.
+- `devcp` implements the route, so posture is visible in VM tests
   (`devcp posture`).
-- The legacy `run` command (no control plane) still uses the v1 transport.
 
 ## Agent implementation
 

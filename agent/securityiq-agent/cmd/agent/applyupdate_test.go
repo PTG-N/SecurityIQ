@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/securityiq/agent/internal/agent"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,7 +54,7 @@ func stage(t *testing.T, state string, version string, data []byte) {
 		t.Fatal(err)
 	}
 	for name, b := range map[string][]byte{
-		version: data, version + ".sig": ed25519.Sign(priv, data), "current": data,
+		version: data, version + ".sig": signArtifact(priv, version, data), "current": data,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 			t.Fatal(err)
@@ -151,4 +153,10 @@ func TestVersionOrdering(t *testing.T) {
 			t.Errorf("%s vs %s: got (%v,%v) want (%v,%v)", c.cand, c.inst, older, ok, c.older, c.okay)
 		}
 	}
+}
+
+// signArtifact signs an agent binary over the SR-07 artefact signing bytes.
+func signArtifact(priv ed25519.PrivateKey, version string, data []byte) []byte {
+	sum := sha256.Sum256(data)
+	return ed25519.Sign(priv, agent.ArtifactSigningBytes("ARTIFACT_KIND_AGENT_BINARY", version, "", "", sum[:]))
 }

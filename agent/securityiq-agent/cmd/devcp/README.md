@@ -114,6 +114,10 @@ sudo env SECURITYIQ_ENROLMENT_SECRET=<token> ./securityiq-agent serve --server h
 ```
 
 `--ca` makes the agent trust only devcp's test CA. No check is switched off.
+`--ca` is required: the agent refuses to start without a pinned CA, refuses
+any `http://` server URL, and does not follow redirects. Release builds have
+no way to skip TLS verification (`--insecure` works only in a binary built
+with `-tags devtls`, which is never shipped).
 The agent runs in the foreground; Ctrl+C stops it. Start it again with the
 same command; it does not need a new token.
 
@@ -338,9 +342,8 @@ n=$(sysctl -n hw.ncpu); pid=$(pgrep -f 'securityiq-agent serve' | head -1); echo
 
 ### g) Collect a triage bundle and save the upload
 
-> The `collect` module starts uploading its bundle only once the collect
-> lane's change is merged. Until then the command succeeds, but nothing is
-> uploaded and `devcp uploads` stays empty.
+> The `collect` module uploads the bundle after it completes the command
+> (merged; the Linux soak of 10 Dec 2026 uploaded a triage bundle this way).
 
 ```powershell
 .\devcp.exe send first COLLECT_ARTEFACT artefactId=triage -wait 300

@@ -173,7 +173,7 @@ func newServer(o serveOptions) (*server, error) {
 	mux.HandleFunc(apiPrefix+"events", s.authed(s.handleEvents))
 	mux.HandleFunc(apiPrefix+"artifacts/", s.handleArtifact)
 	mux.HandleFunc(apiPrefix+"artefact-uploads/", s.handleUpload)
-	// v1 posture path, reached over the same mTLS client (WIRE.md).
+	// Posture reports on the authenticated agent-control route (SR-01).
 	mux.HandleFunc(controlplane.PostureReportPath, s.authed(s.handlePostureReport))
 
 	if s.agentLn, err = net.Listen("tcp", o.Addr); err != nil {
@@ -732,7 +732,8 @@ func (s *server) servePackage(w http.ResponseWriter, r *http.Request, d *device,
 }
 
 // handleArtifact serves <dir>/artifacts/<KIND>/<version>, signed on the fly
-// with the command key (software manifests with their own domain).
+// with the command key over agent.ArtifactSigningBytes (software manifests
+// with their own domain).
 func (s *server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -766,9 +767,15 @@ func (s *server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	signed := data
+	// Manifests keep their own domain; every other kind is signed over
+	// ArtifactSigningBytes (WIRE.md, SR-07). devcp artefacts are not
+	// platform-specific, so platform and arch are "" (any).
+	var signed []byte
 	if kind == kindManifest {
 		signed = agent.ManifestSigningBytes(data)
+	} else {
+		sum := sha256.Sum256(data)
+		signed = agent.ArtifactSigningBytes(kind, version, "", "", sum[:])
 	}
 	asig, err := s.keys.sign(signed)
 	if err != nil {

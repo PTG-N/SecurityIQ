@@ -60,6 +60,10 @@ func (k *keyset) sign(msg []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Low S (s <= n/2), the form the agent may require later (SR-21).
+		if half := new(big.Int).Rsh(p.Curve.Params().N, 1); s.Cmp(half) > 0 {
+			s.Sub(p.Curve.Params().N, s)
+		}
 		out := make([]byte, 64)
 		r.FillBytes(out[:32])
 		s.FillBytes(out[32:])

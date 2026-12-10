@@ -35,14 +35,16 @@ type Signer interface {
 
 // Options configures a Client.
 type Options struct {
-	BaseURL  string // e.g. https://siq.example.com — the API prefix is added
+	BaseURL  string // https:// only, e.g. https://siq.example.com — the API prefix is added
 	DeviceID string
 	Key      Signer
-	// RootCAs pins the control plane's CA. Nil means the system pool.
+	// RootCAs pins the control plane's CA. Required: nil is refused
+	// (ErrNoCAPin); the system pool is never used.
 	RootCAs *x509.CertPool
 	// ClientCertPEM is the certificate issued at enrolment; empty before it.
 	ClientCertPEM []byte
-	// Insecure skips server verification. Development only; logged loudly.
+	// Insecure skips server verification. Refused unless the binary was
+	// built with the devtls tag (devtls_on.go).
 	Insecure bool
 	// SessionTimeout bounds one long poll (server holds up to 25 s).
 	SessionTimeout time.Duration
@@ -84,10 +86,9 @@ func (c *Client) SetClientCertificate(pemChain []byte) error {
 func (c *Client) rebuild() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	tlsCfg := &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		RootCAs:            c.opts.RootCAs,
-		InsecureSkipVerify: c.opts.Insecure,
+	tlsCfg, err := TrustConfig(c.opts.BaseURL, c.opts.RootCAs, c.opts.Insecure, tls.VersionTLS13)
+	if err != nil {
+		return err
 	}
 	if len(c.opts.ClientCertPEM) > 0 {
 		var chain [][]byte
@@ -122,7 +123,7 @@ func (c *Client) rebuild() error {
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
-	c.http = &http.Client{Transport: tr}
+	c.http = &http.Client{Transport: tr, CheckRedirect: NoRedirects}
 	return nil
 }
 
@@ -182,11 +183,13 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("control plane returned %d: %s", e.Status, e.Body)
 }
 
-// PostureReportPath is the v1 posture ingest endpoint. Full posture reports
-// go there, but over this client: pinned CA, mTLS client certificate and
-// request signature, exactly like the agent-control calls (WIRE.md
-// "Posture reports").
-const PostureReportPath = "/api/v1/agent/report"
+// PostureReportPath is where full posture reports go: the authenticated
+// agent-control route (security review SR-01), over this client with the
+// pinned CA, mTLS client certificate and request signature like every other
+// call. The server takes the tenant and device from the authenticated
+// device, never from the body (WIRE.md "Posture reports"). The old
+// unauthenticated v1 path /api/v1/agent/report is no longer used by serve.
+const PostureReportPath = apiPrefix + "posture"
 
 // PostureAck is the v1 ingest answer.
 type PostureAck struct {

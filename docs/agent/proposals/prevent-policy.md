@@ -1,7 +1,6 @@
 # Proposal: `prevent` and `inventory` policy sections
 
-Lane: prevent · Status: proposed · Applies to: `docs/agent/CONTRACTS.md`
-("Policy sections" table) — core lane to copy the schemas below there.
+**Status (core round 6, 9 Dec 2026):** APPLIED WITH CHANGES. Both schemas are in CONTRACTS.md (`prevent`, `inventory`), checked against `prevent/policy.go` and `inventory/inventory.go`. Canaries follow decision 2, which replaced the canary options below (`canaries.dirs` removed, `deploy` ignored, `enabled` and `extra_roots` added). Hash-set kind: added as `ARTIFACT_KIND_HASH_SET = 8` (6 is now the software package). REJECTED: copying verified downloads into `<prevent StateDir>/artefacts/` — modules read pushed artefacts through `module.VerifiedArtefacts` instead (`ReadVerifiedArtefact(module.ArtefactHashSet)` / `ArtefactYaraSet`), which re-verifies the command-key signature on each read; the module may still check its own envelope. Next: prevent lane reads pushed sets that way; control-plane lane adds kind 8 to `ARTIFACT_KINDS` (`artifact-ref.ts`).
 
 Round 4 added `quick_schedule`, `archives`, `allow_list` and `cache`, ES256
 signing keys, and SHA-1/MD5 and `ignore_rules` in hash sets. They are listed in

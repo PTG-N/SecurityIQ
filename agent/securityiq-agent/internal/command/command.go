@@ -21,8 +21,8 @@ package command
 import (
 	"errors"
 	"fmt"
+	"github.com/securityiq/agent/internal/command/pathsafe"
 	"github.com/securityiq/agent/internal/sigkey"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -64,9 +64,13 @@ const (
 type ParamKind string
 
 const (
-	KindPID       ParamKind = "pid"
-	KindName      ParamKind = "process_name"
-	KindPath      ParamKind = "abs_path"
+	KindPID  ParamKind = "pid"
+	KindName ParamKind = "process_name"
+	// KindLocalPath is an absolute path on a local volume of this device:
+	// pathsafe.Local. UNC, device and namespace paths, network drives,
+	// relative paths and '..' are refused (security review SR-04). It
+	// replaced "abs_path", which accepted UNC paths.
+	KindLocalPath ParamKind = "local_abs_path"
 	KindSHA256    ParamKind = "sha256"
 	KindCatalogID ParamKind = "catalog_id"
 	KindIDList    ParamKind = "catalog_id_list"
@@ -99,7 +103,7 @@ var catalogue = map[Type]Spec{
 	BlockProcess: {Type: BlockProcess, NeedsApproval: true, Reversible: true, ReversedBy: UnblockProcess,
 		Params: []Param{{"processName", KindName, true}, {"expiresAt", KindUnixTime, false}}},
 	QuarantineFile: {Type: QuarantineFile, NeedsApproval: true, Reversible: true, ReversedBy: RestoreFile,
-		Params: []Param{{"path", KindPath, true}, {"sha256", KindSHA256, false}}},
+		Params: []Param{{"path", KindLocalPath, true}, {"sha256", KindSHA256, false}}},
 	BlockHash: {Type: BlockHash, NeedsApproval: true, Reversible: true, ReversedBy: UnblockHash,
 		Params: []Param{{"sha256", KindSHA256, true}, {"expiresAt", KindUnixTime, false}}},
 	IsolateEndpoint: {Type: IsolateEndpoint, NeedsApproval: true, Reversible: true, ReversedBy: ReleaseIsolation},
@@ -111,7 +115,7 @@ var catalogue = map[Type]Spec{
 
 	RunApprovedQuery: {Type: RunApprovedQuery, Params: []Param{{"queryId", KindCatalogID, true}}},
 	CollectArtefact:  {Type: CollectArtefact, NeedsApproval: true, Params: []Param{{"artefactId", KindCatalogID, true}}},
-	ScanPath:         {Type: ScanPath, Params: []Param{{"path", KindPath, true}}},
+	ScanPath:         {Type: ScanPath, Params: []Param{{"path", KindLocalPath, true}}},
 	InstallPatches:   {Type: InstallPatches, NeedsApproval: true, Params: []Param{{"patchIds", KindIDList, true}}},
 	RefreshPolicy:    {Type: RefreshPolicy},
 
@@ -325,12 +329,9 @@ func checkKind(k ParamKind, v string) error {
 		if !procNameRe.MatchString(v) {
 			return errors.New("must be a bare executable name")
 		}
-	case KindPath:
-		if !(filepath.IsAbs(v) || isWindowsAbs(v)) || strings.ContainsAny(v, "\x00\r\n") {
-			return errors.New("must be an absolute path")
-		}
-		if strings.Contains(v, ".."+string(filepath.Separator)) || strings.Contains(v, `..\`) || strings.Contains(v, "../") {
-			return errors.New("must not contain '..'")
+	case KindLocalPath:
+		if err := checkLocalPath(v); err != nil {
+			return err
 		}
 	case KindSHA256:
 		if !sha256Re.MatchString(v) {
@@ -358,12 +359,6 @@ func checkKind(k ParamKind, v string) error {
 	return nil
 }
 
-// isWindowsAbs accepts C:\... and \\server\share\... regardless of build OS,
-// so the control plane and tests validate Windows paths identically.
-func isWindowsAbs(p string) bool {
-	if len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
-		c := p[0] | 0x20
-		return c >= 'a' && c <= 'z'
-	}
-	return strings.HasPrefix(p, `\\`)
-}
+// checkLocalPath is pathsafe.Local; a variable so tests can check Windows
+// rules on any OS.
+var checkLocalPath = pathsafe.Local

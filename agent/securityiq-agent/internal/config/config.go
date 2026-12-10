@@ -42,14 +42,22 @@ type Config struct {
 	// larger bundle is refused before anything is sent. 0 = 200 MiB.
 	MaxArtefactUploadBytes int64 `json:"max_artefact_upload_bytes"`
 
-	// InsecureSkipVerify is a development affordance only. Production pins the
-	// SecurityIQ CA and refuses to run when validation fails.
-	InsecureSkipVerify bool `json:"insecure_skip_verify"`
+	// CAFile is the PEM file pinning the control-plane CA. Required for
+	// every command that talks to the server: the system roots are never
+	// used (security review SR-05).
+	CAFile string `json:"ca_file"`
+
+	// InsecureTLS skips server verification. Every client refuses it
+	// unless the binary was built with the devtls tag
+	// (controlplane.DevTLS); a release build fails closed instead.
+	InsecureTLS bool `json:"insecure_skip_verify"`
 }
 
 func Default() Config {
 	return Config{
-		ServerURL: envOr("SECURITYIQ_SERVER", "http://localhost:8000"),
+		// No default: the URL must be an explicit https:// address.
+		ServerURL: os.Getenv("SECURITYIQ_SERVER"),
+		CAFile:    os.Getenv("SECURITYIQ_CA_FILE"),
 		// No default: a missing token must fail closed, never fall back to a
 		// shared development secret that every installed agent would know.
 		EnrolmentSecret:         os.Getenv("SECURITYIQ_ENROLMENT_SECRET"),
@@ -61,7 +69,7 @@ func Default() Config {
 		MaxBatchEvents:          200,
 		MaxSoftwarePackageBytes: 2 << 30,   // 2 GB
 		MaxArtefactUploadBytes:  200 << 20, // 200 MiB
-		InsecureSkipVerify:      os.Getenv("SECURITYIQ_INSECURE") == "1",
+		InsecureTLS:             os.Getenv("SECURITYIQ_INSECURE") == "1",
 	}
 }
 
@@ -89,7 +97,9 @@ func defaultStateDir() string {
 	case "windows":
 		return filepath.Join(os.Getenv("ProgramData"), "SecurityIQ")
 	case "darwin":
-		return "/usr/local/var/securityiq"
+		// Root-owned parents only: Homebrew hands /usr/local/var to a user
+		// (security review SR-06).
+		return "/Library/Application Support/SecurityIQ"
 	default:
 		return "/var/lib/securityiq"
 	}

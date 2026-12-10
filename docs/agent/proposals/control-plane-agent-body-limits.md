@@ -1,5 +1,7 @@
 # Proposal (control-plane lane): agent JSON is read and parsed after authentication
 
+**Status (core round 6, 10 Dec 2026):** ACCEPTED, NOT APPLIED by core: `services/security-api/src/main.ts` is outside the core lane's folders (CLAUDE.md), so the architect must apply the `main.ts` change or assign it. Agent side needs nothing: event batches are already capped at 5 MB and the agent's posture batches are well under the 5 MiB route cap.
+
 **Status:** proposed, 10 Dec 2026 (round 7). The control-plane half is merged on
 `lane/control-plane`; the `main.ts` half below needs the core lane (or the
 architect: `main.ts` is outside every lane).

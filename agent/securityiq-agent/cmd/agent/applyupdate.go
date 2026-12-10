@@ -65,6 +65,10 @@ func applyUpdateAt(stateDir, exe string, sc serviceControl, healthTimeout time.D
 	logf := func(format string, args ...any) {
 		fmt.Printf("apply-update: "+format+"\n", args...)
 	}
+	if err := config.SecureStateDir(stateDir); err != nil {
+		logf("%v", err)
+		return 1
+	}
 	updDir := filepath.Join(stateDir, "update")
 	if err := os.MkdirAll(updDir, 0o700); err != nil {
 		logf("%v", err)
@@ -86,6 +90,7 @@ func applyUpdateAt(stateDir, exe string, sc serviceControl, healthTimeout time.D
 		logf("staged binary refused: %v", err)
 		return 1
 	}
+	defer os.Remove(staged.Path) // the private verified copy
 	if isRejected(updDir, staged.SHA256) {
 		logf("version %s (%s) was rolled back before; not retrying", staged.Version, staged.SHA256[:12])
 		return 0
@@ -107,7 +112,7 @@ func applyUpdateAt(stateDir, exe string, sc serviceControl, healthTimeout time.D
 	ext := filepath.Ext(exe)
 	newPath, prevPath := strings.TrimSuffix(exe, ext)+".new"+ext, exe+".previous"
 	_ = os.Remove(newPath)
-	if err := writeExecutable(newPath, staged.Data); err != nil {
+	if err := writeExecutable(newPath, staged.Path); err != nil {
 		logf("write new binary: %v", err)
 		return 1
 	}
@@ -200,12 +205,18 @@ func checkReportsVersion(bin, version string) error {
 	return nil
 }
 
-func writeExecutable(path string, data []byte) error {
+// writeExecutable copies the verified private copy at src to a new file.
+func writeExecutable(path, src string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err := io.Copy(f, in); err != nil {
 		f.Close()
 		return err
 	}

@@ -10,11 +10,12 @@ code wins and this file is the bug.
 | Name | Lane | Purpose | Handles commands |
 | --- | --- | --- | --- |
 | `inventory` | prevent | Hardware, software, users, services; replaces osquery/Fleet snapshot queries | — |
-| `telemetry` | windows / linux / macos | Streamed process, file, network, registry, logon events; FIM | none yet (`RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` unclaimed) |
+| `telemetry` | windows / linux / macos | Streamed process, file, network, registry, logon events; FIM | — |
 | `respond` | windows / linux / macos | Kill, block, quarantine, isolate, and their reversals | `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `UNBLOCK_PROCESS`, `QUARANTINE_FILE`, `RESTORE_FILE`, `BLOCK_HASH`, `UNBLOCK_HASH`, `ISOLATE_ENDPOINT`, `RELEASE_ISOLATION` |
 | `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries | `SCAN_PATH` |
 | `patch` | patch | OS and third-party patching with maintenance windows | `INSTALL_PATCHES` |
-| `software` | patch | Approved software install and uninstall from the signed package catalogue | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` |
+| `software` | patch | Installed-software inventory with allow/deny drift (`policy_drift`); approved install and uninstall from the signed package catalogue | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` |
+| `collect` | collect | Approved queries (osquery replacement, no SQL) and forensic artefact bundles (Velociraptor replacement) | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` |
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
@@ -35,6 +36,16 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | --- | --- | --- | --- |
 | `module.SoftwarePackages` | `FetchSoftwarePackage(ctx, softwareId)` | `software` | `agentrt.Host.Packages` → signed manifest + streamed package (WIRE.md "Software packages") |
 | `module.ArtefactUploads` | `UploadArtefact(ctx, commandID, r io.ReaderAt, size, sha256) (ref, error)` | `collect` | `agentrt.Host.Uploads` → chunked upload (WIRE.md "Artefact upload") |
+| `module.VerifiedArtefacts` | `ReadVerifiedArtefact(kind) (data []byte, version string, err error)` | `collect` (query catalogue), `prevent` (YARA and hash sets), `patch` (catalogue) — adoption is up to each lane | `agentrt.Host.Artefacts` → `agent.ReadVerifiedArtifact`: `<kind>/current` must equal a `<kind>/<version>` whose `.sig` verifies with the stored command key, on every call |
+
+`ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
+`ARTIFACT_KIND_RULE_BUNDLE`, `_YARA_SET`, `_PATCH_CATALOGUE`,
+`_QUERY_CATALOGUE` and `_HASH_SET` (new, proto value 8). Agent binaries and
+software packages are refused. `module.ErrNoArtefact` means nothing of that
+kind is installed (use built-in defaults); any other error means an
+artefact exists but did not verify, and the module must refuse it, never
+read the file itself. Modules never get the command key.
+`moduletest.Runtime.Artefacts` serves fake artefacts in unit tests.
 
 `UploadArtefact` hashes `r` once and refuses a size or SHA-256 mismatch
 before sending anything; it then sends 4 MiB chunks from the server's
@@ -58,14 +69,14 @@ use is one chunk whatever the size.
 | `file_create`, `file_modify`, `file_delete`, `file_rename`, `fim_change` | `file.file_path` | telemetry |
 | `network_connect`, `network_listen`, `dns_query` | `network` | telemetry |
 | `registry_set`, `registry_delete` | `registry.registry_key` | telemetry (Windows) |
-| `logon`, `logoff` | — | telemetry |
+| `logon`, `logoff` | — (`raw_event.outcome` = `success` \| `failure` by convention; a failed logon is `logon` with `failure`, severity low) | telemetry |
 | `device_connect`, `device_blocked` | — | policy / device control |
 | `detection` | `rule` recommended | telemetry, prevent |
 | `scan_result` | `file` recommended | prevent |
 | `response_action` | `command_id` | respond |
 | `patch_status` | — | patch |
-| `policy_drift` | — | posture |
-| `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory |
+| `policy_drift` | — | posture, software |
+| `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory, collect (scheduled query diffs, `raw_event.source: "collect"`) |
 | `agent_health`, `agent_tamper` | — | core |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
@@ -93,60 +104,291 @@ MITRE techniques look like `T1059` or `T1059.001`.
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
+- Path parameters (`SCAN_PATH.path`, `QUARANTINE_FILE.path`) have kind
+  `local_abs_path` (`command.KindLocalPath`, which replaced `abs_path`):
+  `pathsafe.Local`. Refused: UNC and device or namespace paths (anything
+  starting `\\` or `//`, `\\?\`, `\\.\`, `\??\`), relative, drive-relative
+  and root-relative paths, any `..` component, NUL/CR/LF, a second `:` in
+  a Windows path, a POSIX path on Windows (and a drive path elsewhere), and
+  on Windows a drive letter mapped to a network share (security review
+  SR-04). The control plane mirrors the same rules in `wire/catalogue.ts`.
+
+## Path safety for policy paths
+
+`internal/command/pathsafe` (core contract) is the one validator for paths
+that come from the control plane:
+
+| Function | Use |
+| --- | --- |
+| `pathsafe.LocalAbs(p) error` | Validate a path in a policy section (fleet documents may mix `C:\…` and `/…`). Refuses UNC, device and namespace paths, relative paths and `..`. |
+| `pathsafe.ForOS(p, goos) error` | `LocalAbs` plus the absolute form of `goos` |
+| `pathsafe.Local(p) error` | Before opening a path on this device: `ForOS(p, runtime.GOOS)` plus, on Windows, a local fixed or removable drive (`GetDriveTypeW`) |
+
+On Windows `Local` accepts only local fixed or removable drives (the same
+rule as the windows lane's interim `etw.CheckLocalVolume`). Errors wrap
+`pathsafe.ErrNetwork`, `ErrRelative`, `ErrDotDot` or
+`ErrChars`. Every module must validate policy paths with `LocalAbs` (prevent
+`hash_sets`, `rule_sets`, `schedule.paths`, `exclusions` that are paths,
+`canaries.extra_roots`; telemetry `fim.paths`) and call `Local` before use.
 
 ## Policy sections
 
 Policy is one signed document; each module reads only its own section, keyed
-by module name. Lanes add their section schema here when they implement it.
+by module name. A missing or `null` section means the defaults below. An
+invalid section is refused as a whole and reported in
+`PolicyAck.module_errors`; the module keeps its previous policy.
 
-| Section | Owner | Schema |
+`TestPolicyKeysDocumented` (`cmd/agent`) walks every module's policy struct
+and fails if a key is missing from the table of its section below.
+
+| Section | Owner | Unknown keys | Proposal |
+| --- | --- | --- | --- |
+| `posture` | core | ignored | — |
+| `telemetry` | windows lane | ignored (older agents accept newer documents) | `windows-telemetry-policy.md` |
+| `respond` | windows lane | ignored | `windows-respond-policy.md` |
+| `prevent` | prevent lane | **refused** | `prevent-policy.md` |
+| `inventory` | prevent lane | **refused** | `prevent-policy.md` |
+| `patch` | patch lane | ignored | `patch-policy.md` |
+| `software` | patch lane | ignored | `patch-policy.md` |
+| `collect` | collect lane | **refused** | `collect-policy-and-catalogue.md` |
+
+Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
+of range value is moved into range; "refused" means the section is refused.
+
+### `posture`
+
+| Key | Default | Rule |
 | --- | --- | --- |
-| `posture` | core | `{"interval_minutes": 60}` (minimum 5) |
-| `telemetry` | windows lane | _to be defined_ |
-| `respond` | windows lane | _to be defined_ |
-| `prevent` | prevent lane | _to be defined_ |
-| `patch` | patch lane | _to be defined_ |
+| `interval_minutes` | 60 | Values below 5 are raised to 5. Sweeps are jittered. |
 
-## Policy keys added by decisions 1–4
+### `telemetry`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `true` | `false` stops the sensor and FIM; health `disabled` |
+| `event_types` | `process_start`, `process_exit`, `network_connect`, `network_listen`, `dns_query`, `file_create`, `file_delete`, `file_rename`, `fim_change`, `logon`, `logoff` | Only telemetry types (`image_load`, `file_modify`, `registry_set`, `registry_delete` are opt-in); any other type is refused |
+| `exclude_process_names` | `[]` | Bare executable names, case-insensitive, ≤ 255 chars, no `/` or `\` |
+| `hash_processes` | `true` | Fill `process.process_sha256` on `process_start` |
+| `poll_interval_seconds` | 2 | 1–300; polling fallbacks |
+| `fim.paths` | `[]` | Absolute (POSIX, `C:\…` or UNC) on every OS, no `..`; each OS uses the entries absolute for it. FIM runs only if non-empty and `fim_change` is selected |
+| `fim.interval_seconds` | 300 | 10–86400 |
+| `fim.max_files` | 20000 | 1–200000; beyond it health is `degraded` and deletions are not reported |
+| `fim.hash_max_bytes` | 32 MiB | 0–1 GiB; larger files are compared by size, mtime and mode |
+| `rate_limit.events_per_second` | 200 | 1–5000; token bucket over all events |
+| `rate_limit.burst` | 1000 | 1–50000; raised to at least `events_per_second` |
+| `rate_limit.per_type_per_second` | `image_load: 50, file_create: 50` | Per telemetry type, 1–5000 |
+
+Dropped events (rate limit, or budget shedding) are counted and set health
+`degraded` for one minute; `process_start`, `process_exit` and `fim_change`
+are never shed for budget.
+
+**Linux:** besides the portable `fim_change` scanner, the sensor watches
+`fim.paths` with inotify and emits typed `file_create` / `file_modify` /
+`file_delete` / `file_rename` in real time (each subject to `event_types`).
+There is no system-wide file telemetry on Linux (that needs fanotify or
+eBPF). Watches are recursive and capped at 8192; over the cap health is
+`degraded`. The two sources never emit the same type, so they do not
+duplicate (`linux-telemetry-respond.md` item 2).
 
 ### `respond`
 
-| Key | Default | Meaning |
+| Key | Default | Rule |
 | --- | --- | --- |
-| `enforce_blocklist` | `false` | Decision 1. When true for the device's group, new processes matching a `BLOCK_PROCESS`/`BLOCK_HASH` entry are terminated (and running ones swept when an entry is added). When false, BLOCK_* only records and reports the entry. Protected system processes, PIDs 0–4 and the agent itself are never killed. |
+| `allow_hosts` | `[]` | ≤ 64; IP, CIDR (not `/0`) or DNS name, resolved when `ISOLATE_ENDPOINT` runs. Empty, or any name that fails to resolve, refuses isolation |
+| `enforce_blocklist` | `false` | Decision 1. When true, new processes matching a `BLOCK_PROCESS`/`BLOCK_HASH` entry are terminated (running ones swept when an entry is added). When false, BLOCK_* only records and reports the entry. Protected system processes, PIDs 0–4 and the agent itself are never killed |
+| `quarantine_max_bytes` | 512 MiB | 1 B – 8 GiB; larger files are refused |
+| `hash_max_bytes` | 256 MiB | 1 B – 4 GiB; larger process images are not hashed for `BLOCK_HASH` |
+| `isolation.allow_dns` | `true` | While isolated, outbound DNS (UDP/TCP 53) to the host's configured resolvers (WFP) or any server (netsh fallback) |
+| `isolation.allow_dhcp` | `true` | While isolated, DHCPv4 (68↔67) and DHCPv6 (546↔547), so a lease can renew |
+| `isolation.allow_agent` | `true` | While isolated, outbound TCP from the agent's own executable to any address (WFP application id), so the session survives a control-plane address change |
 
-(`allow_hosts`, `quarantine_max_bytes`, `hash_max_bytes` are unchanged; see
-`windows-respond-policy.md`.)
+The `isolation` switches apply at the next `ISOLATE_ENDPOINT` or agent start
+(re-apply), not to an isolation already in force. Windows WFP honours all
+three; the netsh fallback honours `allow_dns` and `allow_dhcp`; Linux and
+macOS ignore them today.
 
-Command parameter (already in the catalogue): `expiresAt` on `BLOCK_HASH` /
-`BLOCK_PROCESS`. Expired entries stop matching at once, are removed from
-`blocklist.json` within 15 seconds (and at start-up), and each lift emits a
+Block expiry: `expiresAt` on `BLOCK_HASH` / `BLOCK_PROCESS` (Unix seconds).
+Expired entries stop matching at once, are removed from `blocklist.json`
+within 15 seconds (and at start-up), and each lift emits a
 `response_action` event (`response_status: allowed`,
 `raw_event.trigger: "block_expired"`, `command_id` of the BLOCK command).
 
-### `prevent.canaries`
+Isolation semantics (every OS): only loopback, DHCP, DNS to the host's
+resolvers, and `allow_hosts` stay reachable. There is **no blanket
+"established" allow**: an attacker's open connection is cut
+(`linux-telemetry-respond.md` item 4). Isolation is persisted under the
+module StateDir and re-applied at start-up (a `response_action` with the
+original command id and `raw_event.trigger: "isolation_reapply"`); only
+`RELEASE_ISOLATION` removes it.
 
-| Key | Default | Meaning |
+### `prevent`
+
+| Key | Default | Rule |
 | --- | --- | --- |
-| `canaries.enabled` | `true` | Decision 2. Off removes the agent's canaries and canary folders. |
-| `canaries.extra_roots` | none | Up to 32 absolute volume roots; one agent-owned folder is created in each (`<root>\$SecurityIQ-Canary` on Windows, `<root>/.securityiq-canary` elsewhere). |
-| `canaries.check_interval` | `30s` | Unchanged; ≥ 5s. |
-| `canaries.dirs` | — | **Removed.** Canaries are no longer placed in user folders; a non-empty list refuses the policy. |
-| `canaries.deploy` | — | **Deprecated, ignored.** Accepted so older documents still apply. |
+| `enabled` | `true` | `false`: health `disabled`, `SCAN_PATH` fails, no loops run |
+| `signing_public_keys` | none | 1–8 base64 Ed25519 keys; required when any set is listed. No key → no set loads → every scan is refused |
+| `hash_sets` | none | ≤ 64 signed envelopes; absolute or relative to the module StateDir, no `..`. One bad file refuses the update |
+| `rule_sets` | none | Same, for YARA-subset sets |
+| `exclusions` | none | ≤ 256; entries with `* ? [` are globs on base name and full path, others path prefixes. `/proc`, `/sys`, `/dev` and the StateDir are always excluded |
+| `limits.max_files` | 200000 | Per scan |
+| `limits.max_depth` | 64 | |
+| `limits.max_file_size_mb` | 256 | ≤ 4096; larger files are skipped |
+| `limits.max_scan_mb` | 16 | ≤ 64; bytes each file's rules see (the whole file is hashed) |
+| `limits.max_duration` | `2h` | |
+| `limits.max_findings` | 500 | Per-file events per scan; counts stay exact |
+| `limits.budget_wait` | `5m` | How long a scan waits for `Budget().Allow()` |
+| `limits.follow_symlinks` | `false` | When true each directory is visited once by resolved path |
+| `schedule.interval` | none (no schedule) | ≥ `1h` |
+| `schedule.jitter` | 0 | ≤ interval |
+| `schedule.paths` | — | 1–256 absolute paths, no `..`; required with `schedule` |
+| `on_access.enabled` | `false` | Scan files reported by telemetry (`module.EventObserver`) |
+| `on_access.queue_size` | 256 | 0–4096 (0 = default); overflow is dropped and counted |
+| `canaries.enabled` | `true` | Decision 2. Off removes the agent's canaries and canary folders |
+| `canaries.extra_roots` | none | ≤ 32 absolute volume roots; one agent-owned folder in each (`<root>\$SecurityIQ-Canary` on Windows, `<root>/.securityiq-canary` elsewhere) |
+| `canaries.check_interval` | `30s` | ≥ `5s` |
+| `canaries.dirs` | — | **Removed.** A non-empty list refuses the policy (decision 2) |
+| `canaries.deploy` | — | **Deprecated, ignored.** Accepted so older documents still apply |
+| `mass_modification.window` | `30s` | |
+| `mass_modification.threshold` | 200 | ≥ 10 distinct files per process per window |
+| `mass_modification.cooldown` | `5m` | |
+| `quick_schedule.interval` | none (off) | ≥ `1h`; a shallow scan of drop locations |
+| `quick_schedule.jitter` | 0 | ≤ interval |
+| `quick_schedule.paths` | platform drop locations (Downloads, Desktop, temp, startup folders, LaunchAgents, cron.d) | ≤ 256; absolute and local (`pathsafe.LocalAbs` rules); globs expanded at run time |
+| `quick_schedule.max_depth` | 4 | 0–64 |
+| `archives.enabled` | `true` | `false` hashes archives as plain files (zip, gzip, tar, nested) |
+| `archives.max_depth` | 3 | 0–8 nesting levels |
+| `archives.max_members` | 1000 | ≤ 10000 across all levels |
+| `archives.max_total_mb` | 256 | ≤ 1024 decompressed |
+| `archives.max_member_mb` | 64 | ≤ 1024; larger members are skipped and counted |
+| `archives.max_ratio` | 100 | 10–1000; exceeding it raises `SIQ.Heuristics.Archive.Bomb` (medium) and stops the expansion |
+| `archives.max_time` | `30s` | ≤ `10m` per file |
+| `allow_list.hashes` | none | ≤ 10000; lowercase hex SHA-256, SHA-1 or MD5 |
+| `allow_list.paths` | none | ≤ 256; absolute, local, prefix or glob with two fixed levels before any wildcard. Rules, heuristics and archive expansion are skipped there; a block-listed hash still flags |
+| `allow_list.ignore_rules` | none | ≤ 1000 rule names |
+| `cache.enabled` | `true` | Clean-file cache for scheduled scans only (never on-access) |
+| `cache.max_entries` | 200000 | ≤ 1000000 |
+| `cache.max_age` | `168h` | `1h`–`720h` |
 
-Default folders: `X:\$SecurityIQ-Canary\` on every Windows fixed drive
-(hidden + system attributes), `/var/lib/securityiq/canary` on Linux and
-macOS. Each folder has an owner marker `.securityiq-canary-owner`; a
-non-empty folder without it is never used.
+Detections carry `raw_event.recommended_action` (`{"type":
+"QUARANTINE_FILE", "params": {path, sha256}}`) so the console can raise the
+gated command. Automatic quarantine is **not** allowed: it needs an
+architect decision (`proposals/prevent-auto-quarantine.md`).
+
+Default canary folders: `X:\$SecurityIQ-Canary\` on every Windows fixed
+drive (hidden + system), `/var/lib/securityiq/canary` on Linux and macOS.
+Each has an owner marker `.securityiq-canary-owner`; a non-empty folder
+without it is never used.
+
+Signed set envelope (`format: "securityiq.prevent.artefact/v1"`, `kind`
+`hash_set` or `yara_set`, `version`, `issued_at`, base64 `payload`,
+`signature`): signed bytes are `securityiq-prevent-artefact-v1`, kind,
+version, `issued_at` (RFC 3339 UTC) and the hex SHA-256 of the payload,
+newline separated. Pushed sets arrive as `ARTIFACT_KIND_YARA_SET` and
+`ARTIFACT_KIND_HASH_SET` and are read through `module.VerifiedArtefacts`
+(which checks the command-key signature first); the module still checks
+its own envelope signature.
 
 ### `inventory`
 
-No new key. A synthetic table `agent_canary_folders` (key `path`) is always
-diffed and its rows are reported on first sight, so canary folders are
-visible as agent data (`user_data: "false"`).
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `true` | |
+| `interval` | `1h` | ≥ `15m` |
+| `jitter` | `10m` | ≤ interval; also delays the first sweep |
+| `max_changes` | 500 | 1–5000 events per sweep, then one `truncated` event |
+| `tables` | `installed_software`, `services`, `users`, `local_admins`, `listening_ports` | ≤ 64; replaces the default set |
+| `tables.<name>.key` | — | At least one field identifying a row |
+| `tables.<name>.ignore` | `[]` | Fields that never count as a change |
 
-### `patch`, `software`
+The synthetic table `agent_canary_folders` (key `path`) is always diffed and
+its rows reported on first sight, so canary folders are visible as agent
+data (`user_data: "false"`).
 
-No new key. `INSTALL_PATCHES`, `INSTALL_SOFTWARE` and `UNINSTALL_SOFTWARE`
-return `accepted` and complete later through `CompleteCommand` (decision 3).
-`software.deny` also refuses `INSTALL_SOFTWARE` of a denied product.
+### `patch`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `assess_interval_minutes` | 240 | Clamped to 30–10080; jittered ±20 %, budget-gated |
+| `timezone` | device local | IANA name or `local`; unknown refuses the section |
+| `maintenance_windows` | none | **No windows means every install is refused** |
+| `maintenance_windows.days` | — | `mon`…`sun` (full names accepted) or `*`; names the day the window starts |
+| `maintenance_windows.start` | — | `HH:MM`, 24-hour |
+| `maintenance_windows.end` | — | `HH:MM`, may be `24:00`; `end` ≤ `start` runs past midnight; equal refuses |
+| `auto_approve.classifications` | `["security","critical"]` | `security`, `critical`, `definition`, `rollup`, `update`, `feature`, `driver`, `upgrade`, `tool`, `other` |
+| `auto_approve.min_severity` | `low` | `low`, `medium`, `high`, `critical` |
+| `approved_ids` | `[]` | Catalogue ids or a prefix ending in `*` |
+| `excluded_ids` | `[]` | Same syntax; never installed, wins over everything |
+| `reboot` | `never` | `never` or `if_required_in_window`; anything else refuses |
+| `dry_run` | `false` | Every provider simulates only; no reboot |
+| `install_timeout_minutes` | 120 | Clamped to 10–480 |
+
+Auto-approval never makes the agent install on its own (rule 7): it only
+decides which ids `INSTALL_PATCHES` may install, and marks updates
+`eligible` in `patch_status`. `INSTALL_PATCHES` returns `accepted` and
+completes later through `CompleteCommand` (decision 3). Patch catalogue ids
+(`kb<n>`, `wu-<UpdateID>`, `apt-<pkg>-<ver>`, `dnf-<nevra>`, `mac-<label>`)
+and the `patch_status` payload are specified in `proposals/patch-policy.md`
+§3–5.
+
+### `software`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `interval_minutes` | 720 | Clamped to 60–10080; jittered ±20 %, budget-gated |
+| `allow` | `[]` | Product-name globs, case-insensitive, `*` only wildcard; ≤ 256 chars each |
+| `allow_publishers` | `[]` | Publisher globs |
+| `deny` | `[]` | Product-name globs; deny wins over allow, and refuses `INSTALL_SOFTWARE` of a denied product |
+
+With `allow` and `allow_publishers` both empty only `deny` applies. Drift
+events: `policy_drift`, `rule.rule_id` `software.denied` (high) or
+`software.unapproved` (medium), at most 50 per run then one
+`software.summary`. `INSTALL_SOFTWARE` and `UNINSTALL_SOFTWARE` return
+`accepted` and complete later (decision 3); packages come from the signed
+manifest (WIRE.md "Software packages").
+
+### `collect`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `true` | Off: health `disabled`, both commands rejected, no schedules |
+| `scheduled` | `true` | Off: catalogue schedules do not run; on-demand still works |
+| `bundle_keep` | 5 | 1–50 bundles kept on disk |
+| `bundle_max_mb` | 50 | 1–200; cap on one bundle |
+| `bundle_total_mb` | 200 | 1–2048 and ≥ `bundle_max_mb` |
+| `max_events_per_run` | 500 | 1–5000 scheduled diff events per query run |
+
+Query and artefact ids, outputs, and the signed query catalogue
+(`ARTIFACT_KIND_QUERY_CATALOGUE`, format
+`securityiq.query-catalogue/v1`: per-id `enabled`, `max_rows`, `interval`;
+no SQL, path, program or argument field) are specified in
+`proposals/collect-policy-and-catalogue.md` §2–4. `COLLECT_ARTEFACT`
+returns `accepted`, completes with the bundle summary, then uploads the
+bundle (WIRE.md "Artefact upload").
+
+## Command support by OS
+
+Each command has exactly one owning module on every OS (`Handles()` does
+not depend on the OS). "no" means the owner claims the command there but
+answers `failed` with the reason; nothing is attempted.
+`TestCommandSupportByOS` (`cmd/agent`) keeps this table, the Go table in
+that test and the registry in step: it checks the registry and
+`Supported()` for the OS the test runs on, and the other columns
+statically.
+
+| Command | Module | Windows | Linux | macOS |
+| --- | --- | --- | --- | --- |
+| `TERMINATE_PROCESS` | respond | yes | yes | yes |
+| `BLOCK_PROCESS`, `UNBLOCK_PROCESS`, `BLOCK_HASH`, `UNBLOCK_HASH` | respond | yes | yes | yes (killed after start) |
+| `QUARANTINE_FILE`, `RESTORE_FILE` | respond | yes | yes | yes |
+| `ISOLATE_ENDPOINT`, `RELEASE_ISOLATION` | respond | yes (WFP, netsh fallback) | yes (nftables) | yes (pf) |
+| `SCAN_PATH` | prevent | yes | yes | yes |
+| `INSTALL_PATCHES` | patch | yes (Windows Update Agent) | yes (apt, dnf) | yes (softwareupdate) |
+| `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` | software | yes (MSI only) | no: no fixed-argument installer implemented yet | no: same |
+| `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` | collect | yes | yes | yes |
+| `REFRESH_POLICY` | agent | yes | yes | yes |
+
+Within a supported command some catalogue ids are platform specific (for
+example query `dns_cache` exists only on Windows); those answer
+`unsupported`. `patch` and `software` also need a provider binary on the
+host (apt-get or dnf, dpkg or rpm); without one the module reports
+`unsupported` and the registry answers `unsupported`.

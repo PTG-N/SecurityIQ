@@ -2,6 +2,7 @@ package command
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"github.com/securityiq/agent/internal/sigkey"
 	"runtime"
@@ -113,14 +114,15 @@ func TestVerifyWithoutServerKeyFailsClosed(t *testing.T) {
 
 func TestParamKinds(t *testing.T) {
 	good := map[ParamKind][]string{
-		KindPath:      {`C:\Users\a\x.exe`, `\\srv\share\x.dll`},
+		KindLocalPath: {},
 		KindSHA256:    {strings.Repeat("a", 64)},
 		KindCatalogID: {"proc-open-sockets", "kb5031234"},
 		KindIDList:    {"kb1,kb2"},
 		KindUnixTime:  {"1765195200"},
 	}
 	bad := map[ParamKind][]string{
-		KindPath:      {"relative/x", `C:\a\..\windows\x`, "/tmp/../etc/shadow"},
+		KindLocalPath: {"relative/x", `C:\a\..\windows\x`, "/tmp/../etc/shadow", `\\srv\share\x.dll`,
+			`//attacker/share`, `\\?\UNC\attacker\share`, `\\.\pipe\x`, `\??\C:\x`, `C:\x\..`, `C:x`},
 		KindSHA256:    {strings.Repeat("A", 64), "abc"},
 		KindCatalogID: {"select * from processes", ""},
 		KindIDList:    {"kb1,;rm -rf /"},
@@ -129,9 +131,11 @@ func TestParamKinds(t *testing.T) {
 	// A Unix absolute path is absolute only on a Unix agent; a Windows agent
 	// rightly refuses it.
 	if runtime.GOOS != "windows" {
-		good[KindPath] = append(good[KindPath], "/usr/bin/x")
+		good[KindLocalPath] = append(good[KindLocalPath], "/usr/bin/x")
+		bad[KindLocalPath] = append(bad[KindLocalPath], `C:\Users\a\x.exe`)
 	} else {
-		bad[KindPath] = append(bad[KindPath], "/usr/bin/x")
+		good[KindLocalPath] = append(good[KindLocalPath], `C:\Users\a\x.exe`)
+		bad[KindLocalPath] = append(bad[KindLocalPath], "/usr/bin/x")
 	}
 	for k, vs := range good {
 		for _, v := range vs {
@@ -160,15 +164,30 @@ func TestReversalsExist(t *testing.T) {
 	}
 }
 
+// TestNoGenericExecution enforces CLAUDE.md rule 1 in three ways: the
+// catalogue has no generic execution command, only reviewed files may start
+// processes (noexec_test.go), and no module reads a policy or catalogue key
+// that names a command, script or SQL string.
 func TestNoGenericExecution(t *testing.T) {
-	for _, typ := range Types() {
-		n := strings.ToUpper(string(typ))
-		for _, banned := range []string{"RUN_COMMAND", "EXECUTE", "SHELL", "SCRIPT"} {
-			if strings.Contains(n, banned) {
-				t.Errorf("catalogue contains generic execution command %s", typ)
+	t.Run("catalogue", func(t *testing.T) {
+		for _, typ := range Types() {
+			n := strings.ToUpper(string(typ))
+			for _, banned := range []string{"RUN_COMMAND", "EXECUTE", "SHELL", "SCRIPT"} {
+				if strings.Contains(n, banned) {
+					t.Errorf("catalogue contains generic execution command %s", typ)
+				}
+			}
+			s, _ := Lookup(typ)
+			for _, p := range s.Params {
+				if p.Kind != KindPID && p.Kind != KindName && p.Kind != KindLocalPath && p.Kind != KindSHA256 &&
+					p.Kind != KindCatalogID && p.Kind != KindIDList && p.Kind != KindUnixTime {
+					t.Errorf("%s.%s has kind %q; only the closed kinds are allowed", typ, p.Name, p.Kind)
+				}
 			}
 		}
-	}
+	})
+	t.Run("process-spawning", testProcessSpawningConfined)
+	t.Run("module-input-keys", testNoExecutionKeys)
 }
 
 // Golden vector shared with the control plane (docs/agent/WIRE.md). If this
@@ -184,5 +203,25 @@ func TestSigningBytesGolden(t *testing.T) {
 		"10:1765195200\n10:1765195500\n1:2\n4:path\n20:C:\\Users\\x\\évil.exe\n6:sha256\n64:" + strings.Repeat("ab", 32) + "\n"
 	if got := string(c.SigningBytes()); got != want {
 		t.Fatalf("signing bytes changed:\n got %q\nwant %q", got, want)
+	}
+}
+
+// SR-04 regression (review PoC TestPoCUNCPathsPassVerifier): signed SCAN_PATH
+// and QUARANTINE_FILE commands with UNC, device, namespace or '..' paths are
+// rejected by the Verifier before any module sees them.
+func TestVerifierRejectsNetworkAndDevicePaths(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	v := Verifier{DeviceID: "DEV-1", ServerKey: sigkey.FromEd25519(pub)}
+	for _, typ := range []Type{ScanPath, QuarantineFile} {
+		for _, p := range []string{`\\attacker.example\share`, `\\?\UNC\attacker.example\share\x`, `\\.\pipe\x`,
+			`C:\Users\x\..`, `//attacker.example/share`, `\??\C:\x`} {
+			now := time.Now()
+			c := Command{ID: "id-" + string(typ) + p, Type: typ, DeviceID: "DEV-1", ApprovalRef: "gate-1",
+				Params: map[string]string{"path": p}, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+			c.Signature = ed25519.Sign(priv, c.SigningBytes())
+			if err := v.Verify(c); !errors.Is(err, ErrRejected) {
+				t.Errorf("%s %s: got %v, want rejection", typ, p, err)
+			}
+		}
 	}
 }

@@ -78,6 +78,10 @@ type Host struct {
 	// COLLECT_ARTEFACT command (WIRE.md "Artefact upload"). Unset means
 	// modules are refused.
 	Uploads func(ctx context.Context, commandID string, r io.ReaderAt, size int64, sha256 string) (string, error)
+	// Artefacts, when set, returns a pushed artefact re-verified with the
+	// command key (module.VerifiedArtefacts). Unset means modules are
+	// refused.
+	Artefacts func(kind string) ([]byte, string, error)
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -105,10 +109,20 @@ type moduleRuntime struct {
 }
 
 var (
-	_ module.Runtime          = (*moduleRuntime)(nil)
-	_ module.SoftwarePackages = (*moduleRuntime)(nil)
-	_ module.ArtefactUploads  = (*moduleRuntime)(nil)
+	_ module.Runtime           = (*moduleRuntime)(nil)
+	_ module.SoftwarePackages  = (*moduleRuntime)(nil)
+	_ module.ArtefactUploads   = (*moduleRuntime)(nil)
+	_ module.VerifiedArtefacts = (*moduleRuntime)(nil)
 )
+
+// ReadVerifiedArtefact implements module.VerifiedArtefacts; it fails closed
+// when the agent has no artefact source.
+func (r *moduleRuntime) ReadVerifiedArtefact(kind string) ([]byte, string, error) {
+	if r.host.Artefacts == nil {
+		return nil, "", errors.New("verified artefacts are not available on this agent")
+	}
+	return r.host.Artefacts(kind)
+}
 
 // UploadArtefact implements module.ArtefactUploads; it fails closed when the
 // agent has no upload route.

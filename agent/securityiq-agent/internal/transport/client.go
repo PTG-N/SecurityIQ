@@ -4,6 +4,7 @@ package transport
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/identity"
 )
 
@@ -21,21 +23,25 @@ type Client struct {
 	id      *identity.Identity
 }
 
-func New(baseURL string, id *identity.Identity, insecure bool) *Client {
-	// Production pins the SecurityIQ CA and uses a client certificate issued at
-	// enrolment. InsecureSkipVerify exists for local development only and the
-	// agent logs loudly when it is set.
+// New builds the legacy v1 client. Like the control-plane client it accepts
+// only https:// and the pinned CA (controlplane.TrustConfig, SR-05), and
+// never follows a redirect (SR-16).
+func New(baseURL string, id *identity.Identity, roots *x509.CertPool, insecure bool) (*Client, error) {
+	tlsCfg, err := controlplane.TrustConfig(baseURL, roots, insecure, tls.VersionTLS12)
+	if err != nil {
+		return nil, err
+	}
 	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS12},
+		TLSClientConfig:     tlsCfg,
 		MaxIdleConns:        4,
 		IdleConnTimeout:     60 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    &http.Client{Timeout: 30 * time.Second, Transport: tr},
+		http:    &http.Client{Timeout: 30 * time.Second, Transport: tr, CheckRedirect: controlplane.NoRedirects},
 		id:      id,
-	}
+	}, nil
 }
 
 type EnrolRequest struct {
