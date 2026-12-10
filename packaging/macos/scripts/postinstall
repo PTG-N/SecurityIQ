@@ -11,14 +11,21 @@
 #    (scripts/deploy/jamf/enrol-agent.sh, intune/macos-platform-script.sh).
 # Until then the agent daemon is loaded but not running (KeepAlive PathState).
 # A failed enrolment does not fail the install (the MDM's detection sees it).
+#
+# CA pin (review SR-05): preinstall already refused to install without one.
+# A ca.pem next to the .pkg is installed here as /Library/SecurityIQ/etc/ca.pem
+# (root:wheel 0644), the path the LaunchDaemon passes with --ca.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 STATE="/Library/Application Support/SecurityIQ"
 OLD_STATE=/usr/local/var/securityiq
-CONFIG=/Library/SecurityIQ/etc/config.json
+ETC=/Library/SecurityIQ/etc
+CONFIG=$ETC/config.json
+CA_PEM=$ETC/ca.pem
 SECURE_DIR=/Library/SecurityIQ/libexec/secure-dir
+PKG="${PACKAGE_PATH:-${1:-}}"
 
 chown -R root:wheel /Library/SecurityIQ
 chmod 0755 /Library/SecurityIQ /Library/SecurityIQ/bin /Library/SecurityIQ/libexec
@@ -28,22 +35,22 @@ chmod 0755 /Library/SecurityIQ/bin/securityiq-agent /Library/SecurityIQ/libexec/
 # is written into them; an untrusted directory is moved aside (SR-06). The
 # state lives under /Library/Application Support, whose parents only root can
 # change; /usr/local/var belongs to the Homebrew user on Intel Macs.
-"$SECURE_DIR" --gid 0 0755 /Library/SecurityIQ/etc
+"$SECURE_DIR" --gid 0 0755 "$ETC"
 fresh_state=0
 [ -e "$STATE" ] || fresh_state=1
-"$SECURE_DIR" --gid 0 0700 "$STATE"
+"$SECURE_DIR" --no-links --gid 0 0700 "$STATE"
 
 # Upgrade from a release that kept state in /usr/local/var/securityiq: move
 # the enrolment across only if no non-root user could ever have changed it
 # (secure-dir --check also checks every parent). Otherwise leave it where it
 # is, untouched, and the device must enrol again with a fresh token.
 if [ -d "$OLD_STATE" ] && [ ! -L "$OLD_STATE" ] && [ ! -s "$STATE/controlplane.json" ]; then
-  if [ "$fresh_state" -eq 1 ] && "$SECURE_DIR" --check --gid 0 0700 "$OLD_STATE" >/dev/null 2>&1; then
+  if [ "$fresh_state" -eq 1 ] && "$SECURE_DIR" --check --no-links --gid 0 0700 "$OLD_STATE" >/dev/null 2>&1; then
     rmdir "$STATE"
     if mv "$OLD_STATE" "$STATE"; then
       echo "securityiq-agent: moved the agent state from $OLD_STATE to $STATE"
     fi
-    "$SECURE_DIR" --gid 0 0700 "$STATE"
+    "$SECURE_DIR" --no-links --gid 0 0700 "$STATE"
   else
     echo "securityiq-agent: WARNING: $OLD_STATE cannot be trusted (a non-root user can change it);" >&2
     echo "securityiq-agent: it was NOT migrated. Enrol this Mac again with securityiq-enrol." >&2
@@ -56,6 +63,20 @@ if [ -f "$CONFIG" ] && grep -qF "\"state_dir\": \"$OLD_STATE\"" "$CONFIG"; then
   sed "s|\"state_dir\": \"$OLD_STATE\"|\"state_dir\": \"$STATE\"|" "$CONFIG" > "$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "$CONFIG"
+fi
+
+# CA pin staged next to the package wins over an older one.
+if [ -n "$PKG" ] && [ -f "$(dirname "$PKG")/ca.pem" ]; then
+  install -o root -g wheel -m 0644 "$(dirname "$PKG")/ca.pem" "$CA_PEM"
+  echo "securityiq-agent: installed the CA pin from $(dirname "$PKG")/ca.pem"
+fi
+if [ -f "$CA_PEM" ] && [ ! -L "$CA_PEM" ] && grep -q -- "-----BEGIN CERTIFICATE-----" "$CA_PEM"; then
+  chown root:wheel "$CA_PEM"
+  chmod 0644 "$CA_PEM"
+elif ! grep -qs '^SECURITYIQ_CA_FILE=.' "$ETC/enrol.env"; then
+  # Only if secure-dir moved an untrusted $ETC aside, with the CA in it.
+  echo "securityiq-agent: ERROR: no CA pin at $CA_PEM; the agent cannot start. Stage ca.pem and install again." >&2
+  exit 1
 fi
 
 install -d -m 0750 -o root -g admin /Library/Logs/SecurityIQ
@@ -76,8 +97,13 @@ fi
 launchctl bootstrap system /Library/LaunchDaemons/com.securityiq.agent.plist 2>/dev/null || true
 launchctl bootstrap system /Library/LaunchDaemons/com.securityiq.agent.updater.plist 2>/dev/null || true
 
-if [ -e /Library/SecurityIQ/etc/enrol.env ] && [ ! -s "$STATE/controlplane.json" ]; then
-  if ! /Library/SecurityIQ/libexec/securityiq-enrol; then
+if [ -e "$ETC/enrol.env" ] && { [ ! -s "$STATE/controlplane.json" ] || [ ! -s "$CA_PEM" ]; }; then
+  rc=0
+  /Library/SecurityIQ/libexec/securityiq-enrol || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "securityiq-agent: ERROR: no usable CA pin (see above); the agent cannot start." >&2
+    exit 1
+  elif [ "$rc" -ne 0 ]; then
     echo "securityiq-agent: WARNING: enrolment failed; re-run /Library/SecurityIQ/libexec/securityiq-enrol" >&2
   fi
 fi

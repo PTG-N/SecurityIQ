@@ -24,7 +24,7 @@ esac
 
 # Fail closed (SR-06): never apply anything from a state directory a
 # non-root user owns, can write, or could have planted files in.
-if [ ! -x "$SECURE_DIR" ] || ! "$SECURE_DIR" --check 0700 "$STATE" >&2; then
+if [ ! -x "$SECURE_DIR" ] || ! "$SECURE_DIR" --check --no-links 0700 "$STATE" >&2; then
   echo "apply-update: refused: $STATE is not trusted; reinstall the package to take it over" >&2
   exit 1
 fi

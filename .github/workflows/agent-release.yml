@@ -210,6 +210,52 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
           }
 
+      - name: throwaway CA pin for the MSI tests (SR-05)
+        # Every install needs a CA pin now; any PEM certificate will do here,
+        # nothing in these steps connects successfully.
+        run: |
+          $c = New-SelfSignedCertificate -Subject 'CN=SecurityIQ CI test CA' -CertStoreLocation Cert:\CurrentUser\My -KeyUsage CertSign -NotAfter (Get-Date).AddDays(1)
+          $pem = "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($c.RawData, 'InsertLineBreaks') + "`n-----END CERTIFICATE-----`n"
+          $ca = Join-Path $env:RUNNER_TEMP 'ci-ca.pem'
+          [IO.File]::WriteAllText($ca, $pem)
+          Remove-Item "Cert:\CurrentUser\My\$($c.Thumbprint)" -DeleteKey
+          "CI_CA=$ca" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: MSI refuses to install without a CA pin (SR-05)
+        # No CA_FILE, no ca.pem next to the MSI, no earlier install: the
+        # configure action fails, the install rolls back, and the log says why.
+        run: |
+          $msi = (Get-ChildItem pkgs\*-x64.msi).FullName
+          $log = "$env:RUNNER_TEMP\install-noca.log"
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$log`" SERVER_URL=https://securityiq.example.invalid" -Wait -PassThru
+          if ($p.ExitCode -eq 0) { throw 'MSI installed without a CA pin' }
+          if (-not (Select-String -LiteralPath $log -SimpleMatch 'No CA pin' -Quiet)) { Get-Content $log -Tail 200; throw 'MSI log does not say "No CA pin"' }
+          if (Get-Service SecurityIQAgent -ErrorAction SilentlyContinue) { throw 'service left behind after the rollback' }
+
+      - name: MSI picks up ca.pem staged next to it; service pins it
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'msi-with-ca'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item (Get-ChildItem pkgs\*-x64.msi).FullName $dir
+          Copy-Item $env:CI_CA (Join-Path $dir 'ca.pem')
+          $msi = (Get-ChildItem "$dir\*-x64.msi").FullName
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\install-staged-ca.log`" SERVER_URL=https://securityiq.example.invalid" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install-staged-ca.log" -Tail 200; throw "msiexec /i exited $($p.ExitCode)" }
+          $state = "$env:ProgramData\SecurityIQ"
+          if ((Get-FileHash "$state\ca.pem").Hash -ne (Get-FileHash $env:CI_CA).Hash) { throw 'ca.pem next to the MSI was not installed' }
+          $qc = sc.exe qc SecurityIQAgent | Out-String
+          $qc
+          if ($qc -notmatch [regex]::Escape("--ca `"$state\ca.pem`"")) { throw 'service command line does not pin the CA' }
+          # What the agent's start-up check (config.SecureStateDir) requires:
+          # owner SYSTEM or Administrators on the folder and every direct
+          # child, protected DACL, write for SYSTEM and Administrators only.
+          foreach ($e in @(Get-Item $state) + @(Get-ChildItem $state -Force)) {
+            $o = (Get-Acl $e.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+            if (@('S-1-5-18', 'S-1-5-32-544') -notcontains $o) { throw "$($e.FullName) is owned by $o" }
+          }
+          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn PURGE_STATE=1" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /x exited $($p.ExitCode)" }
+
       - name: MSI takes over a state folder a non-admin created first (SR-06)
         # A local standard user owns C:\ProgramData\SecurityIQ before the
         # install and has planted controlplane.json in it. The MSI must move
@@ -226,7 +272,7 @@ jobs:
           '{"planted":true}' | Set-Content -Encoding ascii "$state\controlplane.json"
           icacls $state /grant 'siqci:(OI)(CI)F' /T /Q | Out-Null
           icacls $state /setowner siqci /T /Q | Out-Null
-          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\install-preowned.log`" SERVER_URL=https://securityiq.example.invalid" -Wait -PassThru
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\install-preowned.log`" SERVER_URL=https://securityiq.example.invalid CA_FILE=`"$env:CI_CA`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install-preowned.log" -Tail 200; throw "msiexec /i exited $($p.ExitCode)" }
           $acl = Get-Acl $state
           $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
@@ -247,7 +293,7 @@ jobs:
         # update task; the service must stay stopped.
         run: |
           $msi = (Get-ChildItem pkgs\*-x64.msi).FullName
-          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\install.log`" SERVER_URL=https://securityiq.example.invalid" -Wait -PassThru
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\install.log`" SERVER_URL=https://securityiq.example.invalid CA_FILE=`"$env:CI_CA`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 200; throw "msiexec /i exited $($p.ExitCode)" }
           $svc = Get-Service SecurityIQAgent
           if ($svc.Status -ne 'Stopped') { throw "service is $($svc.Status) before enrolment" }
@@ -271,10 +317,10 @@ jobs:
           $msi = (Get-ChildItem pkgs\*-x64.msi).FullName
           $marker = 'ci-marker-' + [guid]::NewGuid().ToString('N')
           $log = "$env:RUNNER_TEMP\install-token.log"
-          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$log`" SERVER_URL=https://securityiq.example.invalid ALLOW_SYSTEM_ROOTS=1 ENROLMENT_TOKEN=$marker" -Wait | Out-Null
+          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v `"$log`" SERVER_URL=https://securityiq.example.invalid CA_FILE=`"$env:CI_CA`" ENROLMENT_TOKEN=$marker" -Wait | Out-Null
           if (Select-String -LiteralPath $log -SimpleMatch $marker -Quiet) { throw 'ENROLMENT_TOKEN value appears in the MSI log' }
           if (Test-Path "$env:ProgramData\SecurityIQ\enrol.token") { throw 'staged enrol.token left behind after a failed enrolment' }
-          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn SERVER_URL=https://securityiq.example.invalid" -Wait | Out-Null
+          Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn SERVER_URL=https://securityiq.example.invalid CA_FILE=`"$env:CI_CA`"" -Wait | Out-Null
           $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn PURGE_STATE=1" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /x PURGE_STATE=1 exited $($p.ExitCode)" }
           if (Test-Path "$env:ProgramData\SecurityIQ") { throw 'PURGE_STATE=1 left the state directory' }
@@ -288,7 +334,7 @@ jobs:
           $exe = (Resolve-Path bin\securityiq-agent-windows-amd64.exe).Path
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\siq-state" | Out-Null
           '{"server_url":"https://securityiq.example.invalid","state_dir":"' + ("$env:RUNNER_TEMP\siq-state" -replace '\\','\\') + '"}' | Set-Content -Encoding ascii "$env:RUNNER_TEMP\siq.json"
-          New-Service -Name SecurityIQSmoke -BinaryPathName "`"$exe`" serve --config `"$env:RUNNER_TEMP\siq.json`"" -StartupType Manual | Out-Null
+          New-Service -Name SecurityIQSmoke -BinaryPathName "`"$exe`" serve --config `"$env:RUNNER_TEMP\siq.json`" --ca `"$env:CI_CA`"" -StartupType Manual | Out-Null
           sc.exe start SecurityIQSmoke
           Start-Sleep -Seconds 35
           $q = sc.exe query SecurityIQSmoke | Out-String

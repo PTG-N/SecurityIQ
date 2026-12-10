@@ -41,13 +41,16 @@ curl -fsSL "$PKG_URL" -o "$TMP/securityiq-agent.pkg"
 echo "$PKG_SHA256  $TMP/securityiq-agent.pkg" | shasum -a 256 -c -
 pkgutil --check-signature "$TMP/securityiq-agent.pkg" | grep -q "($APPLE_TEAM_ID)" || {
   echo "ERROR: package is not signed by team $APPLE_TEAM_ID" >&2; exit 1; }
+# The CA pin is required (SR-05): staged as ca.pem NEXT TO the .pkg, where
+# its preinstall looks (it refuses to install without one). Root-only temp dir.
+( umask 077; printf '%s' "$CA_PEM_B64" | base64 -D > "$TMP/ca.pem" )
+grep -q -- "-----BEGIN CERTIFICATE-----" "$TMP/ca.pem" || {
+  echo "ERROR: CA_PEM_B64 does not decode to a PEM certificate" >&2; exit 1; }
 installer -pkg "$TMP/securityiq-agent.pkg" -target /
 
 if [ -s "/Library/Application Support/SecurityIQ/controlplane.json" ]; then
-  /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER"
+  /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER" --ca "$TMP/ca.pem"
 else
-  # The CA pin goes through a root-only file in our private temp dir.
-  ( umask 077; printf '%s' "$CA_PEM_B64" | base64 -D > "$TMP/ca.pem" )
   SECURITYIQ_ENROLMENT_SECRET="$TOKEN" /Library/SecurityIQ/libexec/securityiq-enrol --server "$SERVER" --ca "$TMP/ca.pem"
 fi
 TOKEN=""

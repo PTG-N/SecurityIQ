@@ -11,8 +11,17 @@ optional and off unless you stage the Wazuh files or pass `-IncludeWazuh`.
 | GPO (Windows, on-prem AD) | `gpo/deploy-securityiq-agent.ps1` | SYSTEM, every boot | Skips when `SecurityIQAgent` is running and enrolled |
 | Intune, Windows (Win32 app) | `intune/package.ps1`, `install.cmd`, `install.ps1`, `uninstall.ps1`, `detect.ps1` | SYSTEM | Detection rule: service running **and** enrolled |
 | Intune, macOS (Platform script) | `intune/macos-platform-script.sh` | root, at check-in | Skips when enrolled and the daemon is loaded |
-| Jamf Pro (macOS) | `jamf/build-pkg.sh`, `enrol-agent.sh` (+ `write-wazuh-envs.sh` only with Wazuh) | root, Policy | `securityiq-enrol` is a no-op once enrolled |
+| Jamf Pro (macOS) | `jamf/build-pkg.sh`, `stage-ca.sh` (Before), `enrol-agent.sh` (After) (+ `write-wazuh-envs.sh` only with Wazuh) | root, Policy | `securityiq-enrol` is a no-op once enrolled |
 | Linux | `scripts/install-agent.sh --package …` or your config management running `apt-get`/`dnf` with the token in the environment | root | Package manager + `package-hooks` |
+
+## The CA pin is required
+
+Every wrapper needs the control plane's CA certificate as `ca.pem`; the
+agent refuses to start without it and never trusts the OS certificate
+store (review SR-05). Intune (Windows): `ca.pem` in the package folder,
+next to the MSI. GPO: `ca.pem` next to the script and the MSI. Jamf:
+`stage-ca.sh` at priority Before. Intune (macOS): the base64 PEM in
+`macos-platform-script.sh`. Details: `packaging/README.md`, section 1a.
 
 ## How the token travels
 
@@ -49,12 +58,8 @@ Jamf scope to 25–50 devices before anything wider (waves in
 ## Known gaps
 
 - Nothing here has run on a real Windows host or Mac yet. CI builds the MSI
-  and `.pkg` and smoke-tests the Windows service on `windows-latest`.
-- The Windows service entry point and the `join` / `apply-update` agent
-  commands are proposals for the core lane
-  (`docs/agent/proposals/release-windows-service.md`,
-  `release-apply-update.md`). Until they land, the Windows service cannot
-  start (SCM error 1053) and staged updates are left unapplied.
+  and `.pkg`, installs the MSI on `windows-latest` (with and without a CA
+  pin) and smoke-tests the Windows service.
 
 ## Wazuh during the migration
 

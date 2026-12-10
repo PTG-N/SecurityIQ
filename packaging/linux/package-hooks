@@ -11,14 +11,20 @@
 #   SECURITYIQ_SERVER                    control-plane URL (https://...)
 #   SECURITYIQ_ENROLMENT_SECRET          one-time token, or
 #   SECURITYIQ_ENROLMENT_SECRET_FILE     a root-only file holding it
-#   SECURITYIQ_CA_FILE                   PEM pinning the control-plane CA (needed
-#                                        to enrol, SR-05), or
-#   SECURITYIQ_ALLOW_SYSTEM_ROOTS=1      to trust the OS CA store instead
+#   SECURITYIQ_CA_FILE                   PEM pinning the control-plane CA
 # or, simpler for config management and MDM, a root-only env file placed
 # BEFORE the package is installed:
 #   /etc/securityiq/enrol.env   (root:root, 0600; looser modes are refused)
 #     SECURITYIQ_SERVER=https://securityiq.corp.example
 #     SECURITYIQ_ENROLMENT_SECRET=<fleet token>
+#     SECURITYIQ_CA_FILE=/path/ca.pem
+#
+# CA pin (review SR-05): REQUIRED. The unit runs
+# `securityiq-agent serve --ca /etc/securityiq/ca.pem`, and the agent refuses
+# to start without a pinned CA (it never uses the OS roots). It comes from
+# SECURITYIQ_CA_FILE (environment or enrol.env), or is staged as
+# /etc/securityiq/ca.pem (root-owned) before the install. Without one the
+# install FAILS with a message saying so (exit 1): nothing would run.
 # securityiq-enrol parses it (never sources it) and deletes it after a
 # successful enrolment.
 # e.g.  read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
@@ -27,9 +33,10 @@
 # Never put the token itself on a command line: process command lines are
 # collected by the agent (see securityiq-enrol).
 # The token is passed on to securityiq-enrol in its environment only; nothing
-# here writes it to disk. A failed enrolment does not fail the package
-# transaction: the service stays down (ConditionPathExists) until
-# securityiq-enrol succeeds, and the MDM's detection rule sees that.
+# here writes it to disk. A failed enrolment (bad token, server unreachable)
+# does not fail the package transaction: the service stays down
+# (ConditionPathExists) until securityiq-enrol succeeds, and the MDM's
+# detection rule sees that. A missing CA pin does fail it.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -37,9 +44,22 @@ export PATH
 LIBEXEC=/usr/libexec/securityiq-agent
 ETC=/etc/securityiq
 STATE=/var/lib/securityiq
+CA_PEM=$ETC/ca.pem
 UNITS="securityiq-agent.service securityiq-agent-update.path securityiq-agent-update.timer"
 
 have_systemd() { [ -d /run/systemd/system ]; }
+
+no_ca() {
+  cat >&2 <<MSG
+securityiq-agent: ERROR: no CA pin. The agent refuses to start without the
+control plane's CA certificate (review SR-05), so the install stops here.
+Provide it, then install again, in one of these ways:
+  - stage it as $CA_PEM (owner root, mode 0644) before installing;
+  - set SECURITYIQ_CA_FILE=/path/ca.pem in the install command's environment;
+  - add SECURITYIQ_CA_FILE=/path/ca.pem to $ETC/enrol.env (root, 0600).
+MSG
+  exit 1
+}
 
 configure() {
   # Configuration and state: root:root, created or taken over before
@@ -47,9 +67,38 @@ configure() {
   # holds their files or links) is moved aside, never trusted (SR-06). A
   # refusal fails the package transaction: fail closed.
   "$LIBEXEC/secure-dir" 0755 "$ETC"
-  "$LIBEXEC/secure-dir" 0700 "$STATE"
+  "$LIBEXEC/secure-dir" --no-links 0700 "$STATE"
   if [ ! -f "$ETC/agent.env" ]; then
     install -m 0644 /usr/share/securityiq-agent/agent.env.example "$ETC/agent.env"
+  elif grep -q '^SECURITYIQ_CA_ARGS=' "$ETC/agent.env"; then
+    # Older releases put the CA option here; the unit now always passes
+    # --ca /etc/securityiq/ca.pem itself.
+    tmp="$(mktemp "$ETC/agent.env.XXXXXX")"
+    grep -v '^SECURITYIQ_CA_ARGS=' "$ETC/agent.env" > "$tmp" || true
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$ETC/agent.env"
+  fi
+
+  # CA pin from the environment: install it now, so an upgrade or a
+  # token-less install has it too. securityiq-enrol does the same for
+  # --ca and enrol.env.
+  if [ -n "${SECURITYIQ_CA_FILE:-}" ]; then
+    [ -f "$SECURITYIQ_CA_FILE" ] || { echo "securityiq-agent: ERROR: SECURITYIQ_CA_FILE not found: $SECURITYIQ_CA_FILE" >&2; exit 1; }
+    grep -q -- "-----BEGIN CERTIFICATE-----" "$SECURITYIQ_CA_FILE" ||
+      { echo "securityiq-agent: ERROR: SECURITYIQ_CA_FILE has no PEM certificate: $SECURITYIQ_CA_FILE" >&2; exit 1; }
+    if [ "$SECURITYIQ_CA_FILE" != "$CA_PEM" ]; then
+      install -o root -g root -m 0644 "$SECURITYIQ_CA_FILE" "$CA_PEM"
+    fi
+  fi
+  have_ca=0
+  if [ -f "$CA_PEM" ] && [ ! -L "$CA_PEM" ] && grep -q -- "-----BEGIN CERTIFICATE-----" "$CA_PEM"; then
+    have_ca=1
+    chown root:root "$CA_PEM"
+    chmod 0644 "$CA_PEM"
+  fi
+  # enrol.env may still carry one (securityiq-enrol installs it below).
+  if [ "$have_ca" -eq 0 ] && { [ ! -f "$ETC/enrol.env" ] || ! grep -q '^SECURITYIQ_CA_FILE=.' "$ETC/enrol.env"; }; then
+    no_ca
   fi
 
   # A v1 install (scripts/install-agent.sh before packages existed) put its
@@ -68,8 +117,10 @@ configure() {
     systemctl start securityiq-agent-update.path securityiq-agent-update.timer || true
   fi
 
-  if [ -s "$STATE/controlplane.json" ]; then
+  if [ -s "$STATE/controlplane.json" ] && [ "$have_ca" -eq 1 ]; then
     # Upgrade, or reinstall on an enrolled device: run the new binary.
+    # (With the CA only in enrol.env, securityiq-enrol below installs it,
+    # sees the enrolment and starts the service.)
     if have_systemd; then systemctl restart securityiq-agent.service || true; fi
     return 0
   fi
@@ -91,12 +142,14 @@ MSG
   set --
   if [ -n "${SECURITYIQ_SERVER:-}" ]; then set -- "$@" --server "$SECURITYIQ_SERVER"; fi
   if [ -n "${SECURITYIQ_CA_FILE:-}" ]; then set -- "$@" --ca "$SECURITYIQ_CA_FILE"; fi
-  if [ "${SECURITYIQ_ALLOW_INSECURE_HTTP:-0}" = 1 ]; then set -- "$@" --allow-insecure-http; fi
-  if [ "${SECURITYIQ_ALLOW_SYSTEM_ROOTS:-0}" = 1 ]; then set -- "$@" --allow-system-roots; fi
   if ! have_systemd; then set -- "$@" --no-start; fi
   # SECURITYIQ_ENROLMENT_SECRET(_FILE) reaches the helper through the
   # inherited environment only.
-  if ! "$LIBEXEC/securityiq-enrol" "$@"; then
+  rc=0
+  "$LIBEXEC/securityiq-enrol" "$@" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    no_ca
+  elif [ "$rc" -ne 0 ]; then
     echo "securityiq-agent: WARNING: enrolment failed; the package is installed but the agent is not running." >&2
     echo "securityiq-agent: re-run $LIBEXEC/securityiq-enrol with a fresh token." >&2
   fi

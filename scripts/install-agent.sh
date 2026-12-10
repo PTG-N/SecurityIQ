@@ -5,7 +5,7 @@
 #   # Linux, from a release package (preferred):
 #   sudo SECURITYIQ_ENROLMENT_SECRET_FILE=/root/siq.token \
 #        ./scripts/install-agent.sh --server https://securityiq.corp.example \
-#        --package securityiq-agent_1.2.3_amd64.deb
+#        --ca ./ca.pem --package securityiq-agent_1.2.3_amd64.deb
 #
 #   # From a checkout, raw binary in dist/agent/ (development, pilots):
 #   read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
@@ -19,10 +19,15 @@
 # SECURITYIQ_ENROLMENT_SECRET_FILE (or --token-file) and is only ever passed
 # on in the environment. There is deliberately no --token option: a token on
 # a command line is visible to every process listing, including the agent's.
+#
+# The control plane's CA is REQUIRED (review SR-05): --ca FILE, or ca.pem
+# next to --package / --binary, or one installed before. The agent refuses
+# to start without it, and the server URL must be https://. The old
+# --allow-system-roots and --allow-insecure-http waivers were removed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SERVER="" PACKAGE="" BINARY="" CA="" NO_START=0 ALLOW_HTTP=0 ALLOW_ROOTS=0
+SERVER="" PACKAGE="" BINARY="" CA="" NO_START=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,14 +37,14 @@ while [ $# -gt 0 ]; do
     --ca)         CA="$2"; shift 2 ;;
     --token-file) export SECURITYIQ_ENROLMENT_SECRET_FILE="$2"; shift 2 ;;
     --no-service|--no-start) NO_START=1; shift ;;
-    --allow-insecure-http) ALLOW_HTTP=1; shift ;;
-    --allow-system-roots) ALLOW_ROOTS=1; shift ;;
+    --allow-system-roots|--allow-insecure-http) echo "error: $1 was removed: the agent needs a pinned CA (--ca FILE) and an https:// server (review SR-05)" >&2; exit 2 ;;
     --token) echo "error: --token was removed (command lines are visible to other processes); use --token-file or SECURITYIQ_ENROLMENT_SECRET" >&2; exit 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 [ -n "$SERVER" ] || { echo "error: --server is required (https://securityiq.corp.example)" >&2; exit 2; }
+case "$SERVER" in https://*) ;; *) echo "error: --server must be an https:// URL" >&2; exit 2 ;; esac
 [ "$(id -u)" -eq 0 ] || { echo "error: run as root (sudo)" >&2; exit 2; }
 
 ARCH="$(uname -m)"
@@ -49,18 +54,32 @@ case "$ARCH" in
   *) echo "error: unsupported architecture $ARCH" >&2; exit 2 ;;
 esac
 
+# CA pin: --ca, else a ca.pem staged next to the package or binary.
+if [ -z "$CA" ]; then
+  for src in "$PACKAGE" "$BINARY"; do
+    if [ -n "$src" ] && [ -f "$(dirname "$src")/ca.pem" ]; then CA="$(dirname "$src")/ca.pem"; break; fi
+  done
+fi
+if [ -n "$CA" ]; then
+  [ -f "$CA" ] || { echo "error: CA file not found: $CA" >&2; exit 2; }
+  grep -q -- "-----BEGIN CERTIFICATE-----" "$CA" || { echo "error: no PEM certificate in $CA" >&2; exit 2; }
+  CA="$(cd "$(dirname "$CA")" && pwd)/$(basename "$CA")"
+else
+  case "$(uname -s)" in
+    Linux)  have=/etc/securityiq/ca.pem ;;
+    *)      have=/Library/SecurityIQ/etc/ca.pem ;;
+  esac
+  [ -s "$have" ] || { echo "error: the control plane's CA is required: pass --ca FILE or stage ca.pem next to the package (review SR-05)" >&2; exit 2; }
+fi
+
 enrol_args=(--server "$SERVER")
 [ -n "$CA" ] && enrol_args+=(--ca "$CA")
-[ "$ALLOW_HTTP" -eq 1 ] && enrol_args+=(--allow-insecure-http)
-[ "$ALLOW_ROOTS" -eq 1 ] && enrol_args+=(--allow-system-roots)
 [ "$NO_START" -eq 1 ] && enrol_args+=(--no-start)
 
 case "$(uname -s)" in
   Linux)
     export SECURITYIQ_SERVER="$SERVER"
-    [ -n "$CA" ] && export SECURITYIQ_CA_FILE="$CA"
-    [ "$ALLOW_HTTP" -eq 1 ] && export SECURITYIQ_ALLOW_INSECURE_HTTP=1
-    [ "$ALLOW_ROOTS" -eq 1 ] && export SECURITYIQ_ALLOW_SYSTEM_ROOTS=1
+    if [ -n "$CA" ]; then export SECURITYIQ_CA_FILE="$CA"; fi
     if [ -n "$PACKAGE" ]; then
       # The package's postinst (package-hooks) enrols from the environment.
       case "$PACKAGE" in
@@ -87,6 +106,12 @@ case "$(uname -s)" in
     /usr/libexec/securityiq-agent/package-hooks configure
     ;;
   Darwin)
+    # The .pkg's preinstall refuses to install without a CA pin, and
+    # `installer` passes no environment: put ca.pem where it looks.
+    if [ -n "$CA" ]; then
+      install -d -o root -g wheel -m 0755 /Library/SecurityIQ /Library/SecurityIQ/etc
+      install -o root -g wheel -m 0644 "$CA" /Library/SecurityIQ/etc/ca.pem
+    fi
     if [ -n "$PACKAGE" ]; then
       installer -pkg "$PACKAGE" -target /
     else

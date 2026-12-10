@@ -31,6 +31,13 @@ with `POST /api/v1/agent-control/admin/enrolment-tokens`. A token is burned
 by the first successful enrolment. Multi-use tokens for MDM scopes are
 proposed in `docs/agent/proposals/release-fleet-enrolment-tokens.md`.
 
+You also need the **control plane's CA certificate** as a PEM file,
+`ca.pem`. It is **required** (review SR-05): the agent refuses to start
+without a pinned CA, never uses the operating system's roots, and accepts
+only `https://` server URLs. Every installer fails, with a message saying
+so, when no `ca.pem` is provided; there is no waiver. How to stage it with
+Intune, GPO and Jamf: `packaging/README.md`, section "Stage the CA pin".
+
 **Never put the token on a command line.** The agent records process command
 lines (posture, telemetry), so a token in the arguments of any running
 process (including `sudo env TOKEN=… cmd`, where `sudo` stays the parent)
@@ -77,12 +84,16 @@ Packages never go into the repository (`packaging/.gitignore`).
 ```bash
 read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
 sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET SECURITYIQ_SERVER=https://securityiq.corp.example \
+     SECURITYIQ_CA_FILE=/path/ca.pem \
      apt-get install ./securityiq-agent_1.2.3_amd64.deb        # or: dnf install ./securityiq-agent-1.2.3-1.x86_64.rpm
 ```
 
 With configuration management, put the token in a root-only file and set
-`SECURITYIQ_ENROLMENT_SECRET_FILE=/path` instead. Optional:
-`SECURITYIQ_CA_FILE=/path/ca.pem` pins the control-plane CA.
+`SECURITYIQ_ENROLMENT_SECRET_FILE=/path` instead. The CA pin is required:
+`SECURITYIQ_CA_FILE=/path/ca.pem`, or `/etc/securityiq/ca.pem` (root, 0644)
+staged before the install, or `ca.pem` next to the tarball's `install.sh`.
+Without one the install fails ("no CA pin"). The unit always runs
+`securityiq-agent serve --ca /etc/securityiq/ca.pem`.
 
 The postinst (`/usr/libexec/securityiq-agent/package-hooks`) creates
 `/etc/securityiq/agent.env` (no secrets) and `/var/lib/securityiq` (0700),
@@ -97,7 +108,7 @@ sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
      /usr/libexec/securityiq-agent/securityiq-enrol --server https://securityiq.corp.example
 ```
 
-A failed enrolment never fails the package transaction; check
+A failed enrolment (token, network) does not fail the package transaction; check
 `/var/lib/securityiq/enrol.log`. `apt-get purge` deletes the device identity
 and state; `remove` keeps them.
 
@@ -106,7 +117,8 @@ and state; `remove` keeps them.
 | `/usr/bin/securityiq-agent` | the agent |
 | `/usr/libexec/securityiq-agent/{securityiq-enrol,apply-update,package-hooks}` | helpers |
 | `/usr/lib/systemd/system/securityiq-agent{,-update}.service`, `-update.{path,timer}` | units |
-| `/etc/securityiq/agent.env` | `SECURITYIQ_SERVER`, `SECURITYIQ_STATE_DIR`, `SECURITYIQ_RULES`, `SECURITYIQ_CA_ARGS` |
+| `/etc/securityiq/agent.env` | `SECURITYIQ_SERVER`, `SECURITYIQ_STATE_DIR`, `SECURITYIQ_RULES` |
+| `/etc/securityiq/ca.pem` | the control plane's CA (required; root, 0644) |
 | `/var/lib/securityiq/` | identity, credentials, spool, quarantine, staged artefacts |
 | `/usr/share/securityiq-agent/` | baseline rules, env template, `systemd/patch-override.conf` |
 
@@ -151,16 +163,21 @@ reported as failed.
 As SYSTEM (Intune, GPO, SCCM) or from an elevated prompt:
 
 ```powershell
-msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://securityiq.corp.example ENROLMENT_TOKEN_FILE=C:\Windows\Temp\siq.token
+msiexec /i securityiq-agent-1.2.3-x64.msi /qn SERVER_URL=https://securityiq.corp.example CA_FILE=C:\path\ca.pem ENROLMENT_TOKEN_FILE=C:\Windows\Temp\siq.token
 ```
+
+`CA_FILE` is required unless `ca.pem` sits in the same folder as the `.msi`
+(or, on an upgrade, an earlier install left one). Without it the MSI stops
+before installing anything, with "No CA pin" in its log.
 
 The MSI takes the **path** of a token file, never the token (msiexec command
 lines are visible, and properties land in verbose logs). It installs
 `C:\Program Files\SecurityIQ\` and the `SecurityIQAgent` service
 (LocalSystem, automatic, restart after 10 s / 30 s / 60 s, also on error
-exits), then runs `install-agent.ps1 -SkipInstall`, which
+exits, command line `serve --config …\config.json --ca …\ca.pem`), then runs `install-agent.ps1 -SkipInstall`, which
 
-- writes `C:\ProgramData\SecurityIQ\config.json` and restricts
+- copies the CA to `C:\ProgramData\SecurityIQ\ca.pem`, writes
+  `C:\ProgramData\SecurityIQ\config.json` and restricts
   `C:\ProgramData\SecurityIQ` to **SYSTEM and Administrators** (inheritance
   removed, owner Administrators);
 - registers the `\SecurityIQ\Agent Update` scheduled task (SYSTEM, at start-up
@@ -171,7 +188,7 @@ exits), then runs `install-agent.ps1 -SkipInstall`, which
 Without the MSI (pilots, development), from an elevated prompt:
 
 ```powershell
-.\scripts\install-agent.ps1 -Server https://securityiq.corp.example -TokenFile C:\Windows\Temp\siq.token -RequireSignature
+.\scripts\install-agent.ps1 -Server https://securityiq.corp.example -CaFile .\ca.pem -TokenFile C:\Windows\Temp\siq.token -RequireSignature
 ```
 
 It checks the binary's Authenticode signature (`-ExpectedSigner` pins a
@@ -184,6 +201,7 @@ it. PowerShell 5.1 compatible.
 ### macOS (.pkg)
 
 ```bash
+cp ca.pem "$(dirname securityiq-agent-1.2.3.pkg)/"     # the CA pin, next to the .pkg (required)
 sudo installer -pkg securityiq-agent-1.2.3.pkg -target /
 read -rs SECURITYIQ_ENROLMENT_SECRET && export SECURITYIQ_ENROLMENT_SECRET
 sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
@@ -192,8 +210,11 @@ sudo --preserve-env=SECURITYIQ_ENROLMENT_SECRET \
 
 A `.pkg` script receives no deployment parameters, so the package only
 installs: `/Library/SecurityIQ/{bin,libexec,share,etc}`, state in
-`/usr/local/var/securityiq` (0700), logs in `/Library/Logs/SecurityIQ`, and
-two LaunchDaemons. `com.securityiq.agent` runs `serve` and is kept alive
+`/Library/Application Support/SecurityIQ` (root:wheel, 0700), logs in
+`/Library/Logs/SecurityIQ`, and two LaunchDaemons. Its preinstall refuses to
+install without a CA pin: `ca.pem` next to the `.pkg`, or
+`/Library/SecurityIQ/etc/ca.pem` staged by the MDM first.
+`com.securityiq.agent` runs `serve --config … --ca /Library/SecurityIQ/etc/ca.pem` and is kept alive
 only once `controlplane.json` exists (`KeepAlive`/`PathState`), the launchd
 equivalent of the systemd condition. `com.securityiq.agent.updater` applies
 staged updates. The postinstall retires a v1 `dev.securityiq.agent` daemon.
@@ -419,6 +440,8 @@ non-compliance. Compliance rate excludes `error` and `not_applicable` entirely.
 | `enrolment refused` / "The enrolment token was not accepted." | Token used, expired, revoked or for another tenant | Issue a fresh token |
 | Windows: error 1053 starting `SecurityIQAgent` | Agent build without the service entry point | Needs `release-windows-service.md` in the agent |
 | Windows: service starts and stops at once | Not enrolled, or config/CA problem | `C:\ProgramData\SecurityIQ\logs\agent.log`, `enrol.log` |
+| Install fails with "no CA pin" / agent says "a pinned control-plane CA is required" | No `ca.pem` given | Stage the control plane's CA (`packaging/README.md`) and install again |
+| Agent refuses to start: "unsafe state directory" | Someone other than root/SYSTEM/Administrators owns or can write the state directory, a parent, or an entry in it (or a link is inside) | Reinstall the package: it moves the untrusted directory aside; the device then enrols again |
 | `killed` / exit 137 on macOS | Unsigned arm64 binary | Use the signed release `.pkg` |
 | `Device key mismatch` | Device id already enrolled with another key (state wiped) | Retire the old `device_agent` row, or restore the state directory |
 | Patch commands fail with "read-only file system" (Linux) | Hardened unit | Enable `patch-override.conf` on hosts that patch through the agent |
