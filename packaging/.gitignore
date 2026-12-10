@@ -18,3 +18,7 @@ bin/
 # Never: enrolment env files or tokens
 enrol.env
 *.token
+# SELinux build outputs (packaging/linux/selinux/README.md)
+*.pp
+*.mod
+linux/selinux/tmp/
