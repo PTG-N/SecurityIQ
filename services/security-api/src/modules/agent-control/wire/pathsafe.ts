@@ -36,7 +36,28 @@ export function isDriveAbs(p: string): boolean {
   return c >= 0x61 && c <= 0x7a;
 }
 
-const NETWORK_PREFIXES = ['\\\\', '//', '\\/', '/\\', '\\??\\', '/??/'];
+/** ASCII-only case fold (Go strings.EqualFold on these ASCII prefixes). */
+function asciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) | 0x20));
+}
+
+const NT_NAMESPACES = ['\\??', '\\global??'];
+
+/**
+ * Go isNetworkOrNamespace (core round 7): a UNC, device or NT namespace
+ * prefix in any mix of slashes: `\\`, `\??\` or `\GLOBAL??\` once every `/`
+ * is read as `\` (also the bare `\??` and `\GLOBAL??`), case-insensitive.
+ */
+export function isNetworkOrNamespace(p: string): boolean {
+  const n = p.replace(/\//g, '\\');
+  if (n.startsWith('\\\\')) return true;
+  for (const ns of NT_NAMESPACES) {
+    // A match needs ASCII characters, so UTF-16 units and Go bytes agree.
+    if (n.length >= ns.length && asciiLower(n.slice(0, ns.length)) === ns
+      && (n.length === ns.length || n[ns.length] === '\\')) return true;
+  }
+  return false;
+}
 
 /**
  * pathsafe.LocalAbs: a local absolute path in Windows drive form (`C:\x`,
@@ -45,7 +66,7 @@ const NETWORK_PREFIXES = ['\\\\', '//', '\\/', '/\\', '\\??\\', '/??/'];
 export function localAbs(p: string): PathRefusal | null {
   if (p === '') return 'relative';
   if (/[\x00\r\n]/.test(p)) return 'chars';
-  if (NETWORK_PREFIXES.some((x) => p.startsWith(x))) return 'network';
+  if (isNetworkOrNamespace(p)) return 'network';
   if (isDriveAbs(p)) {
     if (p.slice(2).includes(':')) return 'chars';
   } else if (!p.startsWith('/')) {

@@ -178,6 +178,17 @@ describe('parameter validation mirrors the agent', () => {
     expect(validateAgentParams('SCAN_PATH', { path: '/tmp/a\\b' })).toEqual([]);
   });
 
+  it('refuses every slash spelling of the NT namespace prefixes \\??\\ and \\GLOBAL??\\ (core round 7)', () => {
+    for (const p of ['/??\\UNC\\host\\x', '\\??/C:/x', '/??', '\\GLOBAL??\\C:\\x', '/global??/UNC/host/x', '\\GlObAl??', '/\\host/share']) {
+      expect(validateAgentParams('SCAN_PATH', { path: p }).join()).toMatch(/network \(UNC\)/);
+      for (const os of ['windows', 'linux', 'darwin']) expect(validateAgentParams('SCAN_PATH', { path: p }, os).join()).toMatch(/network \(UNC\)/);
+    }
+    // Names that only look similar stay valid (pathsafe_test.go).
+    for (const p of ['/tmp/??', 'C:\\a\\??x', '/GLOBAL', '/x/GLOBAL??/y', '/???', '/GLOBAL???/x']) {
+      expect(validateAgentParams('SCAN_PATH', { path: p })).toEqual([]);
+    }
+  });
+
   it('converts numeric response parameters to strings and drops empty optionals', () => {
     expect(toAgentParams({ pid: 4242, processName: 'evil.exe', sha256: '' })).toEqual({ pid: '4242', processName: 'evil.exe' });
   });

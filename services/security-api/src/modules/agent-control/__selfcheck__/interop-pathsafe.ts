@@ -31,6 +31,21 @@ export const EXTRA_PATH_VECTORS: string[] = (() => {
   const out = new Set(base);
   // Every network prefix with a tail, and with the other separator.
   for (const pre of ['\\\\', '//', '\\/', '/\\', '\\??\\', '/??/']) for (const tail of ['', 'x', 'host\\share', 'host/share']) out.add(pre + tail);
+  // Core round 7 (TestNTPrefixesEverySlashVariant): every slash spelling of
+  // the UNC, device and NT namespace prefixes, generated the same way (the
+  // literal extraction sees only the bases), plus case and near-miss names.
+  const slashVariants = (p: string): string[] => {
+    let out = [''];
+    for (const ch of p) out = out.flatMap((s) => (ch === '\\' || ch === '/' ? [`${s}\\`, `${s}/`] : [s + ch]));
+    return out;
+  };
+  for (const b of [
+    '\\\\host\\share\\x', '\\\\?\\C:\\x', '\\\\?\\UNC\\host\\share\\x', '\\\\.\\pipe\\x', '\\\\.\\C:\\x',
+    '\\??\\C:\\x', '\\??\\UNC\\host\\share\\x', '\\GLOBAL??\\C:\\x', '\\global??\\UNC\\host\\x', '\\??', '\\GLOBAL??',
+    '\\GlObAl??\\x', '\\GLOBAL?\\x', '\\GLOBAL???\\x', '\\GLOBALx??\\x', '\\???\\x', '\\??x', '\\GLOBAL??x',
+  ]) for (const v of slashVariants(b)) out.add(v);
+  for (const p of ['/??\\UNC\\host\\x', '/tmp/??', 'C:\\a\\??x', '/GLOBAL', '/x/GLOBAL??/y', '/???', '/GLOBAL??', '/global??/x',
+    '/GLOBAL\u0130??/x', '/\u0121LOBAL??/x', '/\uff27LOBAL??/x', '/??\u00e9', '/\u212a??']) out.add(p);
   // Drive letters at the edges of the ASCII ranges.
   for (const c of ['A', 'a', 'Z', 'z', '@', '[', '`', '{', '0', '9']) for (const sep of ['\\', '/']) out.add(`${c}:${sep}x`);
   return [...out];
