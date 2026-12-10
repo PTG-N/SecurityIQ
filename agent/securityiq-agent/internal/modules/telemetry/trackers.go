@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/securityiq/agent/internal/events"
 )
 
 // nameTable is a bounded map: when full, the oldest half (by insertion) is
@@ -131,11 +133,54 @@ func (f *fileTracker) modified(key uint64, now time.Time) (string, bool) {
 
 // keyTracker resolves Kernel-Registry KeyObjects into full kernel paths
 // (\REGISTRY\MACHINE\...).
+//
+// The sensor's real-time ETW session delivers each CPU's buffer when it
+// flushes (FlushTimer 1 s) and does not merge buffers by time, so events
+// of one key can arrive out of order when the thread moved between CPUs:
+// SetValueKey before the CreateKey/OpenKey that named its KeyObject, a
+// CreateKey before the OpenKey of its BaseObject, or CloseKey before the
+// SetValueKey it followed. The tracker therefore
+//   - keeps an entry whose base is not known yet as (base, relative name)
+//     and resolves it when the base appears (fullOf),
+//   - keeps a closed key for keyGrace before forgetting it, and
+//   - lets the sensor hold a change event it cannot resolve for keyHold
+//     (hold/release) and emits it resolved, or as before (relative name,
+//     key_resolved=false) when the window passes.
 type keyTracker struct {
-	names *nameTable
+	max     int
+	entries map[uint64]*keyEntry
+	order   []uint64
+	held    []heldReg
+	maxHeld int
+	now     func() time.Time
 }
 
-func newKeyTracker() *keyTracker { return &keyTracker{names: newNameTable(65536)} }
+type keyEntry struct {
+	full   string    // absolute kernel path, once known
+	base   uint64    // otherwise: rel is relative to this KeyObject
+	rel    string    //
+	closed time.Time // CloseKey seen (zero while open)
+}
+
+// heldReg is a registry change event waiting for its key's name.
+type heldReg struct {
+	obj  uint64
+	ev   events.Event
+	seen time.Time
+}
+
+const (
+	// keyGrace and keyHold exceed the session's 1 s flush timer with room
+	// for a busy consumer.
+	keyGrace   = 3 * time.Second
+	keyHold    = 3 * time.Second
+	maxKeyHeld = 4096
+	maxKeyRefs = 16 // longest BaseObject chain followed
+)
+
+func newKeyTracker() *keyTracker {
+	return &keyTracker{max: 65536, entries: map[uint64]*keyEntry{}, maxHeld: maxKeyHeld, now: time.Now}
+}
 
 func isAbsRegistry(k string) bool {
 	return len(k) >= 10 && strings.EqualFold(k[:10], `\REGISTRY\`)
@@ -151,26 +196,89 @@ func joinKey(base, rel string) string {
 	return strings.TrimRight(base, `\`) + `\` + strings.TrimLeft(rel, `\`)
 }
 
+func (k *keyTracker) put(obj uint64, e *keyEntry) {
+	if _, ok := k.entries[obj]; !ok {
+		if len(k.entries) >= k.max {
+			k.evict()
+		}
+		k.order = append(k.order, obj)
+	}
+	k.entries[obj] = e
+}
+
+// evict drops closed entries, then the oldest half, when the table is full.
+func (k *keyTracker) evict() {
+	for obj, e := range k.entries {
+		if !e.closed.IsZero() {
+			delete(k.entries, obj)
+		}
+	}
+	if len(k.entries) >= k.max {
+		for _, obj := range k.order[:len(k.order)/2] {
+			delete(k.entries, obj)
+		}
+	}
+	k.compact()
+}
+
+func (k *keyTracker) compact() {
+	live := k.order[:0:0]
+	for _, obj := range k.order {
+		if _, ok := k.entries[obj]; ok {
+			live = append(live, obj)
+		}
+	}
+	k.order = live
+}
+
 // opened records a successful CreateKey/OpenKey. RelativeName is relative
 // to BaseObject (or to BaseName, when the event carries it), unless it is
-// already absolute.
+// already absolute. A newer open of the same KeyObject replaces the entry.
 func (k *keyTracker) opened(keyObj, baseObj uint64, baseName, relName string) {
-	var full string
+	if keyObj == 0 {
+		return
+	}
+	e := &keyEntry{}
 	switch {
 	case isAbsRegistry(relName):
-		full = relName
+		e.full = relName
 	case isAbsRegistry(baseName):
-		full = joinKey(baseName, relName)
-	case baseObj != 0:
-		full = joinKey(k.names.get(baseObj), relName)
+		e.full = joinKey(baseName, relName)
+	case baseObj != 0 && baseObj != keyObj:
+		if b := k.fullOf(baseObj, 0); b != "" {
+			e.full = joinKey(b, relName)
+		} else {
+			e.base, e.rel = baseObj, relName // the base's open may still come
+		}
+	default:
+		return
 	}
-	if full != "" {
-		k.names.set(keyObj, full)
+	k.put(keyObj, e)
+}
+
+// closed records CloseKey (or DeleteKey). The entry is kept for keyGrace,
+// because events of the key may still be in another CPU's buffer.
+func (k *keyTracker) closed(keyObj uint64) {
+	if e := k.entries[keyObj]; e != nil && e.closed.IsZero() {
+		e.closed = k.now()
 	}
 }
 
-// closed records CloseKey.
-func (k *keyTracker) closed(keyObj uint64) { k.names.del(keyObj) }
+// fullOf returns the absolute path of obj, following unresolved BaseObject
+// links (and remembering the result), or "".
+func (k *keyTracker) fullOf(obj uint64, depth int) string {
+	e := k.entries[obj]
+	if e == nil {
+		return ""
+	}
+	if e.full != "" || e.base == 0 || depth >= maxKeyRefs {
+		return e.full
+	}
+	if b := k.fullOf(e.base, depth+1); b != "" {
+		e.full, e.base, e.rel = joinKey(b, e.rel), 0, ""
+	}
+	return e.full
+}
 
 // resolve returns the full path of the key an event acted on and whether
 // it is absolute. KeyObject identifies that key itself, so an absolute
@@ -180,10 +288,62 @@ func (k *keyTracker) resolve(keyObj uint64, keyName string) (string, bool) {
 	if isAbsRegistry(keyName) {
 		return keyName, true
 	}
-	if full := k.names.get(keyObj); full != "" {
+	if full := k.fullOf(keyObj, 0); full != "" {
 		return full, true
 	}
 	return keyName, false
+}
+
+// hold keeps an unresolved change event of keyObj until release. It
+// reports false when too many are held; the caller then emits it as is.
+func (k *keyTracker) hold(keyObj uint64, ev events.Event) bool {
+	if keyObj == 0 || len(k.held) >= k.maxHeld {
+		return false
+	}
+	k.held = append(k.held, heldReg{obj: keyObj, ev: ev, seen: k.now()})
+	return true
+}
+
+// release returns the held events whose key is now known (Registry.Key set
+// to the full path, raw_event.key_resolved=true) and, after keyHold or when
+// all is set (the sensor stops), the rest unchanged. It also forgets keys
+// closed more than keyGrace ago. Events come out in the order held.
+func (k *keyTracker) release(all bool) []events.Event {
+	now := k.now()
+	var out []events.Event
+	keep := k.held[:0]
+	for _, h := range k.held {
+		if full := k.fullOf(h.obj, 0); full != "" {
+			if key := registryHive(full); key != "" && h.ev.Registry != nil {
+				h.ev.Registry.Key = key
+				if h.ev.Raw == nil {
+					h.ev.Raw = map[string]interface{}{}
+				}
+				h.ev.Raw["key_resolved"] = true
+			}
+			out = append(out, h.ev)
+			continue
+		}
+		if all || now.Sub(h.seen) >= keyHold {
+			out = append(out, h.ev)
+			continue
+		}
+		keep = append(keep, h)
+	}
+	for i := len(keep); i < len(k.held); i++ {
+		k.held[i] = heldReg{} // drop references
+	}
+	k.held = keep
+	n := len(k.entries)
+	for obj, e := range k.entries {
+		if !e.closed.IsZero() && now.Sub(e.closed) >= keyGrace {
+			delete(k.entries, obj)
+		}
+	}
+	if len(k.entries) != n {
+		k.compact()
+	}
+	return out
 }
 
 // rateGate allows at most perSec calls per wall-clock second. It caps the

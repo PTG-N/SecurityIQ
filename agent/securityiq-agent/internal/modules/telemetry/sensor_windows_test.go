@@ -346,4 +346,40 @@ func TestETWFileRegistryLive(t *testing.T) {
 	}
 }
 
+// TestSensorRegistryReorderedRecords feeds the recorded "reg add
+// HKCU\Software\SecurityIQ-Test /v probe" sequence through handleRegistry
+// with the set value delivered BEFORE the create and the base open (as a
+// real-time session can deliver another CPU's buffer first): the event is
+// held, then released with the full HKU path.
+func TestSensorRegistryReorderedRecords(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.EventTypes = append(cfg.EventTypes, events.RegistrySet)
+	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
+	sn, _ := newWindowsSensor(rt, cfg)
+	s := sn.(*winSensor)
+	var got []events.Event
+	emit := func(e events.Event) { got = append(got, e) }
+	rec := func(id uint16, props map[string]interface{}) *etw.Record {
+		props["Status"] = uint64(0)
+		return &etw.Record{Provider: etw.KernelRegistryGUID, EventID: id, PID: 4242, Time: time.Now(), Props: props}
+	}
+	s.handle(rec(etw.EvRegSetValueKey, map[string]interface{}{"KeyObject": uint64(testObj), "KeyName": "", "ValueName": "probe"}), emit)
+	if len(got) != 0 {
+		t.Fatalf("unresolved set value emitted at once: %+v", got)
+	}
+	s.handle(rec(etw.EvRegCreateKey, map[string]interface{}{"KeyObject": uint64(testObj), "BaseObject": uint64(hkcuObj),
+		"BaseName": "", "RelativeName": `Software\SecurityIQ-Test`}), emit)
+	s.handle(rec(etw.EvRegCloseKey, map[string]interface{}{"KeyObject": uint64(testObj), "KeyName": ""}), emit)
+	s.handle(rec(etw.EvRegOpenKey, map[string]interface{}{"KeyObject": uint64(hkcuObj), "RelativeName": `\REGISTRY\USER\` + hkcuSID}), emit)
+	for _, e := range s.keys.release(false) {
+		emit(e)
+	}
+	want := `HKU\` + hkcuSID + `\Software\SecurityIQ-Test`
+	if len(got) != 1 || got[0].Type != events.RegistrySet || got[0].Registry.Key != want ||
+		got[0].Registry.Value != "probe" || got[0].Raw["key_resolved"] != true {
+		t.Fatalf("got %+v", got)
+	}
+	validate(t, got[0])
+}
+
 var _ module.Module = (*Module)(nil)
