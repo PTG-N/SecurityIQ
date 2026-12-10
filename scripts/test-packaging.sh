@@ -63,12 +63,16 @@ BASH_SCRIPTS=(
   scripts/install-agent.sh scripts/build-agent.sh
   scripts/deploy/jamf/stage-ca.sh scripts/deploy/jamf/enrol-agent.sh scripts/deploy/jamf/build-pkg.sh
   scripts/deploy/intune/macos-platform-script.sh
+  scripts/test-signing.sh scripts/sign/sign-detached.sh scripts/sign/sign-rpms.sh
+  scripts/sign/make-apt-repo.sh scripts/sign/make-yum-repo.sh
 )
+# Sourced, not run: syntax only.
+BASH_LIBS=(scripts/sign/gpg-lib.sh)
 for f in "${SH_SCRIPTS[@]}"; do check "sh -n $f" sh -n "$ROOT/$f"; done
-for f in "${BASH_SCRIPTS[@]}"; do check "bash -n $f" bash -n "$ROOT/$f"; done
+for f in "${BASH_SCRIPTS[@]}" "${BASH_LIBS[@]}"; do check "bash -n $f" bash -n "$ROOT/$f"; done
 if command -v shellcheck >/dev/null 2>&1; then
   for f in "${SH_SCRIPTS[@]}"; do check "shellcheck $f" shellcheck -s sh "$ROOT/$f"; done
-  for f in "${BASH_SCRIPTS[@]}"; do check "shellcheck $f" shellcheck -s bash "$ROOT/$f"; done
+  for f in "${BASH_SCRIPTS[@]}" "${BASH_LIBS[@]}"; do check "shellcheck $f" shellcheck -s bash -x "$ROOT/$f"; done
 else
   skip "shellcheck not installed"
 fi

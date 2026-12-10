@@ -1,0 +1,199 @@
+policy_module(securityiq, 0.1.0)
+
+########################################################################
+# SecurityIQ endpoint agent: confined domain for securityiq-agent.service
+# on RHEL 9 (selinux-policy-targeted 38.x).
+#
+# STATUS: REFERENCE, UNTESTED. Nobody has loaded this module yet. Run it in
+# permissive mode for the whole pilot first (README.md) and add only the
+# rules that the AVC denials of a real pilot justify. Without this module
+# the agent runs as unconfined_service_t, which works today.
+#
+# Scope: the long-running `securityiq-agent serve` process only. The
+# helpers in /usr/libexec/securityiq-agent/ (enrol, apply-update,
+# secure-dir, package-hooks) keep bin_t and run as the domain of whoever
+# starts them (rpm scripts, systemd -> unconfined_service_t): the updater
+# has to replace /usr/bin/securityiq-agent and must stay unconfined.
+#
+# What the agent touches on Linux (packaging/linux/systemd/
+# securityiq-agent.service, internal/sensors/linux, modules/*_linux.go):
+#   - its state dir /var/lib/securityiq (identity, spool, quarantine,
+#     health.json, nft ruleset temp files): read/write
+#   - /etc/securityiq (ca.pem, agent.env): read
+#   - the control plane over TLS (443 by default)
+#   - systemd notify socket (Type=notify, READY=1)
+#   - its log: stdout/stderr to the journal (no log file on Linux)
+#   - /proc of every process (process tree, exe hashing, socket owners)
+#   - netlink: proc connector, sock_diag (incl. SOCK_DESTROY), route,
+#     netfilter (via /usr/sbin/nft, run in this domain)
+#   - inotify watches and reads of any file (FIM, prevent scans, posture)
+#   - wtmp / btmp / utmp (logon events)
+#   - signals to any process (respond TERMINATE_PROCESS / BLOCK_PROCESS)
+#   - optional: systemd-resolved monitor socket (Ubuntu only in practice)
+#   - booleans: quarantine (move any non-security file), patching (dnf)
+########################################################################
+
+## <desc><p>Allow the SecurityIQ agent to quarantine and restore files
+## anywhere outside security-relevant files (respond QUARANTINE_FILE /
+## RESTORE_FILE). Off: quarantine fails with a permission error.</p></desc>
+gen_tunable(securityiq_quarantine, true)
+
+## <desc><p>Allow the SecurityIQ agent to run dnf/rpm in the rpm_t domain
+## (patch and software modules). Also needs the systemd drop-in
+## patch-override.conf.</p></desc>
+gen_tunable(securityiq_patch, false)
+
+type securityiq_t;
+type securityiq_exec_t;
+init_daemon_domain(securityiq_t, securityiq_exec_t)
+
+type securityiq_conf_t;
+files_config_file(securityiq_conf_t)
+
+type securityiq_var_lib_t;
+files_type(securityiq_var_lib_t)
+
+type securityiq_unit_file_t;
+systemd_unit_file(securityiq_unit_file_t)
+
+require {
+	type init_t;
+	type init_var_run_t;
+	type faillog_t;
+	type iptables_exec_t;
+	attribute file_type;
+	class dir { watch watch_reads };
+	class file { watch watch_reads };
+}
+
+########################################################################
+# Own process
+#
+# Capabilities: exactly the unit's CapabilityBoundingSet.
+allow securityiq_t self:capability { net_admin kill sys_ptrace dac_read_search dac_override fowner };
+allow securityiq_t self:process { getsched setsched signal signull sigkill setrlimit getcap };
+allow securityiq_t self:fifo_file rw_fifo_file_perms;
+allow securityiq_t self:unix_stream_socket create_stream_socket_perms;
+allow securityiq_t self:unix_dgram_socket create_socket_perms;
+allow securityiq_t self:tcp_socket create_stream_socket_perms;
+allow securityiq_t self:udp_socket create_socket_perms;
+
+########################################################################
+# State dir and config
+manage_dirs_pattern(securityiq_t, securityiq_var_lib_t, securityiq_var_lib_t)
+manage_files_pattern(securityiq_t, securityiq_var_lib_t, securityiq_var_lib_t)
+manage_lnk_files_pattern(securityiq_t, securityiq_var_lib_t, securityiq_var_lib_t)
+files_var_lib_filetrans(securityiq_t, securityiq_var_lib_t, dir)
+files_search_var_lib(securityiq_t)
+
+read_files_pattern(securityiq_t, securityiq_conf_t, securityiq_conf_t)
+list_dirs_pattern(securityiq_t, securityiq_conf_t, securityiq_conf_t)
+
+########################################################################
+# Control plane (mutual TLS). Another port: `semanage port -a -t
+# http_port_t -p tcp <port>`, never a wider rule here.
+corenet_tcp_connect_http_port(securityiq_t)
+sysnet_dns_name_resolve(securityiq_t)
+sysnet_read_config(securityiq_t)
+miscfiles_read_generic_certs(securityiq_t)
+miscfiles_read_localization(securityiq_t)
+
+########################################################################
+# systemd: notify socket (READY=1) and journal.
+# Check the label of the notify socket on the pilot hosts with
+# `ls -Z /run/systemd/notify`; adjust init_var_run_t if it differs.
+allow securityiq_t init_t:unix_dgram_socket sendto;
+allow securityiq_t init_var_run_t:dir search_dir_perms;
+allow securityiq_t init_var_run_t:sock_file write_sock_file_perms;
+logging_send_syslog_msg(securityiq_t)
+
+########################################################################
+# Kernel, /proc, /sys
+kernel_read_system_state(securityiq_t)
+kernel_read_network_state(securityiq_t)
+kernel_read_kernel_sysctls(securityiq_t)
+kernel_read_net_sysctls(securityiq_t)
+dev_read_sysfs(securityiq_t)
+dev_read_urand(securityiq_t)
+fs_getattr_all_fs(securityiq_t)
+
+# Every process: /proc/<pid>/{stat,status,cmdline,exe,fd}, and signals for
+# respond (pidfd_send_signal is checked as process signal / sigkill).
+domain_read_all_domains_state(securityiq_t)
+domain_getattr_all_domains(securityiq_t)
+domain_signull_all_domains(securityiq_t)
+domain_signal_all_domains(securityiq_t)
+domain_kill_all_domains(securityiq_t)
+
+########################################################################
+# Netlink
+# proc connector: process start/exit events
+allow securityiq_t self:netlink_connector_socket { create_socket_perms };
+# sock_diag (inet_diag): connections; SOCK_DESTROY (needs nlmsg_write and
+# a kernel with CONFIG_INET_DIAG_DESTROY) cuts flows on isolation
+allow securityiq_t self:netlink_tcpdiag_socket { create_socket_perms nlmsg_read nlmsg_write };
+# interfaces and addresses
+allow securityiq_t self:netlink_route_socket { create_netlink_socket_perms };
+# nftables isolation: /usr/sbin/nft runs in this domain, reading the
+# ruleset file the agent writes into its state dir
+allow securityiq_t self:netlink_netfilter_socket { create_socket_perms nlmsg_read nlmsg_write };
+can_exec(securityiq_t, iptables_exec_t)
+
+########################################################################
+# Files: FIM hashing, prevent scans, posture facts, exe hashing.
+# (The unit grants CAP_DAC_READ_SEARCH for the same reason.)
+files_read_all_files(securityiq_t)
+files_read_all_symlinks(securityiq_t)
+files_list_all(securityiq_t)
+files_getattr_all_files(securityiq_t)
+files_getattr_all_dirs(securityiq_t)
+# inotify (FIM) on any directory and file
+allow securityiq_t file_type:dir { watch watch_reads };
+allow securityiq_t file_type:file { watch watch_reads };
+
+# Logons: wtmp, utmp, btmp
+auth_read_login_records(securityiq_t)
+init_read_utmp(securityiq_t)
+allow securityiq_t faillog_t:file read_file_perms;
+logging_search_logs(securityiq_t)
+
+# Posture and inventory run fixed programs: ss, systemctl, rpm -qa, uname.
+corecmd_exec_bin(securityiq_t)
+corecmd_exec_shell(securityiq_t)
+systemd_exec_systemctl(securityiq_t)
+init_stream_connect(securityiq_t)
+init_status(securityiq_t)
+
+optional_policy(`
+	dbus_system_bus_client(securityiq_t)
+	init_dbus_chat(securityiq_t)
+')
+
+optional_policy(`
+	rpm_exec(securityiq_t)
+	rpm_read_db(securityiq_t)
+')
+
+########################################################################
+# Booleans
+tunable_policy(`securityiq_quarantine',`
+	files_manage_non_security_files(securityiq_t)
+	files_manage_non_security_dirs(securityiq_t)
+')
+
+tunable_policy(`securityiq_patch',`
+	rpm_domtrans(securityiq_t)
+')
+
+########################################################################
+# DNS events: systemd-resolved monitor (varlink). RHEL 9 runs without
+# resolved by default, so this is normally unused there.
+optional_policy(`
+	require {
+		type systemd_resolved_t;
+		type systemd_resolved_var_run_t;
+	}
+	allow securityiq_t systemd_resolved_var_run_t:dir search_dir_perms;
+	allow securityiq_t systemd_resolved_var_run_t:sock_file write_sock_file_perms;
+	allow securityiq_t systemd_resolved_t:unix_stream_socket connectto;
+')

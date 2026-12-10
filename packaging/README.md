@@ -99,9 +99,14 @@ link files in these folders by hand.
 | Any Linux with systemd | `securityiq-agent_<ver>_linux_amd64.tar.gz`, `_arm64` | Linux (CI or `scripts/package-linux.sh`) |
 
 Release builds come from `.github/workflows/agent-release.yml` with a
-`SHA256SUMS` file. Check the checksum before you deploy. Production builds
-must be signed: Authenticode for Windows, Developer ID plus notarisation for
-macOS. Unsigned builds are for pilots only.
+`SHA256SUMS` file (and `SHA256SUMS.asc` when the team GPG key is
+configured). Check the checksum before you deploy. Production builds must be
+signed: Authenticode for Windows (internal AD CS certificate), the team GPG
+key for the Linux repositories and `.rpm` files (`repo-apt`, `repo-yum`
+artefacts), Developer ID plus notarisation for macOS (on hold). Unsigned
+builds are for pilots only. Quest Global's internal rollout (certificates,
+GPO/Intune, repositories, pilot) is in `docs/agent/DEPLOY-INTERNAL.md`;
+the signing scripts are in `scripts/sign/`.
 
 ## 3. Windows
 

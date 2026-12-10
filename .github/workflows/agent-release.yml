@@ -1,18 +1,39 @@
 name: agent-release
 
 # Builds a release of the endpoint agent from a tag `agent-vX.Y.Z`:
-# six binaries stamped with the version, Linux .tar.gz, .deb and .rpm (amd64,
-# arm64), a universal macOS .pkg, x64 and arm64 MSIs, and SHA256SUMS,
-# uploaded as workflow artefacts only. Nothing is published outside GitHub.
+# binaries stamped with the version, Linux .tar.gz, .deb and .rpm (amd64,
+# arm64) with a signed apt and yum repository, x64 and arm64 MSIs, and
+# SHA256SUMS (+ SHA256SUMS.asc), uploaded as workflow artefacts only.
+# Nothing is published outside GitHub.
 #
-# TODO(signing): code signing needs certificates the repository does not
-# hold yet. Every step marked "TODO(signing)" below is skipped until an admin
-# adds these repository secrets (never commit them):
-#   Windows Authenticode, EV code-signing certificate:
-#     WINDOWS_SIGNING_CERT (base64 .pfx), WINDOWS_SIGNING_CERT_PASSWORD
-#     (an EV certificate usually lives on an HSM or a cloud signing service;
-#     then replace the signtool /f step with that service's signing call)
-#   Apple Developer ID + notarisation:
+# Scope (programme owner, 10 Dec 2026): internal Quest Global devices only;
+# Windows and Linux first, macOS ON HOLD. No purchased certificates.
+#
+# Signing secrets (repository or environment secrets; never commit them).
+# Without them each signing step is SKIPPED with a ::notice:: and the
+# artefacts are unsigned (pilot use only, never the fleet) unless the
+# variable AGENT_REQUIRE_SIGNING is 'true', which turns a missing secret into
+# a failed run.
+#
+#   Windows Authenticode, code-signing certificate from the internal AD CS
+#   (template: docs/agent/DEPLOY-INTERNAL.md, "Code-signing certificate"):
+#     secret   WINDOWS_SIGNING_CERT           base64 of the .pfx
+#     secret   WINDOWS_SIGNING_CERT_PASSWORD  its password
+#     variable WINDOWS_SIGNING_CA_CHAIN       optional PEM bundle, issuing + root CA (public)
+#     variable WINDOWS_SIGNING_THUMBPRINT     optional pin of the certificate
+#     variable WINDOWS_TIMESTAMP_URL          RFC 3161 TSA, default http://timestamp.digicert.com
+#   Linux packages and repositories, team GPG key:
+#     secret   LINUX_GPG_PRIVATE_KEY          armoured secret key (or base64 of it)
+#     secret   LINUX_GPG_PASSPHRASE           its passphrase (required)
+#     variable LINUX_GPG_FINGERPRINT          optional pin, 40 hex
+#   macOS (ON HOLD, job skipped unless variable AGENT_MACOS is 'true'):
+#     APPLE_* secrets, see the macos job. TODO(signing): not in scope now.
+#
+# The stronger option for Windows (key in Azure Key Vault, never on the
+# runner) needs a signing tool that is not approved yet: see
+# docs/agent/DEPLOY-INTERNAL.md, "Option: key in Azure Key Vault".
+
+on:
 #     APPLE_SIGNING_IDENTITY ("Developer ID Application: ..."),
 #     APPLE_INSTALLER_IDENTITY ("Developer ID Installer: ..."),
 #     APPLE_CERTS_P12 (base64, both identities), APPLE_CERTS_PASSWORD,
@@ -125,12 +146,40 @@ jobs:
           done
           for d in pkgs/*.deb; do dpkg-deb -I "$d"; dpkg-deb -c "$d"; done
           for t in pkgs/*.tar.gz; do tar -tvzf "$t"; done
+      - name: signing tests (throwaway GPG key, apt repository, real apt-get update)
+        run: |
+          command -v apt-ftparchive >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q apt-utils; }
+          sudo --preserve-env=PATH scripts/test-signing.sh
+      - name: signing gate (Linux GPG key)
+        id: gate
+        env:
+          HAS_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY != '' && secrets.LINUX_GPG_PASSPHRASE != '' }}
+          REQUIRE: ${{ vars.AGENT_REQUIRE_SIGNING }}
+        run: |
+          if [ "$HAS_KEY" = "true" ]; then echo "sign=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$REQUIRE" = "true" ]; then echo "::error::AGENT_REQUIRE_SIGNING is true but LINUX_GPG_PRIVATE_KEY / LINUX_GPG_PASSPHRASE are not set"; exit 1; fi
+          echo "::notice::LINUX_GPG_PRIVATE_KEY not set: .deb files and the apt repository are NOT signed (pilot only)"
+          echo "sign=false" >> "$GITHUB_OUTPUT"
+      - name: signed apt repository (.debs are covered by InRelease, not dpkg-sig)
+        if: steps.gate.outputs.sign == 'true'
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_FINGERPRINT: ${{ vars.LINUX_GPG_FINGERPRINT }}
+        run: |
+          scripts/sign/make-apt-repo.sh --out repo-apt pkgs/*.deb
+          find repo-apt -type f | sort
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-linux
           path: |
             pkgs/*.deb
             pkgs/*.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.gate.outputs.sign == 'true'
+        with:
+          name: repo-apt
+          path: repo-apt/
 
   linux-rpm:
     needs: [version, build]
@@ -139,7 +188,7 @@ jobs:
     # registry access records it; actions below are pinned to commit SHAs.
     container: fedora:41
     steps:
-      - run: dnf install -y rpm-build git-core findutils coreutils
+      - run: dnf install -y rpm-build rpm-sign createrepo_c gnupg2 gawk git-core findutils coreutils diffutils
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -155,18 +204,44 @@ jobs:
               --binary "bin/securityiq-agent-linux-$arch" --out pkgs
           done
           for r in pkgs/*.rpm; do rpm -qip "$r"; rpm -qlvp "$r"; rpm -qp --scripts "$r"; done
+      - name: signing tests (throwaway GPG key, rpmsign, yum repository)
+        run: bash scripts/test-signing.sh
+      - name: signing gate (Linux GPG key)
+        id: gate
+        env:
+          HAS_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY != '' && secrets.LINUX_GPG_PASSPHRASE != '' }}
+          REQUIRE: ${{ vars.AGENT_REQUIRE_SIGNING }}
+        run: |
+          if [ "$HAS_KEY" = "true" ]; then echo "sign=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$REQUIRE" = "true" ]; then echo "::error::AGENT_REQUIRE_SIGNING is true but LINUX_GPG_PRIVATE_KEY / LINUX_GPG_PASSPHRASE are not set"; exit 1; fi
+          echo "::notice::LINUX_GPG_PRIVATE_KEY not set: .rpm files and the yum repository are NOT signed (pilot only)"
+          echo "sign=false" >> "$GITHUB_OUTPUT"
+      - name: sign .rpm (rpmsign --addsign) and build the signed yum repository
+        if: steps.gate.outputs.sign == 'true'
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_FINGERPRINT: ${{ vars.LINUX_GPG_FINGERPRINT }}
+        run: |
+          bash scripts/sign/sign-rpms.sh pkgs/*.rpm
+          bash scripts/sign/make-yum-repo.sh --out repo-yum pkgs/*.rpm
+          find repo-yum -type f | sort
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-rpm
           path: pkgs/*.rpm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.gate.outputs.sign == 'true'
+        with:
+          name: repo-yum
+          path: repo-yum/
 
   windows:
     needs: [version, build]
     runs-on: windows-latest
     env:
-      WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
-      WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
       VERSION: ${{ needs.version.outputs.version }}
+      TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
     defaults:
       run:
         shell: pwsh
@@ -178,20 +253,32 @@ jobs:
           path: bin
           merge-multiple: true
 
-      - name: "TODO(signing): import EV code-signing certificate (needs WINDOWS_SIGNING_CERT secret)"
-        if: env.WINDOWS_SIGNING_CERT != ''
+      # The PFX and its password reach ONLY the import step's environment;
+      # every other step (MSI tests included) sees the thumbprint at most.
+      - name: signing gate (Windows code-signing certificate)
+        id: gate
+        env:
+          HAS_CERT: ${{ secrets.WINDOWS_SIGNING_CERT != '' && secrets.WINDOWS_SIGNING_CERT_PASSWORD != '' }}
+          REQUIRE: ${{ vars.AGENT_REQUIRE_SIGNING }}
         run: |
-          $pfx = Join-Path $env:RUNNER_TEMP 'sign.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT))
-          "SIGN_PFX=$pfx" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - name: "TODO(signing): Authenticode-sign binaries (needs WINDOWS_SIGNING_CERT secret)"
-        if: env.WINDOWS_SIGNING_CERT != ''
-        run: |
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
-          foreach ($f in Get-ChildItem bin\*.exe) {
-            & $signtool.FullName sign /f $env:SIGN_PFX /p $env:WINDOWS_SIGNING_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $f.FullName
-            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
-          }
+          if ($env:HAS_CERT -eq 'true') { "sign=true" >> $env:GITHUB_OUTPUT; exit 0 }
+          if ($env:REQUIRE -eq 'true') { Write-Host '::error::AGENT_REQUIRE_SIGNING is true but WINDOWS_SIGNING_CERT / WINDOWS_SIGNING_CERT_PASSWORD are not set'; exit 1 }
+          Write-Host '::notice::WINDOWS_SIGNING_CERT not set: securityiq-agent.exe and the MSIs are NOT signed (pilot only)'
+          "sign=false" >> $env:GITHUB_OUTPUT
+      - name: import code-signing certificate (CurrentUser\My, key not exportable)
+        if: steps.gate.outputs.sign == 'true'
+        env:
+          WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
+          WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+          WINDOWS_SIGNING_CA_CHAIN: ${{ vars.WINDOWS_SIGNING_CA_CHAIN }}
+          WINDOWS_SIGNING_THUMBPRINT: ${{ vars.WINDOWS_SIGNING_THUMBPRINT }}
+        run: .\scripts\sign\windows-sign.ps1 -Action Import
+      # The two PowerShell scripts the MSI installs are signed too: under
+      # WDAC script enforcement an unsigned script runs in
+      # ConstrainedLanguage mode and the install or self-update breaks.
+      - name: Authenticode-sign securityiq-agent.exe and the MSI's PowerShell scripts (SHA-256, RFC 3161 timestamp)
+        if: steps.gate.outputs.sign == 'true'
+        run: .\scripts\sign\windows-sign.ps1 -Action Sign -Path 'bin\*.exe', 'scripts\install-agent.ps1', 'packaging\windows\apply-update.ps1' -TimestampUrl $env:TIMESTAMP_URL
 
       - name: install WiX v4
         run: |
@@ -201,14 +288,12 @@ jobs:
         run: |
           .\packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch x64   -Binary bin\securityiq-agent-windows-amd64.exe -OutDir pkgs
           .\packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch arm64 -Binary bin\securityiq-agent-windows-arm64.exe -OutDir pkgs
-      - name: "TODO(signing): Authenticode-sign MSIs (needs WINDOWS_SIGNING_CERT secret)"
-        if: env.WINDOWS_SIGNING_CERT != ''
-        run: |
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
-          foreach ($f in Get-ChildItem pkgs\*.msi) {
-            & $signtool.FullName sign /f $env:SIGN_PFX /p $env:WINDOWS_SIGNING_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $f.FullName
-            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
-          }
+      - name: Authenticode-sign the MSIs (SHA-256, RFC 3161 timestamp)
+        if: steps.gate.outputs.sign == 'true'
+        run: .\scripts\sign\windows-sign.ps1 -Action Sign -Path 'pkgs\*.msi' -TimestampUrl $env:TIMESTAMP_URL
+      - name: remove the code-signing certificate and key from the runner
+        if: always() && steps.gate.outputs.sign == 'true'
+        run: .\scripts\sign\windows-sign.ps1 -Action Remove
 
       - name: throwaway CA pin for the MSI tests (SR-05)
         # Every install needs a CA pin now; any PEM certificate will do here,
@@ -349,8 +434,15 @@ jobs:
             pkgs/*.msi
             bin/*.exe
 
+  # ON HOLD (programme owner, 10 Dec 2026): internal scope is Windows and
+  # Linux first. Skipped unless the repository variable AGENT_MACOS is
+  # 'true'. TODO(signing): Developer ID signing and notarisation stay
+  # unimplemented beyond the steps below; they skip without the APPLE_*
+  # secrets.
   macos:
+    name: macos (ON HOLD)
     needs: [version, build]
+    if: vars.AGENT_MACOS == 'true'
     runs-on: macos-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -412,6 +504,12 @@ jobs:
 
   checksums:
     needs: [version, linux-packages, linux-rpm, windows, macos]
+    # macos is ON HOLD and normally skipped; everything else must succeed.
+    if: >-
+      !cancelled() &&
+      needs.linux-packages.result == 'success' && needs.linux-rpm.result == 'success' &&
+      needs.windows.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -429,6 +527,17 @@ jobs:
         run: |
           find . -type f \( -name 'securityiq-agent*' \) -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: src
+      - name: SHA256SUMS.asc (team GPG key; skipped without it)
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_FINGERPRINT: ${{ vars.LINUX_GPG_FINGERPRINT }}
+        run: |
+          if [ -z "$LINUX_GPG_PRIVATE_KEY" ]; then echo "::notice::LINUX_GPG_PRIVATE_KEY not set: SHA256SUMS is not signed"; exit 0; fi
+          src/scripts/sign/sign-detached.sh release/SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: securityiq-agent-${{ needs.version.outputs.version }}
