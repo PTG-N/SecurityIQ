@@ -12,7 +12,7 @@ Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`
   "enforce_blocklist": false,
   "quarantine_max_bytes": 536870912,
   "hash_max_bytes": 268435456,
-  "isolation": {"allow_dns": true, "allow_dhcp": true, "allow_agent": true}
+  "isolation": {"allow_dns": true, "allow_dhcp": true, "allow_agent": false}
 }
 ```
 
@@ -24,7 +24,7 @@ Code: `agent/securityiq-agent/internal/modules/respond/policy.go` (`ParseConfig`
 | `hash_max_bytes` | int | 256 MiB | Process images larger than this are not hashed for `BLOCK_HASH` |
 | `isolation.allow_dns` | bool | `true` | Permit outbound DNS (UDP/TCP 53) during isolation: to the host's configured resolvers only (WFP), to any server (netsh fallback) |
 | `isolation.allow_dhcp` | bool | `true` | Permit DHCPv4 (68↔67) and DHCPv6 (546↔547) during isolation |
-| `isolation.allow_agent` | bool | `true` | Permit outbound TCP from the agent's own executable to any address (WFP only; ALE application-id condition) |
+| `isolation.allow_agent` | bool | `false` | Round 5 (SR2-03): permit outbound TCP from the agent's executable running as SYSTEM to the control plane's current addresses on its port only (WFP only; app id AND user AND address AND port). Needs the Runtime capability in `windows-control-plane-endpoint.md`; without it no permit is added. Before round 5 it reached any address and defaulted to true |
 
 `isolation` (round 4) applies at the next `ISOLATE_ENDPOINT`. The options in
 force when the command ran are stored in the isolation intent record and

@@ -136,9 +136,7 @@ func (m *Module) reapplyIsolation(ctx context.Context) {
 	if in.Options != nil {
 		opts = *in.Options
 	}
-	if o, ok := resp.(isolationOptioner); ok {
-		o.SetIsolationOptions(opts)
-	}
+	agentPermit := m.prepareIsolation(ctx, opts)
 	err = resp.Isolate(ctx, allow)
 	m.mu.Lock()
 	m.isoErr = err
@@ -152,6 +150,7 @@ func (m *Module) reapplyIsolation(ctx context.Context) {
 	}
 	ev := m.actionEvent(in.CommandID, map[string]string{
 		"action": "ISOLATE_ENDPOINT", "trigger": "isolation_reapply", "allow": strings.Join(list, ","),
+		"agent_permit": agentPermit,
 	}, events.RespIsolated, err)
 	if emitErr := rt.Emit(ev); emitErr != nil {
 		rt.Logger().Printf("respond: emit isolation re-apply event: %v", emitErr)

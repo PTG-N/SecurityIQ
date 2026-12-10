@@ -42,8 +42,8 @@ type Config struct {
 	Isolation IsolationOptions `json:"isolation"`
 }
 
-// IsolationOptions is the "isolation" object of the respond section. Every
-// field defaults to true. Platforms honour what their mechanism can: the
+// IsolationOptions is the "isolation" object of the respond section.
+// allow_dns and allow_dhcp default to true, allow_agent to false. Platforms honour what their mechanism can: the
 // Windows WFP isolation honours all three; the netsh fallback honours
 // allow_dns and allow_dhcp; Linux and macOS ignore them today.
 type IsolationOptions struct {
@@ -53,15 +53,25 @@ type IsolationOptions struct {
 	// AllowDHCP permits DHCPv4 (68↔67) and DHCPv6 (546↔547), so the lease
 	// can renew during a long isolation.
 	AllowDHCP bool `json:"allow_dhcp"`
-	// AllowAgent permits outbound TCP from the agent's own executable to
-	// any address (WFP application-id condition), so the agent keeps its
-	// control-plane session even if the control plane's address changes.
+	// AllowAgent (WFP only) adds the agent permit: outbound TCP from the
+	// agent's executable, running as SYSTEM, to the control plane's
+	// CURRENT addresses on its port, so the session survives a change of
+	// the control plane's address while isolated. The addresses come from
+	// the runtime (optional capability, proposal
+	// windows-control-plane-endpoint.md) and are refreshed while isolated;
+	// without that capability no agent permit is added.
+	//
+	// Default false (SR2-03): until the runtime provides the endpoint the
+	// control plane must be listed in allow_hosts, which is enough for a
+	// fixed address. Before round 5 this permit matched the agent's image
+	// path only and reached ANY address, so any user who started a copy of
+	// the agent exe escaped the isolation.
 	AllowAgent bool `json:"allow_agent"`
 }
 
-// DefaultIsolationOptions allows DNS, DHCP and the agent.
+// DefaultIsolationOptions allows DNS and DHCP; the agent permit is off.
 func DefaultIsolationOptions() IsolationOptions {
-	return IsolationOptions{AllowDNS: true, AllowDHCP: true, AllowAgent: true}
+	return IsolationOptions{AllowDNS: true, AllowDHCP: true}
 }
 
 // DefaultConfig applies when the policy has no respond section.
