@@ -53,7 +53,16 @@ type Config struct {
 	// AllowPublishers approves every product from a matching publisher.
 	AllowPublishers []string `json:"allow_publishers"`
 	// Deny lists forbidden product names; a deny match wins over allow.
+	// INSTALL_SOFTWARE checks it against both the manifest's product name
+	// and the MSI's own ProductName.
 	Deny []string `json:"deny"`
+	// RequireSignedPackages refuses INSTALL_SOFTWARE for a package with no
+	// Authenticode signature. Absent means true. An invalid signature is
+	// refused whatever this says (security review SR-08).
+	RequireSignedPackages *bool `json:"require_signed_packages,omitempty"`
+	// AllowedPublishers, when non-empty, lists the signer subject CNs whose
+	// packages INSTALL_SOFTWARE may install (exact, case-sensitive match).
+	AllowedPublishers []string `json:"allowed_publishers,omitempty"`
 }
 
 // Module is the software inventory capability.
@@ -67,6 +76,9 @@ type Module struct {
 	// Packages overrides how signed packages are obtained (tests); by
 	// default the runtime's module.SoftwarePackages capability is used.
 	Packages PackageFetcher
+	// Checker reads a package's signer and MSI properties; nil means the
+	// platform implementation (Windows only; elsewhere it refuses).
+	Checker PackageChecker
 	// GOOS overrides the platform for install planning (tests).
 	GOOS string
 	// BudgetPoll is how often a waiting command re-checks rt.Budget();
@@ -166,7 +178,7 @@ func (m *Module) ApplyPolicy(section json.RawMessage) error {
 	case cfg.IntervalMinutes > 10080:
 		cfg.IntervalMinutes = 10080
 	}
-	for _, list := range [][]string{cfg.Allow, cfg.AllowPublishers, cfg.Deny} {
+	for _, list := range [][]string{cfg.Allow, cfg.AllowPublishers, cfg.Deny, cfg.AllowedPublishers} {
 		for _, p := range list {
 			if strings.TrimSpace(p) == "" || len(p) > 256 || strings.ContainsAny(p, "\x00\r\n") {
 				return fmt.Errorf("software policy: invalid pattern %q", p)

@@ -2,12 +2,9 @@ package software
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +15,7 @@ import (
 
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/patch/lockedfile"
 	"github.com/securityiq/agent/internal/modules/patch/runner"
 )
 
@@ -61,9 +59,15 @@ const errStopping = "agent stopping"
 
 // installRecord maps a softwareId to what this module installed.
 type installRecord struct {
-	SoftwareID  string    `json:"software_id"`
-	Format      string    `json:"format"`
-	ProductCode string    `json:"msi_product_code,omitempty"`
+	SoftwareID string `json:"software_id"`
+	Format     string `json:"format"`
+	// ProductCode is read from the package's Property table at install
+	// time (ProductCodeFromPackage); the manifest's value only had to match.
+	ProductCode            string `json:"msi_product_code,omitempty"`
+	ProductCodeFromPackage bool   `json:"msi_product_code_from_package,omitempty"`
+	// Signer is the verified Authenticode subject CN ("" if unsigned and
+	// policy allowed it).
+	Signer      string    `json:"signer,omitempty"`
 	Name        string    `json:"name"`
 	Version     string    `json:"version,omitempty"`
 	SHA256      string    `json:"sha256"`
@@ -142,6 +146,11 @@ func uninstallPlan(goos string, rec installRecord) (plan, error) {
 	case goos == "windows" && rec.Format == "msi":
 		if !productCodeRe.MatchString(rec.ProductCode) {
 			return plan{}, fmt.Errorf("recorded MSI product code %q is not valid; refusing", rec.ProductCode)
+		}
+		if !rec.ProductCodeFromPackage {
+			// Written before SR-08: the code came from the uploader's
+			// manifest and could name any product.
+			return plan{}, fmt.Errorf("recorded MSI product code %s was not read from the package at install time; refusing (reinstall the package to record it)", rec.ProductCode)
 		}
 		return plan{runner.Msiexec, []string{"/x", rec.ProductCode, "/qn", "/norestart"}}, nil
 	case goos == "windows":
@@ -339,19 +348,84 @@ func (m *Module) verifyPackage(id string, p SignedPackage) error {
 	if fi.Size() > maxPackageSize || (man.Size > 0 && fi.Size() != man.Size) {
 		return fmt.Errorf("package size %d does not match the manifest", fi.Size())
 	}
-	f, err := os.Open(p.Path)
+	return nil
+}
+
+// checkLocked hashes the package through the write-locked handle and
+// compares it with the signed manifest.
+func checkLocked(lf *lockedfile.File, man PackageManifest) error {
+	if n, err := lf.Size(); err != nil || (man.Size > 0 && n != man.Size) {
+		return fmt.Errorf("package size changed (%d, %v)", n, err)
+	}
+	sum, err := lf.SHA256(maxPackageSize)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, maxPackageSize+1)); err != nil {
-		return err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != man.SHA256 {
+	if sum != man.SHA256 {
 		return errors.New("package SHA-256 does not match the signed manifest")
 	}
 	return nil
+}
+
+func (m *Module) checker() PackageChecker {
+	if m.Checker != nil {
+		return m.Checker
+	}
+	return platformChecker{}
+}
+
+// verifiedPackage is a package that passed every check and stays
+// write-locked until Close, i.e. across msiexec.
+type verifiedPackage struct {
+	lf     *lockedfile.File
+	sig    PackageSignature
+	props  MSIProperties
+	policy publisherPolicy
+}
+
+// lockAndVerify opens the package write-locked, then in order: hashes it
+// through the handle, verifies its Authenticode signature and signer
+// against the manifest and policy, reads its ProductCode, and hashes it
+// again. Any failure closes the handle and refuses.
+func (m *Module) lockAndVerify(pkg SignedPackage, cfg Config) (*verifiedPackage, error) {
+	man := pkg.Manifest
+	lf, err := lockedfile.Open(pkg.Path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock the package: %w", err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			lf.Close()
+		}
+	}()
+	if err := checkLocked(lf, man); err != nil {
+		return nil, err
+	}
+	pol := cfg.publisherPolicy()
+	sig, err := m.checker().Signature(lf)
+	if err != nil {
+		return nil, fmt.Errorf("cannot verify the package signature: %w", err)
+	}
+	if err := decidePublisher(sig, man.Product.Publisher, pol); err != nil {
+		return nil, err
+	}
+	var props MSIProperties
+	if man.Format == "msi" {
+		if props, err = m.checker().MSIProperties(lf); err != nil {
+			return nil, fmt.Errorf("cannot read the MSI Property table: %w", err)
+		}
+		if err := checkMSIProperties(man.Uninstall.MsiProductCode, props); err != nil {
+			return nil, err
+		}
+	}
+	// The handle has been held throughout, so this only fails if the lock
+	// does not hold on this platform; re-hash anyway.
+	if err := checkLocked(lf, man); err != nil {
+		return nil, fmt.Errorf("package changed during verification: %w", err)
+	}
+	ok = true
+	return &verifiedPackage{lf: lf, sig: sig, props: props, policy: pol}, nil
 }
 
 // msiExit interprets msiexec exit codes.
@@ -400,7 +474,29 @@ func (m *Module) runInstall(ctx context.Context, rt module.Runtime, c command.Co
 			return failed(id, fmt.Sprintf("refused: %s is denied by the software policy (%s)", man.Product.Name, p), out)
 		}
 	}
-	pl, err := installPlan(m.goos(), man.Format, pkg.Path)
+	if _, err := installPlan(m.goos(), man.Format, pkg.Path); err != nil {
+		return failed(id, err.Error(), out)
+	}
+	vp, err := m.lockAndVerify(pkg, cfg)
+	if err != nil {
+		return failed(id, "package refused: "+err.Error(), out)
+	}
+	defer vp.lf.Close() // held across msiexec
+	out["signature"] = vp.sig.Status.String()
+	if vp.sig.Signer != "" {
+		out["signer"] = vp.sig.Signer
+	}
+	if vp.props.ProductCode != "" {
+		out["msi_product_code"] = vp.props.ProductCode
+		out["msi_product_name"] = vp.props.ProductName
+		out["msi_manufacturer"] = vp.props.Manufacturer
+	}
+	for _, p := range cfg.Deny {
+		if vp.props.ProductName != "" && Match(p, vp.props.ProductName) {
+			return failed(id, fmt.Sprintf("refused: the package's own product name %s is denied by the software policy (%s)", vp.props.ProductName, p), out)
+		}
+	}
+	pl, err := installPlan(m.goos(), man.Format, vp.lf.Path())
 	if err != nil {
 		return failed(id, err.Error(), out)
 	}
@@ -418,7 +514,8 @@ func (m *Module) runInstall(ctx context.Context, rt module.Runtime, c command.Co
 	}
 	recs, lerr := loadRecords(rt.StateDir())
 	if lerr == nil {
-		recs.Installs[id] = installRecord{SoftwareID: id, Format: man.Format, ProductCode: man.Uninstall.MsiProductCode,
+		recs.Installs[id] = installRecord{SoftwareID: id, Format: man.Format,
+			ProductCode: vp.props.ProductCode, ProductCodeFromPackage: vp.props.ProductCode != "", Signer: vp.sig.Signer,
 			Name: man.Product.Name, Version: man.Product.Version, SHA256: man.SHA256, CommandID: c.ID, InstalledAt: time.Now().UTC()}
 		lerr = saveRecords(rt.StateDir(), recs)
 	}
