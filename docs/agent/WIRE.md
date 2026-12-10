@@ -76,6 +76,14 @@ are described in "Command key rotation" below.
   makes execution at most once.
 - A command not acknowledged within its `expires_at` is marked expired by the
   server and never re-sent.
+- A `CommandResult` is the device's own report and is **self-reported
+  evidence** (security review SR-24): a compromised host can report
+  `SUCCEEDED` for an isolation it did not apply. The server must store it
+  as self-reported (not "authoritative", not confidence 1.0) and confirm
+  containment from another source, such as missing heartbeats and network
+  telemetry from other hosts, before treating it as verified. Results are
+  not signed by the device beyond the request signature, which proves only
+  that the enrolled key sent them.
 
 ## Signing keys: Ed25519 or P-256 (decision 8)
 

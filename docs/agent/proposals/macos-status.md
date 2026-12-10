@@ -1,5 +1,7 @@
 # macOS lane: status, limits and how to test on a Mac
 
+> **For testers:** the ordered checklist for every OS is now `docs/agent/TESTING.md`. This guide stays as the detailed reference.
+
 Status: written by the macos lane, 9 Dec 2026 (round 2: network, logon and
 an accurate health state). Code: `lane/macos`.
 

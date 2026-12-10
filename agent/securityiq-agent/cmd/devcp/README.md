@@ -1,5 +1,7 @@
 # devcp: test control plane for the SecurityIQ agent
 
+> **For testers:** the ordered checklist for every OS is now `docs/agent/TESTING.md`. This guide stays as the detailed reference.
+
 **TEST ONLY. NOT FOR PRODUCTION.** Use devcp on a throwaway VM that you can
 reset from a snapshot.
 
