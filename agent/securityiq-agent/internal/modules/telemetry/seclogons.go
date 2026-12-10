@@ -36,6 +36,9 @@ import (
 const (
 	secDedupWindow = 60 * time.Second
 	secMaxTracked  = 16384
+	// failThreshold: the 10th failure of one account from one source in a
+	// window is reported at once with its count (SR2-06).
+	failThreshold = 10
 )
 
 type secLogonMapper struct {
@@ -46,12 +49,29 @@ type secLogonMapper struct {
 }
 
 func newSecLogonMapper(success bool) *secLogonMapper {
+	fail := newDedup(secDedupWindow, secMaxTracked)
+	fail.threshold = failThreshold
 	return &secLogonMapper{
 		net:     newDedup(secDedupWindow, secMaxTracked),
-		fail:    newDedup(secDedupWindow, secMaxTracked),
+		fail:    fail,
 		open:    newNameTable(secMaxTracked),
 		success: success,
 	}
+}
+
+// Flush returns the summaries of de-duplicated failures and network logons
+// whose window has closed (see dedup.flush). Safe to call from another
+// goroutine than Map; call it every few seconds.
+func (m *secLogonMapper) Flush(now time.Time) []events.Event {
+	return append(m.fail.flush(now), m.net.flush(now)...)
+}
+
+// failKey keeps failures distinct per target account and per source
+// (address and workstation name), status and logon type, so a spray
+// across accounts or sources stays one event per pair.
+func failKey(e etw.SecEvent) string {
+	return strings.ToLower(e.Account()) + "|" + e.IP + "|" + strings.ToLower(e.Workstation) + "|" +
+		e.SubStatus + "|" + strconv.Itoa(e.LogonType)
 }
 
 var serviceSIDs = map[string]bool{"S-1-5-18": true, "S-1-5-19": true, "S-1-5-20": true}
@@ -199,20 +219,17 @@ func (m *secLogonMapper) MapWhy(e etw.SecEvent, now time.Time) (events.Event, st
 	}
 	switch e.EventID {
 	case etw.SecLogonFailure:
-		ok, rep := m.fail.allow(strings.ToLower(e.Account())+"|"+e.IP+"|"+e.SubStatus+"|"+strconv.Itoa(e.LogonType), at)
-		if !ok {
-			return events.Event{}, dropFailureRepeat
-		}
 		ev.Type, ev.Severity = events.Logon, events.SevLow
 		raw["outcome"] = "failure"
 		raw["account_class"] = accountClass(e)
 		raw["failure_reason"] = etw.FailureReason(e.Status, e.SubStatus)
 		raw["status"], raw["sub_status"] = e.Status, e.SubStatus
-		if rep > 0 {
-			raw["repeat_count"] = rep
-		}
 		setSource()
-		return ev, ""
+		out, ok := m.fail.observe(failKey(e), at, ev)
+		if !ok {
+			return events.Event{}, dropFailureRepeat
+		}
+		return out, ""
 	case etw.SecLogonSuccess:
 		switch {
 		case !m.success:
@@ -221,17 +238,6 @@ func (m *secLogonMapper) MapWhy(e etw.SecEvent, now time.Time) (events.Event, st
 			return events.Event{}, dropServiceLogon
 		case isServiceIdentity(e):
 			return events.Event{}, dropServiceID
-		}
-		if e.LogonType == 3 || e.LogonType == 8 {
-			ok, rep := m.net.allow(strings.ToLower(e.Account())+"|"+e.IP+"|"+strconv.Itoa(e.LogonType), at)
-			if !ok {
-				return events.Event{}, dropNetworkRepeat
-			}
-			if rep > 0 {
-				raw["repeat_count"] = rep
-			}
-		} else if e.LogonID != "" {
-			m.open.set(logonKey(e.LogonID), e.LogonID)
 		}
 		ev.Type = events.Logon
 		raw["outcome"] = "success"
@@ -246,6 +252,16 @@ func (m *secLogonMapper) MapWhy(e etw.SecEvent, now time.Time) (events.Event, st
 			raw["anomaly"] = class + "_account_interactive_logon"
 		}
 		setSource()
+		if e.LogonType == 3 || e.LogonType == 8 {
+			out, ok := m.net.observe(strings.ToLower(e.Account())+"|"+e.IP+"|"+strconv.Itoa(e.LogonType), at, ev)
+			if !ok {
+				return events.Event{}, dropNetworkRepeat
+			}
+			return out, ""
+		}
+		if e.LogonID != "" {
+			m.open.set(logonKey(e.LogonID), e.LogonID)
+		}
 		return ev, ""
 	case etw.SecLogoff, etw.SecLogoffInitiated:
 		if !m.success {

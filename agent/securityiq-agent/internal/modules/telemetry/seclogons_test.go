@@ -205,8 +205,8 @@ func TestSecLogonDedup(t *testing.T) {
 			}
 		}
 	}
-	if n != 1 {
-		t.Fatalf("100 failures -> %d events", n)
+	if n != 2 { // the first failure, and the threshold summary
+		t.Fatalf("100 failures -> %d events, want 2", n)
 	}
 	g := f
 	g.IP = "198.51.100.8"
@@ -249,5 +249,92 @@ func TestNetAndDNSDedupKeys(t *testing.T) {
 	c := events.Event{Network: &events.Network{Domain: "example.com"}, Raw: map[string]interface{}{"query_type": uint64(28)}}
 	if dnsDedupKey(7, a) != dnsDedupKey(7, b) || dnsDedupKey(7, b) == dnsDedupKey(7, c) || dnsDedupKey(7, b) == dnsDedupKey(8, b) {
 		t.Fatal("dns keys")
+	}
+}
+
+// TestSecLogonBruteForceCounted (SR2-06, the review's PoC): 5,000 failed
+// logons in 50 seconds are reported as the first failure, a threshold
+// summary within the window, and a window-closed summary from the flush;
+// the counts add up to every failure.
+func TestSecLogonBruteForceCounted(t *testing.T) {
+	m := newSecLogonMapper(false)
+	start := time.Date(2026, 12, 9, 21, 0, 0, 0, time.UTC)
+	var got []events.Event
+	for i := 0; i < 5000; i++ {
+		at := start.Add(time.Duration(i) * 10 * time.Millisecond)
+		e := etw.SecEvent{EventID: etw.SecLogonFailure, Time: at, User: "administrator", Domain: "CORP",
+			LogonType: 3, IP: "10.9.9.9", Status: "0xc000006d", SubStatus: "0xc000006a"}
+		if ev, ok := m.Map(e, at); ok {
+			got = append(got, ev)
+		}
+	}
+	if len(got) != 2 || got[1].Raw["dedup_summary"] != "threshold" || got[1].Raw["repeat_count"] != failThreshold {
+		t.Fatalf("during the burst: %d events %+v", len(got), got)
+	}
+	// Nothing more until the window closes; then one summary.
+	if f := m.Flush(start.Add(55 * time.Second)); len(f) != 0 {
+		t.Fatalf("flushed early: %+v", f)
+	}
+	f := m.Flush(start.Add(61 * time.Second))
+	if len(f) != 1 || f[0].Raw["dedup_summary"] != "window_closed" || f[0].Raw["outcome"] != "failure" ||
+		f[0].Network == nil || f[0].Network.SrcIP != "10.9.9.9" || f[0].User != `CORP\administrator` {
+		t.Fatalf("window summary %+v", f)
+	}
+	got = append(got, f...)
+	total := len(got[:1])
+	for _, e := range got {
+		if n, ok := e.Raw["repeat_count"].(int); ok {
+			total += n
+		}
+		if err := finish(e).Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if total != 5000 {
+		t.Fatalf("counted %d of 5000 failures", total)
+	}
+	// The window is forgotten after the flush: a new failure is new.
+	if _, ok := m.Map(etw.SecEvent{EventID: etw.SecLogonFailure, Time: start.Add(2 * time.Minute), User: "administrator",
+		Domain: "CORP", LogonType: 3, IP: "10.9.9.9", SubStatus: "0xc000006a"}, start); !ok {
+		t.Fatal("failure after the flushed window suppressed")
+	}
+	if len(m.Flush(start.Add(5*time.Minute))) != 0 {
+		t.Fatal("count reported twice")
+	}
+}
+
+// TestSecLogonSprayStaysVisible: rotating the target account or the source
+// gives one event per pair; a short burst below the threshold is still
+// counted at the window's end.
+func TestSecLogonSprayStaysVisible(t *testing.T) {
+	m := newSecLogonMapper(false)
+	start := time.Date(2026, 12, 9, 21, 0, 0, 0, time.UTC)
+	n := 0
+	for i := 0; i < 20; i++ {
+		for _, src := range []string{"10.9.9.1", "10.9.9.2"} {
+			e := etw.SecEvent{EventID: etw.SecLogonFailure, Time: start.Add(time.Duration(i) * time.Second),
+				User: "user" + string(rune('a'+i)), Domain: "CORP", LogonType: 3, IP: src, SubStatus: "0xc000006a"}
+			if _, ok := m.Map(e, start); ok {
+				n++
+			}
+		}
+	}
+	if n != 40 {
+		t.Fatalf("spray over 20 accounts x 2 sources -> %d events, want 40", n)
+	}
+	// 3 failures in 2 s, then silence: the 2 repeats come out of the flush.
+	for i := 0; i < 3; i++ {
+		e := etw.SecEvent{EventID: etw.SecLogonFailure, Time: start.Add(time.Duration(i) * time.Second),
+			User: "bob", Domain: "CORP", LogonType: 10, IP: "198.51.100.9", SubStatus: "0xc000006a"}
+		m.Map(e, start)
+	}
+	var bob []events.Event
+	for _, e := range m.Flush(start.Add(2 * time.Minute)) {
+		if e.User == `CORP\bob` {
+			bob = append(bob, e)
+		}
+	}
+	if len(bob) != 1 || bob[0].Raw["repeat_count"] != 2 {
+		t.Fatalf("short burst summary %+v", bob)
 	}
 }
