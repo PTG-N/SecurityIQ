@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- NOT BUILT HERE. UNTESTED. REFERENCE ONLY.
+     Entitlements of the host app SecurityIQ.app, which only submits the
+     system-extension activation request. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.system-extension.install</key>
+	<true/>
+	<key>com.apple.application-identifier</key>
+	<string>TEAMID.com.securityiq.app</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>TEAMID</string>
+</dict>
+</plist>
