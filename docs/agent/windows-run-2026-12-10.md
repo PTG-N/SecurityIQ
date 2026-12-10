@@ -497,3 +497,67 @@ go test -count=1 ./... 2>&1 | Tee-Object -FilePath C:\siq-test\w5-suite.txt
 Pass: every package line starts with `ok` or says `no test files`.
 
 Send back `w5-all.txt`, `w5-live.txt` and `w5-suite.txt`.
+
+## Run 3 (Go 1.27.4, at 75505cc)
+
+Evidence: `TestArchiveBombs` (`slow.zip`, no "time budget") and
+`TestSensorRegistryReorderedRecords` (`got []` in 0.00s) failed in the
+non-elevated suite; everything else, elevated tests included, passed.
+
+### 10. `internal/modules/prevent`: `TestArchiveBombs` `slow.zip`
+
+**Cause.** The test only. It set a 1 ns `MaxDuration` and relied on the
+wall clock moving between `scanArchive` setting the deadline and
+`member` checking it. On Windows `time.Now` can return the same reading for
+the whole one-member scan, so `Now().After(deadline)` stayed false and the
+archive completed. The product's budget check was correct.
+
+**Fix.** `Engine` has an unexported `now` clock (nil means `time.Now`).
+`archScan` reads the deadline and both budget checks (before each member,
+and in `countReader` as bytes flow) from it. `slow.zip` now runs on an
+engine whose clock moves forward 1 s on every reading, against a 1 ms
+budget. The new `TestArchiveTimeBudgetClock` checks that a frozen clock
+never stops a scan, and that a clock which expires mid-member stops the
+scan in `countReader` with `Members: 1`. It checks no verdict, because Go
+1.27 stores the small marker member, so the container's raw scan can see it
+(#5). Production behaviour is unchanged.
+
+### 11. `internal/modules/telemetry`: `TestSensorRegistryReorderedRecords`
+
+**Cause.** A product bug, and the test exposed it correctly. When a
+SetValueKey arrives before the CreateKey/OpenKey that names its
+KeyObject, it carries an empty `KeyName`. In that case `mapRegistry`
+resolved it to `""` and returned `ok=false` ("no key"). The sensor
+therefore dropped the event before `keyTracker.hold` could see it, and the
+later release had nothing to name. The OS-neutral
+`TestRegistryFullPathRecordedSequence` passed because its `feedReg`
+built the event itself and called `hold` directly, so it skipped
+`mapRegistry`. The round-1 author never ran the Windows-only test. On a
+real machine, a reordered `reg add` value lost its event entirely (the
+live test passed because its records arrived in order).
+
+**Fix.**
+- When it has a resolver and a non-zero KeyObject, `mapRegistry` now maps
+  a nameless record with an empty `Registry.Key`.
+- A new OS-neutral `keyTracker.route` decides what to do with the event:
+  - a resolved event is emitted now;
+  - an unresolved event is held;
+  - an event it cannot hold is emitted as is, or dropped if it has no name.
+- `handleRegistry` and the test helper `feedReg` both call `route`, so the
+  Linux test exercises the product path.
+- `release` (the sensor's 500 ms tick) emits a held event as soon as its key
+  resolves. If the key does not resolve within `keyHold` (3 s), it emits the
+  event once as `key_resolved=false`. An event that still has no name gets
+  the key `<unresolved KeyObject 0x...>` so that it passes `Validate`.
+- The new `TestRegistryHeldEventTiming` runs on every OS with an injected
+  clock. It checks that:
+  - a late name is emitted resolved;
+  - when the name never arrives, nothing is emitted up to 2.5 s and the
+    event is emitted exactly once at 3 s;
+  - a nameless event that cannot be held is dropped.
+- `TestSensorRegistryReorderedRecords` uses the same injected clock and adds
+  the never-named case through `s.handle`.
+
+Verified here: `gofmt`, `go vet` (linux/windows/darwin), `go test -race
+./...`, `GOOS=windows go test -c` for both packages, and the Windows build
+of `./cmd/agent`. On the VM, re-run C above (the normal PowerShell suite).

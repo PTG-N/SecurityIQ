@@ -102,6 +102,7 @@ type archScan struct {
 	outer    string
 	onDisk   int64
 	deadline time.Time
+	now      func() time.Time
 	info     *ArchiveInfo
 	findings []Finding
 	halt     bool // a limit stopped the expansion
@@ -139,7 +140,7 @@ func (c *countReader) Read(p []byte) (int, error) {
 	if s.info.Bytes > s.al.MaxTotal {
 		return n, s.stop(fmt.Sprintf("more than %d decompressed bytes", s.al.MaxTotal))
 	}
-	if time.Now().After(s.deadline) {
+	if s.now().After(s.deadline) {
 		return n, s.stop("archive time budget spent")
 	}
 	return n, err
@@ -179,7 +180,8 @@ func cleanMemberName(n string) string {
 func (e *Engine) scanArchive(res *FileResult, f string, ra io.ReaderAt, size int64, lim Limits, sb *scanBuffer) {
 	al := lim.Archive.withDefaults()
 	s := &archScan{e: e, lim: lim, al: al, sb: sb, outer: res.Path, onDisk: size,
-		deadline: time.Now().Add(al.MaxDuration), info: &ArchiveInfo{Format: f}}
+		now: e.clock(), info: &ArchiveInfo{Format: f}}
+	s.deadline = s.now().Add(al.MaxDuration)
 	_ = s.container(f, ra, io.NewSectionReader(ra, 0, size), size, "", 1)
 	res.Archive = s.info
 	res.Findings = dropContainerEchoes(append(res.Findings, s.findings...))
@@ -309,7 +311,7 @@ func (s *archScan) member(r io.Reader, name string, depth int) error {
 	if s.info.Members > s.al.MaxMembers {
 		return s.stop(fmt.Sprintf("more than %d members", s.al.MaxMembers))
 	}
-	if time.Now().After(s.deadline) {
+	if s.now().After(s.deadline) {
 		return s.stop("archive time budget spent")
 	}
 	if s.sb.pace != nil && !s.sb.pace() {

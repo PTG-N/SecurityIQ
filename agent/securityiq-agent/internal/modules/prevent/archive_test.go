@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -185,12 +186,20 @@ func TestArchiveBombs(t *testing.T) {
 		// Total decompressed cap.
 		{"total.tar", mkTar(t, member{name: "a", data: make([]byte, 3<<20)}, member{name: "b", data: make([]byte, 3<<20)}),
 			Limits{Archive: ArchiveLimits{MaxTotal: 4 << 20, MaxRatio: 1000}}, "decompressed bytes", false},
-		// Time budget.
-		{"slow.zip", mkZip(t, member{name: "a", data: []byte("x")}), Limits{Archive: ArchiveLimits{MaxDuration: time.Nanosecond}}, "time budget", false},
+		// Time budget: the slow engine's clock advances a second per
+		// reading, so a 1 ms budget is spent before the first member
+		// whatever the platform's timer resolution.
+		{"slow.zip", mkZip(t, member{name: "a", data: []byte("x")}), Limits{Archive: ArchiveLimits{MaxDuration: time.Millisecond}}, "time budget", false},
 	}
+	slow := markerEngine(t)
+	slow.now = steppingClock(time.Second)
 	for _, tc := range cases {
 		start := time.Now()
-		r := scanBytesAsFile(t, e, tc.name, tc.data, tc.lim)
+		eng := e
+		if tc.name == "slow.zip" {
+			eng = slow
+		}
+		r := scanBytesAsFile(t, eng, tc.name, tc.data, tc.lim)
 		if r.Archive == nil || !strings.Contains(r.Archive.Incomplete, tc.want) {
 			t.Errorf("%s: archive = %+v, want %q", tc.name, r.Archive, tc.want)
 			continue
@@ -211,6 +220,51 @@ func TestArchiveBombs(t *testing.T) {
 		Limits{Archive: ArchiveLimits{MaxMember: 1 << 20, MaxRatio: 1000}})
 	if r.Archive.Skipped != 1 || r.Verdict != VerdictMalicious {
 		t.Fatalf("max_member: %+v %+v", r, r.Archive)
+	}
+}
+
+// steppingClock returns a clock that moves forward by step on every reading.
+func steppingClock(step time.Duration) func() time.Time {
+	var mu sync.Mutex
+	t := time.Unix(1_700_000_000, 0)
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		t = t.Add(step)
+		return t
+	}
+}
+
+// TestArchiveTimeBudgetClock: the budget is read from the engine's clock,
+// both before a member and while its bytes flow, and a clock that does not
+// move never stops a scan.
+func TestArchiveTimeBudgetClock(t *testing.T) {
+	frozen := time.Unix(1_700_000_000, 0)
+	e := markerEngine(t)
+	e.now = func() time.Time { return frozen }
+	data := mkZip(t, member{name: "a", data: []byte("x")}, member{name: "marker.bin", data: sample()})
+	r := scanBytesAsFile(t, e, "ok.zip", data, Limits{Archive: ArchiveLimits{MaxDuration: time.Nanosecond}})
+	if r.Archive == nil || r.Archive.Incomplete != "" || r.Archive.Members != 2 || r.Verdict != VerdictMalicious {
+		t.Fatalf("frozen clock: %+v %+v", r, r.Archive)
+	}
+	// Expires on the third reading: deadline set, member 1 starts, then
+	// the budget is spent while member 1's bytes are read.
+	var mu sync.Mutex
+	n := 0
+	e.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		if n >= 3 {
+			return frozen.Add(time.Hour)
+		}
+		return frozen
+	}
+	r = scanBytesAsFile(t, e, "mid.zip", data, Limits{Archive: ArchiveLimits{MaxDuration: time.Minute}})
+	// No verdict check: a writer that stores the marker member (Go 1.27)
+	// leaves it matchable in the container's own raw scan.
+	if r.Archive == nil || r.Archive.Incomplete != "archive time budget spent" || r.Archive.Members != 1 {
+		t.Fatalf("mid-member expiry: %+v %+v", r, r.Archive)
 	}
 }
 

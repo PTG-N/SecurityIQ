@@ -15,6 +15,7 @@ package telemetry
 // them fall back to what the event itself carries (documented limitation).
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -304,6 +305,31 @@ func (k *keyTracker) hold(keyObj uint64, ev events.Event) bool {
 	return true
 }
 
+// route decides what the sensor does with a registry change event ev on
+// keyObj, as mapped from the record (Registry.Key may be empty when the
+// record carried no KeyName). A resolved event is returned to emit now. An
+// unresolved one is held for release, which emits it once the key's name
+// arrives, or after keyHold unresolved. When it cannot be held (no
+// KeyObject, or too many held) it is returned to emit as is, unless it has
+// no name at all: then it is dropped, as it could not pass validation.
+func (k *keyTracker) route(keyObj uint64, ev events.Event) (events.Event, bool) {
+	if ev.Raw["key_resolved"] == true {
+		return ev, true
+	}
+	if k.hold(keyObj, ev) {
+		return events.Event{}, false
+	}
+	if ev.Registry == nil || ev.Registry.Key == "" {
+		return events.Event{}, false
+	}
+	return ev, true
+}
+
+// unresolvedKey names a key known only by its kernel KeyObject.
+func unresolvedKey(obj uint64) string {
+	return fmt.Sprintf("<unresolved KeyObject 0x%x>", obj)
+}
+
 // release returns the held events whose key is now known (Registry.Key set
 // to the full path, raw_event.key_resolved=true) and, after keyHold or when
 // all is set (the sensor stops), the rest unchanged. It also forgets keys
@@ -325,6 +351,11 @@ func (k *keyTracker) release(all bool) []events.Event {
 			continue
 		}
 		if all || now.Sub(h.seen) >= keyHold {
+			if h.ev.Registry != nil && h.ev.Registry.Key == "" {
+				// The record carried no name and the key never resolved:
+				// name it by its KeyObject so the event stays valid.
+				h.ev.Registry.Key = unresolvedKey(h.obj)
+			}
 			out = append(out, h.ev)
 			continue
 		}

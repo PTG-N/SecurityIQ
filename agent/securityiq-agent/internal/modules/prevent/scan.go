@@ -87,6 +87,18 @@ type Engine struct {
 	// block-listed hash, but rules, heuristics and archive expansion are
 	// skipped.
 	AllowPaths []string
+	// now is the clock the archive time budget reads; nil means time.Now.
+	// Tests set it so the budget expires deterministically: a wall-clock
+	// test with a 1 ns budget passes or fails with the platform's timer
+	// resolution (coarse on Windows).
+	now func() time.Time
+}
+
+func (e *Engine) clock() func() time.Time {
+	if e.now != nil {
+		return e.now
+	}
+	return time.Now
 }
 
 // Limits bound one scan. Zero values are replaced by DefaultLimits.

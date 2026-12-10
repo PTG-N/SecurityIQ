@@ -357,11 +357,13 @@ func TestSensorRegistryReorderedRecords(t *testing.T) {
 	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	sn, _ := newWindowsSensor(rt, cfg)
 	s := sn.(*winSensor)
+	now := time.Unix(5000, 0)
+	s.keys.now = func() time.Time { return now } // the registry tick's clock
 	var got []events.Event
 	emit := func(e events.Event) { got = append(got, e) }
 	rec := func(id uint16, props map[string]interface{}) *etw.Record {
 		props["Status"] = uint64(0)
-		return &etw.Record{Provider: etw.KernelRegistryGUID, EventID: id, PID: 4242, Time: time.Now(), Props: props}
+		return &etw.Record{Provider: etw.KernelRegistryGUID, EventID: id, PID: 4242, Time: now, Props: props}
 	}
 	s.handle(rec(etw.EvRegSetValueKey, map[string]interface{}{"KeyObject": uint64(testObj), "KeyName": "", "ValueName": "probe"}), emit)
 	if len(got) != 0 {
@@ -378,6 +380,30 @@ func TestSensorRegistryReorderedRecords(t *testing.T) {
 	if len(got) != 1 || got[0].Type != events.RegistrySet || got[0].Registry.Key != want ||
 		got[0].Registry.Value != "probe" || got[0].Raw["key_resolved"] != true {
 		t.Fatalf("got %+v", got)
+	}
+	validate(t, got[0])
+
+	// The name never arrives: the event is held through keyHold (the
+	// sensor's 500 ms registry tick) and then emitted once, named by its
+	// KeyObject, unresolved.
+	got = nil
+	const lost = 0xffffa00000099999
+	s.handle(rec(etw.EvRegSetValueKey, map[string]interface{}{"KeyObject": uint64(lost), "KeyName": "", "ValueName": "probe"}), emit)
+	for i := 0; i < 5; i++ {
+		now = now.Add(500 * time.Millisecond)
+		for _, e := range s.keys.release(false) {
+			emit(e)
+		}
+	}
+	if len(got) != 0 {
+		t.Fatalf("emitted before keyHold: %+v", got)
+	}
+	now = now.Add(500 * time.Millisecond)
+	for _, e := range s.keys.release(false) {
+		emit(e)
+	}
+	if len(got) != 1 || got[0].Registry.Key != unresolvedKey(lost) || got[0].Raw["key_resolved"] != false {
+		t.Fatalf("never named: %+v", got)
 	}
 	validate(t, got[0])
 }
