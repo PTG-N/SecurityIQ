@@ -87,6 +87,23 @@ func isLoopback(ip string) bool {
 
 // Map returns the event for one Security record, or false to drop it.
 func (m *secLogonMapper) Map(e etw.SecEvent, now time.Time) (events.Event, bool) {
+	ev, why := m.MapWhy(e, now)
+	return ev, why == ""
+}
+
+// Reasons MapWhy gives for dropping a record (diagnostics and tests).
+const (
+	dropFailureRepeat  = "failure_repeat_within_window"
+	dropSuccessOff     = "success_not_reported"
+	dropServiceLogon   = "service_logon_type"
+	dropServiceID      = "service_identity"
+	dropNetworkRepeat  = "network_repeat_within_window"
+	dropLogoffUnknown  = "logoff_of_unreported_logon"
+	dropUnknownEventID = "unknown_event_id"
+)
+
+// MapWhy is Map with the reason for a drop ("" when the event is kept).
+func (m *secLogonMapper) MapWhy(e etw.SecEvent, now time.Time) (events.Event, string) {
 	at := e.Time
 	if at.IsZero() {
 		at = now
@@ -125,7 +142,7 @@ func (m *secLogonMapper) Map(e etw.SecEvent, now time.Time) (events.Event, bool)
 	case etw.SecLogonFailure:
 		ok, rep := m.fail.allow(strings.ToLower(e.Account())+"|"+e.IP+"|"+e.SubStatus+"|"+strconv.Itoa(e.LogonType), at)
 		if !ok {
-			return events.Event{}, false
+			return events.Event{}, dropFailureRepeat
 		}
 		ev.Type, ev.Severity = events.Logon, events.SevLow
 		raw["outcome"] = "failure"
@@ -135,15 +152,20 @@ func (m *secLogonMapper) Map(e etw.SecEvent, now time.Time) (events.Event, bool)
 			raw["repeat_count"] = rep
 		}
 		setSource()
-		return ev, true
+		return ev, ""
 	case etw.SecLogonSuccess:
-		if !m.success || e.LogonType == 5 || isServiceIdentity(e) {
-			return events.Event{}, false
+		switch {
+		case !m.success:
+			return events.Event{}, dropSuccessOff
+		case e.LogonType == 5:
+			return events.Event{}, dropServiceLogon
+		case isServiceIdentity(e):
+			return events.Event{}, dropServiceID
 		}
 		if e.LogonType == 3 || e.LogonType == 8 {
 			ok, rep := m.net.allow(strings.ToLower(e.Account())+"|"+e.IP+"|"+strconv.Itoa(e.LogonType), at)
 			if !ok {
-				return events.Event{}, false
+				return events.Event{}, dropNetworkRepeat
 			}
 			if rep > 0 {
 				raw["repeat_count"] = rep
@@ -155,15 +177,18 @@ func (m *secLogonMapper) Map(e etw.SecEvent, now time.Time) (events.Event, bool)
 		raw["outcome"] = "success"
 		raw["elevated"] = e.Elevated
 		setSource()
-		return ev, true
+		return ev, ""
 	case etw.SecLogoff, etw.SecLogoffInitiated:
-		if !m.success || isServiceIdentity(e) {
-			return events.Event{}, false
+		if !m.success {
+			return events.Event{}, dropSuccessOff
+		}
+		if isServiceIdentity(e) {
+			return events.Event{}, dropServiceID
 		}
 		k := logonKey(e.LogonID)
 		known := e.LogonID != "" && m.open.get(k) != ""
 		if e.EventID == etw.SecLogoff && !known {
-			return events.Event{}, false
+			return events.Event{}, dropLogoffUnknown
 		}
 		if e.LogonID != "" {
 			m.open.del(k)
@@ -172,7 +197,7 @@ func (m *secLogonMapper) Map(e etw.SecEvent, now time.Time) (events.Event, bool)
 		if e.EventID == etw.SecLogoffInitiated {
 			raw["initiated_by_user"] = true
 		}
-		return ev, true
+		return ev, ""
 	}
-	return events.Event{}, false
+	return events.Event{}, dropUnknownEventID
 }
