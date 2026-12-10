@@ -413,7 +413,20 @@ After the release:
 `SUCCEEDED` and `TcpTestSucceeded : True`. If the release fails, revert
 the snapshot.
 
-**Send back:** `w16.txt` and `w16-escape.txt`.
+Round 5 (SR2-04) also limits DNS, DHCP and the allow hosts by account.
+While isolated, before the release, in the same standard-user window:
+
+```powershell
+Resolve-DnsName www.microsoft.com 2>&1 | Tee-Object -FilePath C:\siq-test\w16-dns.txt
+nslookup www.microsoft.com (Get-DnsClientServerAddress -AddressFamily IPv4 | Select-Object -ExpandProperty ServerAddresses -First 1) 2>&1 | Tee-Object -FilePath C:\siq-test\w16-dns.txt -Append
+```
+
+Expected: `Resolve-DnsName` answers (through the DNS client service: the
+documented residual channel), `nslookup` times out (a user process's own
+DNS socket is blocked). If the VM has a VPN client, also run step (c4) of
+`docs/agent/proposals/windows-test-guide.md`.
+
+**Send back:** `w16.txt`, `w16-escape.txt` and `w16-dns.txt`.
 
 ### W17. Finish
 

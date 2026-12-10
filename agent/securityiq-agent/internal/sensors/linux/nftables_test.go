@@ -183,3 +183,81 @@ func TestParseResolvConf(t *testing.T) {
 		}
 	}
 }
+
+// TestIsolationRulesetScopedGolden pins the scoped ruleset the respond
+// module loads by default (SR2-04): allow hosts for the agent's uid only
+// (outbound, replies in), DNS for root and systemd-resolved only.
+func TestIsolationRulesetScopedGolden(t *testing.T) {
+	allow := []netip.Prefix{netip.MustParsePrefix("203.0.113.7/32"), netip.MustParsePrefix("2001:db8::/32")}
+	res := []netip.Addr{netip.MustParseAddr("10.0.0.53"), netip.MustParseAddr("fd00::53")}
+	rs, err := IsolationRulesetScoped(allow, res, IsolationScope{HostUIDs: []uint32{0}, DNSUIDs: []uint32{101, 0, 101}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs != goldenScoped {
+		t.Fatalf("scoped ruleset differs from golden:\n%s", rs)
+	}
+	// allow_dns / allow_dhcp off: no port 53 or 67/68 rule at all.
+	rs, err = IsolationRulesetScoped(allow, res, IsolationScope{NoDNS: true, NoDHCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"dport 53", "sport 53", "dport 67", "dport 547"} {
+		if strings.Contains(rs, bad) {
+			t.Errorf("%q present with NoDNS/NoDHCP:\n%s", bad, rs)
+		}
+	}
+}
+
+const goldenScoped = `table inet securityiq_isolation
+delete table inet securityiq_isolation
+table inet securityiq_isolation {
+	set allow_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 203.0.113.7 }
+	}
+	set allow_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { 2001:db8::/32 }
+	}
+	set dns_v4 {
+		type ipv4_addr
+		elements = { 10.0.0.53 }
+	}
+	set dns_v6 {
+		type ipv6_addr
+		elements = { fd00::53 }
+	}
+	chain input {
+		type filter hook input priority -10; policy drop;
+		iif "lo" accept
+		ip saddr @allow_v4 ct state established accept
+		ip6 saddr @allow_v6 ct state established accept
+		ip saddr @dns_v4 udp sport 53 ct state established accept
+		ip saddr @dns_v4 tcp sport 53 ct state established accept
+		ip6 saddr @dns_v6 udp sport 53 ct state established accept
+		ip6 saddr @dns_v6 tcp sport 53 ct state established accept
+		udp sport 67 udp dport 68 accept
+		udp sport 547 udp dport 546 accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, nd-redirect } accept
+	}
+	chain output {
+		type filter hook output priority -10; policy drop;
+		oif "lo" accept
+		ip daddr @allow_v4 meta skuid 0 accept
+		ip6 daddr @allow_v6 meta skuid 0 accept
+		ip daddr @dns_v4 udp dport 53 meta skuid { 0, 101 } accept
+		ip daddr @dns_v4 tcp dport 53 meta skuid { 0, 101 } accept
+		ip6 daddr @dns_v6 udp dport 53 meta skuid { 0, 101 } accept
+		ip6 daddr @dns_v6 tcp dport 53 meta skuid { 0, 101 } accept
+		udp sport 68 udp dport 67 accept
+		udp sport 546 udp dport 547 accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
+	}
+	chain forward {
+		type filter hook forward priority -10; policy drop;
+	}
+}
+`

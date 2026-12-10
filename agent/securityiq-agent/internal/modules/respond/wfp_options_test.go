@@ -204,9 +204,12 @@ func TestWFPFirewallAgentAppID(t *testing.T) {
 		len(findFilters(rec.Filters, wfpConnectV6, "permit agent")) != 0 || len(eng.filters) != len(rec.Filters) {
 		t.Fatalf("permit did not follow the endpoint: %+v", rec.Filters)
 	}
-	// Without the option the id is not even looked up; the plan changes,
-	// so the old filters are replaced and the agent permit is gone.
-	if _, err := fw.Isolate(ctx, pfx("203.0.113.10"), DefaultIsolationOptions()); err != nil {
+	// Without the option, and with allow hosts open to every process, the
+	// id is not even looked up; the plan changes, so the old filters are
+	// replaced and the agent permit is gone.
+	open := DefaultIsolationOptions()
+	open.AllowHostsAnyProcess = true
+	if _, err := fw.Isolate(ctx, pfx("203.0.113.10"), open); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 {
@@ -216,14 +219,18 @@ func TestWFPFirewallAgentAppID(t *testing.T) {
 	if rec.AgentApp != "" || len(rec.AgentEndpoints) != 0 || len(findFilters(rec.Filters, wfpConnectV4, "permit agent")) != 0 || len(eng.filters) != len(rec.Filters) {
 		t.Fatalf("agent permit left: %+v", rec)
 	}
-	// No endpoints (runtime cannot say): no permit, and no lookup.
+	// No endpoints (runtime cannot say): no agent permit; the id is still
+	// used for the agent-only allow-host permit (SR2-04).
 	fw.endpoints = nil
 	if _, err := fw.Isolate(ctx, pfx("203.0.113.10"), agentOpts()); err != nil {
 		t.Fatal(err)
 	}
 	rec, _ = fw.readRecord()
-	if calls != 2 || len(findFilters(rec.Filters, wfpConnectV4, "permit agent")) != 0 {
+	if calls != 3 || len(findFilters(rec.Filters, wfpConnectV4, "permit agent")) != 0 || len(rec.AgentEndpoints) != 0 {
 		t.Fatal("agent permit without endpoints")
+	}
+	if h := findFilters(rec.Filters, wfpConnectV4, "permit host"); len(h) != 1 || len(h[0].Conditions) != 3 || h[0].Conditions[1].Field != fieldAppID {
+		t.Fatalf("allow host not limited to the agent image: %+v", h)
 	}
 	// A failing lookup isolates without the agent permit (stricter).
 	fw.endpoints = testEndpoints
@@ -333,5 +340,79 @@ func TestIsolationOptionsRecordedAndReapplied(t *testing.T) {
 	defer m2.Stop(context.Background())
 	if len(o2.opts) != 1 || o2.opts[0] != want || len(o2.isolated) != 1 {
 		t.Fatalf("re-apply options %+v isolated %v", o2.opts, o2.isolated)
+	}
+}
+
+// TestWFPPlanScopes (SR2-04): DNS, DHCP and the allow hosts are limited to
+// service and agent identities by default; the "any process" switches
+// restore the pre-round-5 shapes, nothing wider.
+func TestWFPPlanScopes(t *testing.T) {
+	in := goldenPlanInput()
+	in.Opts.AllowAgent = false
+	strict, err := buildWFPPlan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := func(f wfpFilterSpec) string {
+		for _, c := range f.Conditions {
+			if c.Field == fieldUserID {
+				return wfp.SDDL(c.SIDs)
+			}
+		}
+		return ""
+	}
+	for _, f := range strict {
+		switch {
+		case strings.HasPrefix(f.Name, "permit dns"):
+			if users(f) != "O:SYG:SYD:(A;;CC;;;SY)(A;;CC;;;NS)" {
+				t.Fatalf("dns open to everyone: %+v", f)
+			}
+		case strings.HasPrefix(f.Name, "permit dhcp"):
+			if users(f) != "O:SYG:SYD:(A;;CC;;;SY)(A;;CC;;;LS)(A;;CC;;;NS)" {
+				t.Fatalf("dhcp open to everyone: %+v", f)
+			}
+		case strings.HasPrefix(f.Name, "permit host"):
+			if f.Layer.inbound() || users(f) != "O:SYG:SYD:(A;;CC;;;SY)" {
+				t.Fatalf("allow host open: %+v", f)
+			}
+		}
+	}
+	in.Opts.AllowHostsAnyProcess, in.Opts.DNSDHCPAnyProcess = true, true
+	open, err := buildWFPPlan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range open {
+		if users(f) != "" {
+			t.Fatalf("user condition with any-process switches: %+v", f)
+		}
+		for _, c := range f.Conditions {
+			if c.Field == fieldAppID {
+				t.Fatalf("app id condition without the agent permit: %+v", f)
+			}
+		}
+	}
+	for _, l := range wfpLayers {
+		if n := len(findFilters(open, l, "permit host")); n != 1 {
+			t.Fatalf("%s: %d host permits with allow_hosts_any_process", l, n)
+		}
+	}
+	if planSignature(open) == planSignature(strict) {
+		t.Fatal("switches do not change the plan")
+	}
+	// DHCP stays on its ports either way.
+	for _, p := range [][]wfpFilterSpec{strict, open} {
+		for _, f := range findFilters(p, wfpConnectV4, "permit dhcp ") {
+			if f.Conditions[1].U16 != 68 || f.Conditions[2].U16 != 67 {
+				t.Fatalf("dhcp ports %+v", f)
+			}
+		}
+	}
+	c, err := ParseConfig(json.RawMessage(`{"isolation":{"allow_hosts_any_process":true,"dns_dhcp_any_process":true}}`))
+	if err != nil || !c.Isolation.AllowHostsAnyProcess || !c.Isolation.DNSDHCPAnyProcess {
+		t.Fatalf("%+v %v", c.Isolation, err)
+	}
+	if d := DefaultIsolationOptions(); d.AllowHostsAnyProcess || d.DNSDHCPAnyProcess {
+		t.Fatalf("defaults not strict: %+v", d)
 	}
 }

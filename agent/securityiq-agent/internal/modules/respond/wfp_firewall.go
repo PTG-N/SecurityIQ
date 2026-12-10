@@ -130,13 +130,17 @@ func (f *wfpFirewall) Isolate(ctx context.Context, allow []netip.Prefix, opts Is
 		resolvers, _ = f.resolvers()
 	}
 	var appID []byte
-	if f.appID != nil && opts.AllowAgent && len(f.endpoints) > 0 {
+	// The image id is needed for the agent permit and for agent-only allow
+	// hosts (SR2-04). Unknown: no agent permit, and allow hosts limited to
+	// SYSTEM alone (never looser).
+	needID := (opts.AllowAgent && len(f.endpoints) > 0) || !opts.AllowHostsAnyProcess
+	if f.appID != nil && needID {
 		if id, err := f.appID(); err == nil && wfp.ValidAppID(id) {
 			appID = id
 		}
 	}
 	var endpoints []netip.AddrPort
-	if appID != nil {
+	if appID != nil && opts.AllowAgent {
 		endpoints = f.endpoints
 	}
 	plan, err := buildWFPPlan(wfpPlanInput{Allow: allow, Resolvers: resolvers, AgentAppID: appID,
@@ -174,7 +178,7 @@ func (f *wfpFirewall) Isolate(ctx context.Context, allow []netip.Prefix, opts Is
 	for _, r := range resolvers {
 		rec.Resolvers = append(rec.Resolvers, r.String())
 	}
-	if appID != nil {
+	if len(endpoints) > 0 {
 		eps, _ := normaliseEndpoints(endpoints)
 		for _, ep := range eps {
 			rec.AgentEndpoints = append(rec.AgentEndpoints, ep.String())

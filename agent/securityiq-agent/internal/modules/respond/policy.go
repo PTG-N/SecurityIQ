@@ -43,9 +43,12 @@ type Config struct {
 }
 
 // IsolationOptions is the "isolation" object of the respond section.
-// allow_dns and allow_dhcp default to true, allow_agent to false. Platforms honour what their mechanism can: the
-// Windows WFP isolation honours all three; the netsh fallback honours
-// allow_dns and allow_dhcp; Linux and macOS ignore them today.
+// allow_dns and allow_dhcp default to true, every other switch to false.
+// The zero value of the two "any process" switches is the strict one, so
+// intent records written by older agents re-apply strictly. Platforms
+// honour what their mechanism can: Windows WFP honours all five; the netsh
+// fallback honours allow_dns and allow_dhcp only; Linux honours allow_dns,
+// allow_dhcp and the two "any process" switches; macOS ignores them.
 type IsolationOptions struct {
 	// AllowDNS permits outbound DNS (UDP/TCP 53) to the host's configured
 	// resolvers only (WFP) or to any server (netsh fallback).
@@ -67,6 +70,22 @@ type IsolationOptions struct {
 	// path only and reached ANY address, so any user who started a copy of
 	// the agent exe escaped the isolation.
 	AllowAgent bool `json:"allow_agent"`
+	// AllowHostsAnyProcess (SR2-04, default false). False: the allow hosts
+	// are reachable by the agent only (WFP: its image running as SYSTEM;
+	// Linux: sockets owned by the agent's uid), outbound only, so the
+	// control plane's address, or a shared front end in front of it, is
+	// no channel for anything else. True: every process, both directions,
+	// as before round 5; needed when an allow host is a corporate VPN
+	// gateway or an IR host that connects in. The netsh fallback cannot
+	// scope by identity and always behaves as true.
+	AllowHostsAnyProcess bool `json:"allow_hosts_any_process"`
+	// DNSDHCPAnyProcess (SR2-04, default false). False: DNS to the
+	// resolvers is allowed only from the DNS client service and SYSTEM
+	// (Linux: root and systemd-resolved), and DHCP only from the DHCP
+	// client service (Windows). True: from every process, as before
+	// round 5 (escape hatch if a VM shows a DNS or DHCP client that runs
+	// under another account).
+	DNSDHCPAnyProcess bool `json:"dns_dhcp_any_process"`
 }
 
 // DefaultIsolationOptions allows DNS and DHCP; the agent permit is off.
@@ -102,9 +121,11 @@ func ParseConfig(section json.RawMessage) (Config, error) {
 		QuarantineMaxBytes *int64   `json:"quarantine_max_bytes"`
 		HashMaxBytes       *int64   `json:"hash_max_bytes"`
 		Isolation          *struct {
-			AllowDNS   *bool `json:"allow_dns"`
-			AllowDHCP  *bool `json:"allow_dhcp"`
-			AllowAgent *bool `json:"allow_agent"`
+			AllowDNS             *bool `json:"allow_dns"`
+			AllowDHCP            *bool `json:"allow_dhcp"`
+			AllowAgent           *bool `json:"allow_agent"`
+			AllowHostsAnyProcess *bool `json:"allow_hosts_any_process"`
+			DNSDHCPAnyProcess    *bool `json:"dns_dhcp_any_process"`
 		} `json:"isolation"`
 	}
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
@@ -143,6 +164,8 @@ func ParseConfig(section json.RawMessage) (Config, error) {
 		set(&cfg.Isolation.AllowDNS, iso.AllowDNS)
 		set(&cfg.Isolation.AllowDHCP, iso.AllowDHCP)
 		set(&cfg.Isolation.AllowAgent, iso.AllowAgent)
+		set(&cfg.Isolation.AllowHostsAnyProcess, iso.AllowHostsAnyProcess)
+		set(&cfg.Isolation.DNSDHCPAnyProcess, iso.DNSDHCPAnyProcess)
 	}
 	return cfg, nil
 }

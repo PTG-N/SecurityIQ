@@ -254,6 +254,82 @@ Select-String -Path $env:USERPROFILE\wfp-filters.xml -Pattern "SecurityIQ isolat
 
 `Count` must be `0` after release.
 
+### (c4) Who may still talk while isolated (round 5, SR2-04), with and without a VPN client
+
+Since round 5 the isolation also checks **who** sends: the allow hosts are
+reachable by the agent only (its image running as SYSTEM, outbound), DNS to
+the configured resolvers only by the DNS client service (NETWORK SERVICE)
+and SYSTEM, and DHCP only by the DHCP client service (LOCAL SERVICE),
+NETWORK SERVICE and SYSTEM. Run this with the agent installed as a service
+and devcp as in TESTING.md W5–W6, on a snapshot.
+
+**Part 1, no VPN.** Load a policy whose `respond.allow_hosts` lists devcp
+and one more address you can test, for example the default gateway with a
+web UI, or a lab web server `10.0.0.80`:
+
+```json
+"respond": { "allow_hosts": ["127.0.0.1", "10.0.0.80"] }
+```
+
+Isolate (`.\devcp.exe send first ISOLATE_ENDPOINT`), then in a normal
+(standard-user) PowerShell:
+
+```powershell
+Test-NetConnection 10.0.0.80 -Port 80          # allow host, but not the agent
+Resolve-DnsName www.microsoft.com               # through the DNS client service
+nslookup www.microsoft.com <your DNS server>     # its own UDP socket to port 53
+ipconfig /renew                                  # administrator window
+```
+
+Expected: `TcpTestSucceeded : False` (SR2-04: only the agent reaches allow
+hosts); `Resolve-DnsName` **answers** (the residual DNS channel, documented
+in `windows-respond-policy.md`); `nslookup` **times out** (a raw DNS socket
+from a user process is blocked); `ipconfig /renew` succeeds (the lease still
+renews). `devcp devices` keeps showing LAST SEEN updating.
+
+Then load the same policy with `"isolation": {"allow_hosts_any_process": true}`
+and isolate again (release first): `Test-NetConnection 10.0.0.80 -Port 80`
+now succeeds. With `"dns_dhcp_any_process": true`, `nslookup` answers too.
+Release.
+
+**Part 2, with the corporate VPN or ZTNA client installed and connected**
+(GlobalProtect, AnyConnect, Zscaler, NetBird or whatever the pilot uses;
+review SR2-13). Record first:
+
+```powershell
+Get-NetAdapter | Format-Table Name, InterfaceDescription, Status | Out-File $env:USERPROFILE\siq-c4-vpn.txt
+route print | Out-File -Append $env:USERPROFILE\siq-c4-vpn.txt
+netsh wfp show sublayers file=$env:USERPROFILE\siq-c4-sublayers.xml
+```
+
+Find the VPN gateway's public address (VPN client "details" page, or
+`Get-NetRoute` for the host route the client adds).
+
+1. **Default policy** (`allow_hosts`: devcp or the control plane only).
+   Isolate. Expected: the VPN tunnel drops within a minute or so (its
+   client is not the agent and the gateway is not an allow host); internal
+   hosts are unreachable; the agent stays online if the control plane is
+   reachable without the VPN. If the control plane is reachable **only**
+   through the VPN, the device goes offline: that is why part 2 step 2
+   exists. Run the W16 escape check (standard user, agent exe, 1.1.1.1):
+   it must fail.
+2. **VPN policy**: `allow_hosts` = control plane (its address as seen
+   through the tunnel) **and** the VPN gateway's public address,
+   `"isolation": {"allow_hosts_any_process": true}`. Isolate. Expected:
+   the tunnel stays up; the agent stays online through it; any other
+   internal address (`Test-NetConnection <some intranet server> -Port 443`)
+   is blocked even though the tunnel is up (WFP sees the inner flow's
+   address); `Test-NetConnection 1.1.1.1 -Port 443` is blocked.
+3. In both steps, while isolated, save `netsh wfp show filters
+   file=$env:USERPROFILE\siq-c4-filters.xml`. Look for VPN-vendor filters
+   with `FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT` or a callout at a higher
+   sublayer weight than `SecurityIQ Isolation` (65535): either can override
+   our block, and must be reported.
+
+**Send back:** `siq-c4-vpn.txt`, `siq-c4-sublayers.xml`,
+`siq-c4-filters.xml` (both steps) and the PowerShell output of every
+command above, with which step it belongs to.
+
 ## Measuring CPU and memory (optional, any level)
 
 While the agent or a live test runs, in another PowerShell:

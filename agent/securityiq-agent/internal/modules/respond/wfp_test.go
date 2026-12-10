@@ -76,11 +76,17 @@ func TestWFPPlanShape(t *testing.T) {
 			}
 		}
 	}
-	// Allow hosts: both directions, per family.
+	// Allow hosts (SR2-04 default): outbound only, per family, and only
+	// for SYSTEM (the image id is unknown in this plan).
 	if h := findFilters(plan, wfpConnectV4, "permit host"); len(h) != 2 {
 		t.Fatalf("v4 hosts %+v", h)
 	}
-	if h := findFilters(plan, wfpRecvV4, "permit host"); len(h) != 2 {
+	for _, h := range findFilters(plan, wfpConnectV4, "permit host") {
+		if len(h.Conditions) != 2 || h.Conditions[1].Field != fieldUserID || strings.Join(h.Conditions[1].SIDs, ",") != "S-1-5-18" {
+			t.Fatalf("allow host not limited to the agent: %+v", h)
+		}
+	}
+	if h := findFilters(plan, wfpRecvV4, "permit host"); len(h) != 0 {
 		t.Fatalf("v4 inbound hosts %+v", h)
 	}
 	if h := findFilters(plan, wfpConnectV6, "permit host"); len(h) != 1 || h[0].Conditions[0].Prefix.String() != "2001:db8::/64" {
@@ -123,7 +129,7 @@ func TestWFPPlanShape(t *testing.T) {
 		}
 	}
 	dh := findFilters(plan, wfpConnectV4, "permit dhcp ")[0]
-	if len(dh.Conditions) != 3 || dh.Conditions[1].U16 != 68 || dh.Conditions[2].U16 != 67 {
+	if len(dh.Conditions) != 4 || dh.Conditions[1].U16 != 68 || dh.Conditions[2].U16 != 67 || dh.Conditions[3].Field != fieldUserID {
 		t.Fatalf("dhcp %+v", dh)
 	}
 	if len(findFilters(plan, wfpConnectV4, "permit ndp")) != 0 {
@@ -158,8 +164,8 @@ func TestWFPPlanRefusals(t *testing.T) {
 	if _, err := testPlan([]netip.Prefix{{}}, nil); err == nil {
 		t.Fatal("invalid prefix accepted")
 	}
-	many := make([]netip.Prefix, 0, 600)
-	for i := 0; i < 600; i++ {
+	many := make([]netip.Prefix, 0, 1200)
+	for i := 0; i < 1200; i++ {
 		many = append(many, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 1}), 32))
 	}
 	if _, err := testPlan(many, nil); err == nil {

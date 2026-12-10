@@ -104,3 +104,17 @@ Replace the `isolation.allow_agent` row with:
 
 and in the paragraph under the table: "allow_dns and allow_dhcp default to
 true, allow_agent to false".
+
+### Also requested (SR2-04, same round)
+
+Add two rows to the `respond` section:
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `isolation.allow_hosts_any_process` | `false` | `false`: allow hosts reachable by the agent only, outbound (WFP: agent image AND SYSTEM; Linux: agent uid). `true`: every process, both directions (VPN gateway, IR host that connects in) |
+| `isolation.dns_dhcp_any_process` | `false` | `false`: DNS only from SYSTEM / NETWORK SERVICE (Windows) or root / systemd-resolve (Linux); Windows DHCP only from SYSTEM / LOCAL SERVICE / NETWORK SERVICE. `true`: every process |
+
+and replace the sentence under the table with: "WFP honours all five
+switches; the netsh fallback honours `allow_dns` and `allow_dhcp` only;
+Linux honours all but `allow_agent`; macOS ignores them." The residual-risk
+table is in `windows-respond-policy.md`.

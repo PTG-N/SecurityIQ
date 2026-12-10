@@ -57,24 +57,22 @@ func TestWFPPlanGolden(t *testing.T) {
 
 const goldenPlan = `ale_auth_connect_v4 block w0 "block all out"
 ale_auth_connect_v4 permit w15 "permit loopback out" flags=0x1
-ale_auth_connect_v4 permit w14 "permit dhcp out" ip_protocol=17 ip_local_port=68 ip_remote_port=67
-ale_auth_connect_v4 permit w13 "permit dns 10.0.0.53" ip_remote_address=10.0.0.53/32 ip_remote_port=53 ip_protocol=17 ip_protocol=6
+ale_auth_connect_v4 permit w14 "permit dhcp out" ip_protocol=17 ip_local_port=68 ip_remote_port=67 ale_user_id=O:SYG:SYD:(A;;CC;;;SY)(A;;CC;;;LS)(A;;CC;;;NS)
+ale_auth_connect_v4 permit w13 "permit dns 10.0.0.53" ip_remote_address=10.0.0.53/32 ip_remote_port=53 ip_protocol=17 ip_protocol=6 ale_user_id=O:SYG:SYD:(A;;CC;;;SY)(A;;CC;;;NS)
 ale_auth_connect_v4 permit w11 "permit agent 203.0.113.10:443 out" ale_app_id=\device\harddiskvolume3\program files\securityiq\securityiq-agent.exe ale_user_id=O:SYG:SYD:(A;;CC;;;SY) ip_remote_address=203.0.113.10/32 ip_remote_port=443 ip_protocol=6
-ale_auth_connect_v4 permit w12 "permit host 203.0.113.10/32 out" ip_remote_address=203.0.113.10/32
+ale_auth_connect_v4 permit w12 "permit host 203.0.113.10/32 out" ip_remote_address=203.0.113.10/32 ale_app_id=\device\harddiskvolume3\program files\securityiq\securityiq-agent.exe ale_user_id=O:SYG:SYD:(A;;CC;;;SY)
 ale_auth_recv_accept_v4 block w0 "block all in"
 ale_auth_recv_accept_v4 permit w15 "permit loopback in" flags=0x1
-ale_auth_recv_accept_v4 permit w14 "permit dhcp in" ip_protocol=17 ip_local_port=68 ip_remote_port=67
-ale_auth_recv_accept_v4 permit w12 "permit host 203.0.113.10/32 in" ip_remote_address=203.0.113.10/32
+ale_auth_recv_accept_v4 permit w14 "permit dhcp in" ip_protocol=17 ip_local_port=68 ip_remote_port=67 ale_user_id=O:SYG:SYD:(A;;CC;;;SY)(A;;CC;;;LS)(A;;CC;;;NS)
 ale_auth_connect_v6 block w0 "block all out"
 ale_auth_connect_v6 permit w15 "permit loopback out" flags=0x1
-ale_auth_connect_v6 permit w14 "permit dhcpv6 out" ip_protocol=17 ip_local_port=546 ip_remote_port=547
+ale_auth_connect_v6 permit w14 "permit dhcpv6 out" ip_protocol=17 ip_local_port=546 ip_remote_port=547 ale_user_id=O:SYG:SYD:(A;;CC;;;SY)(A;;CC;;;LS)(A;;CC;;;NS)
 ale_auth_connect_v6 permit w14 "permit ndp out" ip_protocol=58 ip_local_port=133 ip_local_port=135 ip_local_port=136
-ale_auth_connect_v6 permit w13 "permit dns fd00::53" ip_remote_address=fd00::53/128 ip_remote_port=53 ip_protocol=17 ip_protocol=6
+ale_auth_connect_v6 permit w13 "permit dns fd00::53" ip_remote_address=fd00::53/128 ip_remote_port=53 ip_protocol=17 ip_protocol=6 ale_user_id=O:SYG:SYD:(A;;CC;;;SY)(A;;CC;;;NS)
 ale_auth_connect_v6 permit w11 "permit agent [2001:db8::10]:443 out" ale_app_id=\device\harddiskvolume3\program files\securityiq\securityiq-agent.exe ale_user_id=O:SYG:SYD:(A;;CC;;;SY) ip_remote_address=2001:db8::10/128 ip_remote_port=443 ip_protocol=6
-ale_auth_connect_v6 permit w12 "permit host 2001:db8::/64 out" ip_remote_address=2001:db8::/64
+ale_auth_connect_v6 permit w12 "permit host 2001:db8::/64 out" ip_remote_address=2001:db8::/64 ale_app_id=\device\harddiskvolume3\program files\securityiq\securityiq-agent.exe ale_user_id=O:SYG:SYD:(A;;CC;;;SY)
 ale_auth_recv_accept_v6 block w0 "block all in"
 ale_auth_recv_accept_v6 permit w15 "permit loopback in" flags=0x1
-ale_auth_recv_accept_v6 permit w14 "permit dhcpv6 in" ip_protocol=17 ip_local_port=546 ip_remote_port=547
+ale_auth_recv_accept_v6 permit w14 "permit dhcpv6 in" ip_protocol=17 ip_local_port=546 ip_remote_port=547 ale_user_id=O:SYG:SYD:(A;;CC;;;SY)(A;;CC;;;LS)(A;;CC;;;NS)
 ale_auth_recv_accept_v6 permit w14 "permit ndp in" ip_protocol=58 ip_local_port=134 ip_local_port=135 ip_local_port=136 ip_local_port=137
-ale_auth_recv_accept_v6 permit w12 "permit host 2001:db8::/64 in" ip_remote_address=2001:db8::/64
 `
