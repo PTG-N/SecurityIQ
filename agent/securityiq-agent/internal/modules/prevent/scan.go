@@ -26,6 +26,11 @@ const (
 	VerdictAllowed    Verdict = "allowlisted"
 	VerdictSuspicious Verdict = "suspicious" // matched a rule below high severity
 	VerdictMalicious  Verdict = "malicious"  // blocklisted hash or rule of high/critical severity
+	// VerdictIncomplete: nothing was detected, but part of the file (an
+	// archive member past a limit, or an encrypted member) could not be
+	// inspected, so the file is not reported clean (SR2-08). The reasons are
+	// in FileResult.Archive.Reasons.
+	VerdictIncomplete Verdict = "incomplete"
 	VerdictSkipped    Verdict = "skipped"
 	VerdictError      Verdict = "error"
 )
@@ -397,17 +402,38 @@ func (e *Engine) finalize(res *FileResult) {
 	res.Findings = kept
 	res.Verdict = VerdictClean
 	res.Severity = ""
+	detection := false
 	for _, f := range res.Findings {
 		if sevRank(f.Severity) > sevRank(res.Severity) {
 			res.Severity = f.Severity
+		}
+		if !unscannableRule(f.Rule) {
+			detection = true
 		}
 	}
 	switch {
 	case sevRank(res.Severity) >= sevRank(events.SevHigh):
 		res.Verdict = VerdictMalicious
-	case len(res.Findings) > 0:
+	case detection:
 		res.Verdict = VerdictSuspicious
+	case len(res.Findings) > 0 || (res.Archive != nil && len(res.Archive.Reasons) > 0):
+		// Only "could not inspect" findings, or none because the policy
+		// ignores them or ignore_rules dropped them: never clean (SR2-08).
+		res.Verdict = VerdictIncomplete
 	}
+}
+
+// Flagged reports whether a result is reported as a scan_result event: a
+// detection, or an incomplete inspection with a finding (archives.unscannable
+// "report").
+func (r FileResult) Flagged() bool {
+	switch r.Verdict {
+	case VerdictMalicious, VerdictSuspicious:
+		return true
+	case VerdictIncomplete:
+		return len(r.Findings) > 0
+	}
+	return false
 }
 
 // Summary describes one completed (or stopped) scan.
@@ -421,7 +447,8 @@ type Summary struct {
 	Malicious    int           `json:"malicious"`
 	Suspicious   int           `json:"suspicious"`
 	Allowlisted  int           `json:"allowlisted"`
-	Cached       int           `json:"cached"` // unchanged since a clean scan; not read
+	Incomplete   int           `json:"incomplete"` // not fully inspected, nothing detected (SR2-08)
+	Cached       int           `json:"cached"`     // unchanged since a clean scan; not read
 	ResumedAfter string        `json:"resumed_after,omitempty"`
 	LastPath     string        `json:"-"` // last file handled, for checkpoints
 	Truncated    bool          `json:"truncated"`
@@ -668,8 +695,10 @@ func (w *walker) file(p string) error {
 		w.sum.Malicious++
 	case VerdictSuspicious:
 		w.sum.Suspicious++
+	case VerdictIncomplete:
+		w.sum.Incomplete++
 	}
-	if r.Verdict == VerdictMalicious || r.Verdict == VerdictSuspicious {
+	if r.Flagged() {
 		if len(w.sum.Findings) < w.lim.MaxFindings {
 			w.sum.Findings = append(w.sum.Findings, r)
 			if w.onFile != nil {

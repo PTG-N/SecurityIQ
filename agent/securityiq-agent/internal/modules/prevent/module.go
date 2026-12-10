@@ -314,7 +314,8 @@ func (m *Module) emitFileResult(r FileResult, trigger, scanID, commandID string)
 	if r.Archive != nil {
 		raw["archive"] = map[string]interface{}{"format": r.Archive.Format, "members": r.Archive.Members,
 			"bytes": r.Archive.Bytes, "encrypted": r.Archive.Encrypted, "skipped": r.Archive.Skipped,
-			"incomplete": r.Archive.Incomplete}
+			"incomplete": r.Archive.Incomplete, "reasons": stringsRaw(r.Archive.Reasons),
+			"encrypted_names": stringsRaw(r.Archive.EncryptedNames)}
 	}
 	if r.SHA1 != "" {
 		raw["sha1"] = r.SHA1
@@ -372,6 +373,15 @@ func findingsRaw(fs []Finding) []interface{} {
 	return out
 }
 
+// stringsRaw converts a string slice for a raw event map.
+func stringsRaw(ss []string) []interface{} {
+	out := make([]interface{}, len(ss))
+	for i, v := range ss {
+		out[i] = v
+	}
+	return out
+}
+
 func summaryRaw(s Summary, trigger, scanID string, versions []string, kind string) map[string]interface{} {
 	vs := make([]interface{}, len(versions))
 	for i, v := range versions {
@@ -382,7 +392,8 @@ func summaryRaw(s Summary, trigger, scanID string, versions []string, kind strin
 		"files_scanned": s.FilesScanned, "files_skipped": s.FilesSkipped,
 		"dirs_skipped": s.DirsSkipped, "errors": s.Errors, "bytes_scanned": s.BytesScanned,
 		"malicious": s.Malicious, "suspicious": s.Suspicious, "allowlisted": s.Allowlisted,
-		"truncated": s.Truncated, "stop_reason": s.StopReason,
+		"incomplete": s.Incomplete,
+		"truncated":  s.Truncated, "stop_reason": s.StopReason,
 		"duration_ms": s.Duration.Milliseconds(), "signature_sets": vs,
 		"cached": s.Cached, "scan_kind": kind, "resumed_after": s.ResumedAfter,
 	}
@@ -393,7 +404,7 @@ func (m *Module) emitSummary(s Summary, trigger, scanID, commandID string, versi
 	switch {
 	case s.Malicious > 0:
 		sev = events.SevHigh
-	case s.Suspicious > 0:
+	case s.Suspicious > 0 || s.Incomplete > 0:
 		sev = events.SevLow
 	}
 	m.emit(events.Event{Type: events.ScanResult, Severity: sev, CommandID: commandID,
@@ -502,7 +513,7 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 		return res
 	}
 	res.Status = command.Succeeded
-	res.Detail = fmt.Sprintf("scanned %d files: %d malicious, %d suspicious", s.FilesScanned, s.Malicious, s.Suspicious)
+	res.Detail = fmt.Sprintf("scanned %d files: %d malicious, %d suspicious, %d incomplete", s.FilesScanned, s.Malicious, s.Suspicious, s.Incomplete)
 	if s.Truncated {
 		res.Detail += "; stopped early: " + s.StopReason
 	}
@@ -525,7 +536,7 @@ func (m *Module) ScanFileNow(path string) (FileResult, error) {
 		return FileResult{Path: path, Verdict: VerdictSkipped, Reason: "excluded"}, nil
 	}
 	r := eng.ScanFile(path, lim, nil)
-	if r.Verdict == VerdictMalicious || r.Verdict == VerdictSuspicious {
+	if r.Flagged() {
 		m.emitFileResult(r, "on_access", "", "")
 	}
 	return r, nil
