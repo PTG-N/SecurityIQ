@@ -26,6 +26,10 @@ import (
 type fakeUploader struct {
 	dir string // bundle dir, to compare with the file on disk
 
+	// block, when set, holds every upload until it is closed or the
+	// upload's context ends.
+	block chan struct{}
+
 	mu    sync.Mutex
 	fail  bool
 	calls []string // command ids
@@ -34,6 +38,16 @@ type fakeUploader struct {
 }
 
 func (f *fakeUploader) UploadArtefact(ctx context.Context, commandID string, r io.ReaderAt, size int64, sum string) (string, error) {
+	if f.block != nil {
+		f.mu.Lock()
+		f.calls = append(f.calls, commandID+" (blocked)")
+		f.mu.Unlock()
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	data, err := io.ReadAll(io.NewSectionReader(r, 0, size+1))
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -129,7 +143,6 @@ func startModule(t *testing.T, rt module.Runtime, opt func(*Module)) *Module {
 	m := New()
 	m.Runner = &fakeRunner{}
 	m.Collectors = fakeCollectors()
-	m.CatalogueDir = filepath.Join(rt.StateDir(), "catalogue-test")
 	m.Tick = time.Hour
 	m.UploadRetry = 10 * time.Millisecond
 	if opt != nil {
@@ -173,14 +186,23 @@ func readUploads(t *testing.T, dir string) *uploadState {
 }
 
 // collectOne runs a triage collection and returns its completion.
+//
+// The completion count is taken before Execute: the collection runs on its
+// own goroutine and can complete before Execute's caller runs again (a busy
+// machine deschedules the test goroutine), so counting afterwards would wait
+// for a completion that never comes.
 func collectOne(t *testing.T, m *Module, rt *moduletest.Runtime) (command.Command, command.Result) {
 	t.Helper()
+	want := len(rt.Completed()) + 1
 	c := artefact("triage")
 	if r := m.Execute(context.Background(), c); r.Status != command.Accepted {
 		t.Fatalf("%s %s", r.Status, r.Detail)
 	}
-	done := waitCompleted(t, rt, len(rt.Completed())+1)
-	return c, done[len(done)-1]
+	done := waitCompleted(t, rt, want)
+	if len(done) != want {
+		t.Fatalf("%d completions, want %d", len(done), want)
+	}
+	return c, done[want-1]
 }
 
 func TestUploadSuccessDeletesBundle(t *testing.T) {
@@ -346,5 +368,45 @@ func TestUploadStateRefusesForeignPaths(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if gone(outside) {
 		t.Fatal("state file entry deleted a file outside the bundle dir")
+	}
+}
+
+// A collection never waits behind an upload: while one upload hangs (a slow
+// or unreachable control plane), further collections still run and complete.
+func TestCollectionNotBlockedByUpload(t *testing.T) {
+	rt := newUploadRuntime(t.TempDir(), false)
+	rt.up.block = make(chan struct{})
+	m := startModule(t, rt, nil)
+	t.Cleanup(func() { _ = m.Stop(context.Background()) }) // runs first: ends the hung upload
+	collectOne(t, m, rt.Runtime)
+	waitFor(t, "upload in progress", func() bool { return len(rt.up.Calls()) == 1 })
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		_, done := collectOne(t, m, rt.Runtime)
+		if done.Status != command.Succeeded || done.Output["upload"] != uploadFieldPending {
+			t.Fatalf("collection %d behind a hung upload: %s upload=%v", i, done.Status, done.Output["upload"])
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("collection %d took %s behind a hung upload", i, d)
+		}
+	}
+	if n := len(rt.up.Calls()); n != 1 {
+		t.Fatalf("%d upload calls, want the one hung upload", n)
+	}
+	close(rt.up.block)
+	waitFor(t, "all bundles uploaded", func() bool { return len(readUploads(t, rt.Dir).Bundles) == 0 })
+	rt.up.check(t)
+}
+
+// The one-at-a-time slot is free once the completion is reported, so a
+// caller that starts the next collection as soon as it sees the previous
+// one complete is never told "another artefact collection is running".
+func TestSlotFreeWhenCompletionReported(t *testing.T) {
+	m, rt := newTestModule(t, fakeCollectors())
+	for i := 0; i < 20; i++ {
+		_, done := collectOne(t, m, rt)
+		if done.Status != command.Succeeded {
+			t.Fatalf("collection %d: %s %s", i, done.Status, done.Detail)
+		}
 	}
 }

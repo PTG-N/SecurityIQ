@@ -2,32 +2,37 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/module/moduletest"
 )
 
-// installCatalogue mimics internal/agent installArtifact: <version>,
-// <version>.sig, then current.
-func installCatalogue(t *testing.T, dir, body string) {
+// installCatalogue makes rt serve body as the verified query catalogue, as
+// the agent does once it has verified and installed one. Call it from the
+// test goroutine only: in these tests nothing else reads the catalogue
+// concurrently (the schedule loop ticks hourly).
+func installCatalogue(t *testing.T, rt *moduletest.Runtime, body string) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
+	version := "1"
+	if c, err := ParseCatalogue([]byte(body)); err == nil {
+		version = c.Version
 	}
-	for _, f := range []struct{ name, data string }{{"1", body}, {"1.sig", "signature-bytes"}, {"current", body}} {
-		if err := os.WriteFile(filepath.Join(dir, f.name), []byte(f.data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if rt.Artefacts == nil {
+		rt.Artefacts = map[string]moduletest.Artefact{}
 	}
-	// Distinct mtimes so the module notices a rewrite within one test.
-	future := time.Now().Add(time.Duration(len(body)) * time.Millisecond)
-	_ = os.Chtimes(filepath.Join(dir, "current"), future, future)
+	rt.Artefacts[module.ArtefactQueryCatalogue] = moduletest.Artefact{Data: []byte(body), Version: version}
+}
+
+// fromCatalogue is settingsFrom for a catalogue that verified.
+func fromCatalogue(body string) *settings {
+	return settingsFrom([]byte(body), "", nil)
 }
 
 const goodCatalogue = `{
@@ -42,9 +47,7 @@ const goodCatalogue = `{
 }`
 
 func TestCatalogueEnablesDisablesAndIgnoresUnknown(t *testing.T) {
-	dir := t.TempDir()
-	installCatalogue(t, dir, goodCatalogue)
-	s := loadSettings(dir)
+	s := fromCatalogue(goodCatalogue)
 	if s.Source != "catalogue 2026.12.09.1" {
 		t.Fatalf("source %q notes %v", s.Source, s.Notes)
 	}
@@ -69,8 +72,8 @@ func TestCatalogueEnablesDisablesAndIgnoresUnknown(t *testing.T) {
 }
 
 func TestCatalogueUnknownIDGivesHealthNoteAndStillRefuses(t *testing.T) {
-	m, _ := newTestModule(t, fakeCollectors())
-	installCatalogue(t, m.CatalogueDir, goodCatalogue)
+	m, rt := newTestModule(t, fakeCollectors())
+	installCatalogue(t, rt, goodCatalogue)
 	if r := m.Execute(context.Background(), query("osquery_users")); r.Status != command.Rejected {
 		t.Fatalf("catalogue-only id ran: %s", r.Status)
 	}
@@ -101,13 +104,11 @@ func TestCatalogueTamperingFailsClosedToDefaults(t *testing.T) {
 		"scheduled artef":  `{"format":"securityiq.query-catalogue/v1","version":"1","artefacts":{"triage":{"interval":"1h"}}}`,
 		"trailing data":    `{"format":"securityiq.query-catalogue/v1","version":"1"} {"format":"x"}`,
 		"enabled string":   `{"format":"securityiq.query-catalogue/v1","version":"1","queries":{"processes":{"enabled":"yes"}}}`,
+		"too large":        `{"format":"securityiq.query-catalogue/v1","version":"1","queries":{"processes":{"enabled":false}}}` + strings.Repeat(" ", maxCatalogueBytes),
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			// Disable processes in a way that would show if any of it applied.
-			installCatalogue(t, dir, body)
-			s := loadSettings(dir)
+			s := fromCatalogue(body)
 			if s.Source != "defaults" || len(s.Notes) == 0 || !strings.Contains(s.Notes[0], "refused") {
 				t.Fatalf("source %q notes %v", s.Source, s.Notes)
 			}
@@ -118,65 +119,81 @@ func TestCatalogueTamperingFailsClosedToDefaults(t *testing.T) {
 	}
 }
 
-func TestCatalogueNotFromSignedInstallIsRefused(t *testing.T) {
+// bareRuntime hides every optional capability of the Runtime it wraps.
+type bareRuntime struct{ module.Runtime }
+
+// Only bytes the agent verified are used: a verification error, a missing
+// capability or a file dropped where the agent installs artefacts all leave
+// the built-in defaults in force, with a health note where something was
+// refused.
+func TestCatalogueOnlyFromVerifiedArtefacts(t *testing.T) {
 	disable := `{"format":"securityiq.query-catalogue/v1","version":"9","queries":{"processes":{"enabled":false}}}`
 
-	t.Run("current edited after install", func(t *testing.T) {
-		dir := t.TempDir()
-		installCatalogue(t, dir, goodCatalogue)
-		if err := os.WriteFile(filepath.Join(dir, "current"), []byte(disable), 0o600); err != nil {
+	t.Run("verification fails", func(t *testing.T) {
+		m, rt := newTestModule(t, fakeCollectors())
+		rt.Artefacts = map[string]moduletest.Artefact{module.ArtefactQueryCatalogue: {
+			Data: []byte(disable), Version: "9", Err: errors.New("signature does not verify")}}
+		if r := m.Execute(context.Background(), query("processes")); r.Status != command.Succeeded {
+			t.Fatalf("unverified catalogue applied: %s %s", r.Status, r.Detail)
+		}
+		if h := m.Health(); h.State != module.Degraded || !strings.Contains(h.Detail, "refused") {
+			t.Fatalf("health %+v", h)
+		}
+	})
+	t.Run("no capability", func(t *testing.T) {
+		m := New()
+		m.Runner = &fakeRunner{}
+		m.Collectors = fakeCollectors()
+		m.Tick = time.Hour
+		rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
+		installCatalogue(t, rt, disable) // present, but unreachable without the capability
+		if err := m.Start(context.Background(), bareRuntime{rt}); err != nil {
 			t.Fatal(err)
 		}
-		if s := loadSettings(dir); s.Source != "defaults" || !s.Queries["processes"].Enabled {
-			t.Fatalf("edited catalogue applied: %s %v", s.Source, s.Notes)
+		t.Cleanup(func() { _ = m.Stop(context.Background()) })
+		if r := m.Execute(context.Background(), query("processes")); r.Status != command.Succeeded {
+			t.Fatalf("catalogue applied without verified artefacts: %s", r.Status)
+		}
+		if h := m.Health(); h.State != module.Degraded || !strings.Contains(h.Detail, "refused") {
+			t.Fatalf("health %+v", h)
 		}
 	})
-	t.Run("no signature file", func(t *testing.T) {
-		dir := t.TempDir()
-		installCatalogue(t, dir, disable)
-		os.Remove(filepath.Join(dir, "1.sig"))
-		if s := loadSettings(dir); s.Source != "defaults" {
-			t.Fatalf("unsigned catalogue applied: %s", s.Source)
-		}
-	})
-	t.Run("symlink", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("symlinks need privileges on Windows")
-		}
-		dir := t.TempDir()
-		installCatalogue(t, dir, disable)
-		os.Remove(filepath.Join(dir, "current"))
-		if err := os.Symlink(filepath.Join(dir, "1"), filepath.Join(dir, "current")); err != nil {
+	t.Run("file in the agent's artefact folder is ignored", func(t *testing.T) {
+		// The agent's layout: module state in <state>/modules/collect and the
+		// artefact the module used to read in <state>/artifacts/<kind>/.
+		state := t.TempDir()
+		m := New()
+		m.Runner = &fakeRunner{}
+		m.Collectors = fakeCollectors()
+		m.Tick = time.Hour
+		rt := &moduletest.Runtime{Dir: filepath.Join(state, "modules", Name), Module: Name}
+		if err := m.Start(context.Background(), rt); err != nil {
 			t.Fatal(err)
 		}
-		if s := loadSettings(dir); s.Source != "defaults" {
-			t.Fatalf("symlinked catalogue applied: %s", s.Source)
-		}
-	})
-	t.Run("group writable", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("POSIX modes")
-		}
-		dir := t.TempDir()
-		installCatalogue(t, dir, disable)
-		if err := os.Chmod(filepath.Join(dir, "current"), 0o666); err != nil {
+		t.Cleanup(func() { _ = m.Stop(context.Background()) })
+		dir := filepath.Join(state, "artifacts", module.ArtefactQueryCatalogue)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if s := loadSettings(dir); s.Source != "defaults" {
-			t.Fatalf("writable catalogue applied: %s", s.Source)
+		for _, f := range []string{"1", "1.sig", "current"} {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(disable), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if r := m.Execute(context.Background(), query("processes")); r.Status != command.Succeeded {
+			t.Fatalf("catalogue read from disk: %s", r.Status)
 		}
 	})
-	t.Run("too large", func(t *testing.T) {
-		dir := t.TempDir()
-		installCatalogue(t, dir, disable+strings.Repeat(" ", maxCatalogueBytes))
-		if s := loadSettings(dir); s.Source != "defaults" {
-			t.Fatalf("oversized catalogue applied: %s", s.Source)
+	t.Run("not installed", func(t *testing.T) {
+		m, _ := newTestModule(t, fakeCollectors())
+		if h := m.Health(); h.State != module.Healthy || !strings.Contains(h.Detail, "defaults") {
+			t.Fatalf("health %+v", h)
 		}
 	})
 }
 
 func TestNoCatalogueMeansDocumentedDefaults(t *testing.T) {
-	s := loadSettings(filepath.Join(t.TempDir(), "missing"))
+	s := settingsFrom(nil, "", module.ErrNoArtefact)
 	if s.Source != "defaults" || len(s.Notes) != 0 {
 		t.Fatalf("%s %v", s.Source, s.Notes)
 	}
@@ -203,11 +220,11 @@ func TestNoCatalogueMeansDocumentedDefaults(t *testing.T) {
 }
 
 func TestCatalogueReloadsWhenReplaced(t *testing.T) {
-	m, _ := newTestModule(t, fakeCollectors())
+	m, rt := newTestModule(t, fakeCollectors())
 	if r := m.Execute(context.Background(), query("processes")); r.Status != command.Succeeded {
 		t.Fatal(r.Status)
 	}
-	installCatalogue(t, m.CatalogueDir, `{"format":"securityiq.query-catalogue/v1","version":"2","queries":{"processes":{"enabled":false}}}`)
+	installCatalogue(t, rt, `{"format":"securityiq.query-catalogue/v1","version":"2","queries":{"processes":{"enabled":false}}}`)
 	if r := m.Execute(context.Background(), query("processes")); r.Status != command.Rejected {
 		t.Fatalf("new catalogue not applied: %s", r.Status)
 	}
@@ -241,12 +258,5 @@ func TestShippedExampleCatalogue(t *testing.T) {
 		if a != d.Artefacts[id] {
 			t.Errorf("example differs from the built-in default for %s", id)
 		}
-	}
-}
-
-func TestCatalogueDirIsAgentArtifactPath(t *testing.T) {
-	got := filepath.Clean(catalogueDir(filepath.Join("/state", "modules", "collect")))
-	if want := filepath.Join("/state", "artifacts", "ARTIFACT_KIND_QUERY_CATALOGUE"); got != want {
-		t.Fatalf("%s != %s", got, want)
 	}
 }

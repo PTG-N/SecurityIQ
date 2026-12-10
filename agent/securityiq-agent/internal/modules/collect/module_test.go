@@ -63,7 +63,6 @@ func newTestModule(t *testing.T, cs map[string]collectorFunc) (*Module, *modulet
 	m := New()
 	m.Runner = &fakeRunner{}
 	m.Collectors = cs
-	m.CatalogueDir = filepath.Join(t.TempDir(), "catalogue")
 	m.Tick = time.Hour
 	rt := &moduletest.Runtime{Dir: t.TempDir(), Module: Name}
 	if err := m.Start(context.Background(), rt); err != nil {
@@ -173,8 +172,8 @@ func TestQueryOutputIsBounded(t *testing.T) {
 }
 
 func TestQueryRowLimitFromCatalogue(t *testing.T) {
-	m, _ := newTestModule(t, map[string]collectorFunc{"processes": rowsN(50, nil)})
-	installCatalogue(t, m.CatalogueDir, `{"format":"securityiq.query-catalogue/v1","version":"1","queries":{"processes":{"max_rows":7}}}`)
+	m, rt := newTestModule(t, map[string]collectorFunc{"processes": rowsN(50, nil)})
+	installCatalogue(t, rt, `{"format":"securityiq.query-catalogue/v1","version":"1","queries":{"processes":{"max_rows":7}}}`)
 	r := m.Execute(context.Background(), query("processes"))
 	if r.Output["row_count"] != 7 || r.Output["truncated"] != true {
 		t.Fatalf("row limit not applied: %v", r.Output)

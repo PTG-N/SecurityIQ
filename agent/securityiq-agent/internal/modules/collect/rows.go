@@ -7,8 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/securityiq/agent/internal/events"
 )
 
 // Row is one result row. Values are string, int64, float64 or bool.
@@ -24,9 +22,11 @@ const (
 )
 
 // secretField names fields that can carry a command line or free text in
-// which a credential may appear. Their values go through the shared
-// redaction (events.RedactCommandLine) before they leave the collector.
-var secretField = regexp.MustCompile(`(?i)cmd|command|args|action|exec|line|message|program`)
+// which a credential may appear: process command lines, service and driver
+// image paths (Windows PathName/ImagePath carry arguments), scheduled-task
+// actions, event-log parameters, URLs and descriptions. Their values go
+// through redactValue (redact.go) before they leave the collector.
+var secretField = regexp.MustCompile(`(?i)cmd|command|args|action|exec|line|message|program|path|image|param|url|uri|description`)
 
 // sanitise caps string lengths, redacts secret-looking command-line values
 // and drops values of unsupported types.
@@ -36,7 +36,7 @@ func sanitise(r Row) Row {
 		switch x := v.(type) {
 		case string:
 			if secretField.MatchString(k) {
-				x = events.RedactCommandLine(x)
+				x = redactValue(x)
 			}
 			out[k] = capString(x)
 		case int:

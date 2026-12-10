@@ -43,7 +43,7 @@ func TestScheduledQueryEmitsDifferences(t *testing.T) {
 	m.FirstDelay = 0
 	clock := time.Now()
 	m.Now = func() time.Time { return clock }
-	installCatalogue(t, m.CatalogueDir, `{"format":"securityiq.query-catalogue/v1","version":"1","queries":{"local_admins":{"interval":"1h"}}}`)
+	installCatalogue(t, rt, `{"format":"securityiq.query-catalogue/v1","version":"1","queries":{"local_admins":{"interval":"1h"}}}`)
 	m.reloadCatalogue()
 
 	// First run (forced due by moving the clock past interval + jitter) is a
@@ -104,7 +104,7 @@ func TestScheduledChangedAndVolatile(t *testing.T) {
 	m.FirstDelay = 0
 	clock := time.Now()
 	m.Now = func() time.Time { return clock }
-	installCatalogue(t, m.CatalogueDir, `{"format":"securityiq.query-catalogue/v1","version":"1","queries":{"services":{"interval":"15m"}}}`)
+	installCatalogue(t, rt, `{"format":"securityiq.query-catalogue/v1","version":"1","queries":{"services":{"interval":"15m"}}}`)
 	m.reloadCatalogue()
 	step := func() { clock = clock.Add(time.Hour); m.RunDue(context.Background()) }
 	step()
