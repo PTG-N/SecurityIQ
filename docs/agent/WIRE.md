@@ -164,6 +164,19 @@ The agent (`internal/agent/keyring.go`):
   key in `command_key_sha256`;
 - after those 24 hours, accepts only the new key.
 
+"Time" here never goes backwards (security review 2, SR2-01). The agent
+keeps a high-water mark in `<state>/command-key-clock.json`: the latest of
+its own clock at every verification and successful session, and the
+server-signed `issued_at` of every verified command. It decides with
+`max(now, high-water mark)`. When it first reaches `not_before` it writes
+`activated_at` into the rotation record, and from then on the new key stays
+current. When it first reaches the end of the grace period it writes
+`retired_at`, and from then on the old key is never accepted again. Moving
+the device clock back does not bring the old key back, whether the agent is
+running or restarted. A corrupt clock file is an error, as with the
+rotation record. Policy documents carry no signed time, so they do not
+move the mark.
+
 One rotation is tracked at a time. A rotation accepted while the previous
 one is still before its `not_before` replaces it (it must then be signed by
 the old key, which is still current). A rotation accepted during a grace
