@@ -303,3 +303,197 @@ Remove-Item Env:\SECURITYIQ_ISOLATION_ALLOW
 
 Send back: `w4-all.txt`, `w4-fixed.txt`, `w4-live.txt` and, if run,
 `w4-isolation.txt`.
+
+## Run 2 (elevated, 10 Dec 2026, 16:26 IST)
+
+Evidence: `2026-12-10-windows-run2-elevated.txt`, the elevated live block
+of step 2 above. Fixes are on branch `lane/winfix-2`.
+
+**That run was not on `lane/winfix-1`.** The telemetry package ran with
+`-v` and listed every test, but not the three that 68da53d added
+(`TestRegistryFullPathRecordedSequence`,
+`TestRegistryUnknownKeyReleasedAfterHold`,
+`TestSensorRegistryReorderedRecords`). The checkout was older than the
+round-1 merge. The re-run steps below print the commit and check for a
+round-2 test, so this cannot happen silently again.
+
+### 8. `internal/modules/telemetry`: `TestSecurityLogLive`, "no 4625 within 20 s"
+
+Logon auditing was on, and Windows recorded the 4625 (unknown user, type
+3, `Advapi`/`Negotiate`, `TargetUserSid` S-1-0-0, `IpAddress` `-`). The
+test logged no "parse:" line and no "other logon event" line, so the
+callback never ran.
+
+**Root cause (confidence: high that the subscription ended; medium on
+the exact error, because the old test discarded it).** `Run` in
+`sensors/etw/seclog_windows.go` drains at once, because the signal event
+starts signalled. It calls `EvtNext` with a zero timeout. On an empty
+pull subscription, `EvtNext` can answer `ERROR_INVALID_OPERATION` (4317)
+with zero handles. Some builds answer `ERROR_TIMEOUT`. Elastic's
+winlogbeat maps the same answer to "no more items" for the same reason.
+`drain` accepted only `ERROR_NO_MORE_ITEMS` and treated anything else as
+fatal, so `Run` returned on its first, empty wake-up, before the failed
+logon. The test never read `Run`'s error and waited out the 20 s. In the
+agent, `runLogons` logged "Security log subscription ended" and fell back
+to WTS sessions, so failed logons (the brute-force signal) were never
+reported on any machine.
+
+**Ruled out with fixtures.** The query (`*[System[(EventID=...)]]` on
+`Security`, future events only) does not filter on logon type or SID. The
+parser handles the event namespace, `-` for address and port, and the
+padded `LogonProcessName`. The mapper never drops a 4625 for its SID,
+type or source: the noise rules apply to 4624/4634/4647 only.
+
+**Fix.**
+- `evtNextEmpty`: ERROR_NO_MORE_ITEMS, and ERROR_INVALID_OPERATION or
+  ERROR_TIMEOUT with zero handles, end the drain, not the subscription.
+- RPC_S_INVALID_BOUND halves the batch.
+- The signal is reset before the drain, not after, so an event that
+  arrives during a drain is not left waiting for the 1 s poll.
+- Render failures are counted, with the last error kept, instead of
+  being dropped silently.
+- `SecLogSubscription.Stats()` reports wakes, signalled wakes, handles
+  fetched, events delivered and render errors.
+- `secLogonMapper.MapWhy` returns the drop reason. `Map` behaves as before.
+
+**Self-explaining live test.** The live test logs these lines on every
+outcome:
+- `subscription: {Wakes Signalled Fetched Delivered RenderErrors LastRenderError}`
+- `callbacks=... parse_errors=... by_event_id=... mapper_drops=...`
+- `records for siq-test-nouser-...: N, dropped by the mapper as [...]`
+
+It fails at once with `Run`'s error if the subscription ends early.
+
+How to read a failure:
+- `Fetched=0`: the subscription saw nothing (query, channel or access).
+- `Fetched>0` and `Delivered=0`: rendering failed.
+- `parse_errors>0`: parsing failed.
+- `records for ...: 1` with a drop reason: the mapper dropped it.
+
+**Fixtures** (`sensors/etw/testdata`, built from the VM's own records;
+the subject account name is anonymised):
+- `sec4625-vm-nouser.xml`
+- `sec4624-vm-network.xml`
+- `sec4634-vm-network.xml`
+
+**Tests.**
+- `TestParseSecEventVM` (etw) parses all three.
+- `TestSecLogonVMFailedLogonOfUnknownUser` (telemetry) maps the 4625 in
+  both modes. It checks the repeat within the window, a second unknown
+  name, and an `ANONYMOUS LOGON` failure.
+- `TestSecLogonVMNetworkLogonAndLogoff` (telemetry) checks the type-3
+  logon de-dup and that the logoff of a network logon is not reported.
+- `TestEvtNextEmpty` (etw, Windows) checks the EvtNext error mapping.
+
+### 9. `internal/modules/respond`: restore "removing the stored copy failed ... used by another process"
+
+`TestRestoreKeepsOwnerAndDACL` and `TestQuarantineStoreDACL` failed in
+run 2. `TestQuarantineRestoreRoundTrip` failed in run 1, not elevated.
+
+**Root cause (confidence: high).** These are the same failures as #1. The
+run used code from before round 1, and its `os.Remove(src)` ran while the
+same function's `os.Open` handle was still open. Round 1's message has the
+same wording, so the error text alone cannot tell the two apart; the
+missing round-1 tests can (see above).
+
+**No other open handle was found.** We checked every handle on the stored
+copy:
+- `sha256File` in `Quarantine` and `Restore` closes its handle (`defer`).
+- `SetNamedSecurityInfoW` / `GetNamedSecurityInfoW` (`protectQuarantinePath`,
+  `daclSDDL`) close theirs inside the call.
+- `winTakeOut` closes its file handle before returning.
+- The tests' `openNoFollow`/`securityOfHandle` checks call `closeH`, and
+  they open the original file, not the `.bin`.
+
+A sharing violation is checked when a file is opened, so a handle that
+does not share delete would have made the open of `sh` fail, not the
+delete.
+
+**Hardening (an on-access scanner can still hold a new file briefly).**
+- `deleteByHandle` first uses `FileDispositionInfoEx` with
+  `FILE_DISPOSITION_FLAG_DELETE|POSIX_SEMANTICS` (Windows 10 1709 /
+  Server 2019 and later, NTFS). The name goes away when our handle
+  closes, even while a scanner that shares delete still has the file open.
+- It falls back to `FileDispositionInfo` on ERROR_INVALID_FUNCTION,
+  ERROR_NOT_SUPPORTED or ERROR_INVALID_PARAMETER.
+- Opening the stored copy, and deleting it, retry sharing violations for
+  about 0.3 s (10 to 160 ms).
+- If the open still fails, nothing has been restored, and the restore
+  fails honestly.
+
+**Honest status.** Once the file is back, a failure to remove the stored
+copy is a `storedCopyLeftError` (Windows and Unix). `Restore` tries
+`os.Remove` once more.
+
+If the copy still stays, `RESTORE_FILE` reports **succeeded**. The
+problem goes in `Detail` and `Output["warning"]`, and in the event's
+`raw.warning`. This matches how `ISOLATE_ENDPOINT` reports a re-apply
+record it could not write.
+
+The previous "failed" status was false. A retry would also have been
+refused, because the destination exists. The copy stays in the protected
+store.
+
+**Tests.**
+- `TestRestoreLeftoverCopyIsAWarning` (every OS)
+- `TestRestoreWhileStoredCopyHeld` (Windows): a scanner-like handle that
+  shares delete does not affect the restore. A handle that does not share
+  delete makes the restore fail before anything is restored, and the
+  restore then works once that handle closes.
+
+### Re-run (run 3)
+
+Each block is self-contained. Blocks A and C run in a **normal** PowerShell
+window. Block B needs an **Administrator** PowerShell window.
+
+**A. Normal PowerShell: update to `lane/winfix-2`, check the checkout,
+run the non-elevated respond and parser tests.**
+
+```powershell
+cd C:\src\securityiq\agent\securityiq-agent
+git pull --ff-only
+git fetch origin
+git checkout lane/winfix-2
+git pull --ff-only
+git log -1 --oneline | Tee-Object -FilePath C:\siq-test\w5-all.txt
+Select-String -Path internal\modules\respond\quarantine_windows_test.go -Pattern "func TestRestoreWhileStoredCopyHeld" | Tee-Object -FilePath C:\siq-test\w5-all.txt -Append
+go version | Tee-Object -FilePath C:\siq-test\w5-all.txt -Append
+go test -count=1 -v ./internal/modules/respond/ ./internal/sensors/etw/ 2>&1 | Tee-Object -FilePath C:\siq-test\w5-all.txt -Append
+```
+
+The `Select-String` line must print a match. If it prints nothing, the
+checkout is stale: stop and fix the checkout first. Pass:
+`TestQuarantineRestoreRoundTrip`, `TestRestoreKeepsOwnerAndDACL`,
+`TestRestoreWhileStoredCopyHeld`, `TestRestoreLeftoverCopyIsAWarning`,
+`TestParseSecEventVM` and `TestEvtNextEmpty` PASS.
+
+**B. Administrator PowerShell: live Security log and elevated respond
+tests (one failed sign-in of a made-up account).**
+
+```powershell
+cd C:\src\securityiq\agent\securityiq-agent
+git pull --ff-only
+git log -1 --oneline | Tee-Object -FilePath C:\siq-test\w5-live.txt
+auditpol /get /subcategory:"Logon" | Tee-Object -FilePath C:\siq-test\w5-live.txt -Append
+$env:SECURITYIQ_ETW_LIVE = "1"
+go test -count=1 -v -run "TestSecurityLogLive|TestSecLogon|TestETWFileRegistryLive|TestRegistryFullPathRecordedSequence" ./internal/modules/telemetry/ 2>&1 | Tee-Object -FilePath C:\siq-test\w5-live.txt -Append
+go test -count=1 -v -run "TestQuarantineStoreDACL|TestRestoreKeepsOwnerAndDACL|TestRestoreWhileStoredCopyHeld|TestWFPEngineReadOnly|TestBlockProcess" ./internal/modules/respond/ 2>&1 | Tee-Object -FilePath C:\siq-test\w5-live.txt -Append
+Remove-Item Env:\SECURITYIQ_ETW_LIVE
+```
+
+Pass: `4625 seen: user=...\siq-test-nouser-... reason=unknown_user
+type=network`, and `--- PASS` for every respond test. On a failure, the
+`subscription:`, `callbacks=` and `records for` lines say where the event
+stopped (see #8).
+
+**C. Normal PowerShell: the whole suite.**
+
+```powershell
+cd C:\src\securityiq\agent\securityiq-agent
+git pull --ff-only
+go test -count=1 ./... 2>&1 | Tee-Object -FilePath C:\siq-test\w5-suite.txt
+```
+
+Pass: every package line starts with `ok` or says `no test files`.
+
+Send back `w5-all.txt`, `w5-live.txt` and `w5-suite.txt`.
