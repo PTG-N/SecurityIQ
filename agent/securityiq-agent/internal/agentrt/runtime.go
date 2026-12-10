@@ -19,13 +19,44 @@ import (
 // ErrQueueFull is returned by Emit when the pipeline is saturated.
 var ErrQueueFull = errors.New("event queue full; event dropped")
 
+// ErrShed is returned by Emit when an optional event is shed: the agent is
+// over its resource budget, or the queue is half full and the rest is kept
+// for essential events.
+var ErrShed = errors.New("optional event shed: agent over budget or event queue half full")
+
+// Optional reports whether events of type t are optional: high-volume
+// telemetry that the runtime sheds first under pressure. Every other type
+// (process start and exit, FIM, logons, detections, response actions,
+// posture, inventory, agent health and tamper) is essential and is dropped
+// only when the queue is completely full.
+//
+// Modules may shed more on their own (telemetry also sheds logons under
+// budget pressure); the runtime never sheds an essential type.
+func Optional(t events.Type) bool {
+	switch t {
+	case events.ImageLoad,
+		events.FileCreate, events.FileModify, events.FileDelete, events.FileRename,
+		events.NetConnect, events.NetListen, events.DNSQuery,
+		events.RegistrySet, events.RegistryDelete:
+		return true
+	}
+	return false
+}
+
 // Pipeline is the bounded in-memory queue between modules and the uploader.
 // It never blocks a module: when full, events are dropped and counted, and the
 // count is reported on the next batch so the server knows evidence is missing.
+//
+// Shedding order: optional events (see Optional) go first, when the
+// governor reports the agent over budget or when the queue is half full;
+// the other half of the queue is reserved for essential events, which are
+// never shed and are only dropped when the queue is full.
 type Pipeline struct {
 	ch      chan events.Event
 	dropped atomic.Uint64
 	invalid atomic.Uint64
+	shed    atomic.Uint64
+	shedAll atomic.Uint64 // since start, for tests and status
 }
 
 // NewPipeline returns a pipeline holding up to capacity events.
@@ -50,9 +81,18 @@ func (p *Pipeline) Drain(max int) []events.Event {
 	return out
 }
 
-// TakeDropped returns and resets the dropped+invalid counters.
+// TakeDropped returns and resets the dropped+invalid+shed counters: every
+// event that a module emitted and the server will not receive.
 func (p *Pipeline) TakeDropped() uint64 {
-	return p.dropped.Swap(0) + p.invalid.Swap(0)
+	return p.dropped.Swap(0) + p.invalid.Swap(0) + p.shed.Swap(0)
+}
+
+// Shed returns how many optional events have been shed since start.
+func (p *Pipeline) Shed() uint64 { return p.shedAll.Load() }
+
+func (p *Pipeline) countShed() {
+	p.shed.Add(1)
+	p.shedAll.Add(1)
 }
 
 // Len is the current queue depth.
@@ -155,7 +195,20 @@ func (r *moduleRuntime) Budget() module.Budget {
 
 // Emit stamps the module name and device identity (a module cannot speak for
 // another module or device), validates, and queues without blocking.
+//
+// Optional events (see Pipeline for the order):
+//   - over budget: shed before any other work, so a flood costs one type
+//     switch and one governor check per event, and observers do not see
+//     them (telemetry already sheds them before Emit in that state);
+//   - queue half full: validated and passed to observers (prevent's
+//     on-access scan), but not queued, so the rest of the queue stays free
+//     for essential events.
 func (r *moduleRuntime) Emit(e events.Event) error {
+	optional := Optional(e.Type)
+	if optional && r.host.Governor != nil && !r.host.Governor.Allow() {
+		r.host.Pipeline.countShed()
+		return ErrShed
+	}
 	e.Module = r.name
 	e.DeviceID = r.host.DeviceID
 	if e.Hostname == "" {
@@ -171,6 +224,10 @@ func (r *moduleRuntime) Emit(e events.Event) error {
 	}
 	if r.host.Notify != nil {
 		r.host.Notify(e)
+	}
+	if optional && len(r.host.Pipeline.ch) >= cap(r.host.Pipeline.ch)/2 {
+		r.host.Pipeline.countShed()
+		return ErrShed
 	}
 	select {
 	case r.host.Pipeline.ch <- e:

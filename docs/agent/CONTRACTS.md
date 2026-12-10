@@ -88,6 +88,27 @@ Every event needs `event_key` (use `events.NewID`), `event_type`, `severity`,
 `occurred_at`, `device_id` and `module`. Hashes are lowercase hex SHA-256.
 MITRE techniques look like `T1059` or `T1059.001`.
 
+### Event shedding
+
+`Runtime.Emit` sheds **optional** event types first (`agentrt.Optional`):
+`image_load`, `file_create`, `file_modify`, `file_delete`, `file_rename`,
+`network_connect`, `network_listen`, `dns_query`, `registry_set` and
+`registry_delete`. Every other type is **essential**.
+
+- While the governor reports the agent over budget (2% CPU of the machine,
+  150 MB), an optional event is dropped at once, before validation, and
+  observers do not see it. Emit returns `agentrt.ErrShed`.
+- Once the event queue (20,000 events) is half full, an optional event is
+  still validated and passed to observers, such as prevent's on-access scan,
+  but it is not queued. The other half of the queue is kept for essential
+  events.
+- An essential event is never shed. It is dropped only when the queue is
+  full (`ErrQueueFull`).
+
+Every shed event is counted in the heartbeat's `events_dropped`. A module
+may shed more on its own: telemetry also drops logons under budget
+pressure, and has its own rate limits.
+
 ## Command rules
 
 - Signed by the control-plane command key (Ed25519, or ES256 as 64-byte
