@@ -2,9 +2,11 @@
 package moduletest
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
@@ -17,6 +19,8 @@ import (
 var (
 	_ module.Runtime           = (*Runtime)(nil)
 	_ module.VerifiedArtefacts = (*Runtime)(nil)
+
+	_ module.ControlPlaneEndpoints = (*Runtime)(nil)
 )
 
 // Artefact is a pushed artefact the test pretends the agent has verified.
@@ -40,10 +44,27 @@ type Runtime struct {
 	// module.ErrNoArtefact; a kind not in module.ReadableArtefactKinds is
 	// refused, as in the real runtime.
 	Artefacts map[string]Artefact
-	mu        sync.Mutex
-	events    []events.Event
-	invalid   []error
-	completed []command.Result
+	// ControlPlane is served by ControlPlaneEndpoints. Empty (or
+	// ControlPlaneErr set) returns an error, as the real runtime does when
+	// it has no endpoint source or cannot resolve the server.
+	ControlPlane    []netip.AddrPort
+	ControlPlaneErr error
+	mu              sync.Mutex
+	events          []events.Event
+	invalid         []error
+	completed       []command.Result
+}
+
+// ControlPlaneEndpoints implements module.ControlPlaneEndpoints from
+// ControlPlane and ControlPlaneErr.
+func (r *Runtime) ControlPlaneEndpoints(context.Context) ([]netip.AddrPort, error) {
+	if r.ControlPlaneErr != nil {
+		return nil, r.ControlPlaneErr
+	}
+	if len(r.ControlPlane) == 0 {
+		return nil, errors.New("moduletest: no control-plane endpoints")
+	}
+	return append([]netip.AddrPort(nil), r.ControlPlane...), nil
 }
 
 // CompleteCommand records late results so tests can assert on them.

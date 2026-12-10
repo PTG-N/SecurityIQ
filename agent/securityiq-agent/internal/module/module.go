@@ -49,9 +49,11 @@ type Runtime interface {
 	// Emit stamps the event with this module's name, the device id, the
 	// hostname (if empty) and a new event id (if empty), then validates and
 	// queues it. Modules cannot emit on behalf of another module or device.
-	// It never blocks for long: when the
-	// queue is full or the governor is over budget the event is dropped,
-	// counted, and Emit returns an error the module may log and ignore.
+	// It never blocks for long: when the queue is full the event is
+	// dropped, counted, and Emit returns an error the module may log and
+	// ignore. Optional (high-volume) event types are shed first: while the
+	// governor is over budget, or once the queue is half full (agentrt.Optional
+	// lists them; docs/agent/CONTRACTS.md "Event shedding").
 	Emit(e events.Event) error
 	Logger() *log.Logger
 	// StateDir is a private, per-module directory for durable state.

@@ -39,7 +39,9 @@ Usage:
   devcp uploads [-json]   (artefact bundles uploaded by COLLECT_ARTEFACT)
   devcp upload get <command_id> <out-file>
   devcp token   (prints the current enrolment token)
+  devcp status  [-json]   (agent URL, CA path, token, devices, module health, event counts by type)
   devcp types   (lists the command catalogue)
+  devcp interrupt <pid>   (stop a process cleanly: Ctrl+Break to its console on Windows, SIGINT elsewhere)
 
 Every subcommand takes -dir (default ./devcp-state). The CLI talks to the
 running "devcp serve" through its loopback admin API.
@@ -92,6 +94,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = cmdUpload(rest, stdout)
 	case "token":
 		err = cmdToken(rest, stdout)
+	case "status":
+		err = cmdStatus(rest, stdout)
+	case "interrupt":
+		err = cmdInterrupt(rest, stdout)
 	case "types":
 		cmdTypes(stdout)
 	default:

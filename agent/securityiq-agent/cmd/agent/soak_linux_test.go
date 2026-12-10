@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -134,8 +135,9 @@ func TestSoakAllModules(t *testing.T) {
 	// Workload and sampling.
 	wctx, wcancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 	go func() { defer wg.Done(); s.processLoad(wctx) }()
+	go func() { defer wg.Done(); s.netLoad(wctx, agentAddr) }()
 	go func() { defer wg.Done(); s.fileLoad(wctx) }()
 	go func() { defer wg.Done(); s.collectLoad(wctx, duration) }()
 
@@ -150,6 +152,7 @@ func TestSoakAllModules(t *testing.T) {
 	s.mu.Lock()
 	sum.Queries, sum.QueriesOK, sum.Artefacts, sum.ArtefactsOK = s.queries, s.queriesOK, s.artefacts, s.artefactsOK
 	sum.ProcStarted, sum.FileOps = s.procs, s.fileOps
+	sum.DNSLookups, sum.HTTPSConns = s.dnsLookups, s.httpsConns
 	s.mu.Unlock()
 	s.writeResults(samples, sum)
 	t.Logf("\n%s", sum.text())
@@ -178,6 +181,8 @@ type soak struct {
 	waited      syscall.Rusage // summed rusage of every child this test reaped
 	procs       int
 	fileOps     int
+	dnsLookups  int
+	httpsConns  int
 	queries     int
 	queriesOK   int
 	artefacts   int
@@ -356,6 +361,35 @@ func (s *soak) fileLoad(ctx context.Context) {
 	}
 }
 
+// netLoad makes a few DNS lookups and one TLS (HTTPS port) connection every
+// 10 s, so telemetry sees dns_query and network_connect. The TLS connection
+// goes to devcp's agent listener: the sandbox may have no outbound network.
+// The handshake is expected to fail certificate checks or client-auth; only
+// the connection matters.
+func (s *soak) netLoad(ctx context.Context, tlsAddr string) {
+	names := []string{"localhost", "example.com", "github.com", "microsoft.com"}
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for i := 0; ; i++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, _ = net.DefaultResolver.LookupHost(lctx, names[i%len(names)])
+		cancel()
+		d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 3 * time.Second}, Config: &tls.Config{ServerName: "soak.invalid", MinVersion: tls.VersionTLS12}}
+		if c, err := d.DialContext(ctx, "tcp", tlsAddr); err == nil {
+			_ = c.Close()
+		}
+		s.mu.Lock()
+		s.dnsLookups++
+		s.httpsConns++
+		s.mu.Unlock()
+	}
+}
+
 // collectLoad runs one approved query a minute and one triage collection
 // half-way through.
 func (s *soak) collectLoad(ctx context.Context, duration time.Duration) {
@@ -493,6 +527,7 @@ type summary struct {
 	Queries, QueriesOK             int
 	Artefacts, ArtefactsOK         int
 	ProcStarted, FileOps           int
+	DNSLookups, HTTPSConns         int
 	GoVersion, Kernel              string
 }
 
@@ -551,13 +586,13 @@ cpu max sample    %.2f%% of machine
   agent children  %.2f%% of one core (avg; apt, dpkg, systemctl, ... started by modules)
 rss avg / max     %.1f / %.1f MB (budget 150 MB)  %s
 go heap max       %.1f MB, goroutines max %d
-workload          %d processes started, %d file operations, %d/%d queries succeeded, %d/%d artefact collections succeeded
+workload          %d processes started, %d file operations, %d DNS lookups, %d TLS connections, %d/%d queries succeeded, %d/%d artefact collections succeeded
 events at devcp   %d
 `, m.Duration, m.Samples, m.CPUs, m.GoVersion, m.Kernel,
 		m.CPUAvgMachine, verdict(m.CPUAvgMachine <= 2), m.CPUAvgMachineAfterFirstMinute, m.CPUMaxMachine,
 		m.SelfAvgCore, m.AgentChildAvgCore,
 		m.RSSAvgMB, m.RSSMaxMB, verdict(m.RSSMaxMB <= 150), m.HeapMaxMB, m.GoroutinesMax,
-		m.ProcStarted, m.FileOps, m.QueriesOK, m.Queries, m.ArtefactsOK, m.Artefacts, m.Events)
+		m.ProcStarted, m.FileOps, m.DNSLookups, m.HTTPSConns, m.QueriesOK, m.Queries, m.ArtefactsOK, m.Artefacts, m.Events)
 }
 
 func (s *soak) writeResults(ss []sample, sum summary) {

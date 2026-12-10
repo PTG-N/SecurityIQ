@@ -36,6 +36,7 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | --- | --- | --- | --- |
 | `module.SoftwarePackages` | `FetchSoftwarePackage(ctx, softwareId)` | `software` | `agentrt.Host.Packages` → signed manifest + streamed package (WIRE.md "Software packages") |
 | `module.ArtefactUploads` | `UploadArtefact(ctx, commandID, r io.ReaderAt, size, sha256) (ref, error)` | `collect` | `agentrt.Host.Uploads` → chunked upload (WIRE.md "Artefact upload") |
+| `module.ControlPlaneEndpoints` | `ControlPlaneEndpoints(ctx) ([]netip.AddrPort, error)` | `respond` (isolation agent permit, SR2-03) | `agentrt.Host.ControlPlane` → `agentrt.ControlPlaneResolver` for the configured `server_url`: the URL's port (443 when absent); its IP literal, or the addresses the agent resolves for its host (system resolver, cached 5 min; unspecified and multicast addresses dropped). A failed lookup or no usable address is an error, never stale or empty. The agent's transport uses no proxy |
 | `module.VerifiedArtefacts` | `ReadVerifiedArtefact(kind) (data []byte, version string, err error)` | `collect` (query catalogue), `prevent` (YARA and hash sets), `patch` (catalogue) — adoption is up to each lane | `agentrt.Host.Artefacts` → `agent.ReadVerifiedArtifact`: `<kind>/current` must equal a `<kind>/<version>` whose `.sig` verifies with the command-key ring (the enrolment key, or the keys a stored rotation allows now), on every call |
 
 `ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
@@ -45,7 +46,9 @@ software packages are refused. `module.ErrNoArtefact` means nothing of that
 kind is installed (use built-in defaults); any other error means an
 artefact exists but did not verify, and the module must refuse it, never
 read the file itself. Modules never get the command key.
-`moduletest.Runtime.Artefacts` serves fake artefacts in unit tests.
+`moduletest.Runtime.Artefacts` serves fake artefacts in unit tests, and
+`moduletest.Runtime.ControlPlane` / `ControlPlaneErr` fake endpoints (empty
+means an error).
 
 `UploadArtefact` hashes `r` once and refuses a size or SHA-256 mismatch
 before sending anything; it then sends 4 MiB chunks from the server's
@@ -87,6 +90,27 @@ redacted the same way.
 Every event needs `event_key` (use `events.NewID`), `event_type`, `severity`,
 `occurred_at`, `device_id` and `module`. Hashes are lowercase hex SHA-256.
 MITRE techniques look like `T1059` or `T1059.001`.
+
+### Event shedding
+
+`Runtime.Emit` sheds **optional** event types first (`agentrt.Optional`):
+`image_load`, `file_create`, `file_modify`, `file_delete`, `file_rename`,
+`network_connect`, `network_listen`, `dns_query`, `registry_set` and
+`registry_delete`. Every other type is **essential**.
+
+- While the governor reports the agent over budget (2% CPU of the machine,
+  150 MB), an optional event is dropped at once, before validation, and
+  observers do not see it. Emit returns `agentrt.ErrShed`.
+- Once the event queue (20,000 events) is half full, an optional event is
+  still validated and passed to observers, such as prevent's on-access scan,
+  but it is not queued. The other half of the queue is kept for essential
+  events.
+- An essential event is never shed. It is dropped only when the queue is
+  full (`ErrQueueFull`).
+
+Every shed event is counted in the heartbeat's `events_dropped`. A module
+may shed more on its own: telemetry also drops logons under budget
+pressure, and has its own rate limits.
 
 ## Command rules
 
@@ -211,7 +235,7 @@ duplicate (`linux-telemetry-respond.md` item 2).
 | `hash_max_bytes` | 256 MiB | 1 B – 4 GiB; larger process images are not hashed for `BLOCK_HASH` |
 | `isolation.allow_dns` | `true` | While isolated, outbound DNS (UDP/TCP 53) to the host's configured resolvers (WFP) or any server (netsh fallback) |
 | `isolation.allow_dhcp` | `true` | While isolated, DHCPv4 (68↔67) and DHCPv6 (546↔547), so a lease can renew |
-| `isolation.allow_agent` | `false` | While isolated, outbound TCP from the agent's own executable running as SYSTEM, to the control plane's addresses and port only (SR2-03). No permit is added until the runtime supplies the control-plane endpoint (proposals/windows-control-plane-endpoint.md) |
+| `isolation.allow_agent` | `false` | While isolated, outbound TCP from the agent's own executable running as SYSTEM, to the control plane's addresses and port only (SR2-03). The endpoints come from the runtime's `module.ControlPlaneEndpoints` (refreshed every 5 min); when it fails, no permit is added |
 | `isolation.allow_hosts_any_process` | `false` | `false`: allow hosts reachable by the agent only, outbound (WFP: agent image AND SYSTEM; Linux: agent uid). `true`: every process, both directions (VPN gateway, IR host that connects in) |
 | `isolation.dns_dhcp_any_process` | `false` | `false`: DNS only from SYSTEM / NETWORK SERVICE (Windows) or root / systemd-resolve (Linux); Windows DHCP only from SYSTEM / LOCAL SERVICE / NETWORK SERVICE. `true`: every process |
 

@@ -188,6 +188,11 @@ func New(cfg Config) (*Agent, error) {
 	a.host.Complete = a.addResult
 	a.host.Packages = a.fetchSoftwarePackage
 	a.host.Artefacts = a.readVerifiedArtefact
+	if cp, err := agentrt.NewControlPlaneResolver(cfg.ServerURL); err == nil {
+		a.host.ControlPlane = cp.Endpoints // respond's isolation agent permit (SR2-03)
+	} else {
+		logger.Printf("control-plane endpoints unavailable to modules: %v", err)
+	}
 	if err := a.registry.Register(&controlModule{a: a}); err != nil {
 		return nil, err
 	}
@@ -391,6 +396,7 @@ func (a *Agent) sessionLoop(ctx context.Context) {
 		}
 		backoff.reset()
 		a.markDelivered(sent.results)
+		a.keys.ObserveSession() // high-water mark for key rotation (SR2-01)
 		if a.cfg.OnSessionOK != nil {
 			a.cfg.OnSessionOK()
 		}
@@ -497,6 +503,7 @@ func (a *Agent) handleCommand(ctx context.Context, c command.Command) {
 			Detail: err.Error(), FinishedAt: time.Now().UTC()})
 		return
 	}
+	a.keys.Observe(c.IssuedAt) // server-signed time: high-water mark (SR2-01)
 	a.commandsRun.Add(1)
 	go func() {
 		defer a.commandsRun.Done()

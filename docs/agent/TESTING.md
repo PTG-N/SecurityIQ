@@ -47,7 +47,9 @@ How the test works: you run two programs on the same VM.
   exactly as it would to the real server.
 
 You will use three windows: window 1 runs devcp, window 2 runs the agent,
-window 3 is where you type test commands.
+window 3 is where you type test commands. On Windows, the CPU and memory
+step (W14) is a single script in one administrator window, and it starts
+both programs itself.
 
 **Sending results back.** Every file named under "Send back" goes into one
 folder (`C:\siq-test` on Windows, `~/siq-test` on Linux and Mac). At the
@@ -312,10 +314,93 @@ key` and `policy version ... re-signed`. Both `send` lines print
 **Send back:** `w13.txt`, and the lines in window 2 that mention
 `command key`.
 
-### W14. CPU and memory over 30 minutes
+### W14. CPU and memory over 30 minutes (one command)
 
 The limits are **under 2% average CPU** (of the whole machine) and
 **under 150 MB memory**.
+
+One script does the whole step in **one administrator window**. It builds
+fresh programs, starts devcp and the agent in the background, loads the test
+policy, makes some light activity, measures the agent, and stops everything.
+You do not need windows 1, 2 and 3 for this step.
+
+**Before:** stop the agent and devcp from W4 to W13 if they are still running
+(Ctrl+C in windows 1 and 2). The script refuses to start while an old
+`securityiq-agent.exe` or `devcp.exe` is running. Instead of closing them,
+you can add `-StopOld` to the command.
+
+**Do** (administrator window). This is one line:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\src\securityiq\agent\securityiq-agent\cmd\devcp\scripts\windows-soak.ps1
+```
+
+It takes about 32 minutes. Leave the window open; you may use the VM
+normally. For a quick try first, add ` -Minutes 5` to the end of the line.
+
+What it does:
+
+1. It checks that the window is elevated. If it is not, it says so and
+   stops.
+2. It builds both programs from `C:\src\securityiq` into a **new** folder,
+   `C:\siq-run\<date-time>\bin`. Old programs in `C:\siq-test` are never
+   used.
+3. It starts devcp hidden, on free ports, and reads the agent address, the
+   CA file and the enrolment token from `devcp status -json`.
+4. It starts the agent hidden, with a new state folder, then waits for
+   `ENROL` and `HELLO`. It loads `examples\test-policy.json` and waits up to
+   90 s for every module to report `healthy`.
+5. Every 10 seconds it:
+   - starts `whoami` and a `ping` that the next round stops;
+   - creates, appends to, renames and deletes small files in the temp folder;
+   - looks up three DNS names;
+   - every third round, makes one HTTPS request to www.microsoft.com.
+6. Every 10 seconds it records the agent's CPU (as a share of all cores)
+   and memory in `usage.csv`.
+7. It stops the agent and devcp with Ctrl+Break, so they shut down
+   properly. It does this at the end, after an error, and after Ctrl+C.
+8. It writes `summary.txt`.
+
+**Pass:** the last lines are
+
+```
+Send back this one folder (zip it). It holds no keys:
+    C:\siq-run\<date-time>\send-back
+```
+
+and `summary.txt` in that folder starts with `RESULT PASS`, with
+`cpu avg ... PASS` and `working set max ... PASS`.
+
+`summary.txt` also shows:
+
+- the health of each module at the start and at the end;
+- the events devcp received, by type: there should be `process_start`,
+  `process_exit`, `file_create` and `file_delete`, and on most VMs
+  `dns_query` and `network_connect`.
+
+If you stop the script with Ctrl+C, it still cleans up and writes the
+summary, which then says `stopped early (Ctrl+C)`.
+
+**Send back:** zip the `send-back` folder. Do not send the `private` folder
+next to it: it holds the test keys and the agent state.
+
+If the script itself fails (for example, PowerShell refuses to run it), use
+the manual W14 below and say what the script printed.
+
+**Optional, noisy machine.** This is the same step with a file flood
+(thousands of file operations a second) for the whole run. It checks that
+the agent sheds work instead of going over budget:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\src\securityiq\agent\securityiq-agent\cmd\devcp\scripts\windows-soak.ps1 -Minutes 10 -Noisy
+```
+
+A `FAIL` on CPU here is a useful result. Send that folder back as well.
+
+#### W14 manual fallback (three windows)
+
+Use this only if the script cannot run. It needs devcp running (W4) and the
+agent running (W5).
 
 **Do:** leave the agent running and use the VM normally. In window 3, run
 this one line. It takes a sample every 10 seconds for 30 minutes:

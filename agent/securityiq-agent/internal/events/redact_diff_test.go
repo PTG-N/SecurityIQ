@@ -58,6 +58,11 @@ func redactCorpus(n int) []string {
 		"bearer ", "eyJabcdefghij.abcdefghij.abcdefghij", "ghp_", "gho_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"github_pat_", "xoxb-", "AKIA", "ABCDEFGHIJKLMNOP", "\"q u\"", "'s q'", "\"", "'", "x", "S3cret", "42",
 		"C:\\Program Files\\", "/usr/bin/", "ſ", "\u212A", "é", "[REDACTED]", "cmd", "Command",
+		// Security review 2 forms.
+		"sqlcmd ", "OSQL.exe ", "bcp ", "-P ", "-PS3cret", "docker ", "podman ", "login ", "/USER:d\\u ",
+		"-U ", "u%S3cret", "secretsdump.py ", "impacket-wmiexec ", "corp/admin:", "@10.0.0.1", "ldapsearch ",
+		"-w ", "-W ", "-passin ", "-passout ", "pass:", "env:", "7z ", "7z.exe ", "unrar ", "-pS3cret",
+		"psexec ", "PsExec64.exe ", "rdesktop ", "ConvertTo-SecureString ", "-String ", "-AsPlainText ", "-Force ",
 	}
 	r := rand.New(rand.NewSource(1))
 	for i := 0; i < n; i++ {
