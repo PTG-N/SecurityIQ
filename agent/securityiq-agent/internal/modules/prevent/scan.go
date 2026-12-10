@@ -1,8 +1,8 @@
 package prevent
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -39,6 +39,11 @@ type Finding struct {
 	Technique   string          `json:"mitre_technique,omitempty"`
 	Tactic      string          `json:"mitre_tactic,omitempty"`
 	Strings     []string        `json:"strings,omitempty"`
+	// Member is set when the finding is inside an archive: the path of the
+	// member, nested levels separated by '!'.
+	Member       string `json:"member,omitempty"`
+	HashAlgo     string `json:"hash_algo,omitempty"` // hash findings: sha256, sha1 or md5
+	MemberSHA256 string `json:"member_sha256,omitempty"`
 }
 
 // FileResult is the outcome of scanning one file.
@@ -50,9 +55,26 @@ type FileResult struct {
 	Severity events.Severity `json:"severity,omitempty"`
 	Findings []Finding       `json:"findings,omitempty"`
 	// ContentTruncated: rules saw only the first Limits.MaxScanBytes bytes.
-	ContentTruncated bool   `json:"content_truncated,omitempty"`
-	Reason           string `json:"reason,omitempty"` // why skipped or errored
+	ContentTruncated bool         `json:"content_truncated,omitempty"`
+	Reason           string       `json:"reason,omitempty"` // why skipped or errored
+	Archive          *ArchiveInfo `json:"archive,omitempty"`
+	SHA1             string       `json:"sha1,omitempty"` // only while a hash set uses SHA-1
+	MD5              string       `json:"md5,omitempty"`  // only while a hash set uses MD5
+	// RulesIncomplete: the pattern-verification budget ran out while a
+	// string was unverified, so a rule may have been missed (SR-11). The
+	// file is reported suspicious with RuleScanIncomplete.
+	RulesIncomplete bool `json:"rules_incomplete,omitempty"`
+	// Suppressed counts findings dropped by ignore_rules.
+	Suppressed int `json:"suppressed,omitempty"`
+	// Cached: the verdict came from the scan cache (file unchanged since a
+	// clean scan with the same engine).
+	Cached bool `json:"cached,omitempty"`
 }
+
+// RuleScanIncomplete is the finding raised when rule matching could not
+// finish within its budget (security review SR-11): the file is reported
+// suspicious instead of clean.
+const RuleScanIncomplete = "SIQ.Heuristics.Scan.Incomplete"
 
 // Engine is an immutable pair of verified signature sets. A nil *Engine
 // means nothing verified is loaded, and every scan is refused.
@@ -60,6 +82,11 @@ type Engine struct {
 	Rules    *RuleSet
 	Hashes   *HashSet
 	Versions []string // artefact versions, for reporting
+	// AllowPaths are policy allow-list paths (globs or prefixes, matched
+	// like exclusions). Files there are hashed and still flagged by a
+	// block-listed hash, but rules, heuristics and archive expansion are
+	// skipped.
+	AllowPaths []string
 }
 
 // Limits bound one scan. Zero values are replaced by DefaultLimits.
@@ -73,6 +100,7 @@ type Limits struct {
 	BudgetWait     time.Duration // how long to wait for the governor before giving up
 	FollowSymlinks bool
 	Exclusions     []string
+	Archive        ArchiveLimits
 }
 
 // DefaultLimits are used for any zero field.
@@ -112,6 +140,7 @@ func (l Limits) withDefaults() Limits {
 	if l.BudgetWait <= 0 {
 		l.BudgetWait = d.BudgetWait
 	}
+	l.Archive = l.Archive.withDefaults()
 	return l
 }
 
@@ -169,6 +198,20 @@ func excluded(path string, exclusions []string) bool {
 type scanBuffer struct {
 	content []byte
 	chunk   []byte
+	member  []byte // archive member content
+	mchunk  []byte
+	// pace, when set, is asked before each archive member; false stops
+	// the expansion (resource governor).
+	pace func() bool
+	// cache, when set, lets unchanged files that were clean skip the scan.
+	cache *ScanCache
+}
+
+func (sb *scanBuffer) memberChunk() []byte {
+	if sb.mchunk == nil {
+		sb.mchunk = make([]byte, 64<<10)
+	}
+	return sb.mchunk
 }
 
 // ScanFile hashes and inspects one regular file.
@@ -193,6 +236,14 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 		return res
 	}
 	res.Size = fi.Size()
+	var id fileID
+	idOK := false
+	if sb.cache != nil {
+		if id, idOK = fileIdentity(f, fi); idOK && sb.cache.Hit(path, id) {
+			res.Verdict, res.Cached = VerdictClean, true
+			return res
+		}
+	}
 	if res.Size > lim.MaxFileSize {
 		res.Verdict, res.Reason = VerdictSkipped, fmt.Sprintf("larger than max_file_size (%d bytes)", lim.MaxFileSize)
 		return res
@@ -201,7 +252,10 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 		sb.chunk = make([]byte, 256<<10)
 	}
 	sb.content = sb.content[:0]
-	h := sha256.New()
+	if want := min(res.Size, lim.MaxScanBytes); int64(cap(sb.content)) < want {
+		sb.content = make([]byte, 0, want) // one allocation instead of doubling
+	}
+	h := e.Hashes.newDigester()
 	var total int64
 	for {
 		n, rerr := f.Read(sb.chunk)
@@ -232,43 +286,105 @@ func (e *Engine) ScanFile(path string, lim Limits, sb *scanBuffer) FileResult {
 		}
 	}
 	res.Size = total
-	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
-	res.SHA256 = hex.EncodeToString(sum[:])
-	e.judge(&res, sum, sb.content)
+	pathAllowed := len(e.AllowPaths) > 0 && excluded(path, e.AllowPaths)
+	if e.collect(&res, h.sum(), sb.content, f, !pathAllowed) {
+		return res
+	}
+	if pathAllowed {
+		if len(res.Findings) == 0 {
+			res.Verdict, res.Reason = VerdictAllowed, "path allow-listed"
+			return res
+		}
+		e.finalize(&res) // a block-listed hash still counts
+		return res
+	}
+	if !lim.Archive.Disabled {
+		if af := archiveFormat(sb.content); af != "" {
+			var ra io.ReaderAt = f
+			if !res.ContentTruncated {
+				ra = bytes.NewReader(sb.content) // already in memory
+			}
+			e.scanArchive(&res, af, ra, res.Size, lim, sb)
+		}
+	}
+	e.finalize(&res)
+	if idOK && res.Verdict == VerdictClean && !res.RulesIncomplete && (res.Archive == nil || res.Archive.Incomplete == "") {
+		sb.cache.Put(path, id)
+	}
 	return res
 }
 
 // ScanBytes inspects an in-memory buffer as if it were a file of that size.
 func (e *Engine) ScanBytes(name string, data []byte) FileResult {
-	sum := sha256.Sum256(data)
-	res := FileResult{Path: name, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
-	e.judge(&res, sum, data)
+	res := FileResult{Path: name, Size: int64(len(data))}
+	e.judge(&res, digestBytes(e.Hashes, data), data, nil)
 	return res
 }
 
-func (e *Engine) judge(res *FileResult, sum [32]byte, content []byte) {
-	allowed, blocked := e.Hashes.Lookup(sum)
-	if allowed {
-		res.Verdict = VerdictAllowed
+func (e *Engine) judge(res *FileResult, d digests, content []byte, ra io.ReaderAt) {
+	if e.collect(res, d, content, ra, true) {
 		return
 	}
-	if blocked != nil {
-		name := blocked.name
-		if name == "" {
-			name = "blocklisted hash"
-		}
-		res.Findings = append(res.Findings, Finding{Source: "hash", Rule: blocked.source,
-			Description: name, Severity: blocked.severity})
+	e.finalize(res)
+}
+
+func blockFinding(b *blockInfo) Finding {
+	name := b.name
+	if name == "" {
+		name = "blocklisted hash"
 	}
-	if e.Rules != nil {
-		for _, m := range e.Rules.Scan(content, res.Size) {
+	return Finding{Source: "hash", Rule: b.source, Description: name, Severity: b.severity, HashAlgo: b.algo}
+}
+
+// collect adds hash and (when rules is true) rule findings for one file or
+// member. It returns true, with the verdict set, when the content is
+// allow-listed by hash.
+func (e *Engine) collect(res *FileResult, d digests, content []byte, ra io.ReaderAt, rules bool) bool {
+	res.SHA256 = hex.EncodeToString(d.sha256[:])
+	if d.hasSHA1 {
+		res.SHA1 = hex.EncodeToString(d.sha1[:])
+	}
+	if d.hasMD5 {
+		res.MD5 = hex.EncodeToString(d.md5[:])
+	}
+	allowed, blocked := e.Hashes.LookupDigests(d)
+	if allowed {
+		res.Verdict = VerdictAllowed
+		return true
+	}
+	if blocked != nil {
+		res.Findings = append(res.Findings, blockFinding(blocked))
+	}
+	if rules && e.Rules != nil {
+		ms, incomplete := e.Rules.ScanDetail(content, res.Size, ra)
+		if incomplete {
+			res.RulesIncomplete = true
+			res.Findings = append(res.Findings, Finding{Source: "heuristic", Rule: RuleScanIncomplete,
+				Description: "pattern verification budget exhausted; rules may have been missed", Severity: events.SevMedium})
+		}
+		for _, m := range ms {
 			res.Findings = append(res.Findings, Finding{Source: "yara", Rule: m.Rule.Name,
 				Description: m.Rule.Description, Severity: m.Rule.Severity,
 				Technique: m.Rule.Technique, Tactic: m.Rule.Tactic, Strings: m.Strings})
 		}
 	}
+	return false
+}
+
+// finalize drops ignored rules and derives the verdict and severity from
+// the remaining findings.
+func (e *Engine) finalize(res *FileResult) {
+	kept := res.Findings[:0]
+	for _, f := range res.Findings {
+		if f.Source != "hash" && e.Hashes.ignored(f.Rule) {
+			res.Suppressed++
+			continue
+		}
+		kept = append(kept, f)
+	}
+	res.Findings = kept
 	res.Verdict = VerdictClean
+	res.Severity = ""
 	for _, f := range res.Findings {
 		if sevRank(f.Severity) > sevRank(res.Severity) {
 			res.Severity = f.Severity
@@ -293,6 +409,9 @@ type Summary struct {
 	Malicious    int           `json:"malicious"`
 	Suspicious   int           `json:"suspicious"`
 	Allowlisted  int           `json:"allowlisted"`
+	Cached       int           `json:"cached"` // unchanged since a clean scan; not read
+	ResumedAfter string        `json:"resumed_after,omitempty"`
+	LastPath     string        `json:"-"` // last file handled, for checkpoints
 	Truncated    bool          `json:"truncated"`
 	StopReason   string        `json:"stop_reason,omitempty"`
 	Duration     time.Duration `json:"-"`
@@ -312,18 +431,46 @@ type walker struct {
 	sb       scanBuffer
 	onFile   func(FileResult)
 	sleep    func(time.Duration)
+	opts     ScanOptions
+	resume   []string // components of the checkpoint path below root
+	resuming bool
+}
+
+// ScanOptions are the optional parts of a tree scan.
+type ScanOptions struct {
+	// Cache lets unchanged clean files skip the scan (scheduled scans).
+	Cache *ScanCache
+	// ResumeAfter is the last file a previous, interrupted scan of the
+	// same root handled: files up to it in walk order are skipped.
+	ResumeAfter string
+	// Progress is called after each file with the running summary.
+	Progress func(s *Summary)
 }
 
 // ScanTree walks root (a file or a directory) and scans every regular file
 // within the limits. onFinding is called for each malicious or suspicious
 // file, up to lim.MaxFindings. The scan never mutates the files it reads.
 func (e *Engine) ScanTree(ctx context.Context, root string, lim Limits, budget module.Budget, onFinding func(FileResult)) Summary {
+	return e.ScanTreeOpts(ctx, root, lim, budget, onFinding, ScanOptions{})
+}
+
+// ScanTreeOpts is ScanTree with a cache, resumption and progress callback.
+func (e *Engine) ScanTreeOpts(ctx context.Context, root string, lim Limits, budget module.Budget, onFinding func(FileResult), opts ScanOptions) Summary {
 	lim = lim.withDefaults()
 	start := time.Now()
 	sum := Summary{Root: root}
 	w := &walker{ctx: ctx, eng: e, lim: lim, budget: budget, sum: &sum,
 		deadline: start.Add(lim.MaxDuration), visited: map[string]bool{}, onFile: onFinding,
-		sleep: time.Sleep}
+		sleep: time.Sleep, opts: opts}
+	w.sb.cache = opts.Cache
+	w.sb.pace = func() bool { return w.waitBudget() == nil }
+	if opts.ResumeAfter != "" {
+		if rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(opts.ResumeAfter)); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			w.resume = strings.Split(rel, string(filepath.Separator))
+			w.resuming = true
+			sum.ResumedAfter = opts.ResumeAfter
+		}
+	}
 	excl := append(append([]string(nil), lim.Exclusions...), systemExclusions()...)
 	w.lim.Exclusions = excl
 
@@ -366,9 +513,14 @@ func (w *walker) gate() error {
 	if time.Now().After(w.deadline) {
 		return w.stop("max_duration reached")
 	}
-	if w.sum.FilesScanned+w.sum.FilesSkipped+w.sum.Errors >= w.lim.MaxFiles {
+	if w.sum.FilesScanned+w.sum.FilesSkipped+w.sum.Errors+w.sum.Cached >= w.lim.MaxFiles {
 		return w.stop("max_files reached")
 	}
+	return w.waitBudget()
+}
+
+// waitBudget waits for the resource governor, up to BudgetWait.
+func (w *walker) waitBudget() error {
 	if w.budget == nil || w.budget.Allow() {
 		return nil
 	}
@@ -404,6 +556,23 @@ func (w *walker) walkDir(dir string, depth int) error {
 	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 	for _, ent := range ents {
 		p := filepath.Join(dir, ent.Name())
+		if w.resuming && depth < len(w.resume) {
+			// Skip what the interrupted scan already did. Entries sort by
+			// name, so everything before the checkpoint's component at
+			// this depth is done; the component itself is a directory to
+			// enter or the last file handled.
+			switch c := w.resume[depth]; {
+			case ent.Name() < c:
+				continue
+			case ent.Name() == c && depth == len(w.resume)-1:
+				w.resuming = false
+				continue
+			case ent.Name() == c && ent.IsDir():
+				// descend below, still resuming
+			default:
+				w.resuming = false
+			}
+		}
 		if excluded(p, w.lim.Exclusions) {
 			if ent.IsDir() {
 				w.sum.DirsSkipped++
@@ -415,6 +584,12 @@ func (w *walker) walkDir(dir string, depth int) error {
 		mode := ent.Type()
 		if mode&os.ModeSymlink != 0 {
 			if !w.lim.FollowSymlinks {
+				w.sum.FilesSkipped++
+				continue
+			}
+			// Never follow a link to a share or device (SR-04): stat on
+			// it would already authenticate to the remote host.
+			if target, err := os.Readlink(p); err != nil || remotePrefix(target) || driveIsRemote(target) {
 				w.sum.FilesSkipped++
 				continue
 			}
@@ -456,12 +631,20 @@ func (w *walker) file(p string) error {
 		return err
 	}
 	r := w.eng.ScanFile(p, w.lim, &w.sb)
+	w.sum.LastPath = p
+	if w.opts.Progress != nil {
+		defer w.opts.Progress(w.sum)
+	}
 	switch r.Verdict {
 	case VerdictSkipped:
 		w.sum.FilesSkipped++
 		return nil
 	case VerdictError:
 		w.sum.Errors++
+		return nil
+	}
+	if r.Cached {
+		w.sum.Cached++
 		return nil
 	}
 	w.sum.FilesScanned++

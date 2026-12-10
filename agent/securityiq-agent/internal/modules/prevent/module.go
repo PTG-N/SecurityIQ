@@ -2,12 +2,15 @@ package prevent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +65,11 @@ type Module struct {
 	queued    sync.Map // path -> struct{}, dedupes the on-access queue
 	dropped   atomic.Int64
 	scheduled atomic.Int64 // completed scheduled scans, for tests
+	resumed   atomic.Int64 // scheduled scans stopped early with a checkpoint
+	// schedRunning: one scheduled scan (full or quick) at a time.
+	schedRunning atomic.Bool
+	cacheMu      sync.Mutex
+	cache        *ScanCache
 
 	now func() time.Time
 
@@ -286,10 +294,34 @@ func (m *Module) emitFileResult(r FileResult, trigger, scanID, commandID string)
 		"verdict": string(r.Verdict), "trigger": trigger, "scan_id": scanID,
 		"findings": findingsRaw(r.Findings), "content_truncated": r.ContentTruncated,
 	}
+	if r.RulesIncomplete {
+		raw["rules_incomplete"] = true
+	}
+	if r.Archive != nil {
+		raw["archive"] = map[string]interface{}{"format": r.Archive.Format, "members": r.Archive.Members,
+			"bytes": r.Archive.Bytes, "encrypted": r.Archive.Encrypted, "skipped": r.Archive.Skipped,
+			"incomplete": r.Archive.Incomplete}
+	}
+	if r.SHA1 != "" {
+		raw["sha1"] = r.SHA1
+	}
+	if r.MD5 != "" {
+		raw["md5"] = r.MD5
+	}
+	if r.Suppressed > 0 {
+		raw["suppressed"] = r.Suppressed
+	}
 	file := &events.File{Path: r.Path, SHA256: r.SHA256, Size: r.Size}
 	m.emit(events.Event{Type: events.ScanResult, Severity: sev, File: file, Rule: rule,
 		ResponseStatus: events.RespDetected, CommandID: commandID, Raw: raw})
 	if r.Verdict == VerdictMalicious {
+		// Detection only: QUARANTINE_FILE needs approval through the decision
+		// gates, and no policy allows automatic quarantine yet
+		// (docs/agent/proposals/prevent-auto-quarantine.md). The console can
+		// raise the approval with these parameters; for an archive member it
+		// is the archive on disk that is quarantined.
+		raw["recommended_action"] = map[string]interface{}{"type": "QUARANTINE_FILE",
+			"params": map[string]interface{}{"path": r.Path, "sha256": r.SHA256}}
 		f2 := *file
 		r2 := *rule
 		m.emit(events.Event{Type: events.Detection, Severity: sev, File: &f2, Rule: &r2,
@@ -307,6 +339,13 @@ func findingsRaw(fs []Finding) []interface{} {
 		if f.Technique != "" {
 			item["mitre_technique"] = f.Technique
 		}
+		if f.Member != "" {
+			item["member"] = f.Member
+			item["member_sha256"] = f.MemberSHA256
+		}
+		if f.HashAlgo != "" {
+			item["hash_algo"] = f.HashAlgo
+		}
 		if len(f.Strings) > 0 {
 			ss := make([]interface{}, len(f.Strings))
 			for i, s := range f.Strings {
@@ -319,7 +358,7 @@ func findingsRaw(fs []Finding) []interface{} {
 	return out
 }
 
-func summaryRaw(s Summary, trigger, scanID string, versions []string) map[string]interface{} {
+func summaryRaw(s Summary, trigger, scanID string, versions []string, kind string) map[string]interface{} {
 	vs := make([]interface{}, len(versions))
 	for i, v := range versions {
 		vs[i] = v
@@ -331,10 +370,11 @@ func summaryRaw(s Summary, trigger, scanID string, versions []string) map[string
 		"malicious": s.Malicious, "suspicious": s.Suspicious, "allowlisted": s.Allowlisted,
 		"truncated": s.Truncated, "stop_reason": s.StopReason,
 		"duration_ms": s.Duration.Milliseconds(), "signature_sets": vs,
+		"cached": s.Cached, "scan_kind": kind, "resumed_after": s.ResumedAfter,
 	}
 }
 
-func (m *Module) emitSummary(s Summary, trigger, scanID, commandID string, versions []string) {
+func (m *Module) emitSummary(s Summary, trigger, scanID, commandID string, versions []string, kind string) {
 	sev := events.SevInfo
 	switch {
 	case s.Malicious > 0:
@@ -343,7 +383,7 @@ func (m *Module) emitSummary(s Summary, trigger, scanID, commandID string, versi
 		sev = events.SevLow
 	}
 	m.emit(events.Event{Type: events.ScanResult, Severity: sev, CommandID: commandID,
-		Raw: summaryRaw(s, trigger, scanID, versions)})
+		Raw: summaryRaw(s, trigger, scanID, versions, kind)})
 }
 
 // ---- scans -----------------------------------------------------------------------
@@ -352,9 +392,23 @@ func (m *Module) emitSummary(s Summary, trigger, scanID, commandID string, versi
 var errNoEngine = errors.New("no verified signature set loaded; refusing to scan")
 
 func (m *Module) runScan(ctx context.Context, root, trigger, commandID string) (Summary, error) {
+	return m.runScanOpts(ctx, root, trigger, commandID, scanRun{})
+}
+
+// scanRun carries the scheduled-scan extras for runScanOpts.
+type scanRun struct {
+	opts     ScanOptions
+	maxDepth int    // overrides limits.max_depth when > 0 (quick scans)
+	kind     string // "full", "quick" or "" (on demand)
+}
+
+func (m *Module) runScanOpts(ctx context.Context, root, trigger, commandID string, run scanRun) (Summary, error) {
 	p := m.policy()
 	if !p.IsEnabled() {
 		return Summary{Root: root}, errors.New("prevent is disabled by policy")
+	}
+	if err := localAbs(root); err != nil {
+		return Summary{Root: root}, err // SR-04: never touch a network path
 	}
 	eng := m.engine.Load()
 	if eng == nil {
@@ -368,13 +422,16 @@ func (m *Module) runScan(ctx context.Context, root, trigger, commandID string) (
 	defer func() { <-m.scanSem }()
 	scanID := events.NewID(m.now())
 	lim := p.ScanLimits()
+	if run.maxDepth > 0 {
+		lim.MaxDepth = run.maxDepth
+	}
 	if sd := m.rt.StateDir(); sd != "" {
 		lim.Exclusions = append(lim.Exclusions, sd) // never scan our own state
 	}
-	s := eng.ScanTree(ctx, root, lim, m.rt.Budget(), func(r FileResult) {
+	s := eng.ScanTreeOpts(ctx, root, lim, m.rt.Budget(), func(r FileResult) {
 		m.emitFileResult(r, trigger, scanID, commandID)
-	})
-	m.emitSummary(s, trigger, scanID, commandID, eng.Versions)
+	}, run.opts)
+	m.emitSummary(s, trigger, scanID, commandID, eng.Versions, run.kind)
 	return s, nil
 }
 
@@ -394,7 +451,12 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 		res.Status, res.Detail = command.Failed, "module not started"
 		return res
 	}
-	path := filepath.Clean(c.Params["path"])
+	raw := c.Params["path"]
+	if err := localAbs(raw); err != nil {
+		res.Status, res.Detail = command.Failed, err.Error()
+		return res
+	}
+	path := filepath.Clean(raw)
 	s, err := m.runScan(ctx, path, "on_demand", c.ID)
 	if err != nil {
 		res.Status, res.Detail = command.Failed, err.Error()
@@ -416,7 +478,7 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 	if eng != nil {
 		versions = eng.Versions
 	}
-	out := summaryRaw(s, "on_demand", "", versions)
+	out := summaryRaw(s, "on_demand", "", versions, "")
 	delete(out, "summary")
 	delete(out, "scan_id")
 	out["findings"] = findings
@@ -437,6 +499,9 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 // emits events for a flagged verdict. It is the on-access entry point the
 // telemetry module will call (docs/agent/proposals/prevent-on-access-hook.md).
 func (m *Module) ScanFileNow(path string) (FileResult, error) {
+	if err := localAbs(path); err != nil {
+		return FileResult{Path: path, Verdict: VerdictSkipped, Reason: err.Error()}, err
+	}
 	eng := m.engine.Load()
 	if eng == nil || !m.policy().IsEnabled() {
 		return FileResult{Path: path, Verdict: VerdictSkipped}, errNoEngine
@@ -495,6 +560,9 @@ func (m *Module) OnFileEvent(ev events.Event) {
 	case events.FileCreate, events.FileModify, events.FileRename, events.FIMChange:
 	default:
 		return
+	}
+	if localAbs(ev.File.Path) != nil {
+		return // a file on a share or device: never opened by the agent (SR-04)
 	}
 	if _, dup := m.queued.LoadOrStore(ev.File.Path, struct{}{}); dup {
 		return
@@ -600,11 +668,39 @@ func (m *Module) checkCanaries() {
 
 // ---- background loop -----------------------------------------------------------
 
+// Scan kinds for scheduled scans.
+const (
+	kindFull  = "full"
+	kindQuick = "quick"
+)
+
+// resumeRetry is how long a scheduled scan that stopped early (resource
+// budget, max_duration, shutdown) waits before it resumes.
+const resumeRetry = 15 * time.Minute
+
+// checkpointEvery bounds how much work a crash or power loss can repeat.
+const checkpointEvery = 30 * time.Second
+
 type scheduleState struct {
-	LastRun time.Time `json:"last_run"`
+	LastRun   time.Time `json:"last_run"` // full scan (name kept for older state files)
+	LastQuick time.Time `json:"last_quick,omitempty"`
+}
+
+// scanProgress is the checkpoint of an unfinished scheduled scan.
+type scanProgress struct {
+	Kind        string    `json:"kind"`
+	Fingerprint string    `json:"fingerprint"` // kind, roots and engine: a change restarts the scan
+	RootIndex   int       `json:"root_index"`
+	After       string    `json:"after,omitempty"` // last file handled in that root
+	RetryAt     time.Time `json:"retry_at"`
+	StartedAt   time.Time `json:"started_at"`
 }
 
 func (m *Module) scheduleFile() string { return filepath.Join(m.rt.StateDir(), "schedule.json") }
+func (m *Module) progressFile(kind string) string {
+	return filepath.Join(m.rt.StateDir(), "scan-progress-"+kind+".json")
+}
+func (m *Module) cacheFile() string { return filepath.Join(m.rt.StateDir(), "scan-cache.bin") }
 
 func (m *Module) loadSchedule() scheduleState {
 	var s scheduleState
@@ -614,45 +710,90 @@ func (m *Module) loadSchedule() scheduleState {
 	return s
 }
 
-// nextScheduled returns when the next scheduled scan is due, or zero when
-// no schedule is configured.
-func (m *Module) nextScheduled(p *Policy) time.Time {
-	if p.Schedule == nil || !p.IsEnabled() {
+func (m *Module) loadProgress(kind string) *scanProgress {
+	raw, err := os.ReadFile(m.progressFile(kind))
+	if err != nil {
+		return nil
+	}
+	var pr scanProgress
+	if json.Unmarshal(raw, &pr) != nil || pr.Kind != kind {
+		return nil
+	}
+	return &pr
+}
+
+// scheduleOf returns interval and jitter for a kind, or ok=false.
+func scheduleOf(p *Policy, kind string) (interval, jitter time.Duration, ok bool) {
+	switch {
+	case kind == kindFull && p.Schedule != nil:
+		return time.Duration(p.Schedule.Interval), time.Duration(p.Schedule.Jitter), true
+	case kind == kindQuick && p.QuickSchedule != nil:
+		return time.Duration(p.QuickSchedule.Interval), time.Duration(p.QuickSchedule.Jitter), true
+	}
+	return 0, 0, false
+}
+
+// nextScheduled returns when the next scan of kind is due, or zero when
+// none is configured. An unfinished scan resumes at its retry time.
+func (m *Module) nextScheduled(p *Policy, kind string) time.Time {
+	interval, jit, ok := scheduleOf(p, kind)
+	if !ok || !p.IsEnabled() {
 		return time.Time{}
 	}
-	jit := time.Duration(p.Schedule.Jitter)
+	soon := m.now().Add(m.firstRunDelay)
+	if pr := m.loadProgress(kind); pr != nil {
+		if pr.RetryAt.After(soon) {
+			return pr.RetryAt
+		}
+		return soon
+	}
 	var j time.Duration
 	if jit > 0 {
 		j = time.Duration(rand.Int64N(int64(jit)))
 	}
-	last := m.loadSchedule().LastRun
-	if last.IsZero() {
-		return m.now().Add(m.firstRunDelay + j) // first run: soon, but spread across the fleet
+	st := m.loadSchedule()
+	last := st.LastRun
+	if kind == kindQuick {
+		last = st.LastQuick
 	}
-	return last.Add(time.Duration(p.Schedule.Interval) + j)
+	if last.IsZero() {
+		return soon.Add(j) // first run: soon, but spread across the fleet
+	}
+	return last.Add(interval + j)
 }
 
 func (m *Module) loop(ctx context.Context) {
 	defer m.wg.Done()
-	var schedTimer, canaryTimer *time.Timer
+	timers := map[string]*time.Timer{}
+	var canaryTimer *time.Timer
 	stopT := func(t *time.Timer) {
 		if t != nil {
 			t.Stop()
 		}
 	}
-	defer func() { stopT(schedTimer); stopT(canaryTimer) }()
+	defer func() {
+		for _, t := range timers {
+			stopT(t)
+		}
+		stopT(canaryTimer)
+	}()
 	never := make(chan time.Time)
 	reset := func() {
-		stopT(schedTimer)
+		for k, t := range timers {
+			stopT(t)
+			delete(timers, k)
+		}
 		stopT(canaryTimer)
-		schedTimer, canaryTimer = nil, nil
+		canaryTimer = nil
 		p := m.policy()
-		if next := m.nextScheduled(p); !next.IsZero() {
-			d := next.Sub(m.now())
-			if d < 0 {
-				d = 0
+		for _, kind := range []string{kindFull, kindQuick} {
+			if next := m.nextScheduled(p, kind); !next.IsZero() {
+				d := next.Sub(m.now())
+				if d < 0 {
+					d = 0
+				}
+				timers[kind] = time.NewTimer(d)
 			}
-			schedTimer = time.NewTimer(d)
 		}
 		if p.IsEnabled() && len(m.canaries.Paths()) > 0 {
 			canaryTimer = time.NewTimer(p.canaryInterval())
@@ -663,6 +804,23 @@ func (m *Module) loop(ctx context.Context) {
 			return never
 		}
 		return t.C
+	}
+	start := func(kind string) {
+		delete(timers, kind)
+		if !m.schedRunning.CompareAndSwap(false, true) {
+			// The other kind is running: try again when it is done.
+			return
+		}
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			m.runScheduled(ctx, kind)
+			m.schedRunning.Store(false)
+			select {
+			case m.reload <- struct{}{}:
+			default:
+			}
+		}()
 	}
 	reset()
 	for {
@@ -676,36 +834,182 @@ func (m *Module) loop(ctx context.Context) {
 		case <-ch(canaryTimer):
 			m.checkCanaries()
 			canaryTimer = time.NewTimer(m.policy().canaryInterval())
-		case <-ch(schedTimer):
-			schedTimer = nil
-			m.wg.Add(1)
-			go func() {
-				defer m.wg.Done()
-				m.runScheduled(ctx)
-				select {
-				case m.reload <- struct{}{}:
-				default:
-				}
-			}()
+		case <-ch(timers[kindFull]):
+			start(kindFull)
+		case <-ch(timers[kindQuick]):
+			start(kindQuick)
 		}
 	}
 }
 
-func (m *Module) runScheduled(ctx context.Context) {
+// quickScanDefaults are the drop locations a quick scan covers when policy
+// names none. Globs are expanded when the scan starts.
+func quickScanDefaults() []string {
+	switch runtime.GOOS {
+	case "windows":
+		return []string{`C:\Users\*\Downloads`, `C:\Users\*\Desktop`, `C:\Users\*\AppData\Local\Temp`,
+			`C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup`,
+			`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup`, `C:\Windows\Temp`}
+	case "darwin":
+		return []string{"/Users/*/Downloads", "/Users/*/Desktop", "/Users/*/Library/LaunchAgents",
+			"/Library/LaunchAgents", "/Library/LaunchDaemons", "/private/tmp"}
+	}
+	return []string{"/tmp", "/var/tmp", "/home/*/Downloads", "/home/*/Desktop", "/root/Downloads",
+		"/home/*/.config/autostart", "/etc/cron.d"}
+}
+
+// expandRoots expands globs and keeps existing local directories.
+func expandRoots(patterns []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, pat := range patterns {
+		matches := []string{pat}
+		if strings.ContainsAny(pat, "*?[") {
+			matches, _ = filepath.Glob(pat)
+		}
+		for _, r := range matches {
+			r = filepath.Clean(r)
+			if seen[r] || localAbs(r) != nil {
+				continue
+			}
+			if fi, err := os.Stat(r); err != nil || !fi.IsDir() {
+				continue
+			}
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// scheduledRoots returns the roots and depth limit of a scheduled scan.
+func scheduledRoots(p *Policy, kind string) (roots []string, maxDepth int) {
+	if kind == kindQuick {
+		q := p.QuickSchedule
+		paths := q.Paths
+		if len(paths) == 0 {
+			paths = quickScanDefaults()
+		}
+		maxDepth = q.MaxDepth
+		if maxDepth == 0 {
+			maxDepth = defaultQuickDepth
+		}
+		return expandRoots(paths), maxDepth
+	}
+	return append([]string(nil), p.Schedule.Paths...), 0
+}
+
+func progressFingerprint(kind string, roots []string, engineFP [32]byte) string {
+	h := sha256.New()
+	h.Write([]byte(kind))
+	for _, r := range roots {
+		h.Write([]byte{0})
+		h.Write([]byte(r))
+	}
+	h.Write(engineFP[:])
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// scanCache returns the cache for the current engine, loading it from the
+// state directory when the engine changed. nil when caching is off.
+func (m *Module) scanCache(p *Policy, eng *Engine) *ScanCache {
+	cfg, on := p.cacheConfig()
+	if !on || eng == nil {
+		return nil
+	}
+	fp := p.fingerprint(eng)
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	if m.cache == nil || m.cache.fp != fp {
+		m.cache = LoadScanCache(m.cacheFile(), fp, cfg)
+	}
+	return m.cache
+}
+
+// runScheduled runs (or resumes) one scheduled scan of kind. It returns
+// true when every root was finished.
+func (m *Module) runScheduled(ctx context.Context, kind string) bool {
 	p := m.policy()
-	if p.Schedule == nil {
-		return
+	if _, _, ok := scheduleOf(p, kind); !ok {
+		return false
 	}
-	for _, root := range p.Schedule.Paths {
+	eng := m.engine.Load()
+	if eng == nil {
+		return false
+	}
+	roots, maxDepth := scheduledRoots(p, kind)
+	fp := progressFingerprint(kind, roots, p.fingerprint(eng))
+	pr := m.loadProgress(kind)
+	if pr == nil || pr.Fingerprint != fp || pr.RootIndex >= len(roots) {
+		pr = &scanProgress{Kind: kind, Fingerprint: fp, StartedAt: m.now().UTC()}
+	}
+	cache := m.scanCache(p, eng)
+	trigger := "scheduled"
+	if kind == kindQuick {
+		trigger = "scheduled_quick"
+	}
+	saveProgress := func() {
+		_ = writeFileAtomic(m.progressFile(kind), mustJSON(pr))
+		if cache != nil {
+			_ = cache.Save(m.cacheFile())
+		}
+	}
+	for i := pr.RootIndex; i < len(roots); i++ {
 		if ctx.Err() != nil {
-			return
+			pr.RetryAt = m.now().UTC()
+			saveProgress()
+			return false
 		}
-		if _, err := m.runScan(ctx, root, "scheduled", ""); err != nil {
-			m.rt.Logger().Printf("prevent: scheduled scan of %s: %v", root, err)
+		after := ""
+		if i == pr.RootIndex {
+			after = pr.After
 		}
+		lastSave := time.Now()
+		root := i
+		opts := ScanOptions{Cache: cache, ResumeAfter: after, Progress: func(s *Summary) {
+			if time.Since(lastSave) >= checkpointEvery {
+				pr.RootIndex, pr.After = root, s.LastPath
+				saveProgress()
+				lastSave = time.Now()
+			}
+		}}
+		s, err := m.runScanOpts(ctx, roots[i], trigger, "", scanRun{opts: opts, maxDepth: maxDepth, kind: kind})
+		if err != nil {
+			m.rt.Logger().Printf("prevent: %s scan of %s: %v", kind, roots[i], err)
+			if errors.Is(err, errNoEngine) || ctx.Err() != nil {
+				pr.RootIndex, pr.After, pr.RetryAt = i, after, m.now().Add(resumeRetry).UTC()
+				saveProgress()
+				return false
+			}
+			continue
+		}
+		if s.Truncated && s.StopReason != "" {
+			// Stopped early (budget, max_duration, max_files, shutdown):
+			// remember where, and resume later instead of starting over.
+			pr.RootIndex, pr.After = i, s.LastPath
+			if pr.After == "" {
+				pr.After = after
+			}
+			pr.RetryAt = m.now().Add(resumeRetry).UTC()
+			saveProgress()
+			m.resumed.Add(1)
+			return false
+		}
+		pr.RootIndex, pr.After = i+1, ""
 	}
-	_ = writeFileAtomic(m.scheduleFile(), mustJSON(scheduleState{LastRun: m.now().UTC()}))
+	_ = os.Remove(m.progressFile(kind))
+	if cache != nil {
+		_ = cache.Save(m.cacheFile())
+	}
+	st := m.loadSchedule()
+	if kind == kindQuick {
+		st.LastQuick = m.now().UTC()
+	} else {
+		st.LastRun = m.now().UTC()
+	}
+	_ = writeFileAtomic(m.scheduleFile(), mustJSON(st))
 	m.scheduled.Add(1)
+	return true
 }
 
 // Observes implements module.EventObserver: prevent receives telemetry's file

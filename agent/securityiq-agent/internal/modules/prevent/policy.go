@@ -2,12 +2,14 @@ package prevent
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/securityiq/agent/internal/sigkey"
 )
 
 // Duration is a time.Duration written in JSON as a Go duration string
@@ -47,7 +49,52 @@ type Policy struct {
 	OnAccess          OnAccessPolicy  `json:"on_access"`
 	Canaries          CanaryPolicy    `json:"canaries"`
 	MassModification  MassModPolicy   `json:"mass_modification"`
-	keys              []ed25519.PublicKey
+	// QuickSchedule is a frequent, shallow scan of the places malware is
+	// dropped (downloads, temp, startup folders); Schedule is the full scan.
+	QuickSchedule *QuickSchedulePolicy `json:"quick_schedule,omitempty"`
+	Archives      ArchivePolicy        `json:"archives"`
+	AllowList     AllowListPolicy      `json:"allow_list"`
+	Cache         CachePolicy          `json:"cache"`
+	keys          []sigkey.PublicKey
+}
+
+// QuickSchedulePolicy configures the quick scan. Paths default to the
+// platform's drop locations (quickScanDefaults).
+type QuickSchedulePolicy struct {
+	Interval Duration `json:"interval"`
+	Jitter   Duration `json:"jitter,omitempty"`
+	Paths    []string `json:"paths,omitempty"`
+	MaxDepth int      `json:"max_depth,omitempty"`
+}
+
+// ArchivePolicy bounds archive expansion (archive.go).
+type ArchivePolicy struct {
+	Enabled     *bool    `json:"enabled,omitempty"`
+	MaxDepth    int      `json:"max_depth,omitempty"`
+	MaxMembers  int      `json:"max_members,omitempty"`
+	MaxTotalMB  int64    `json:"max_total_mb,omitempty"`
+	MaxMemberMB int64    `json:"max_member_mb,omitempty"`
+	MaxRatio    int64    `json:"max_ratio,omitempty"`
+	MaxTime     Duration `json:"max_time,omitempty"`
+}
+
+// AllowListPolicy is the device-group allow-list. It complements the
+// allow entries and ignore_rules of signed hash sets.
+type AllowListPolicy struct {
+	// Hashes: lowercase hex SHA-256, SHA-1 or MD5 of files never flagged.
+	Hashes []string `json:"hashes,omitempty"`
+	// Paths: absolute paths, prefixes or globs whose files are not
+	// matched by rules or heuristics (a block-listed hash still flags).
+	Paths []string `json:"paths,omitempty"`
+	// IgnoreRules: rule names whose findings are dropped everywhere.
+	IgnoreRules []string `json:"ignore_rules,omitempty"`
+}
+
+// CachePolicy configures the scheduled-scan cache (cache.go).
+type CachePolicy struct {
+	Enabled    *bool    `json:"enabled,omitempty"`
+	MaxEntries int      `json:"max_entries,omitempty"`
+	MaxAge     Duration `json:"max_age,omitempty"`
 }
 
 // LimitsPolicy bounds every scan.
@@ -117,6 +164,19 @@ const (
 	maxCanaryRoots = 32
 	maxPolicyKeys  = 8
 	maxPolicySets  = 64
+
+	ceilArchiveDepth   = 8
+	ceilArchiveMembers = 10000
+	ceilArchiveMB      = 1024
+	floorArchiveRatio  = 10
+	ceilArchiveRatio   = 1000
+	ceilArchiveTime    = 10 * time.Minute
+	maxAllowHashes     = 10000
+	maxIgnoreRules     = 1000
+	ceilCacheEntries   = 1000000
+	floorCacheAge      = time.Hour
+	ceilCacheAge       = 30 * 24 * time.Hour
+	defaultQuickDepth  = 4
 )
 
 // ParsePolicy decodes and validates a policy section. An empty section
@@ -137,16 +197,26 @@ func ParsePolicy(section json.RawMessage) (*Policy, error) {
 	return p, nil
 }
 
+// isAbs reports whether a policy path is absolute (a Unix path or a
+// Windows drive path). UNC and device paths are refused before this is
+// asked (checkPathSyntax, SR-04).
 func isAbs(p string) bool {
-	return filepath.IsAbs(p) || isWindowsAbsPath(p)
+	return !remotePrefix(p) && (strings.HasPrefix(p, "/") || isWindowsDriveAbs(p))
 }
 
-func isWindowsAbsPath(p string) bool {
-	if len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
-		c := p[0] | 0x20
-		return c >= 'a' && c <= 'z'
+// checkArtefactPath allows an absolute local path or a plain path relative
+// to the state directory (no '..', no drive or root prefix).
+func checkArtefactPath(f string) error {
+	if remotePrefix(f) || strings.HasPrefix(f, "/") || isWindowsDriveAbs(f) {
+		return checkPathSyntax(f)
 	}
-	return strings.HasPrefix(p, `\\`)
+	if err := checkPatternSafe(f); err != nil {
+		return err
+	}
+	if hasDotDot(f) || strings.ContainsRune(f, ':') || strings.HasPrefix(f, `\`) {
+		return fmt.Errorf("%w: %q must be absolute or relative to the state directory, without '..'", errUnsafePath, f)
+	}
+	return nil
 }
 
 func hasDotDot(p string) bool {
@@ -163,7 +233,7 @@ func (p *Policy) validate() error {
 		return fmt.Errorf("at most %d signing_public_keys", maxPolicyKeys)
 	}
 	for i, k := range p.SigningPublicKeys {
-		pk, err := ParsePublicKey(k)
+		pk, err := ParseSigningKey(k)
 		if err != nil {
 			return fmt.Errorf("signing_public_keys[%d]: %v", i, err)
 		}
@@ -177,13 +247,18 @@ func (p *Policy) validate() error {
 	}
 	for _, list := range [][]string{p.HashSets, p.RuleSets} {
 		for _, f := range list {
-			if f == "" || hasDotDot(f) || strings.ContainsRune(f, 0) {
-				return fmt.Errorf("artefact path %q must be absolute or relative to the state directory, without '..'", f)
+			if err := checkArtefactPath(f); err != nil {
+				return fmt.Errorf("artefact path: %v", err)
 			}
 		}
 	}
 	if len(p.Exclusions) > maxPolicyPaths {
 		return fmt.Errorf("at most %d exclusions", maxPolicyPaths)
+	}
+	for _, ex := range p.Exclusions {
+		if err := checkPatternSafe(ex); err != nil {
+			return fmt.Errorf("exclusions: %v", err)
+		}
 	}
 	l := &p.Limits
 	if l.MaxFiles < 0 || l.MaxDepth < 0 || l.MaxFileSizeMB < 0 || l.MaxScanMB < 0 || l.MaxFindings < 0 {
@@ -206,10 +281,40 @@ func (p *Policy) validate() error {
 			return fmt.Errorf("schedule.paths needs 1 to %d absolute paths", maxPolicyPaths)
 		}
 		for _, sp := range s.Paths {
-			if !isAbs(sp) || hasDotDot(sp) {
-				return fmt.Errorf("schedule.paths: %q must be absolute without '..'", sp)
+			if err := checkPathSyntax(sp); err != nil {
+				return fmt.Errorf("schedule.paths: %v", err)
 			}
 		}
+	}
+	if q := p.QuickSchedule; q != nil {
+		if time.Duration(q.Interval) < floorInterval {
+			return fmt.Errorf("quick_schedule.interval must be at least %s", floorInterval)
+		}
+		if time.Duration(q.Jitter) > time.Duration(q.Interval) {
+			return fmt.Errorf("quick_schedule.jitter must not exceed quick_schedule.interval")
+		}
+		if len(q.Paths) > maxPolicyPaths {
+			return fmt.Errorf("at most %d quick_schedule.paths", maxPolicyPaths)
+		}
+		for _, sp := range q.Paths {
+			if err := checkPathSyntax(sp); err != nil {
+				return fmt.Errorf("quick_schedule.paths: %v", err)
+			}
+		}
+		if q.MaxDepth < 0 || q.MaxDepth > 64 {
+			return fmt.Errorf("quick_schedule.max_depth must be 0..64")
+		}
+	}
+	if err := p.Archives.validate(); err != nil {
+		return fmt.Errorf("archives: %v", err)
+	}
+	if err := p.AllowList.validate(); err != nil {
+		return fmt.Errorf("allow_list: %v", err)
+	}
+	if c := p.Cache; c.MaxEntries < 0 || c.MaxEntries > ceilCacheEntries {
+		return fmt.Errorf("cache.max_entries must be 0..%d", ceilCacheEntries)
+	} else if a := time.Duration(c.MaxAge); a != 0 && (a < floorCacheAge || a > ceilCacheAge) {
+		return fmt.Errorf("cache.max_age must be between %s and %s", floorCacheAge, ceilCacheAge)
 	}
 	if q := p.OnAccess.QueueSize; q < 0 || q > ceilQueue {
 		return fmt.Errorf("on_access.queue_size must be 0..%d", ceilQueue)
@@ -221,8 +326,8 @@ func (p *Policy) validate() error {
 		return fmt.Errorf("at most %d canaries.extra_roots", maxCanaryRoots)
 	}
 	for _, d := range p.Canaries.ExtraRoots {
-		if !isAbs(d) || hasDotDot(d) || strings.ContainsRune(d, 0) {
-			return fmt.Errorf("canaries.extra_roots: %q must be absolute without '..'", d)
+		if err := checkPathSyntax(d); err != nil {
+			return fmt.Errorf("canaries.extra_roots: %v", err)
 		}
 	}
 	if ci := time.Duration(p.Canaries.CheckInterval); ci != 0 && ci < floorCheck {
@@ -230,6 +335,76 @@ func (p *Policy) validate() error {
 	}
 	if t := p.MassModification.Threshold; t != 0 && t < floorThreshold {
 		return fmt.Errorf("mass_modification.threshold must be at least %d", floorThreshold)
+	}
+	return nil
+}
+
+func (a ArchivePolicy) validate() error {
+	switch {
+	case a.MaxDepth < 0 || a.MaxDepth > ceilArchiveDepth:
+		return fmt.Errorf("max_depth must be 0..%d", ceilArchiveDepth)
+	case a.MaxMembers < 0 || a.MaxMembers > ceilArchiveMembers:
+		return fmt.Errorf("max_members must be 0..%d", ceilArchiveMembers)
+	case a.MaxTotalMB < 0 || a.MaxTotalMB > ceilArchiveMB:
+		return fmt.Errorf("max_total_mb must be 0..%d", ceilArchiveMB)
+	case a.MaxMemberMB < 0 || a.MaxMemberMB > ceilArchiveMB:
+		return fmt.Errorf("max_member_mb must be 0..%d", ceilArchiveMB)
+	case a.MaxRatio != 0 && (a.MaxRatio < floorArchiveRatio || a.MaxRatio > ceilArchiveRatio):
+		return fmt.Errorf("max_ratio must be %d..%d", floorArchiveRatio, ceilArchiveRatio)
+	case time.Duration(a.MaxTime) > ceilArchiveTime:
+		return fmt.Errorf("max_time must not exceed %s", ceilArchiveTime)
+	}
+	return nil
+}
+
+func (a AllowListPolicy) validate() error {
+	if len(a.Hashes) > maxAllowHashes {
+		return fmt.Errorf("at most %d hashes", maxAllowHashes)
+	}
+	hs := NewHashSet()
+	for _, h := range a.Hashes {
+		if err := hs.AddAllowHash(h, "policy"); err != nil {
+			return err
+		}
+	}
+	if len(a.IgnoreRules) > maxIgnoreRules {
+		return fmt.Errorf("at most %d ignore_rules", maxIgnoreRules)
+	}
+	for _, r := range a.IgnoreRules {
+		if err := hs.AddIgnoreRule(r, "policy"); err != nil {
+			return err
+		}
+	}
+	if len(a.Paths) > maxPolicyPaths {
+		return fmt.Errorf("at most %d paths", maxPolicyPaths)
+	}
+	for _, p := range a.Paths {
+		if err := checkAllowPath(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkAllowPath accepts an absolute path, prefix or glob whose fully
+// fixed directory part (before any wildcard) has at least two levels, so an
+// entry cannot cover a whole drive or every user ("/opt/*", "C:\\Users\\*").
+func checkAllowPath(p string) error {
+	if err := checkPathSyntax(p); err != nil {
+		return fmt.Errorf("paths: %v", err)
+	}
+	fixed := p
+	if i := strings.IndexAny(p, "*?["); i >= 0 {
+		fixed = p[:strings.LastIndexAny(p[:i], `/\`)+1] // the directory before the wildcard
+	}
+	n := 0
+	for _, part := range strings.FieldsFunc(fixed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if !strings.HasSuffix(part, ":") {
+			n++
+		}
+	}
+	if n < 2 {
+		return fmt.Errorf("paths: %q is too broad: name at least two directory levels before any wildcard", p)
 	}
 	return nil
 }
@@ -250,7 +425,44 @@ func (p *Policy) ScanLimits() Limits {
 		BudgetWait:     time.Duration(l.BudgetWait),
 		FollowSymlinks: l.FollowSymlinks,
 		Exclusions:     append([]string(nil), p.Exclusions...),
+		Archive:        p.Archives.limits(),
 	}.withDefaults()
+}
+
+func (a ArchivePolicy) limits() ArchiveLimits {
+	return ArchiveLimits{
+		Disabled:    a.Enabled != nil && !*a.Enabled,
+		MaxDepth:    a.MaxDepth,
+		MaxMembers:  a.MaxMembers,
+		MaxTotal:    a.MaxTotalMB << 20,
+		MaxMember:   a.MaxMemberMB << 20,
+		MaxRatio:    a.MaxRatio,
+		MaxDuration: time.Duration(a.MaxTime),
+	}
+}
+
+// cacheConfig returns the cache settings, or ok=false when disabled.
+func (p *Policy) cacheConfig() (CacheConfig, bool) {
+	c := p.Cache
+	if c.Enabled != nil && !*c.Enabled {
+		return CacheConfig{}, false
+	}
+	return CacheConfig{MaxEntries: c.MaxEntries, MaxAge: time.Duration(c.MaxAge)}, true
+}
+
+// fingerprint identifies everything that changes a verdict: signature set
+// versions, allow-list and the limits that decide what rules see. The scan
+// cache is only valid for one fingerprint.
+func (p *Policy) fingerprint(eng *Engine) [32]byte {
+	l := p.ScanLimits()
+	b, _ := json.Marshal(struct {
+		Versions []string
+		Allow    AllowListPolicy
+		ScanMB   int64
+		FileMB   int64
+		Archive  ArchiveLimits
+	}{eng.Versions, p.AllowList, l.MaxScanBytes, l.MaxFileSize, l.Archive})
+	return sha256.Sum256(b)
 }
 
 func (p *Policy) canaryInterval() time.Duration {
@@ -273,15 +485,19 @@ func (p *Policy) loadEngine(stateDir string) (*Engine, error) {
 	if len(p.HashSets)+len(p.RuleSets) == 0 {
 		return nil, nil
 	}
-	resolve := func(f string) string {
-		if isAbs(f) {
-			return f
+	resolve := func(f string) (string, error) {
+		if !isAbs(f) {
+			f = filepath.Join(stateDir, f)
 		}
-		return filepath.Join(stateDir, f)
+		return f, localAbs(f)
 	}
 	eng := &Engine{Hashes: NewHashSet()}
 	for _, f := range p.HashSets {
-		a, err := LoadArtefactFile(resolve(f), p.keys, KindHashSet)
+		path, err := resolve(f)
+		if err != nil {
+			return nil, err
+		}
+		a, err := LoadArtefactFile(path, p.keys, KindHashSet)
 		if err != nil {
 			return nil, err
 		}
@@ -292,7 +508,11 @@ func (p *Policy) loadEngine(stateDir string) (*Engine, error) {
 	}
 	var srcs []RuleSource
 	for _, f := range p.RuleSets {
-		a, err := LoadArtefactFile(resolve(f), p.keys, KindYaraSet)
+		path, err := resolve(f)
+		if err != nil {
+			return nil, err
+		}
+		a, err := LoadArtefactFile(path, p.keys, KindYaraSet)
 		if err != nil {
 			return nil, err
 		}
@@ -306,5 +526,16 @@ func (p *Policy) loadEngine(stateDir string) (*Engine, error) {
 		}
 		eng.Rules = rs
 	}
+	for _, h := range p.AllowList.Hashes {
+		if err := eng.Hashes.AddAllowHash(h, "policy allow_list"); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range p.AllowList.IgnoreRules {
+		if err := eng.Hashes.AddIgnoreRule(r, "policy allow_list"); err != nil {
+			return nil, err
+		}
+	}
+	eng.AllowPaths = append([]string(nil), p.AllowList.Paths...)
 	return eng, nil
 }

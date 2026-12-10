@@ -85,17 +85,31 @@ func AgentCanaryFolders() []string {
 }
 
 func isOwnedCanaryFolder(dir string) bool {
+	if localAbs(dir) != nil {
+		return false // never probe a network or device path (SR-04)
+	}
 	fi, err := os.Lstat(filepath.Join(dir, CanaryOwnerFile))
 	return err == nil && fi.Mode().IsRegular()
 }
 
 // ensureCanaryFolder creates dir (and its parents) if missing, adopts it if
-// it exists empty, and refuses a folder the agent does not own.
+// it exists empty and is owned by the system, and refuses a folder the
+// agent does not own: a non-empty folder without the owner marker, or any
+// folder owned by a user or writable by others (SR-14).
 func ensureCanaryFolder(dir string) error {
+	if err := localAbs(dir); err != nil {
+		return err
+	}
+	if !driveIsFixed(dir) {
+		return fmt.Errorf("%s is not on a local fixed drive; not using it", dir)
+	}
 	fi, err := os.Lstat(dir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir, 0o755); err != nil { // whatever the umask
 			return err
 		}
 	case err != nil:
@@ -110,6 +124,15 @@ func ensureCanaryFolder(dir string) error {
 		if !empty {
 			return fmt.Errorf("%s exists, is not empty and is not agent-owned; not using it", dir)
 		}
+	}
+	// Whether created now (MkdirAll succeeds on a folder that appeared in
+	// the meantime) or found, the folder must belong to the system, and is
+	// then locked down before anything is written into it (SR-14).
+	if err := checkCanaryFolderOwner(dir); err != nil {
+		return err
+	}
+	if err := protectCanaryFolder(dir); err != nil {
+		return err
 	}
 	if !isOwnedCanaryFolder(dir) {
 		if err := os.WriteFile(filepath.Join(dir, CanaryOwnerFile), []byte(ownerText), 0o644); err != nil {

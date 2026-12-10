@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/securityiq/agent/internal/sigkey"
 )
 
 func newKey(t testing.TB) (ed25519.PublicKey, ed25519.PrivateKey) {
@@ -159,14 +161,14 @@ func TestParsePublicKey(t *testing.T) {
 
 func TestLoadArtefactFileMissing(t *testing.T) {
 	pub, _ := newKey(t)
-	_, err := LoadArtefactFile(filepath.Join(t.TempDir(), "nope.json"), []ed25519.PublicKey{pub}, KindHashSet)
+	_, err := LoadArtefactFile(filepath.Join(t.TempDir(), "nope.json"), []sigkey.PublicKey{sigkey.FromEd25519(pub)}, KindHashSet)
 	if !errors.Is(err, ErrUnverified) {
 		t.Fatalf("err = %v", err)
 	}
 	// Sanity: a file that exists but is empty is refused too.
 	p := filepath.Join(t.TempDir(), "empty.json")
 	_ = os.WriteFile(p, nil, 0o600)
-	if _, err := LoadArtefactFile(p, []ed25519.PublicKey{pub}, KindHashSet); !errors.Is(err, ErrUnverified) {
+	if _, err := LoadArtefactFile(p, []sigkey.PublicKey{sigkey.FromEd25519(pub)}, KindHashSet); !errors.Is(err, ErrUnverified) {
 		t.Fatalf("empty: %v", err)
 	}
 }

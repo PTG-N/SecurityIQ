@@ -76,7 +76,13 @@ func LoadCanaries(stateDir string) (*Canaries, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("canary manifest: %v", err)
 	}
-	c.recs = m.Canaries
+	// Drop any record outside a local path (written by an older agent
+	// under a policy that named a share, SR-04): never probe it again.
+	for _, r := range m.Canaries {
+		if localAbs(r.Path) == nil {
+			c.recs = append(c.recs, r)
+		}
+	}
 	return c, nil
 }
 

@@ -2,6 +2,7 @@ package prevent
 
 import (
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -13,13 +14,11 @@ import (
 // strings are verified in full after the atom hits.
 const maxAtomLen = 16
 
-// maxVerifySteps bounds the backtracking work for one candidate hit of a hex
-// string with several jumps, so a hostile rule cannot stall a scan.
-const maxVerifySteps = 1 << 12
-
 // Jump verification work per buffer is capped at verifyBase + verifyPerByte
-// per scanned byte. Past the cap, strings with jumps are no longer verified
-// in that buffer (they count as not found), which keeps scanning linear.
+// per scanned byte. Verification is amortised (see jumpState), so honest
+// and padded content stay far below the cap; a rule set and file built to
+// exhaust it make the scan report "incomplete" instead of clean
+// (security review SR-11).
 const (
 	verifyBase    = 1 << 20
 	verifyPerByte = 16
@@ -455,11 +454,28 @@ type Match struct {
 // Scan runs every rule against buf. filesize is the real size of the file,
 // which may exceed len(buf) when content was truncated at the scan cap.
 func (rs *RuleSet) Scan(buf []byte, filesize int64) []Match {
+	ms, _ := rs.ScanDetail(buf, filesize, nil)
+	return ms
+}
+
+// ScanAt is Scan with access to the whole file through ra, for conditions
+// that read past the scanned content (module fields of large executables,
+// uintN at far offsets, math.entropy). ra may be nil.
+func (rs *RuleSet) ScanAt(buf []byte, filesize int64, ra io.ReaderAt) []Match {
+	ms, _ := rs.ScanDetail(buf, filesize, ra)
+	return ms
+}
+
+// ScanDetail is ScanAt that also reports whether the result is
+// incomplete: the verification budget ran out while a string with jumps
+// was still unverified, so a rule may have been missed.
+func (rs *RuleSet) ScanDetail(buf []byte, filesize int64, ra io.ReaderAt) ([]Match, bool) {
 	found := make([]bool, rs.nStrings)
-	rs.findStrings(buf, found)
+	incomplete := rs.findStrings(buf, found)
 	var out []Match
+	ctx := newEvalCtx(buf, filesize, ra) // shared: executables are parsed once per file
 	for _, r := range rs.rules {
-		ctx := &evalCtx{found: found[r.strBase : r.strBase+r.nStr], filesize: filesize}
+		ctx.found = found[r.strBase : r.strBase+r.nStr]
 		if r.cond.eval(ctx) {
 			m := Match{Rule: r.RuleInfo}
 			for i, f := range ctx.found {
@@ -471,16 +487,19 @@ func (rs *RuleSet) Scan(buf []byte, filesize int64) []Match {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return sevRank(out[i].Rule.Severity) > sevRank(out[j].Rule.Severity) })
-	return out
+	return out, incomplete
 }
 
-func (rs *RuleSet) findStrings(buf []byte, found []bool) {
+// findStrings marks found strings and returns true when a string with
+// jumps may have been missed because the verification budget ran out.
+func (rs *RuleSet) findStrings(buf []byte, found []bool) bool {
 	if rs.nStrings == 0 {
-		return
+		return false
 	}
 	a := rs.ac
 	remaining := rs.nStrings
-	budget := verifyBase + verifyPerByte*len(buf)
+	var js *jumpState
+	var skipped map[int]bool
 	hot, cls, nc := a.hot, &a.cls, int32(a.nc)
 	s := int32(0)
 	for i, c := range buf {
@@ -495,19 +514,38 @@ func (rs *RuleSet) findStrings(buf []byte, found []bool) {
 			if found[v.str] {
 				continue
 			}
-			atomStart := i - v.atomLen + 1
-			if len(v.frags) > 1 && budget <= 0 {
+			p := i - v.atomLen + 1 - v.atomOff
+			if !matchFrag(buf, p, &v.frags[v.atomFrag], v.nocase) {
 				continue
 			}
-			if rs.verify(buf, v, atomStart-v.atomOff, &budget) {
+			ok := len(v.frags) == 1
+			if !ok {
+				if js == nil {
+					js = newJumpState(buf)
+				}
+				ok = js.verify(int(vi), v, p)
+				if !ok && js.exhausted {
+					if skipped == nil {
+						skipped = map[int]bool{}
+					}
+					skipped[v.str] = true
+				}
+			}
+			if ok {
 				found[v.str] = true
 				remaining--
 				if remaining == 0 {
-					return
+					return false
 				}
 			}
 		}
 	}
+	for str := range skipped {
+		if !found[str] {
+			return true
+		}
+	}
+	return false
 }
 
 func matchFrag(buf []byte, p int, f *hexFrag, nocase bool) bool {
@@ -529,68 +567,6 @@ func matchFrag(buf []byte, p int, f *hexFrag, nocase bool) bool {
 		}
 	}
 	return true
-}
-
-// verify checks a full variant given that its atom fragment starts at p.
-func (rs *RuleSet) verify(buf []byte, v *variant, p int, budget *int) bool {
-	k := v.atomFrag
-	if !matchFrag(buf, p, &v.frags[k], v.nocase) {
-		return false
-	}
-	if len(v.frags) == 1 {
-		return true
-	}
-	steps := 0
-	ok := verifyFwd(buf, v, k+1, p+len(v.frags[k].b), &steps) &&
-		verifyBwd(buf, v, k-1, p, &steps)
-	*budget -= steps
-	return ok
-}
-
-// verifyFwd matches fragments k.. given the previous fragment ended at end.
-func verifyFwd(buf []byte, v *variant, k, end int, steps *int) bool {
-	if k >= len(v.frags) {
-		return true
-	}
-	j := v.jumps[k-1]
-	f := &v.frags[k]
-	for gap := j.min; gap <= j.max; gap++ {
-		*steps++
-		if *steps > maxVerifySteps {
-			return false
-		}
-		q := end + gap
-		if q+len(f.b) > len(buf) {
-			return false
-		}
-		if matchFrag(buf, q, f, v.nocase) && verifyFwd(buf, v, k+1, q+len(f.b), steps) {
-			return true
-		}
-	}
-	return false
-}
-
-// verifyBwd matches fragments ..k given the next fragment starts at start.
-func verifyBwd(buf []byte, v *variant, k, start int, steps *int) bool {
-	if k < 0 {
-		return true
-	}
-	j := v.jumps[k]
-	f := &v.frags[k]
-	for gap := j.min; gap <= j.max; gap++ {
-		*steps++
-		if *steps > maxVerifySteps {
-			return false
-		}
-		q := start - gap - len(f.b)
-		if q < 0 {
-			return false
-		}
-		if matchFrag(buf, q, f, v.nocase) && verifyBwd(buf, v, k-1, q, steps) {
-			return true
-		}
-	}
-	return false
 }
 
 func sevRank(s events.Severity) int {

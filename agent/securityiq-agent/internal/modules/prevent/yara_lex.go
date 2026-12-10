@@ -30,6 +30,11 @@ const (
 	tGE               // >=
 	tEQ               // ==
 	tNE               // !=
+	tDot              // .
+	tLBracket         // [
+	tRBracket         // ]
+	tPlus             // +
+	tFloat            // decimal with a fraction, e.g. 7.25
 )
 
 var tokNames = map[tokKind]string{
@@ -38,15 +43,17 @@ var tokNames = map[tokKind]string{
 	tLBrace: "'{'", tRBrace: "'}'", tLParen: "'('", tRParen: "')'",
 	tColon: "':'", tAssign: "'='", tComma: "','", tMinus: "'-'",
 	tLT: "'<'", tLE: "'<='", tGT: "'>'", tGE: "'>='", tEQ: "'=='", tNE: "'!='",
+	tDot: "'.'", tLBracket: "'['", tRBracket: "']'", tPlus: "'+'", tFloat: "number",
 }
 
 func (k tokKind) String() string { return tokNames[k] }
 
 type token struct {
 	kind tokKind
-	text string // source text (identifier name, string id, hex body)
-	raw  []byte // decoded bytes for tText
-	num  int64  // value for tNumber
+	text string  // source text (identifier name, string id, hex body)
+	raw  []byte  // decoded bytes for tText
+	num  int64   // value for tNumber
+	f    float64 // value for tFloat
 	line int
 	col  int
 }
@@ -57,6 +64,8 @@ func (t token) describe() string {
 		return fmt.Sprintf("%s %q", t.kind, t.text)
 	case tNumber:
 		return fmt.Sprintf("number %d", t.num)
+	case tFloat:
+		return fmt.Sprintf("number %g", t.f)
 	}
 	return t.kind.String()
 }
@@ -231,6 +240,14 @@ func (l *lexer) lexRaw() (token, error) {
 		return tok(tRParen, ")"), nil
 	case ':':
 		return tok(tColon, ":"), nil
+	case '.':
+		return tok(tDot, "."), nil
+	case '[':
+		return tok(tLBracket, "["), nil
+	case ']':
+		return tok(tRBracket, "]"), nil
+	case '+':
+		return tok(tPlus, "+"), nil
 	case ',':
 		return tok(tComma, ","), nil
 	case '-':
@@ -275,6 +292,21 @@ func (l *lexer) lexNumber(line, col int) (token, error) {
 		for l.pos < len(l.src) && l.src[l.pos] >= '0' && l.src[l.pos] <= '9' {
 			l.advance()
 		}
+	}
+	if base == 10 && l.peekByte(0) == '.' && l.peekByte(1) >= '0' && l.peekByte(1) <= '9' {
+		l.advance()
+		for l.pos < len(l.src) && l.src[l.pos] >= '0' && l.src[l.pos] <= '9' {
+			l.advance()
+		}
+		digits := l.src[start:l.pos]
+		f, err := strconv.ParseFloat(digits, 64)
+		if err != nil {
+			return token{}, l.errAt(line, col, "invalid number %q", digits)
+		}
+		if l.pos < len(l.src) && isIdentChar(l.src[l.pos]) {
+			return token{}, l.errAt(l.line, l.col, "unexpected %q after number", l.src[l.pos])
+		}
+		return token{kind: tFloat, f: f, text: digits, line: line, col: col}, nil
 	}
 	digits := l.src[start:l.pos]
 	n, err := strconv.ParseInt(digits, base, 64)
