@@ -211,7 +211,9 @@ duplicate (`linux-telemetry-respond.md` item 2).
 | `hash_max_bytes` | 256 MiB | 1 B – 4 GiB; larger process images are not hashed for `BLOCK_HASH` |
 | `isolation.allow_dns` | `true` | While isolated, outbound DNS (UDP/TCP 53) to the host's configured resolvers (WFP) or any server (netsh fallback) |
 | `isolation.allow_dhcp` | `true` | While isolated, DHCPv4 (68↔67) and DHCPv6 (546↔547), so a lease can renew |
-| `isolation.allow_agent` | `true` | While isolated, outbound TCP from the agent's own executable to any address (WFP application id), so the session survives a control-plane address change |
+| `isolation.allow_agent` | `false` | While isolated, outbound TCP from the agent's own executable running as SYSTEM, to the control plane's addresses and port only (SR2-03). No permit is added until the runtime supplies the control-plane endpoint (proposals/windows-control-plane-endpoint.md) |
+| `isolation.allow_hosts_any_process` | `false` | `false`: allow hosts reachable by the agent only, outbound (WFP: agent image AND SYSTEM; Linux: agent uid). `true`: every process, both directions (VPN gateway, IR host that connects in) |
+| `isolation.dns_dhcp_any_process` | `false` | `false`: DNS only from SYSTEM / NETWORK SERVICE (Windows) or root / systemd-resolve (Linux); Windows DHCP only from SYSTEM / LOCAL SERVICE / NETWORK SERVICE. `true`: every process |
 
 The `isolation` switches apply at the next `ISOLATE_ENDPOINT` or agent start
 (re-apply), not to an isolation already in force. Windows WFP honours all
