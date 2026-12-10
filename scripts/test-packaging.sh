@@ -2,7 +2,7 @@
 # Tests for the installer packaging. Runs on a developer machine or an
 # ubuntu CI runner; needs bash, Go (unless --binary), tar and coreutils.
 #
-#   scripts/test-packaging.sh [--binary PATH-to-linux-amd64-agent] [--no-sandbox]
+#   scripts/test-packaging.sh [--binary PATH-to-linux-amd64-agent] [--devcp PATH] [--no-sandbox]
 #
 #  1. syntax: `bash -n` / `sh -n` on every shell script we ship; shellcheck
 #     when installed
@@ -17,17 +17,24 @@
 #     checks run with the caller as the trusted owner, plus --check mode.
 #  6. sandbox (root only, needs unshare + overlayfs): installs the tarball into
 #     overlay copies of /usr, /etc and /var inside a private mount namespace,
-#     then checks pre-owned state and config directories (SR-06), enrolment
-#     input handling (incl. the token file rules, SR-10), upgrade, uninstall
-#     and purge. Nothing on the host changes.
+#     then checks the mandatory CA pin (SR-05), pre-owned state and config
+#     directories (SR-06), enrolment input handling (incl. the token file
+#     rules, SR-10), upgrade, uninstall and purge. With devcp (built here
+#     unless --binary is given without --devcp) it then enrols the installed
+#     package against a real devcp control plane and runs the unit's own
+#     ExecStart (`serve --ca /etc/securityiq/ca.pem`): the agent's start-up
+#     state check (config.SecureStateDir) must pass on what the installer
+#     created, and refuse once the state is tampered with. Nothing on the
+#     host changes.
 # Nothing is written into the repository.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BINARY="" SANDBOX=1
+BINARY="" DEVCP="" SANDBOX=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --binary) BINARY="$2"; shift 2 ;;
+    --devcp) DEVCP="$2"; shift 2 ;;
     --no-sandbox) SANDBOX=0; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -54,6 +61,8 @@ BASH_SCRIPTS=(
   packaging/linux/build-packages.sh packaging/macos/build-pkg.sh
   scripts/package-linux.sh scripts/package-macos.sh scripts/test-packaging.sh
   scripts/install-agent.sh scripts/build-agent.sh
+  scripts/deploy/jamf/stage-ca.sh scripts/deploy/jamf/enrol-agent.sh scripts/deploy/jamf/build-pkg.sh
+  scripts/deploy/intune/macos-platform-script.sh
 )
 for f in "${SH_SCRIPTS[@]}"; do check "sh -n $f" sh -n "$ROOT/$f"; done
 for f in "${BASH_SCRIPTS[@]}"; do check "bash -n $f" bash -n "$ROOT/$f"; done
@@ -86,7 +95,7 @@ want "$UNIT" '^ProtectSystem=full$'                           "agent unit: Prote
 want "$UNIT" '^ReadWritePaths=/var/lib/securityiq$'           "agent unit: ReadWritePaths state dir"
 want "$UNIT" '^StateDirectory=securityiq$'                    "agent unit: StateDirectory=securityiq"
 want "$UNIT" '^StateDirectoryMode=0700$'                      "agent unit: StateDirectoryMode=0700"
-want "$UNIT" '^ExecStart=/usr/bin/securityiq-agent serve( |$)' "agent unit: ExecStart runs serve"
+want "$UNIT" '^ExecStart=/usr/bin/securityiq-agent serve --ca /etc/securityiq/ca\.pem$' "agent unit: ExecStart runs serve with the CA pin (SR-05)"
 want "$UNIT" '^ConditionPathExists=/var/lib/securityiq/controlplane\.json$' "agent unit: waits for enrolment"
 want "$UNIT" '^CapabilityBoundingSet=.*CAP_NET_ADMIN'         "agent unit: keeps CAP_NET_ADMIN for nft"
 if grep -Eq '^(After|Wants|Requires)=.*network-online\.target' "$UNIT"; then
@@ -134,6 +143,15 @@ PLIST="$ROOT/packaging/macos/com.securityiq.agent.plist"
 want "$PLIST" '<key>RunAtLoad</key>'                         "plist: RunAtLoad present"
 if tr -d ' \n\t' < "$PLIST" | grep -q '<key>RunAtLoad</key><true/>'; then pass "plist: RunAtLoad true"; else fail "plist: RunAtLoad true"; fi
 want "$PLIST" '<key>KeepAlive</key>'                         "plist: KeepAlive"
+if tr -d ' \n\t' < "$PLIST" | grep -q '<string>serve</string><string>--config</string><string>/Library/SecurityIQ/etc/config.json</string><string>--ca</string><string>/Library/SecurityIQ/etc/ca.pem</string></array>'; then
+  pass "plist: serve pins the CA (SR-05)"
+else
+  fail "plist: ProgramArguments must end with --ca /Library/SecurityIQ/etc/ca.pem"
+fi
+want "$ROOT/packaging/macos/com.securityiq.agent.updater.plist" '/Library/Application Support/SecurityIQ/artifacts/' "updater plist: watches the new state path"
+want "$ROOT/packaging/macos/scripts/preinstall" 'no CA pin'                  "pkg preinstall: refuses to install without a CA pin"
+want "$ROOT/packaging/macos/scripts/postinstall" '^STATE="/Library/Application Support/SecurityIQ"$' "pkg postinstall: state in /Library/Application Support/SecurityIQ"
+want "$ROOT/packaging/macos/scripts/postinstall" 'SECURE_DIR" --no-links --gid 0 0700 "\$STATE"' "pkg postinstall: state root:wheel 0700, no links (agent start-up check)"
 WXS="$ROOT/packaging/windows/agent.wxs"
 want "$WXS" '<Property Id="ENROLMENT_TOKEN"[^>]*Hidden="yes"'  "wxs: ENROLMENT_TOKEN is Hidden"
 want "$WXS" '<Property Id="SERVER_URL"'                        "wxs: SERVER_URL property"
@@ -153,13 +171,30 @@ grep -A5 'Id="SetStageEnrolmentToken"' "$WXS" | grep -q 'HideTarget="yes"' && pa
 want "$WXS" 'Action="RollbackStagedToken"'                     "wxs: rollback removes a staged token"
 # SR-06: the state folder is taken over before anything is written into it.
 want "$WXS" '<Custom Action="PrepareStateDir" After="InstallFiles"' "wxs: state folder taken over right after InstallFiles"
-want "$WXS" 'install-agent.ps1.* -AllowSystemRoots &quot;\[ALLOW_SYSTEM_ROOTS\]&quot;'  "wxs: CA pin waiver is explicit (SR-05)"
+# SR-05: the CA pin is mandatory: checked before anything changes, passed
+# to the configure action, and on the service's command line.
+want "$WXS" '<Custom Action="CheckCaPin" After="LaunchConditions"'  "wxs: CA pin checked before anything is installed"
+want "$WXS" 'install-agent.ps1.* -CaFile &quot;\[CA_FILE\]&quot; -PackagePath &quot;\[OriginalDatabase\]&quot;' "wxs: configure action gets CA_FILE and the MSI's folder"
+want "$WXS" 'Arguments="serve --config &quot;\[CommonAppDataFolder\]SecurityIQ\\config.json&quot; --ca &quot;\[CommonAppDataFolder\]SecurityIQ\\ca.pem&quot;"' "wxs: service pins the CA"
 PS1="$ROOT/scripts/install-agent.ps1"
 APS1="$ROOT/packaging/windows/apply-update.ps1"
 if grep -Eq '^\s*\[string\]\$Token,' "$PS1"; then fail "install-agent.ps1 still takes -Token"; else pass "install-agent.ps1 has no -Token parameter"; fi
 want "$PS1" "'\*S-1-5-18:\(OI\)\(CI\)F', '\*S-1-5-32-544:\(OI\)\(CI\)F'" "install-agent.ps1: icacls grants by well-known SID"
 want "$PS1" "'/setowner', '\*S-1-5-32-544'"                   "install-agent.ps1: owner Administrators by SID"
 want "$PS1" 'untrusted-'                                       "install-agent.ps1: untrusted state is moved aside"
+want "$PS1" 'serve --config \\`"\$ConfigPath\\`" --ca \\`"\$CaPath\\`"'  "install-agent.ps1: service pins the CA"
+want "$PS1" '^\$CaSource = Resolve-CaSource$'                "install-agent.ps1: CA resolved before anything changes"
+want "$PS1" '^Set-StateDirAcl$'                               "install-agent.ps1: owner/DACL re-applied after join (agent start-up check)"
+
+# SR-05: the waivers are gone everywhere (the refusal messages excepted).
+waiver="$(cd "$ROOT" && grep -rnE 'allow-system-roots|ALLOW_SYSTEM_ROOTS|AllowSystemRoots|allow-insecure-http|ALLOW_INSECURE_HTTP|AllowInsecureHttp' \
+           scripts packaging .github/workflows docs/AGENT-DEPLOYMENT.md | grep -v 'removed' | grep -v '^scripts/test-packaging.sh:' || true)"
+if [ -z "$waiver" ]; then pass "no CA-pin or plain-http waiver left in scripts, packaging, CI or docs"; else fail "waiver references left: $waiver"; fi
+if (cd "$ROOT" && grep -rn 'usr/local/var/securityiq' scripts .github/workflows docs/AGENT-DEPLOYMENT.md | grep -v '^scripts/test-packaging.sh:' >/dev/null); then
+  fail "old macOS state path /usr/local/var/securityiq outside the postinstall migration"
+else
+  pass "old macOS state path only in the postinstall migration"
+fi
 # SR-13: no predictable temp files in SYSTEM-run scripts.
 for f in "$PS1" "$APS1"; do
   if grep -Eq 'env:TEMP|\$PID\.(txt|out)' "$f"; then fail "$(basename "$f"): predictable temp file"; else pass "$(basename "$f"): no temp files"; fi
@@ -171,6 +206,10 @@ if [ -z "$BINARY" ]; then
   BINARY="$WORK/securityiq-agent-linux-amd64"
   (cd "$ROOT/agent/securityiq-agent" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
     -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=9.8.7" -o "$BINARY" ./cmd/agent)
+fi
+if [ -z "$DEVCP" ] && command -v go >/dev/null 2>&1; then
+  DEVCP="$WORK/devcp"
+  (cd "$ROOT/agent/securityiq-agent" && CGO_ENABLED=0 go build -trimpath -o "$DEVCP" ./cmd/devcp) || DEVCP=""
 fi
 PK="$WORK/pkgs"
 "$ROOT/packaging/linux/build-packages.sh" --version 9.8.7 --arch amd64 --binary "$BINARY" --out "$PK" >/dev/null
@@ -247,6 +286,15 @@ sd 0700 "$SDW/planted" 2>/dev/null
 [ "$(cat "$SDW"/planted.untrusted-*/controlplane.json)" = planted ] && pass "moved-aside data kept for review" || fail "moved-aside data lost"
 
 
+# A link the trusted owner made: allowed in the configuration directory,
+# but the agent refuses ANY link in its state tree, so --no-links moves it.
+mkdir -p "$SDW/ownlink" && echo keep > "$SDW/ownlink/controlplane.json" && ln -s controlplane.json "$SDW/ownlink/alias"
+check "own link, default: kept" sd 0700 "$SDW/ownlink"
+[ "$(aside_count ownlink)" -eq 0 ] && pass "own link without --no-links: dir kept" || fail "own link without --no-links: moved"
+check "own link, --no-links --check: exits 3" sh -c '"$0" --check --no-links --uid "$1" --gid "$2" 0700 "$3"; [ $? -eq 3 ]' "$SD" "$ME" "$MYG" "$SDW/ownlink"
+sd --no-links 0700 "$SDW/ownlink" 2>/dev/null
+[ ! -e "$SDW/ownlink/alias" ] && [ "$(aside_count ownlink)" -eq 1 ] && pass "own link with --no-links: tree moved aside" || fail "own link with --no-links: kept"
+
 mkdir -p "$SDW/unsafe-parent" && chmod 0777 "$SDW/unsafe-parent"
 check "world-writable parent: refused" sh -c '! "$0" --uid "$1" --gid "$2" 0700 "$3" 2>/dev/null' "$SD" "$ME" "$MYG" "$SDW/unsafe-parent/state"
 [ ! -e "$SDW/unsafe-parent/state" ] && pass "world-writable parent: nothing created" || fail "created under a world-writable parent"
@@ -295,7 +343,7 @@ if [ "$sandbox_ok" -eq 1 ]; then
   for d in usr etc var; do mkdir -p "$WORK/ovl/$d/u" "$WORK/ovl/$d/w"; done
   cat > "$WORK/sandbox.sh" <<'SANDBOX'
 set -u
-W="$1"; PKG="$2"; CAPEM="$3"
+W="$1"; PKG="$2"; CAPEM="$3"; DEVCP="${4:-}"
 mount --make-rprivate /
 for d in usr etc var; do
   mount -t overlay overlay -o "lowerdir=/$d,upperdir=$W/ovl/$d/u,workdir=$W/ovl/$d/w" "/$d"
@@ -306,22 +354,36 @@ rc=0
 ok()  { echo "  ok    $*"; }
 bad() { echo "  FAIL  $*"; rc=1; }
 mode_of() { stat -c '%a %U' "$1" 2>/dev/null; }
+noenv() { env -u SECURITYIQ_ENROLMENT_SECRET -u SECURITYIQ_ENROLMENT_SECRET_FILE -u SECURITYIQ_CA_FILE -u SECURITYIQ_SERVER "$@"; }
+ENROL=/usr/libexec/securityiq-agent/securityiq-enrol
 
 cd "$PKG"
 OTHER=4242
+rm -rf /etc/securityiq /var/lib/securityiq
+
+# SR-05: no CA pin anywhere -> the install stops before anything is copied.
+out="$(noenv ./install.sh 2>&1)"; e=$?
+[ "$e" -ne 0 ] && echo "$out" | grep -q 'no CA pin' && ok "install without a CA pin refused: $(echo "$out" | head -n 1)" || bad "install without a CA pin: exit $e: $out"
+[ ! -e /usr/bin/securityiq-agent ] && ok "nothing installed without a CA pin" || bad "files copied before the CA check"
+
 # SR-06: before the first install a non-root user owns the state and config
 # directories, with a planted credential file and an agent.env that would run
 # a command if it were ever sourced. The installer must move both aside.
+# The CA pin is staged next to install.sh (as an admin would next to the tarball).
 mkdir -p /var/lib/securityiq /etc/securityiq
 echo '{"planted":true}' > /var/lib/securityiq/controlplane.json
 printf 'SECURITYIQ_SERVER=https://127.0.0.1:9\ntouch /var/sandbox-pwned\n' > /etc/securityiq/agent.env
 chown -R "$OTHER:$OTHER" /var/lib/securityiq /etc/securityiq
-out="$(env -u SECURITYIQ_ENROLMENT_SECRET -u SECURITYIQ_ENROLMENT_SECRET_FILE ./install.sh 2>&1)" || bad "install over pre-owned dirs exited non-zero: $out"
+cp "$CAPEM" "$PKG/ca.pem"
+out="$(noenv ./install.sh 2>&1)" || bad "install over pre-owned dirs exited non-zero: $out"
+rm -f "$PKG/ca.pem"
+echo "$out" | grep -q "using the CA pin $PKG/ca.pem" && ok "ca.pem staged next to install.sh used" || bad "staged ca.pem not used: $out"
+cmp -s /etc/securityiq/ca.pem "$CAPEM" && [ "$(mode_of /etc/securityiq/ca.pem)" = "644 root" ] && ok "CA pin installed as /etc/securityiq/ca.pem (root 0644)" || bad "ca.pem: $(mode_of /etc/securityiq/ca.pem)"
 [ "$(mode_of /var/lib/securityiq)" = "700 root" ] && [ ! -e /var/lib/securityiq/controlplane.json ] && ok "pre-owned state dir replaced (root 0700, empty)" || bad "pre-owned state dir: $(mode_of /var/lib/securityiq) $(ls -A /var/lib/securityiq)"
 [ "$(stat -c %u /var/lib/securityiq.untrusted-* 2>/dev/null)" = "$OTHER" ] && ok "pre-owned state dir moved aside, not deleted" || bad "pre-owned state dir not moved aside"
 [ "$(stat -c '%a %U' /etc/securityiq)" = "755 root" ] && ok "pre-owned config dir replaced (root 0755)" || bad "config dir is $(stat -c '%a %U' /etc/securityiq)"
 grep -q sandbox-pwned /etc/securityiq/agent.env && bad "planted agent.env kept" || ok "planted agent.env not used"
-/usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 1 >/dev/null 2>&1
+$ENROL --no-start --timeout 1 >/dev/null 2>&1
 [ ! -e /var/sandbox-pwned ] && ok "planted agent.env never sourced" || bad "planted agent.env was executed"
 echo "$out" | grep -q 'moved it aside' && ok "installer reports the take-over" || bad "no take-over warning: $out"
 rm -rf /var/lib/securityiq.untrusted-* /etc/securityiq.untrusted-* /var/lib/securityiq /etc/securityiq
@@ -330,44 +392,63 @@ rm -rf /var/lib/securityiq.untrusted-* /etc/securityiq.untrusted-* /var/lib/secu
 # the link's target is not touched.
 mkdir -p /var/sandbox-target && chmod 0711 /var/sandbox-target
 ln -s /var/sandbox-target /var/lib/securityiq
-env -u SECURITYIQ_ENROLMENT_SECRET -u SECURITYIQ_ENROLMENT_SECRET_FILE ./install.sh >/dev/null 2>&1 || bad "install over a symlinked state dir failed"
+noenv SECURITYIQ_CA_FILE="$CAPEM" ./install.sh >/dev/null 2>&1 || bad "install over a symlinked state dir failed"
 [ -d /var/lib/securityiq ] && [ ! -L /var/lib/securityiq ] && ok "symlinked state dir replaced by a real dir" || bad "symlinked state dir kept"
 [ "$(stat -c %a /var/sandbox-target)" = 711 ] && ok "symlink target left alone" || bad "symlink target changed"
 rm -rf /var/lib/securityiq.untrusted-* /var/sandbox-target /var/lib/securityiq /etc/securityiq
 
-out="$(env -u SECURITYIQ_ENROLMENT_SECRET -u SECURITYIQ_ENROLMENT_SECRET_FILE ./install.sh 2>&1)" || bad "install without token exited non-zero: $out"
+out="$(noenv SECURITYIQ_CA_FILE="$CAPEM" ./install.sh 2>&1)" || bad "install without token exited non-zero: $out"
 echo "$out" | grep -q 'NOT enrolled' && ok "install without token: installed, not enrolled" || bad "no 'NOT enrolled' notice: $out"
 [ "$(mode_of /var/lib/securityiq)" = "700 root" ] && ok "state dir 0700 root" || bad "state dir is $(mode_of /var/lib/securityiq)"
 [ "$(mode_of /usr/bin/securityiq-agent)" = "755 root" ] && ok "binary 0755 root" || bad "binary $(mode_of /usr/bin/securityiq-agent)"
 [ "$(mode_of /etc/securityiq/agent.env)" = "644 root" ] && ok "agent.env 0644 (no secrets in it)" || bad "agent.env $(mode_of /etc/securityiq/agent.env)"
 grep -q SECRET= /etc/securityiq/agent.env && bad "agent.env holds a secret" || ok "agent.env holds no secret"
+grep -q '^SECURITYIQ_CA_ARGS' /etc/securityiq/agent.env && bad "agent.env still has SECURITYIQ_CA_ARGS" || ok "agent.env has no CA_ARGS (the unit pins the CA)"
+grep -qx 'ExecStart=/usr/bin/securityiq-agent serve --ca /etc/securityiq/ca.pem' /usr/lib/systemd/system/securityiq-agent.service && ok "installed unit runs serve --ca /etc/securityiq/ca.pem" || bad "installed unit ExecStart"
 
-# SR-05: a first enrolment without a CA pin is refused unless waived.
-out="$(SECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token /usr/libexec/securityiq-agent/securityiq-enrol --server https://127.0.0.1:9 --no-start --timeout 5 2>&1)"; e=$?
-[ "$e" -ne 0 ] && echo "$out" | grep -q 'no CA pin' && ok "enrolment without a CA pin refused" || bad "no-CA enrolment not refused (exit $e): $out"
-out="$(SECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token /usr/libexec/securityiq-agent/securityiq-enrol --server https://127.0.0.1:9 --allow-system-roots --no-start --timeout 5 2>&1)"; e=$?
-[ "$e" -eq 1 ] && ! echo "$out" | grep -q 'no CA pin' && ok "--allow-system-roots waives the CA pin" || bad "--allow-system-roots: exit $e: $out"
+# Upgrade from a release that wrote SECURITYIQ_CA_ARGS: the line is dropped.
+echo 'SECURITYIQ_CA_ARGS=--ca /etc/securityiq/ca.pem' >> /etc/securityiq/agent.env
+noenv ./install.sh >/dev/null 2>&1 || bad "upgrade with an installed ca.pem failed"
+grep -q '^SECURITYIQ_CA_ARGS' /etc/securityiq/agent.env && bad "legacy SECURITYIQ_CA_ARGS kept" || ok "upgrade drops the legacy SECURITYIQ_CA_ARGS line"
 
-# enrol.env with a loose mode is refused (fail closed).
+# The package hooks (.deb postinst, .rpm %post) fail without a CA pin.
+mv /etc/securityiq/ca.pem /var/sandbox-ca.keep
+out="$(noenv /usr/libexec/securityiq-agent/package-hooks configure 2>&1)"; e=$?
+[ "$e" -ne 0 ] && echo "$out" | grep -q 'no CA pin' && ok "package hook without a CA pin fails the install" || bad "package hook without CA: exit $e: $out"
+
+# SR-05 in the enrol helper: no CA -> exit 3; waivers and http:// refused.
+out="$(SECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token $ENROL --server https://127.0.0.1:9 --no-start --timeout 5 2>&1)"; e=$?
+[ "$e" -eq 3 ] && echo "$out" | grep -q 'no CA pin' && ok "enrolment without a CA pin refused (exit 3)" || bad "no-CA enrolment (exit $e): $out"
+mv /var/sandbox-ca.keep /etc/securityiq/ca.pem
+for opt in --allow-system-roots --allow-insecure-http; do
+  out="$(SECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token $ENROL --server https://127.0.0.1:9 $opt --no-start --timeout 5 2>&1)"; e=$?
+  [ "$e" -eq 2 ] && echo "$out" | grep -q 'was removed' && ok "$opt refused (removed)" || bad "$opt: exit $e: $out"
+done
+out="$(SECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token $ENROL --server http://127.0.0.1:9 --no-start --timeout 5 2>&1)"; e=$?
+[ "$e" -ne 0 ] && echo "$out" | grep -q 'https://' && ok "http:// server URL refused" || bad "http:// accepted (exit $e): $out"
+
+# enrol.env with a loose mode is refused (fail closed). Its CA pin is a
+# different certificate path: it must replace the installed one.
 cp "$CAPEM" /var/sandbox-ca.pem
+rm -f /etc/securityiq/ca.pem
 printf 'SECURITYIQ_SERVER=https://127.0.0.1:9\nSECURITYIQ_ENROLMENT_SECRET=sandbox-not-a-real-token\nSECURITYIQ_CA_FILE=/var/sandbox-ca.pem\n' > /etc/securityiq/enrol.env
 chmod 0644 /etc/securityiq/enrol.env
-out="$(/usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 5 2>&1)"; e=$?
+out="$($ENROL --no-start --timeout 5 2>&1)"; e=$?
 [ "$e" -ne 0 ] && echo "$out" | grep -q 'must be mode 0600' && ok "enrol.env 0644 refused" || bad "loose enrol.env accepted (exit $e): $out"
 
 # 0600: token is used; unreachable server -> enrolment fails, file kept for a retry.
 chmod 0600 /etc/securityiq/enrol.env
-out="$(/usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 5 2>&1)"; e=$?
+out="$($ENROL --no-start --timeout 5 2>&1)"; e=$?
 [ "$e" -eq 1 ] && ok "enrol.env 0600 used; unreachable server -> exit 1" || bad "expected exit 1, got $e: $out"
 [ -f /etc/securityiq/enrol.env ] && ok "enrol.env kept after a failed enrolment" || bad "enrol.env deleted after a failure"
 grep -q '^SECURITYIQ_SERVER=https://127.0.0.1:9$' /etc/securityiq/agent.env && ok "server URL from enrol.env written to agent.env" || bad "server URL not taken from enrol.env"
-[ -s /etc/securityiq/ca.pem ] && grep -q '^SECURITYIQ_CA_ARGS=--ca /etc/securityiq/ca.pem$' /etc/securityiq/agent.env && ok "CA pin from enrol.env installed" || bad "CA pin from enrol.env not installed"
+cmp -s /etc/securityiq/ca.pem /var/sandbox-ca.pem && ok "CA pin from enrol.env installed" || bad "CA pin from enrol.env not installed"
 grep -rq 'sandbox-not-a-real-token' /etc/securityiq/agent.env /var/lib/securityiq 2>/dev/null && bad "token written to disk" || ok "token not written to config or state"
 
 # Symlinked enrol.env is refused.
 mv /etc/securityiq/enrol.env /etc/securityiq/enrol.real
 ln -s /etc/securityiq/enrol.real /etc/securityiq/enrol.env
-out="$(/usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 5 2>&1)"; e=$?
+out="$($ENROL --no-start --timeout 5 2>&1)"; e=$?
 [ "$e" -ne 0 ] && echo "$out" | grep -q 'regular file' && ok "symlinked enrol.env refused" || bad "symlink accepted: $out"
 rm -f /etc/securityiq/enrol.env; mv /etc/securityiq/enrol.real /etc/securityiq/enrol.env
 
@@ -376,13 +457,13 @@ rm -f /etc/securityiq/enrol.env; mv /etc/securityiq/enrol.real /etc/securityiq/e
 mv /etc/securityiq/enrol.env /etc/securityiq/enrol.keep
 TF=/var/sandbox.token
 printf 'sandbox-not-a-real-token\n' > "$TF"; chmod 0644 "$TF"
-out="$(SECURITYIQ_ENROLMENT_SECRET_FILE=$TF /usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 5 2>&1)"; e=$?
+out="$(SECURITYIQ_ENROLMENT_SECRET_FILE=$TF $ENROL --no-start --timeout 5 2>&1)"; e=$?
 [ "$e" -ne 0 ] && echo "$out" | grep -q 'must be mode 0600' && ok "token file 0644 refused" || bad "loose token file accepted (exit $e): $out"
 chmod 0600 "$TF"; chown "$OTHER" "$TF"
-out="$(SECURITYIQ_ENROLMENT_SECRET_FILE=$TF /usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 5 2>&1)"; e=$?
+out="$(SECURITYIQ_ENROLMENT_SECRET_FILE=$TF $ENROL --no-start --timeout 5 2>&1)"; e=$?
 [ "$e" -ne 0 ] && echo "$out" | grep -q 'owned by root' && ok "token file owned by another user refused" || bad "foreign token file accepted (exit $e): $out"
 chown 0 "$TF"
-out="$(SECURITYIQ_ENROLMENT_SECRET_FILE=$TF /usr/libexec/securityiq-agent/securityiq-enrol --no-start --timeout 5 2>&1)"; e=$?
+out="$(SECURITYIQ_ENROLMENT_SECRET_FILE=$TF $ENROL --no-start --timeout 5 2>&1)"; e=$?
 [ "$e" -eq 1 ] && [ -f "$TF" ] && ok "root 0600 token file used; kept after a failed enrolment" || bad "root token file: exit $e: $out"
 rm -f "$TF"
 mv /etc/securityiq/enrol.keep /etc/securityiq/enrol.env
@@ -390,30 +471,119 @@ mv /etc/securityiq/enrol.keep /etc/securityiq/enrol.env
 # Already enrolled (credentials present): env file removed, exit 0.
 echo '{"tenant_id":"sandbox"}' > /var/lib/securityiq/controlplane.json
 echo 'keep-me' > /var/lib/securityiq/spool-marker
-out="$(/usr/libexec/securityiq-agent/securityiq-enrol --no-start 2>&1)"; e=$?
+out="$($ENROL --no-start 2>&1)"; e=$?
 [ "$e" -eq 0 ] && ok "already enrolled -> exit 0" || bad "already enrolled exit $e: $out"
 [ ! -e /etc/securityiq/enrol.env ] && ok "enrol.env removed once enrolled" || bad "enrol.env left behind"
 
 # Upgrade: re-running install keeps state.
-./install.sh >/dev/null 2>&1 || bad "re-install (upgrade) failed"
+noenv ./install.sh >/dev/null 2>&1 || bad "re-install (upgrade) failed"
 [ -f /var/lib/securityiq/spool-marker ] && [ -f /var/lib/securityiq/controlplane.json ] && ok "upgrade keeps state" || bad "upgrade lost state"
 
 # Uninstall keeps state; purge deletes it.
 ./install.sh --uninstall >/dev/null 2>&1 || bad "uninstall failed"
 [ ! -e /usr/bin/securityiq-agent ] && [ ! -e /usr/lib/systemd/system/securityiq-agent.service ] && ok "uninstall removes files" || bad "uninstall left files"
 [ -f /var/lib/securityiq/controlplane.json ] && ok "uninstall keeps state" || bad "uninstall deleted state"
-./install.sh >/dev/null 2>&1; ./install.sh --uninstall --purge >/dev/null 2>&1 || bad "purge failed"
+noenv ./install.sh >/dev/null 2>&1; ./install.sh --uninstall --purge >/dev/null 2>&1 || bad "purge failed"
 [ ! -e /var/lib/securityiq ] && [ ! -e /etc/securityiq ] && ok "purge deletes state and config" || bad "purge left state or config"
+
+# ── Real enrolment and `serve` against devcp: the agent's own start-up check
+# (config.SecureStateDir) must accept exactly what the installer created.
+if [ -z "$DEVCP" ]; then
+  echo "  skip  real serve against devcp (no devcp binary)"
+  exit $rc
+fi
+CP="$W/cp"
+PORT=$((20000 + $$ % 20000)); APORT=$((PORT + 1))
+TOKEN="sandbox-devcp-$$"
+SECURITYIQ_ENV=test "$DEVCP" serve -dir "$CP" -addr "127.0.0.1:$PORT" -admin-addr "127.0.0.1:$APORT" -token "$TOKEN" > "$W/devcp.log" 2>&1 &
+cpid=$!
+i=0; while [ $i -lt 150 ] && { [ ! -s "$CP/ca.pem" ] || [ ! -s "$CP/admin.addr" ]; }; do sleep 0.2; i=$((i + 1)); done
+if [ ! -s "$CP/ca.pem" ]; then bad "devcp did not start: $(tail -n 5 "$W/devcp.log")"; kill $cpid 2>/dev/null; exit 1; fi
+
+# Fresh install with the devcp CA and a token in the environment: the
+# postinst enrols (`join`) with the pinned CA.
+out="$(noenv SECURITYIQ_SERVER="https://127.0.0.1:$PORT" SECURITYIQ_CA_FILE="$CP/ca.pem" SECURITYIQ_ENROLMENT_SECRET="$TOKEN" ./install.sh 2>&1)"; e=$?
+[ "$e" -eq 0 ] && [ -s /var/lib/securityiq/controlplane.json ] && ok "install enrolled against devcp with the pinned CA" || bad "enrolment against devcp: exit $e: $out $(cat /var/lib/securityiq/enrol.log 2>/dev/null)"
+cmp -s /etc/securityiq/ca.pem "$CP/ca.pem" && ok "devcp CA installed as /etc/securityiq/ca.pem" || bad "devcp CA not installed"
+
+# What the agent checks: state dir and every parent root-owned, not
+# group/other-writable; no link inside; every entry root-owned.
+[ "$(stat -c '%a %u' /var/lib/securityiq)" = "700 0" ] && ok "state dir root 0700 after enrolment" || bad "state dir $(stat -c '%a %u' /var/lib/securityiq)"
+for p in /var/lib /var /; do
+  m="$(stat -L -c '%a %u' "$p")"
+  case "$m" in *" 0") [ $((0${m% *} & 022)) -eq 0 ] && ok "parent $p root-owned, not group/other-writable ($m)" || bad "parent $p writable ($m)" ;; *) bad "parent $p owner ($m)" ;; esac
+done
+[ -z "$(find /var/lib/securityiq -type l)" ] && ok "no symbolic link in the state tree" || bad "link in state: $(find /var/lib/securityiq -type l)"
+[ -z "$(find /var/lib/securityiq ! -uid 0)" ] && ok "every state entry root-owned" || bad "non-root entry: $(find /var/lib/securityiq ! -uid 0 | head -n 1)"
+
+# Run the unit's own ExecStart, with the unit's EnvironmentFile, as systemd would.
+execstart="$(sed -n 's/^ExecStart=//p' /usr/lib/systemd/system/securityiq-agent.service)"
+start_agent() {
+  (
+    while IFS= read -r line; do
+      case "$line" in ''|'#'*) continue ;; esac
+      export "${line%%=*}=${line#*=}"
+    done < /etc/securityiq/agent.env
+    # shellcheck disable=SC2086
+    exec $execstart
+  ) > "$W/serve.log" 2>&1 &
+  apid=$!
+}
+rm -f /var/lib/securityiq/health.json
+start_agent
+i=0; while [ $i -lt 60 ] && [ ! -s /var/lib/securityiq/health.json ] && kill -0 $apid 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
+if [ -s /var/lib/securityiq/health.json ]; then
+  ok "unit ExecStart ($execstart) passed the start-up state check and reached devcp"
+else
+  bad "serve did not report healthy: $(tail -n 15 "$W/serve.log")"
+fi
+grep -q 'unsafe state directory' "$W/serve.log" && bad "serve logged an unsafe state directory" || ok "serve log has no state-dir complaint"
+devs="$("$DEVCP" devices -dir "$CP" 2>&1)"
+echo "$devs" | grep -qi "$(hostname)" && ok "devcp lists the enrolled device" || bad "devcp devices: $devs"
+kill -TERM $apid 2>/dev/null; wait $apid 2>/dev/null
+# What the running agent wrote must still pass the installer's own check, or
+# the next upgrade would move the enrolment aside.
+/usr/libexec/securityiq-agent/secure-dir --check --no-links 0700 /var/lib/securityiq >/dev/null 2>&1 && ok "state written by serve passes secure-dir --check --no-links" || bad "secure-dir rejects the state serve wrote: $(/usr/libexec/securityiq-agent/secure-dir --check --no-links 0700 /var/lib/securityiq 2>&1)"
+noenv ./install.sh >/dev/null 2>&1 || bad "upgrade after serve failed"
+[ -s /var/lib/securityiq/controlplane.json ] && ! ls -d /var/lib/securityiq.untrusted-* >/dev/null 2>&1 && ok "upgrade after serve keeps the enrolment" || bad "upgrade after serve moved the state aside"
+
+# Tamper: a file another user owns. The agent's check and the installer's
+# check must both refuse it.
+echo x > /var/lib/securityiq/planted && chown "$OTHER" /var/lib/securityiq/planted
+start_agent
+wait $apid 2>/dev/null; e=$?
+[ "$e" -ne 0 ] && grep -q 'unsafe state directory' "$W/serve.log" && ok "serve refuses a state dir holding another user's file (exit $e)" || bad "serve with a foreign file: exit $e: $(tail -n 5 "$W/serve.log")"
+/usr/libexec/securityiq-agent/secure-dir --check --no-links 0700 /var/lib/securityiq >/dev/null 2>&1; e=$?
+[ "$e" -eq 3 ] && ok "secure-dir --check agrees (exit 3)" || bad "secure-dir --check on a foreign file: exit $e"
+rm -f /var/lib/securityiq/planted
+# Tamper: a root-owned link inside the state tree.
+ln -s /etc/passwd /var/lib/securityiq/link
+start_agent
+wait $apid 2>/dev/null; e=$?
+[ "$e" -ne 0 ] && grep -q 'symbolic link' "$W/serve.log" && ok "serve refuses a link in the state tree (exit $e)" || bad "serve with a link: exit $e: $(tail -n 5 "$W/serve.log")"
+/usr/libexec/securityiq-agent/secure-dir --check --no-links 0700 /var/lib/securityiq >/dev/null 2>&1; e=$?
+[ "$e" -eq 3 ] && ok "secure-dir --check --no-links agrees (exit 3)" || bad "secure-dir --check on a link: exit $e"
+rm -f /var/lib/securityiq/link
+# No CA pin: the unit's ExecStart refuses to start.
+mv /etc/securityiq/ca.pem /etc/securityiq/ca.keep
+start_agent
+wait $apid 2>/dev/null; e=$?
+[ "$e" -ne 0 ] && grep -q 'control-plane CA' "$W/serve.log" && ok "serve refuses to start without /etc/securityiq/ca.pem (exit $e)" || bad "serve without ca.pem: exit $e: $(tail -n 5 "$W/serve.log")"
+mv /etc/securityiq/ca.keep /etc/securityiq/ca.pem
+
+kill -INT $cpid 2>/dev/null; wait $cpid 2>/dev/null
+./install.sh --uninstall --purge >/dev/null 2>&1
 exit $rc
 SANDBOX
   set +e
-  # Any PEM certificate will do as a CA pin: nothing connects successfully.
+  # Any PEM certificate will do as a CA pin for the input checks: nothing
+  # there connects successfully. The devcp part uses devcp's own CA.
   CAPEM="$(ls /etc/ssl/certs/*.pem 2>/dev/null | head -n 1)"
   if [ -z "$CAPEM" ]; then
     CAPEM="$WORK/ca.pem"
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/ca.key" -subj /CN=sandbox -days 1 -out "$CAPEM" >/dev/null 2>&1
   fi
-  unshare -m bash "$WORK/sandbox.sh" "$WORK" "$WORK/x/$T" "$CAPEM"
+  unshare -m bash "$WORK/sandbox.sh" "$WORK" "$WORK/x/$T" "$CAPEM" "$DEVCP"
   src=$?
   set -e
   [ "$src" -eq 0 ] || FAILS=$((FAILS + 1))
