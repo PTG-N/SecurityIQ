@@ -83,6 +83,7 @@ type Module struct {
 
 	uploader module.ArtefactUploads // nil when the Runtime lacks it
 	upMu     sync.Mutex             // guards uploads and upKick
+	fileMu   sync.Mutex             // serialises every read and write of uploads.json
 	uploads  *uploadState
 	upKick   chan struct{}
 }
