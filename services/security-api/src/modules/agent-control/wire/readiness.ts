@@ -117,6 +117,9 @@ export function configProblems(config: AgentControlConfig, env: Env): ReadinessP
   if ((env.AGENT_ENROLMENT_SECRET ?? '') === 'dev-enrolment-secret' || !set(env, 'AGENT_ENROLMENT_SECRET')) {
     err('dev_flags', 'AGENT_ENROLMENT_SECRET is unset or the public development value (the API refuses to start in production).');
   }
+  if (set(env, 'AZURE_CLIENT_SECRET') && production) {
+    warn('dev_flags', 'AZURE_CLIENT_SECRET is set: Key Vault and Blob are reached with a standing client secret; prefer the managed identity (or workload identity).');
+  }
   if ((env.JWT_DEV_SECRET ?? '') === 'dev-only-not-for-any-shared-environment') {
     err('dev_flags', 'JWT_DEV_SECRET is the public development value.');
   }

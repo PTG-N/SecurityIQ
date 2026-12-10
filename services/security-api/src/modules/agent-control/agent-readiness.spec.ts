@@ -84,6 +84,12 @@ describe('pilot readiness: configuration rules', () => {
     expect(e.some((p) => p.check === 'dev_flags' && re.test(p.detail))).toBe(true);
   });
 
+  it('a client secret for Azure is a warning (managed identity preferred), never echoed', () => {
+    const p = problems({ ...GOOD, AZURE_TENANT_ID: 't', AZURE_CLIENT_ID: 'c', AZURE_CLIENT_SECRET: 'sekrit-value' });
+    expect(p).toEqual([expect.objectContaining({ check: 'dev_flags', severity: 'warning' })]);
+    expect(JSON.stringify(p).includes('sekrit-value')).toBe(false);
+  });
+
   it('shared-key blob auth is a dev flag (the loader refuses it in production; readiness says so in test configs)', () => {
     const env = { ...GOOD, NODE_ENV: 'test', AGENT_AZURE_BLOB_AUTH: 'shared-key', AGENT_AZURE_BLOB_ACCOUNT_NAME: 'a', AGENT_AZURE_BLOB_ACCOUNT_KEY: 'AAAA' };
     expect(errors(env).some((p) => p.check === 'dev_flags' && /shared-key/.test(p.detail))).toBe(true);
