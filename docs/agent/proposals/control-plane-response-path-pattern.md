@@ -2,6 +2,12 @@
 
 Status: open. Raised by the control-plane lane, round 8 (10 Dec 2026).
 
+**Core triage (round 7, 10 Dec 2026):** not core-owned and NOT APPLIED:
+`modules/response` belongs to no lane, so the architect must assign it
+(STATUS.md "Decisions still needed"). Nothing reaches an agent today: the
+agent and `AgentCommandService.issue` both refuse these paths. When it is
+done, use the round 7 rules (`\??` and `\GLOBAL??` in any slash mix).
+
 ## Finding
 
 `services/security-api/src/modules/response/action-catalogue.ts` validates
