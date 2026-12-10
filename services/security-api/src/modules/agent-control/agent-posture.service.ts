@@ -10,6 +10,7 @@ import { deriveIdentityConfidenceInput, EvidenceSource } from '../identity/confi
 import { scoreIdentityConfidence } from '../scoring/identity-confidence';
 import { AgentDeviceContext, withTenant } from './agent-tenancy';
 import { isPostureRefusal, parsePostureBatch } from './wire/posture';
+import { keyBackendForScoring } from './wire/key-backend';
 
 /**
  * Posture reports from authenticated agents (SR-01; WIRE.md "Posture
@@ -128,7 +129,7 @@ export class AgentPostureService {
     }];
     const confidence = scoreIdentityConfidence(deriveIdentityConfidenceInput({
       attributes: { hostname: report.hostname, platform: report.platform, ...attributes },
-      sources, keyBackend: report.key_backend, mdmEnrolled: attributes.mdmEnrolled,
+      sources, keyBackend: keyBackendForScoring(report.key_backend), mdmEnrolled: attributes.mdmEnrolled,
       // The report arrived over mTLS with this device's certificate.
       signedDeviceCertificate: !!device.certificateFingerprint,
     }));

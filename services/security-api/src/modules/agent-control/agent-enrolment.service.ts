@@ -22,6 +22,7 @@ import {
 import { parseAndVerifyCsr, pemOrDer } from './wire/x509';
 import { DEVICE_ID_RE, SignatureInput } from './wire/request-auth';
 import { validHostname } from './wire/hostname';
+import { normaliseKeyBackend } from './wire/key-backend';
 
 export interface EnrolResponse {
   accepted: boolean;
@@ -33,11 +34,6 @@ export interface EnrolResponse {
 }
 
 const PLATFORMS = ['windows', 'darwin', 'linux'];
-const KEY_BACKENDS: Record<string, string> = {
-  KEY_BACKEND_SOFTWARE: 'software', KEY_BACKEND_TPM2: 'tpm2',
-  KEY_BACKEND_SECURE_ENCLAVE: 'secure_enclave', KEY_BACKEND_OS_KEYSTORE: 'os_keystore',
-  software: 'software', tpm2: 'tpm2', secure_enclave: 'secure_enclave', os_keystore: 'os_keystore',
-};
 
 /** One generic refusal for every token problem: no token oracle. */
 /** Renewal refusal: re-enrol. Same shape for every reason. */
@@ -206,7 +202,8 @@ export class AgentEnrolmentService {
       }
       if (agent?.status === 'revoked') throw new ForbiddenException(REFUSED);
 
-      const keyBackend = KEY_BACKENDS[text(req.key_backend, 64)] ?? 'software';
+      // Unknown values are stored as 'software' (wire/key-backend.ts; DPAPI machine = 5).
+      const keyBackend = normaliseKeyBackend(req.key_backend);
       if (!agent) {
         agent = manager.create(DeviceAgent, {
           tenantId, deviceId, publicKey: publicKeyHex, hostname, platform,
