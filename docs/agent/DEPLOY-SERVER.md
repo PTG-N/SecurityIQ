@@ -1,0 +1,533 @@
+# Deploying the agent control plane for the pilot
+
+For the infra / DevOps team. This covers the **agent-control** part of
+`services/security-api` (the server the SecurityIQ endpoint agent talks to)
+for a pilot of 10–20 internal Windows and Linux devices. Agent packages and
+installers are in `packaging/README.md`; per-OS device tests are in
+`docs/agent/TESTING.md`.
+
+Placeholders used below:
+
+| Placeholder | Example | Meaning |
+| --- | --- | --- |
+| `agents.securityiq.corp.example` | | Hostname the agents use (mTLS) |
+| `securityiq.corp.example` | | Hostname of the console and admin API (Entra sign-in, no client certificate) |
+| `$TENANT` | `3f0c…` | SecurityIQ tenant id = the Entra tenant id (`tid`) of your users |
+| `$TOKEN` | | An Entra access token for the SecurityIQ API (Bearer) |
+| `$API` | `https://securityiq.corp.example/api/v1/agent-control/admin` | Admin API base |
+
+Keep one API instance for the pilot (see "Limits of the pilot set-up").
+
+---
+
+## 0. Checklist
+
+- [ ] 1. Azure resources: Key Vault (Premium) or Managed HSM + Key Vault, Blob storage, Postgres
+- [ ] 2. Keys and the device CA certificate created per tenant
+- [ ] 3. Environment variables set (section 3); `.env.example` has every one
+- [ ] 4. Migrations run, in order
+- [ ] 5. Reverse proxy with mTLS in front of the API; agent hostname and its TLS certificate
+- [ ] 6. API started; **readiness** shows `"ready": true`
+- [ ] 7. Fleet enrolment token created
+- [ ] 8. First signed policy published (tenant default and/or per device group)
+- [ ] 9. Rule bundle and hash set published (optional for the first devices)
+- [ ] 10. Devices installed (`packaging/README.md`), enrolled, events arriving
+- [ ] 11. ISOLATE and release rehearsed on one test VM (section 11)
+- [ ] 12. Backups and monitoring in place
+
+---
+
+## 1. Azure resources
+
+### 1a. Key Vault: command key and device CA
+
+Two keys per tenant, both **non-exportable EC-HSM, curve P-256**, used with
+**ES256** (Key Vault signs a SHA-256 digest; the API sends the digest, the
+key never leaves the HSM):
+
+| Key name (default template) | Signs | Env var for the template |
+| --- | --- | --- |
+| `siq-command-key-<tenant id>` | every command, policy and pushed artefact | `AGENT_AZURE_KV_COMMAND_KEY` |
+| `siq-device-ca-<tenant id>` | the agents' client certificates | `AGENT_AZURE_KV_DEVICE_CA_KEY` |
+
+Plus one **secret** per tenant, `siq-device-ca-cert-<tenant id>`
+(`AGENT_AZURE_KV_DEVICE_CA_CERT_SECRET`): the device CA certificate PEM.
+
+Choose one:
+
+- **Key Vault, Premium SKU** (recommended for the pilot): EC-HSM keys and the
+  secret live in the same vault. Set only `AGENT_AZURE_KEYVAULT_URL`.
+- **Managed HSM**: holds keys only, **no secrets**. Put the CA certificate
+  secret in a separate Key Vault (Standard is enough; it is public data) and
+  set `AGENT_AZURE_KV_SECRET_URL` to it. The readiness check fails without it.
+
+Vault settings: **soft delete and purge protection on** (losing the command
+key means every agent must be reinstalled). Network: private endpoint or
+firewall allowing only the API's subnet.
+
+Create the keys (Premium vault shown; for a Managed HSM use `--hsm-name`):
+
+```bash
+TENANT=<tenant id>
+az keyvault key create --vault-name <vault> --name siq-command-key-$TENANT \
+  --kty EC-HSM --curve P-256 --ops sign verify
+az keyvault key create --vault-name <vault> --name siq-device-ca-$TENANT \
+  --kty EC-HSM --curve P-256 --ops sign verify
+```
+
+Make and store the device CA certificate with the tool in this repository (it
+signs the certificate inside the vault; run it as an operator who is
+signed in with `az login` and may get/sign the key and set the secret):
+
+```bash
+# from the repository root, Node 22+, no npm install needed
+node --experimental-strip-types --no-warnings \
+  --import ./services/security-api/src/modules/agent-control/__selfcheck__/register.mjs \
+  services/security-api/src/modules/agent-control/tools/make-device-ca.ts \
+  --vault https://<vault>.vault.azure.net --tenant $TENANT --az --store --out device-ca-$TENANT.pem
+# Managed HSM: --vault https://<hsm>.managedhsm.azure.net --secret-vault https://<kv>.vault.azure.net
+```
+
+Keep `device-ca-$TENANT.pem`: the reverse proxy needs it (section 5).
+
+**Permissions of the API's identity** (managed identity recommended):
+
+| On | Needs | Why |
+| --- | --- | --- |
+| command key, device CA key | `keys/get` (read) | public key, key type check (must be EC-HSM) |
+| command key, device CA key | `keys/sign` | signing commands, policy, artefacts, certificates |
+| the vault (key creation) | `keys/create` | **command-key rotation** creates a NEW key `siq-command-key-<tenant>-r<suffix>` |
+| the secret vault | `secrets/get` | device CA certificate |
+
+With Azure RBAC on a Key Vault: a custom role with data actions
+`Microsoft.KeyVault/vaults/keys/read`, `…/keys/sign/action`,
+`…/keys/create/action` and `Microsoft.KeyVault/vaults/secrets/getSecret/action`
+is the least privilege; the built-in *Key Vault Crypto User* + *Key Vault
+Secrets User* cover everything except rotation. With access policies: keys
+Get, Sign, Create; secrets Get. Managed HSM: the equivalent local RBAC role
+on the two key names (or the `/keys` scope, for rotation). The API never
+needs decrypt, wrap/unwrap (unless the deprecated `azure-keyvault-wrapped`
+provider is used), delete or purge, and never writes secrets.
+
+### 1b. Blob storage (release artefacts, software packages, agent uploads)
+
+- One StorageV2 account, HTTPS only, public blob access off, shared-key
+  access **off** (the API refuses shared keys in production).
+- Two private containers: `agent-artifacts` (release artefacts and software
+  packages, read by every device of the tenant) and `agent-artefact-uploads`
+  (forensic bundles uploaded by agents, per tenant).
+- Role for the API's identity: **Storage Blob Data Contributor** on both
+  containers.
+- Recommended: blob soft delete (14 days), versioning on `agent-artifacts`.
+  The API deletes uploads itself after `AGENT_ARTEFACT_RETENTION_DAYS`; no
+  lifecycle rule is needed.
+
+A single-VM pilot may use local disk instead (`AGENT_STORAGE_BACKEND=filesystem`,
+`AGENT_ARTIFACT_DIR`, `AGENT_ARTEFACT_UPLOAD_DIR`; encrypted disk, readable by
+the API user only, included in the VM backup). The readiness check warns.
+
+### 1c. Postgres
+
+Azure Database for PostgreSQL Flexible Server, version 16, TLS required,
+private access. Two roles, as in `.env.example`:
+
+- **owner** (`DATABASE_OWNER_URL`): runs migrations only. It creates the
+  application role `securityiq_app` and forces row-level security.
+- **application** (`DATABASE_URL`, user `securityiq_app`): what the API uses.
+  Set its password after the first migration
+  (`ALTER ROLE securityiq_app PASSWORD '…'`) and store both URLs in Key Vault
+  or the hosting platform's secret store, not in a file.
+
+---
+
+## 2. Before the first start: the tenant
+
+The admin API takes the tenant from the Entra token (`tid`). The SecurityIQ
+`tenant` row with that id must exist (platform set-up, outside agent-control).
+Users need these Entra app roles:
+
+| Task | Role(s) | Capability checked |
+| --- | --- | --- |
+| Tokens, devices, revoke, artefacts, readiness | `IT_OPERATIONS`, `ENDPOINT_SECURITY` or `PLATFORM_ADMIN` | `endpoint:agent_manage` |
+| Publish policy | `ENDPOINT_SECURITY` | `agent_policy:publish` |
+| Command-key rotation | `PLATFORM_ADMIN` | `config:write` **and** `endpoint:agent_manage` |
+| Propose a response action | `SOC_ANALYST`, `ENDPOINT_SECURITY` | `response:recommend` |
+| Approve it (never your own) | `CISO`, `BUSINESS_OWNER` | `response:approve` |
+| Execute it, release it | `ENDPOINT_SECURITY`, `IT_OPERATIONS` | `response:execute` |
+
+---
+
+## 3. Environment variables
+
+Every variable agent-control reads is in `.env.example` with a comment. For
+the pilot:
+
+**Must set**
+
+| Variable | Pilot value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `AUTH_MODE` | `entra` (+ `ENTRA_TENANT_ID`, `ENTRA_AUDIENCE`) |
+| `DATABASE_URL` / `DATABASE_OWNER_URL` | see 1c (owner only where migrations run) |
+| `AGENT_ENROLMENT_SECRET` | a long random value (legacy v1 ingest; the API will not start in production without one; agent-control does not use it) |
+| `AGENT_COMMAND_KEY_PROVIDER` | `azure-keyvault` |
+| `AGENT_DEVICE_CA_PROVIDER` | `azure-keyvault` |
+| `AGENT_AZURE_KEYVAULT_URL` | `https://<vault>.vault.azure.net` or `https://<hsm>.managedhsm.azure.net` |
+| `AGENT_AZURE_KV_SECRET_URL` | only with a Managed HSM: the Key Vault holding the CA certificate secret |
+| `AGENT_TRUSTED_PROXY_ADDRESSES` | the reverse proxy's source IP address(es), exact, comma-separated (section 5) |
+| `AGENT_APPROVAL_MAX_AGE_MINUTES` | e.g. `30`: how long a passed gate evaluation may be used to issue its command |
+| `AGENT_STORAGE_BACKEND` | `azure-blob` (or `filesystem`, see 1b) |
+| `AGENT_AZURE_BLOB_ACCOUNT_URL` | `https://<account>.blob.core.windows.net` (azure-blob) |
+| `AGENT_ARTIFACT_DIR`, `AGENT_ARTEFACT_UPLOAD_DIR` | filesystem backend only |
+
+**Identity:** use the platform's managed identity. Set `AZURE_CLIENT_ID` only
+for a user-assigned identity. `IDENTITY_ENDPOINT` / `IDENTITY_HEADER` are set
+by App Service / Container Apps; never set them by hand. Avoid
+`AZURE_CLIENT_SECRET` (readiness warns).
+
+**Leave unset / default** (dev or tuning only): `AGENT_REQUIRE_CLIENT_CERT`
+(defaults to required in production and cannot be turned off there),
+`AGENT_COMMAND_KEY_FILE`, `AGENT_DEVICE_CA_KEY_FILE`, `AGENT_DEVICE_CA_CERT_FILE`,
+`AGENT_COMMAND_KEY_ROTATION_DIR`, `AGENT_AZURE_KV_REQUIRE_HSM`,
+`AGENT_AZURE_BLOB_AUTH`, `AGENT_AZURE_BLOB_ACCOUNT_KEY`, the `AGENT_RATE_*`
+limits, `AGENT_SESSION_*`, `AGENT_COMMAND_LIFETIME_SECONDS`,
+`AGENT_CERT_LIFETIME_DAYS` (30), `AGENT_ENROLMENT_TOKEN_MAX_TTL_HOURS`.
+`AGENT_SOFTWARE_PUBLISH_TENANTS` stays empty unless software installs are in
+the pilot.
+
+---
+
+## 4. Migrations
+
+Run as the **owner** role, from `services/security-api`, before the first
+start and after every update:
+
+```bash
+cd services/security-api
+DATABASE_OWNER_URL='postgres://<owner>:<pw>@<host>:5432/securityiq?sslmode=require' npm run migration:run
+```
+
+TypeORM applies every pending migration in timestamp order. The
+agent-control ones, which must all be present, are:
+
+```
+1735870000000-AgentControl              1735930000000-AgentApprovalUse
+1735880000000-AgentFleetEnrolmentTokens 1735940000000-AgentSoftwarePackage
+1735890000000-AgentCommandAccepted      1735950000000-AgentArtifactRelease
+1735900000000-ResponseAgentOperations   1735960000000-AgentCommandKeyRotation
+1735910000000-AgentArtefactUpload       1735970000000-AgentKeyResign
+1735920000000-AgentTenantSettings       1735980000000-AgentDeviceGroupPolicy
+```
+
+All are additive. Never run `migration:revert` on the pilot database. The
+readiness check reports any that is missing.
+
+---
+
+## 5. mTLS front end, agent hostname and TLS certificate
+
+The API listens on **plain HTTP** (`PORT`, default 8000). TLS, including the
+agents' client certificates, terminates at a reverse proxy. The API never
+sees the certificate itself; it trusts exactly one header, and only from the
+proxy's address.
+
+**What the API expects (`agent-request.guard.ts`, `wire/request-auth.ts`):**
+
+- `X-Client-Cert-Sha256`: SHA-256 fingerprint of the verified client
+  certificate's DER, hex (upper or lower case, colons allowed).
+- It is accepted **only** when the TCP peer address of the request is listed
+  in `AGENT_TRUSTED_PROXY_ADDRESSES` (exact match, IPv4-mapped IPv6 is
+  normalised). The same header from any other address is refused (401).
+- In production every agent call except `POST /api/v1/agent-control/enrol`
+  needs it (enrolment happens before the device has a certificate). The API
+  then checks the fingerprint against its own certificate table (issued, not
+  revoked, not expired, this device's), so the proxy needs **no CRL**:
+  revocation is enforced by the API.
+- `X-Forwarded-For`: the client address, used for the pre-authentication and
+  enrolment rate limits (the right-most entry that is not a trusted proxy).
+
+**What the proxy must do:**
+
+1. Serve `agents.securityiq.corp.example` on 443, TLS 1.2+ (1.3 preferred).
+2. Request a client certificate **optionally** (enrolment comes without one)
+   and verify it against the **device CA certificate(s)**
+   (`device-ca-<tenant>.pem` from step 1a; concatenate one per tenant).
+   Device certificates carry **Ed25519** keys signed by a P-256 CA: the
+   proxy's TLS library must accept Ed25519 client certificates (OpenSSL
+   1.1.1 or later does; checked with OpenSSL 3.0 for this guide).
+3. **Remove any `X-Client-Cert-Sha256` the client sent**, and set it only
+   when a certificate was presented and verified.
+4. Set `X-Forwarded-For` (replace, do not append to a client-supplied value).
+5. Forward only `/api/v1/agent-control/` **excluding** `/api/v1/agent-control/admin/`
+   on the agent hostname. The admin API and console stay on
+   `securityiq.corp.example`, without client certificates.
+6. Timeouts and sizes: read timeout ≥ 60 s (the session long poll holds 25 s);
+   request bodies up to 6 MiB on the agent hostname (event batches ≤ 5 MiB,
+   upload chunks 4 MiB); on the admin hostname allow the largest software
+   package or artefact you publish (default cap 2 GiB) with request buffering
+   off; no response buffering for `GET …/artifacts/…`.
+7. Do not follow or issue redirects for agent paths (agents refuse them).
+
+HAProxy example (OpenSSL; `ssl_c_der,sha2(256),hex` gives the header value):
+
+```
+frontend agents
+    bind :443 ssl crt /etc/haproxy/agents.securityiq.corp.example.pem ca-file /etc/haproxy/device-ca.pem verify optional alpn http/1.1
+    http-request deny if { path_beg /api/v1/agent-control/admin/ }
+    http-request deny unless { path_beg /api/v1/agent-control/ }
+    http-request del-header X-Client-Cert-Sha256
+    http-request set-header X-Client-Cert-Sha256 %[ssl_c_der,sha2(256),hex] if { ssl_c_used } { ssl_c_verify 0 }
+    http-request set-header X-Forwarded-For %[src]
+    timeout client 75s
+    default_backend securityiq_api
+backend securityiq_api
+    timeout server 75s
+    server api1 10.20.1.10:8000
+```
+
+Then `AGENT_TRUSTED_PROXY_ADDRESSES=<the HAProxy host's address as the API sees it>`.
+With another load balancer between the proxy and the API, the API sees that
+load balancer's address: list it only if it passes the proxy's header
+through unchanged and nothing else can reach it. Note that nginx's
+`$ssl_client_fingerprint` is SHA-1 and cannot be used as the header value.
+
+**Agent hostname and server TLS certificate:**
+
+- DNS: `agents.securityiq.corp.example` → the proxy, resolvable from every
+  pilot device (on and off VPN if the pilot includes remote laptops).
+- Certificate from the internal PKI with that name in subjectAltName, server
+  authentication EKU. The proxy sends the full chain (leaf + intermediates).
+- `ca.pem` for the agents = the CA that issued it (root, or the issuing
+  intermediate). Agents pin it and trust nothing else (`packaging/README.md`
+  1a). Installers take `SERVER_URL=https://agents.securityiq.corp.example`.
+- Renewing the server certificate under the same CA needs nothing on the
+  devices; changing the CA needs a new `ca.pem` on every device first.
+
+---
+
+## 6. Start and check readiness
+
+Start the API (`node dist/main` after `npm run build`, or the container).
+At start-up it logs `agent-control readiness …` lines for every problem.
+
+Before starting (CI or the deploy job), the same rules from the command line:
+
+```bash
+# with the API's environment loaded; PGURL adds the migration check
+PGURL="$DATABASE_URL" node --experimental-strip-types --no-warnings \
+  --import ./services/security-api/src/modules/agent-control/__selfcheck__/register.mjs \
+  services/security-api/src/modules/agent-control/__selfcheck__/readiness.ts
+```
+
+Once it runs (this one also probes Blob storage, Key Vault and the device CA
+for your tenant):
+
+```bash
+curl -sS "$API/readiness" -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{ "ready": true, "checked_at": "…", "checks": [{ "check": "mtls", "ok": true }, …], "problems": [] }
+```
+
+`ready` is false while any problem has `"severity": "error"`. It checks: the
+command-key provider is configured and not the dev file provider in
+production; the device CA likewise (and a separate secret vault with a
+Managed HSM); client certificates required and the proxy addresses present
+and valid; `AGENT_APPROVAL_MAX_AGE_MINUTES` set; no dev-only flags
+(`AUTH_MODE=dev`, `AGENT_REQUIRE_CLIENT_CERT=false`,
+`AGENT_AZURE_KV_REQUIRE_HSM=false`, blob shared key, dev key files, public dev
+secrets); storage reachable; all migrations applied; this tenant's command
+key and device CA usable. `GET /health` is the plain liveness probe.
+
+---
+
+## 7. First fleet enrolment token
+
+One reusable token per pilot wave and device group. Capability
+`endpoint:agent_manage`. The token is shown **once**:
+
+```bash
+curl -sS -X POST "$API/enrolment-tokens" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"kind":"reusable","label":"pilot wave 1 linux","device_group":"pilot-linux","max_devices":10,"expires_in_days":14}'
+```
+
+```json
+{ "id": "…", "token": "siq_…", "kind": "reusable", "device_group": "pilot-linux", "max_devices": 10, "expires_at": "…" }
+```
+
+Store `token` in the deployment tool's secret store (Intune, GPO file, …).
+`device_group`: lowercase letters, digits, `.`, `_`, `-`. Expiry at most 90
+days. List and review: `GET $API/enrolment-tokens`,
+`GET $API/enrolment-tokens/<id>/uses`. Leaked: `POST $API/enrolment-tokens/<id>/revoke`
+(stops new enrolments only).
+
+Check a device after install: `GET $API/devices/<device id>` (`status`,
+`deviceGroup`, heartbeat, certificates, policy).
+
+---
+
+## 8. First signed policy (tenant default, then per group)
+
+Capability `agent_policy:publish`. Sections are keyed by module name
+(`docs/agent/CONTRACTS.md`, "Policy sections"); unknown sections and unsafe
+paths are refused. Each publish is a new, higher version signed by the
+tenant's command key.
+
+```bash
+# tenant default: every device whose group has no policy of its own
+curl -sS -X POST "$API/policies" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sections":{"posture":{"interval_minutes":60}}}'
+
+# one device group: replaces the default for devices enrolled with a "pilot-linux" token
+curl -sS -X POST "$API/policies" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"device_group":"pilot-linux","sections":{"posture":{"interval_minutes":30},"telemetry":{}}}'
+```
+
+```json
+{ "version": "2", "device_group": "pilot-linux", "sections": ["posture", "telemetry"], "devices_targeted": 4 }
+```
+
+`devices_targeted: 0` usually means a mistyped group. A group policy is a
+complete policy, not an overlay: copy every section the group needs.
+`GET $API/policies` lists versions; a device's
+`GET $API/devices/<id>` shows `policy.latest` (its target), `applied` and
+`errors`. Agents never take a lower version than they applied
+(`policy.aheadOfTarget: true` then): to move a device to another group,
+publish a new policy for that group.
+
+---
+
+## 9. Rule bundle and hash set
+
+Capability `endpoint:agent_manage`. Raw bytes, streamed; the server computes
+size and SHA-256 and signs at delivery. Versions are dotted numbers and must
+increase per kind (a lower or equal version is refused, 409). Publish with
+`platform=any&arch=any` unless a build is platform-specific (agents are only
+announced arch `any`).
+
+```bash
+curl -sS -X POST "$API/artifacts/ARTIFACT_KIND_RULE_BUNDLE/2026.12.11.1?platform=any&arch=any" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/octet-stream' --data-binary @rule-bundle.json
+curl -sS -X POST "$API/artifacts/ARTIFACT_KIND_HASH_SET/2026.12.11.1?platform=any&arch=any" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/octet-stream' --data-binary @hash-set.json
+```
+
+Formats: `agent/securityiq-agent/rules/prevent-bundles.md` and
+`docs/agent/CONTRACTS.md` (prevent). Devices fetch on their next poll and
+report `applied` or an error in `GET $API/devices/<id>` → `heartbeat.updateStatus`.
+
+---
+
+## 10. Command-key rotation
+
+Capability `config:write` + `endpoint:agent_manage` (`PLATFORM_ADMIN`). One at
+a time per tenant. The API creates a new EC-HSM key
+`siq-command-key-<tenant>-r<suffix>` (needs `keys/create`), agents get a
+signed notice, switch at `not_before` and accept the old key for 24 h more.
+
+```bash
+curl -sS -X POST "$API/command-key/rotations" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"not_before_in_seconds":3600}'
+curl -sS "$API/command-key/rotations" -H "Authorization: Bearer $TOKEN"   # progress per device
+```
+
+Devices that never report the new key within 24 h of `not_before` are flagged
+for re-enrolment (`commandKey.needsReenrolment` on the device). For the pilot,
+rehearse a rotation once while all devices are online.
+
+---
+
+## 11. Lifecycle runbook (what was checked against the code)
+
+1. **Token** (section 7).
+2. **Enrol**: install with `SERVER_URL`, `ca.pem` and the token. The device
+   appears in `GET $API/devices/<id>` with its group and a certificate.
+3. **Policy** (section 8): `policy.applied` reaches the target version.
+4. **Events**: telemetry lands in `security_event` (source `AGENT`); the
+   device's posture report updates the endpoint's identity confidence.
+5. **ISOLATE** through response actions and the eight gates:
+   ```bash
+   R=https://securityiq.corp.example/api/v1/response
+   curl -sS -X POST "$R/actions" -H "Authorization: Bearer $ANALYST" -H 'Content-Type: application/json' \
+     -d '{"actionType":"ISOLATE_ENDPOINT","targetType":"endpoint","targetId":"<device id>","automationLevel":"one_click_approve"}'
+   curl -sS -X POST "$R/actions/<RESP-key>/approve" -H "Authorization: Bearer $APPROVER"     # another person
+   curl -sS "$R/actions/<RESP-key>/preflight" -H "Authorization: Bearer $EXECUTOR"           # all gates passed?
+   curl -sS -X POST "$R/actions/<RESP-key>/execute" -H "Authorization: Bearer $EXECUTOR"
+   ```
+   The identity gate needs the endpoint's identity confidence ≥ 75, which
+   comes from the device's posture reports: wait for the first one. The agent
+   must have a heartbeat newer than `AGENT_RESPOND_HEARTBEAT_MAX_AGE_SECONDS`
+   with `respond` healthy, or the action is "approved but NOT enforced". The
+   action stays `executing` until the agent's result (self-reported) moves it
+   to `completed` or `failed`.
+6. **Release** (new in round 11; the response catalogue has no release
+   action yet, `proposals/control-plane-reversal-actions.md`):
+   ```bash
+   curl -sS -X POST "$API/devices/<device id>/reversals" -H "Authorization: Bearer $EXECUTOR" \
+     -H 'Content-Type: application/json' -d '{"response_action_key":"<RESP-key of the ISOLATE>","reason":"false positive, confirmed with user"}'
+   ```
+   Needs `response:execute`; issues `RELEASE_ISOLATION` bound to that
+   isolation (also `UNBLOCK_HASH`, `UNBLOCK_PROCESS`, `RESTORE_FILE` for the
+   other reversible actions); audited. Result:
+   `GET $API/devices/<id>/commands`. The device must be online.
+7. **Revoke** (lost or compromised device):
+   `POST $API/devices/<id>/revoke` with `{"reason":"…"}`. All its calls are
+   refused, certificates revoked, open commands closed and waiting response
+   actions failed, the endpoint marked revoked. **Release isolation first**:
+   a revoked device can no longer receive `RELEASE_ISOLATION` (the response
+   carries a warning when the device last reported itself isolated).
+8. **Re-enrol** the same machine: uninstall **with purge**
+   (`packaging/README.md` section 7), then install with a **new** token
+   (or a still-valid fleet token). It gets a new key, hence a new device id
+   and endpoint record; the old key stays refused forever. Copy owner and
+   criticality to the new endpoint record if they were set by hand.
+
+---
+
+## 12. Backups
+
+| What | How | Why |
+| --- | --- | --- |
+| Postgres | Flexible Server automated backups, PITR ≥ 7 days (35 recommended), geo-redundant if the console needs it | devices, certificates, tokens (hashed), policies, commands, audit |
+| Key Vault / Managed HSM | soft delete + purge protection (mandatory); Managed HSM: keep the **security domain** backup offline (it is created at activation); optional `az keyvault key backup` of the two keys to an offline store | losing the command key or CA key = every agent reinstalled |
+| Device CA certificate | the PEM from step 1a, with the proxy config | rebuild the proxy |
+| Blob | soft delete 14 days; versioning on `agent-artifacts` | release artefacts can be re-published at a higher version anyway |
+| Proxy config, server TLS key | the platform's usual configuration backup | |
+
+A restore of Postgres to an older point loses enrolments and policy versions
+made since: devices that enrolled later must re-enrol, and the next policy
+must be published at a version higher than any device applied.
+
+---
+
+## 13. What to monitor
+
+| Signal | Where | Act when |
+| --- | --- | --- |
+| Readiness | `GET $API/readiness`, start-up log lines `agent-control readiness` | any error |
+| Liveness | `GET /health` | not 200 |
+| Silent devices | `device_agent.last_heartbeat_at` (or `GET $API/devices/<id>`) | older than 15 min for a pilot device |
+| Agent health | `agent_heartbeat.module_health`, `spool_depth`, `events_dropped`, `cpu_percent`, `rss_bytes` | a module not `healthy`; events dropped; CPU > 2 % average or RSS > 150 MB |
+| Authentication failures | API log `401 … agent-auth`, audit `agent.authentication_failed` | repeated for one device (stolen key?) or for all (proxy header lost) |
+| Refused enrolments | audit `agent.enrolment_refused` | unexpected devices or tokens |
+| Policy rejected | audit `agent.policy_rejected`, device `policy.errors` | any |
+| Commands not finishing | audit `agent.command_expired`, `agent.command_deadline_passed`, `agent.command_result_ignored` | response actions failing |
+| Certificates | `agent_certificate.not_after` of issued certificates | under 7 days left (renewal starts at 30 % left) |
+| Key Vault | API errors mentioning Key Vault, vault metrics (latency, 429 throttling, 403) | any 403 (permission) or sustained throttling |
+| Rotation | `GET $API/command-key/rotations` | devices flagged for re-enrolment |
+| Rate limiting | 429 responses on agent paths at the proxy | sustained for one device |
+| Storage | Blob 403/5xx in the API log; disk space (filesystem backend) | any |
+
+---
+
+## Limits of the pilot set-up
+
+- **One API instance.** The session wake-up is in memory per instance (other
+  instances still deliver within the poll interval) and the filesystem
+  backend is per machine; rate limits are per instance.
+- Agent artefact uploads are refused (503) without an upload directory or
+  Blob container; nothing else depends on them.
+- Release of isolation is an agent-control admin route, not yet a gated
+  response action (see 11.6).
