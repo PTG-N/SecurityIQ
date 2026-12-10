@@ -55,7 +55,7 @@ siq_gpg_begin() {
   (
     umask 077
     case "$LINUX_GPG_PRIVATE_KEY" in
-      *"-----BEGIN PGP PRIVATE KEY BLOCK-----"*) printf '%s\n' "$LINUX_GPG_PRIVATE_KEY" > "$keyfile" ;;
+      *"BEGIN PGP PRIVATE KEY BLOCK"*) printf '%s\n' "$LINUX_GPG_PRIVATE_KEY" > "$keyfile" ;;
       *) printf '%s' "$LINUX_GPG_PRIVATE_KEY" | base64 -d > "$keyfile" 2>/dev/null ;;
     esac
   ) || siq_die "LINUX_GPG_PRIVATE_KEY is neither an armoured key nor base64 of one"
