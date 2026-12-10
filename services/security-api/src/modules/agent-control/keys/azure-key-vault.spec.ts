@@ -29,6 +29,7 @@ function fakeVault(opts: { ecKty?: string; rsaKty?: string; cmdKty?: string; cmd
   const keys = new Map<string, { kty: string; priv: KeyObject; version: string }>();
   const secrets = new Map<string, string>();
   const calls: Array<{ method: string; url: string; auth: string }> = [];
+  const creates: Array<{ name: string; body: any }> = [];
   const add = (name: string, kty: string, priv: KeyObject) => keys.set(name, { kty, priv, version: 'abc123' });
   const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
@@ -51,6 +52,17 @@ function fakeVault(opts: { ecKty?: string; rsaKty?: string; cmdKty?: string; cmd
     if (parts[0] === 'secrets') {
       const v = secrets.get(parts[1]);
       return v ? json(200, { value: v }) : json(404, { error: { code: 'SecretNotFound' } });
+    }
+    if (parts[0] === 'keys' && parts[2] === 'create' && init.method === 'POST') {
+      // SR-22 rotation: POST /keys/{name}/create (a new key, or a new version of an existing name).
+      const body = JSON.parse(init.body);
+      if (!['EC-HSM', 'EC'].includes(body.kty) || body.crv !== 'P-256') return json(400, { error: { code: 'BadParameter' } });
+      const priv = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+      const version = require('crypto').randomBytes(16).toString('hex');
+      keys.set(parts[1], { kty: body.kty, priv, version });
+      creates.push({ name: parts[1], body });
+      const jwk: any = createPublicKey(priv).export({ format: 'jwk' });
+      return json(200, { key: { ...jwk, kid: `${VAULT}/keys/${parts[1]}/${version}`, kty: body.kty, key_ops: body.key_ops }, attributes: { enabled: true } });
     }
     const k = keys.get(parts[1]);
     if (parts[0] !== 'keys' || !k) return json(404, { error: { code: 'KeyNotFound' } });
@@ -76,7 +88,7 @@ function fakeVault(opts: { ecKty?: string; rsaKty?: string; cmdKty?: string; cmd
     }
   };
   const client = new KeyVaultClient({ vaultUrl: VAULT, credential: new AzureCredential({ env: {}, fetch: fetch as any }), fetch: fetch as any });
-  return { client, calls, keys, secrets, ec, cmd };
+  return { client, calls, keys, secrets, ec, cmd, creates };
 }
 
 /**
@@ -251,6 +263,43 @@ describe('KeyVaultCommandKeyProvider (EC-HSM P-256, ES256; decision 8)', () => {
     await expect(mk(fakeVault()).signerFor('22222222-2222-4222-8222-222222222222')).rejects.toBeInstanceOf(CommandKeyUnavailableError);
     await expect(new KeyVaultCommandKeyProvider({ client: fakeVault().client, keyTemplate: 'one-key', requireHsm: true }).signerFor(TENANT))
       .rejects.toThrow(/\{tenant\}/);
+  });
+});
+
+describe('KeyVaultCommandKeyProvider rotation (SR-22)', () => {
+  const mk = (v: ReturnType<typeof fakeVault>) =>
+    new KeyVaultCommandKeyProvider({ client: v.client, keyTemplate: 'siq-command-key-{tenant}', requireHsm: true });
+
+  it('creates a NEW non-exportable EC-HSM P-256 key (new name), so the tenant key and its latest version are untouched', async () => {
+    const v = fakeVault();
+    const p = mk(v);
+    const oldRef = await p.currentKeyRef(TENANT);
+    expect(oldRef).toBe(`${VAULT}/keys/siq-command-key-${TENANT}/abc123`);
+    const newRef = await p.createRotationKey(TENANT);
+    expect(v.creates).toHaveLength(1);
+    expect(v.creates[0].name).toMatch(new RegExp(`^siq-command-key-${TENANT}-r[0-9a-z]+$`));
+    expect(v.creates[0].body).toMatchObject({ kty: 'EC-HSM', crv: 'P-256', key_ops: ['sign', 'verify'], attributes: { exportable: false } });
+    expect(newRef).toMatch(new RegExp(`^${VAULT}/keys/${v.creates[0].name}/[0-9a-f]{32}$`));
+
+    const oldSigner = await p.signerForRef(TENANT, oldRef);
+    const newSigner = await p.signerForRef(TENANT, newRef);
+    expect(newSigner.publicKeyBytes()).not.toEqual(oldSigner.publicKeyBytes());
+    // signerFor keeps the tenant's own key: nothing switched by creating the new one.
+    expect((await mk(v).signerFor(TENANT)).publicKeyBytes()).toEqual(oldSigner.publicKeyBytes());
+    const bytes = commandSigningBytes({ id: 'c', type: 'REFRESH_POLICY', device_id: 'DEV-0123456789ABCDEF', issued_at: 1, expires_at: 2, params: {} });
+    expect(verifyCommandSignature(newSigner.publicKeyBytes(), bytes, await newSigner.sign(bytes))).toBe(true);
+    expect(v.calls.some((c) => c.method === 'POST' && c.url.includes(`/keys/${v.creates[0].name}/`) && c.url.includes('/sign'))).toBe(true);
+  });
+
+  it('fails closed on a ref of another tenant, another vault or an unrelated key', async () => {
+    const v = fakeVault();
+    const p = mk(v);
+    const newRef = await p.createRotationKey(TENANT);
+    const other = '22222222-2222-4222-8222-222222222222';
+    await expect(p.signerForRef(other, newRef)).rejects.toBeInstanceOf(CommandKeyUnavailableError);
+    await expect(p.signerForRef(TENANT, newRef.replace('siq-test', 'evil'))).rejects.toBeInstanceOf(CommandKeyUnavailableError);
+    await expect(p.signerForRef(TENANT, `${VAULT}/keys/siq-device-ca-${TENANT}/abc123`)).rejects.toBeInstanceOf(CommandKeyUnavailableError);
+    await expect(p.signerForRef(TENANT, `${VAULT}/keys/siq-command-key-${TENANT}/deadbeef`)).rejects.toBeInstanceOf(CommandKeyUnavailableError);
   });
 });
 

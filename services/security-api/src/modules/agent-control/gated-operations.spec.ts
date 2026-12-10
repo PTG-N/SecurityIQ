@@ -1,3 +1,4 @@
+import { noRotation } from './keys/testing';
 import { generateKeyPairSync, randomUUID } from 'crypto';
 import { ResponseService } from '../response/response.service';
 import { DispatcherService } from '../response/dispatcher.service';
@@ -92,11 +93,11 @@ function memoryDb(seed: { agent?: any; heartbeat?: any; endpoint?: any } = {}) {
 function services(db: any, opts: { signer?: any } = {}) {
   const config = loadAgentControlConfig({ NODE_ENV: 'test' });
   const key = generateKeyPairSync('ed25519').privateKey;
-  const keys = {
+  const keys = noRotation({
     signerFor: jest.fn(async () => opts.signer ?? ({
       algorithm: 'Ed25519', publicKeyBytes: () => rawPublicKey(key), sign: async (b: Buffer) => signEd25519(key, b),
     })),
-  };
+  });
   const audit = { append: jest.fn(async () => ({})) };
   const ctx: any = { isBound: true, tenantId: TENANT, manager: db };
   const commands = new AgentCommandService({} as any, config, keys as any, audit as any, new AgentWakeupService(), ctx);

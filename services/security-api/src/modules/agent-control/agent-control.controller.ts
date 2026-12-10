@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Get, HttpCode, Inject, Logger, NotFoundException, Optional, Param, Post, Query, Req, Res,
+  Body, Controller, ForbiddenException, Get, HttpCode, Inject, Logger, NotFoundException, Optional, Param, Post, Query, Req, Res,
   ServiceUnavailableException, UnsupportedMediaTypeException, UseGuards,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
@@ -26,7 +26,7 @@ const AGENT_SMALL_JSON_BYTES = 64 * 1024;
 import { AgentSessionService } from './agent-session.service';
 import { AgentDeviceContext } from './agent-tenancy';
 import { ArtifactStore, artifactToSign, parseArtifactRef, prepareSoftwarePackage, sendSoftwarePackage } from './artifacts/artifact-store';
-import { CommandKeyService, CommandKeyUnavailableError, CommandSigner } from './keys/command-key.service';
+import { CommandKeyService, CommandKeyUnavailableError, CommandSigner, DeviceKeyRefusedError } from './keys/command-key.service';
 import { ARTEFACT_CHUNK_BYTES } from './wire/artefact-upload';
 import { clientAddress } from './wire/request-auth';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
@@ -192,10 +192,16 @@ export class AgentControlController {
     }
     // Fails closed (503) if no command key: an unsigned artefact is useless
     // to the agent, which refuses it, so it is never sent.
+    // SR-22: signed with THIS device's key (old or new during a rotation);
+    // a device that must re-enrol gets nothing it could not verify anyway.
     let signer: CommandSigner;
     try {
-      signer = await this.keys.signerFor(device.tenantId);
+      signer = (await this.keys.signerForDeviceTx(device.tenantId, device.deviceId)).signer;
     } catch (err) {
+      if (err instanceof DeviceKeyRefusedError) {
+        this.logger.warn(`artefact ${ref.kind}/${ref.version} for ${device.deviceId} not served: ${err.message}`);
+        throw new ForbiddenException('This device must re-enrol: its command key was retired.');
+      }
       if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException('Artefacts cannot be signed: no command key.');
       throw err;
     }

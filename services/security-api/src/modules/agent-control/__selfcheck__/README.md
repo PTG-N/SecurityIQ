@@ -56,6 +56,18 @@ with the `openssl` CLI (`interop-tls.ts`), pinned through `$INTEROP_CA`.
    TypeScript port (`wire/pathsafe.ts`) and `checkKind('local_abs_path')`
    must give the same answer for every path.
 
+0b. **SR-22 key rotation** (`interop-key-rotation.ts`,
+   `interop/keyrotation_test.go.tmpl`; also runs alone): the golden vector
+   and `key_rotation` notices signed by the OLD key of each provider
+   (Ed25519 file → rotated file key, P-256 file → rotated file key, Key Vault
+   HSM ES256) are checked by Go: the signing bytes are re-implemented in Go
+   from the contract text and must equal the TS bytes, and the REAL agent
+   `sigkey` verifies the signature with the old key and refuses the new key,
+   another device, another new key and not_before+1. The core lane's
+   agent-side code was not on `feature/endpoint-agent` when this was written;
+   once the agent tree contains `securityiq-key-rotation-v1`, the check prints
+   a WARN until its own encoding is wired in here.
+
 1. the **real Go `controlplane.Client`** signs enrol, renew, session, events
    and artefact requests against a recording server; TypeScript verifies them
    with the guard's functions (`wire/request-auth.ts`), the CSR parser (proof
@@ -150,3 +162,12 @@ SQ409), accepts further non-overlapping builds of the highest version;
 10 concurrent publishes of versions 1–10 in random order leave accepted
 versions strictly increasing in commit order; per-tenant versions, RLS,
 no UPDATE/DELETE; `RELEASE_FOR_DEVICE_SQL` with `selectUpdateNotices`.
+Command-key rotation (migration `1735960000000-AgentCommandKeyRotation`, SQL
+in `wire/key-rotation-sql.ts`, SR-22): two concurrent starts record exactly
+one rotation, the partial unique index refuses a second active one, the
+hash/whole-second/key-length CHECKs, RLS both ways, no DELETE and no change
+of key refs for the app, reported hashes and cached notices per device,
+progress counts, the sweep after not_before + 24 h flagging exactly the live
+devices that never reported the new key and completing the rotation
+(idempotent, then immutable), re-enrolment clearing the flag, and a new
+rotation after completion.

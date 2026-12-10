@@ -20,7 +20,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  GOLDEN_COMMAND, GOLDEN_COMMAND_BYTES, commandSigningBytes, compareUtf8, policySigningBytes,
+  GOLDEN_COMMAND, GOLDEN_COMMAND_BYTES, commandSigningBytes, compareUtf8, hasSigningDomain, policySigningBytes,
 } from '../wire/canonical';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_RESPONSE_ACTIONS, checkKind, toAgentParams, validateAgentParams,
@@ -32,6 +32,9 @@ import {
   applyResult, isDeliverable, normaliseResultStatus, responseEligibility,
 } from '../wire/queue';
 import { TokenBucketLimiter } from '../wire/rate-limit';
+import {
+  GOLDEN_KEY_ROTATION, GOLDEN_KEY_ROTATION_BYTES, chooseDeviceKey, keyRotationSigningBytes,
+} from '../wire/key-rotation';
 import {
   GOLDEN_MANIFEST_BODY, GOLDEN_MANIFEST_SIGNING_BYTES, SOFTWARE_MANIFEST_DOMAIN, manifestSigningBytes,
 } from '../wire/software-manifest';
@@ -367,6 +370,25 @@ check('CA: openssl accepts an openssl-made CSR and verifies the issued chain (sk
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ── SR-22: command-key rotation ─────────────────────────────────────────────
+
+check('SR-22: key_rotation golden vector, signing domain, and the per-device key choice', () => {
+  const key = Buffer.from(GOLDEN_KEY_ROTATION.newPublicKeyHex, 'hex');
+  const bytes = keyRotationSigningBytes(GOLDEN_KEY_ROTATION.deviceId, key, GOLDEN_KEY_ROTATION.notBefore);
+  assert.equal(bytes.toString('utf8'), GOLDEN_KEY_ROTATION_BYTES);
+  assert.ok(hasSigningDomain(bytes));
+  const nb = new Date(1765281600_000);
+  const rot = { id: 'r', state: 'active' as const, provider: 'file', oldKeyRef: 'o', oldKeySha256: 'a'.repeat(64), newKeyRef: 'n',
+    newKeySha256: 'b'.repeat(64), newPublicKey: key, notBefore: nb, graceEndsAt: new Date(nb.getTime() + 86400_000) };
+  const old = { reportedSha256: 'a'.repeat(64), needsReenrolment: false };
+  const neu = { reportedSha256: 'b'.repeat(64), needsReenrolment: false };
+  assert.equal(chooseDeviceKey(rot, neu, new Date(nb.getTime() - 1)).key, 'old');
+  assert.equal(chooseDeviceKey(rot, neu, nb).key, 'new');
+  assert.equal(chooseDeviceKey(rot, old, nb).key, 'old');
+  assert.equal(chooseDeviceKey(rot, old, new Date(nb.getTime() + 86400_000)).key, 'refuse');
+  assert.equal(chooseDeviceKey(rot, neu, new Date(nb.getTime() + 86400_000)).key, 'new');
 });
 
 console.log(`\n${passed} check(s) passed${process.exitCode ? ', SOME FAILED' : ''}`);

@@ -17,6 +17,8 @@ export const COMMAND_SIGNING_DOMAIN = 'securityiq-command-v1';
 export const POLICY_SIGNING_DOMAIN = 'securityiq-policy-v1';
 /** SR-07: every raw-signed artefact kind (not manifests, not packages). */
 export const ARTIFACT_SIGNING_DOMAIN = 'securityiq-artifact-v1';
+/** SR-22: the key_rotation notice (wire/key-rotation.ts). */
+export const KEY_ROTATION_SIGNING_DOMAIN = 'securityiq-key-rotation-v1';
 
 /** One length-prefixed field. Strings are encoded as UTF-8. */
 function field(value: string | Buffer): Buffer {
@@ -157,6 +159,7 @@ export const GOLDEN_ARTIFACT_BYTES =
  */
 export const SIGNING_DOMAINS = [
   COMMAND_SIGNING_DOMAIN, POLICY_SIGNING_DOMAIN, ARTIFACT_SIGNING_DOMAIN, 'securityiq-software-manifest-v1',
+  KEY_ROTATION_SIGNING_DOMAIN,
 ] as const;
 
 export function hasSigningDomain(data: Buffer): boolean {

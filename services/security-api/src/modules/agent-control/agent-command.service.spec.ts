@@ -1,8 +1,9 @@
+import { noRotation } from './keys/testing';
 import { createHash, generateKeyPairSync } from 'crypto';
 import { AgentCommandService, CommandRefusedError, toWireCommand } from './agent-command.service';
 import { AgentWakeupService } from './agent-wakeup.service';
 import { loadAgentControlConfig } from './agent-control.config';
-import { CommandKeyUnavailableError } from './keys/command-key.service';
+import { CommandKeyUnavailableError, DeviceKeyRefusedError } from './keys/command-key.service';
 import { commandSigningBytes } from './wire/canonical';
 import { rawPublicKey, signEd25519, verifyEd25519 } from './wire/ed25519';
 
@@ -85,12 +86,12 @@ function fakeManager(opts: {
 function build(opts: { signer?: any; config?: Record<string, string>; artifacts?: any } = {}) {
   const config = loadAgentControlConfig({ NODE_ENV: 'test', ...(opts.config ?? {}) });
   const kp = keyPair();
-  const keys = {
+  const keys = noRotation({
     signerFor: jest.fn(async () => opts.signer ?? ({
       algorithm: 'Ed25519', publicKeyBytes: () => kp.pub,
       sign: async (b: Buffer) => signEd25519(kp.privateKey, b),
     })),
-  };
+  });
   const audit = { append: jest.fn(async () => ({})) };
   const wakeup = new AgentWakeupService();
   const ctx: any = { isBound: false, tenantId: undefined, manager: undefined };
@@ -179,6 +180,30 @@ describe('AgentCommandService.issue', () => {
     await expect(service.issue(m, { tenantId: TENANT, deviceId: DEVICE, type: 'REFRESH_POLICY', actor: 'u' }))
       .rejects.toThrow(CommandKeyUnavailableError);
     expect(m.inserted).toHaveLength(0);
+  });
+
+  it('SR-22: signs with the device key, caps an old-key command at the end of the grace period, refuses a device that must re-enrol', async () => {
+    const { service, keys, pub } = build();
+    const original = keys.signerForDevice;
+    const signer = await keys.signerFor(TENANT);
+    const now = Date.now();
+    keys.signerForDevice = (async () => ({ signer, keySha256: 'x', validUntil: new Date(now + 100_000), choice: { key: 'old' }, rotation: null })) as any;
+    const m = fakeManager({ agent: activeAgent });
+    const cmd = toWireCommand(await service.issue(m, { tenantId: TENANT, deviceId: DEVICE, type: 'REFRESH_POLICY', actor: 'u' }));
+    expect(Date.parse(cmd.expires_at) - Date.parse(cmd.issued_at)).toBeLessThanOrEqual(100_000);
+    const bytes = commandSigningBytes({ id: cmd.id, type: cmd.type, device_id: cmd.device_id, approval_ref: cmd.approval_ref,
+      issued_at: Date.parse(cmd.issued_at) / 1000, expires_at: Date.parse(cmd.expires_at) / 1000, params: cmd.params });
+    expect(verifyEd25519(pub, bytes, Buffer.from(cmd.signature, 'base64'))).toBe(true);
+
+    keys.signerForDevice = (async () => ({ signer, keySha256: 'x', validUntil: new Date(now - 1000), choice: { key: 'old' }, rotation: null })) as any;
+    await expect(service.issue(fakeManager({ agent: activeAgent }), { tenantId: TENANT, deviceId: DEVICE, type: 'REFRESH_POLICY', actor: 'u' }))
+      .rejects.toThrow(/being retired/);
+    keys.signerForDevice = (async () => { throw new DeviceKeyRefusedError('must re-enrol'); }) as any;
+    const m2 = fakeManager({ agent: activeAgent });
+    await expect(service.issue(m2, { tenantId: TENANT, deviceId: DEVICE, type: 'REFRESH_POLICY', actor: 'u' }))
+      .rejects.toThrow(CommandRefusedError);
+    expect(m2.inserted).toHaveLength(0);
+    keys.signerForDevice = original;
   });
 
   it('refuses approval-gated types on the operator path', async () => {

@@ -42,3 +42,16 @@ if (typeof value !== 'string' || localAbs(value)) errors.push(`Parameter '${p.na
 
 so an operator sees the refusal when proposing the action, not after
 approving it.
+
+## Review (control-plane round 9, 10 Dec 2026)
+
+Still open and still accurate: `action-catalogue.ts` line 468 is unchanged
+on `feature/endpoint-agent` 17e2340, and the agent-side refusal described
+above still holds (spec "SR-04: never signs QUARANTINE_FILE ...").
+
+Related change this round (SR-22): `AgentCommandService.issue` now signs with
+the device's own key during a command-key rotation. A device that must
+re-enrol (it never reported the rotated key) gets no command at all: the
+issue is refused (`CommandRefusedError`), so the dispatcher reports the
+approved action as **not enforced**, exactly like a refused path. Nothing
+here changes the ask above.
