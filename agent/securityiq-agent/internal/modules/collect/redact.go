@@ -9,12 +9,20 @@ import (
 
 // Redaction of collected values (security review 2026-12-10, SR-10).
 //
-// The shared events.RedactCommandLine only catches secrets whose argument
-// name says so (--password x, TOKEN=x). Command lines, service image paths,
-// scheduled-task actions and event-log fields gathered by this module also
-// carry credentials in other forms, and a bundle is read by many analysts.
-// redactValue runs the shared redactor and then this module's extra rules,
-// which cover the forms the review found passing through:
+// redactValue runs the shared events.RedactCommandLine on every value
+// (security review 2, SR-10): it covers the name-based forms (--password x,
+// TOKEN=x), the round-1 SR-10 forms and the eleven forms of review 2
+// (sqlcmd -P, psexec -p, docker login -p, net use /user:x PASS, smbclient
+// -U user%PASS, impacket user:PASS@host, ldapsearch -w, openssl pass:,
+// 7z -pPASS, rdesktop -p, ConvertTo-SecureString). It has its own exact
+// keyword prefilter, so collect no longer pre-filters it: collect's old
+// prefilter only knew the name-based keywords and skipped the shared
+// redactor for every one of the review-2 forms.
+//
+// Then this module's own rules run. They stay here because the shared
+// redactor does not have them, or has them in a narrower form, and moving
+// them would change what every telemetry event carries (core proposal
+// collect-shared-redaction.md, item 2). They cover:
 //
 //   - URL userinfo:            postgresql://app:PASS@db
 //   - Authorization headers:   -H "Authorization: Bearer …", Bearer …
@@ -82,13 +90,6 @@ var redactRules = []redactRule{
 	// JSON Web Tokens
 	{need: []string{"eyj"}, re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), repl: redacted},
 }
-
-// sharedKeywords are the words of which every match of the shared
-// events.RedactCommandLine pattern contains one (it is case-insensitive).
-// Values without any skip that pattern, whose leading [\w.-]* makes long
-// words slow to scan. TestSharedKeywordsCoverSharedRedactor keeps the two
-// in step.
-var sharedKeywords = []string{"token", "secret", "password", "passwd", "pwd", "apikey", "api_key", "api-key", "credential", "private"}
 
 // minTokenLen is the shortest word redactHighEntropy considers.
 const minTokenLen = 32
@@ -164,11 +165,8 @@ func redactValue(s string) string {
 	if s == "" {
 		return s
 	}
+	s = events.RedactCommandLine(s)
 	lower := strings.ToLower(s)
-	if containsAny(lower, sharedKeywords) {
-		s = events.RedactCommandLine(s)
-		lower = strings.ToLower(s)
-	}
 	for _, r := range redactRules {
 		if !containsAny(lower, r.need) || r.only != nil && !r.only.MatchString(s) {
 			continue
