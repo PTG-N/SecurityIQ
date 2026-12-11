@@ -41,7 +41,8 @@ func appendFile(t *testing.T, p string, recs ...[]byte) {
 }
 
 func TestLogonSensorTailsWtmp(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "wtmp")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "wtmp")
 	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	// History before start: alice is on pts/0, an old session closed.
 	appendFile(t, p,
@@ -49,11 +50,19 @@ func TestLogonSensorTailsWtmp(t *testing.T) {
 		utmpRec(utDeadProcess, 50, "pts/9", "", "", [4]byte{}, at),
 		utmpRec(utUserProcess, 100, "pts/0", "alice", "10.1.2.3", [4]byte{10, 1, 2, 3}, at))
 
+	// btmp and utmp live in the temp dir too: the host's /var/log/btmp is
+	// root-only (a non-root runner would see EACCES) and the host's
+	// /run/utmp would name its own sessions.
+	appendFile(t, filepath.Join(dir, "btmp"))
 	rt := &moduletest.Runtime{}
-	s := NewLogonSensor(rt, "telemetry", LogonConfig{WtmpPath: p})
+	s := NewLogonSensor(rt, "telemetry", LogonConfig{WtmpPath: p,
+		BtmpPath: filepath.Join(dir, "btmp"), UtmpPath: filepath.Join(dir, "utmp")})
 	s.Poll()
 	if len(rt.Events()) != 0 {
 		t.Fatalf("history replayed: %+v", rt.Events())
+	}
+	if m := s.Mode(); m != "wtmp+btmp" {
+		t.Errorf("mode %q, want wtmp+btmp", m)
 	}
 	appendFile(t, p,
 		utmpRec(utUserProcess, 200, "tty1", "bob", "", [4]byte{}, at.Add(time.Minute)),
@@ -85,6 +94,36 @@ func TestLogonSensorTailsWtmp(t *testing.T) {
 	}
 	if bad := rt.Invalid(); len(bad) > 0 {
 		t.Fatal(bad)
+	}
+}
+
+// TestLogonSensorUnreadableBtmp: btmp the agent cannot read (EACCES) is a
+// partial source: health is degraded and says so, wtmp keeps reporting.
+func TestLogonSensorUnreadableBtmp(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file; EACCES cannot be produced as root")
+	}
+	dir := t.TempDir()
+	p, b := filepath.Join(dir, "wtmp"), filepath.Join(dir, "btmp")
+	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	appendFile(t, p)
+	appendFile(t, b)
+	if err := os.Chmod(b, 0); err != nil {
+		t.Fatal(err)
+	}
+	rt := &moduletest.Runtime{}
+	s := NewLogonSensor(rt, "telemetry", LogonConfig{WtmpPath: p, BtmpPath: b, UtmpPath: filepath.Join(dir, "utmp")})
+	s.Poll()
+	appendFile(t, p, utmpRec(utUserProcess, 200, "tty1", "bob", "", [4]byte{}, at))
+	s.Poll()
+	if evs := rt.Events(); len(evs) != 1 || evs[0].User != "bob" {
+		t.Fatalf("wtmp not reported with btmp unreadable: %+v", evs)
+	}
+	if h := s.Health(); h.State != module.Degraded || !strings.Contains(h.Detail, "btmp") {
+		t.Errorf("health %+v, want degraded naming btmp", h)
+	}
+	if m := s.Mode(); m != "wtmp" {
+		t.Errorf("mode %q, want wtmp", m)
 	}
 }
 

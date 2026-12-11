@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -77,16 +78,32 @@ func TestProcessSensorShortLivedProcesses(t *testing.T) {
 	if s.Mode() != "netlink" {
 		t.Skip("netlink proc connector not permitted here")
 	}
+	// Run true by its real path: /proc/<pid>/exe resolves links, and some
+	// distributions ship true under another name (Ubuntu 26.04 links
+	// /usr/bin/true to gnutrue or the uutils multi-call binary).
+	bin, err := exec.LookPath("true")
+	if err == nil {
+		bin, err = filepath.EvalSymlinks(bin)
+	}
+	if err != nil {
+		t.Skip("no true binary: ", err)
+	}
+	comm := filepath.Base(bin)
+	if len(comm) > 15 { // TASK_COMM_LEN - 1
+		comm = comm[:15]
+	}
 	time.Sleep(100 * time.Millisecond)
 	pids := map[int64]bool{}
 	for i := 0; i < 50; i++ {
-		cmd := exec.Command("/bin/true")
+		cmd := exec.Command(bin)
 		if err := cmd.Run(); err != nil {
 			t.Skip(err)
 		}
 		pids[int64(cmd.Process.Pid)] = true
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	// Generous: on a loaded CI runner the reader and emitter goroutines can
+	// lag the burst by seconds. The loop ends as soon as all are seen.
+	deadline := time.Now().Add(30 * time.Second)
 	var starts, exits map[int64]events.Event
 	for time.Now().Before(deadline) {
 		starts, exits = map[int64]events.Event{}, map[int64]events.Event{}
@@ -116,11 +133,11 @@ func TestProcessSensorShortLivedProcesses(t *testing.T) {
 		}
 		if _, ok := e.Raw["enrichment"]; ok {
 			partial++
-			if e.Process.Name != "" && e.Process.Name != "true" {
-				t.Errorf("pid %d: partial name %q", pid, e.Process.Name)
+			if e.Process.Name != "" && e.Process.Name != comm {
+				t.Errorf("pid %d: partial name %q, want %q", pid, e.Process.Name, comm)
 			}
-		} else if !strings.HasSuffix(e.Process.Path, "/true") {
-			t.Errorf("pid %d: path %q", pid, e.Process.Path)
+		} else if e.Process.Path != bin {
+			t.Errorf("pid %d: path %q, want %q", pid, e.Process.Path, bin)
 		}
 	}
 	t.Logf("%d of %d short-lived processes were gone before /proc could be read", partial, len(pids))
