@@ -20,6 +20,7 @@ import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
 import { AgentKeyRotationService } from './agent-key-rotation.service';
+import { AgentFleetService } from './agent-fleet.service';
 import { DEVICE_KEY_STATE_SQL } from './wire/key-rotation-sql';
 import { TARGETED_DEVICES_SQL } from './wire/policy-target';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
@@ -52,6 +53,7 @@ export class AgentControlAdminController {
     @Optional() private readonly releases?: AgentArtifactReleaseService,
     @Optional() private readonly rotations?: AgentKeyRotationService,
     @Optional() private readonly readiness?: AgentReadinessService,
+    @Optional() private readonly fleet?: AgentFleetService,
   ) {}
 
   // ── Pilot readiness ─────────────────────────────────────────────────────
@@ -209,10 +211,12 @@ export class AgentControlAdminController {
   @Requires('endpoint:read')
   async listCommands(@CurrentUser() p: Principal, @Param('deviceId') deviceId: string, @Query('limit') limit?: string) {
     const rows = await this.commands.listForDevice(this.ctx.manager, p.tenantId, deviceId, Number(limit ?? 100) || 100);
+    // The key POST devices/:deviceId/reversals takes (console-missing-apis.md §7).
+    const keys = this.fleet ? await this.fleet.responseActionKeys(this.ctx.manager, p.tenantId, rows.map((c) => c.responseActionId)) : new Map<string, string>();
     return { items: rows.map((c) => ({ ...toWireCommand(c), status: c.status, result: c.result,
       issued_by: c.issuedBy, delivered_at: c.deliveredAt, delivery_count: c.deliveryCount,
       finished_at: c.finishedAt, accepted_at: c.acceptedAt ?? null, final_deadline_at: c.finalDeadlineAt ?? null,
-      response_action_id: c.responseActionId })) };
+      response_action_id: c.responseActionId, response_action_key: (c.responseActionId && keys.get(c.responseActionId)) ?? null })) };
   }
 
   @Post('devices/:deviceId/commands')
@@ -336,11 +340,17 @@ export class AgentControlAdminController {
     };
   }
 
+  /**
+   * Query: `device_group` ('' = all, '-' = tenant default only), `limit`
+   * (1–200), `offset`. Items as before; `total`, `limit`, `offset` and
+   * `next_offset` added for paging. Contents: GET policies/versions/:version.
+   */
   @Get('policies')
   @Requires('endpoint:read')
-  @ApiOperation({ summary: 'Published agent policies, newest first (version, device group, section names)' })
-  async listPolicies(@CurrentUser() p: Principal, @Query('limit') limit?: string) {
-    return { items: await this.policies.list(this.ctx.manager, p.tenantId, Number(limit ?? 50) || 50) };
+  @ApiOperation({ summary: 'Published agent policies, newest first (version, device group, section names); paged, by group' })
+  async listPolicies(@CurrentUser() p: Principal, @Query() query: Record<string, unknown>) {
+    if (this.fleet) return this.fleet.policyHistory(this.ctx.manager, p.tenantId, query ?? {});
+    return { items: await this.policies.list(this.ctx.manager, p.tenantId, Number(query?.limit ?? 50) || 50) };
   }
 
   /**
