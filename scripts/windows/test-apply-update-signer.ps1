@@ -94,11 +94,18 @@ try {
   New-ItemProperty -Path $PolicyKey -Name 'AllowedUpdateIssuers' -PropertyType MultiString -Value @($ca2.Thumbprint.ToLowerInvariant()) -Force | Out-Null
   Assert ($null -eq (Test-SignerContinuity $installed $otherCa)) 'same subject, issuing CA listed in AllowedUpdateIssuers: accepted'
   Write-Host 'signer continuity tests passed'
+} catch {
+  Write-Host "ERROR: $($_.Exception.Message)"
+  Write-Host $_.ScriptStackTrace
+  throw
 } finally {
   if (Test-Path $PolicyKey) {
     Remove-ItemProperty -Path $PolicyKey -Name 'AllowedUpdateIssuers' -ErrorAction SilentlyContinue
     if ($policyCreated) { Remove-Item -Path $PolicyKey -Recurse -Force -ErrorAction SilentlyContinue }
   }
-  foreach ($p in $added) { Remove-Item -LiteralPath $p -DeleteKey -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
+  foreach ($p in $added) {
+    # Root-store copies have no key: -DeleteKey throws there, so fall back.
+    try { Remove-Item -LiteralPath $p -DeleteKey -ErrorAction Stop } catch { try { Remove-Item -LiteralPath $p -ErrorAction Stop } catch { } }
+  }
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
