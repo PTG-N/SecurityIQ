@@ -200,6 +200,10 @@ describeDb('agent-control e2e (Postgres)', () => {
     app.useGlobalInterceptors(new TenancyInterceptor(moduleRef.get<DataSource>(getDataSourceToken())));
     await app.init();
     http = app.getHttpServer();
+    // Listen once: given a server that is not listening, supertest listens and
+    // closes it per request, which resets requests still in flight when many
+    // run at once (the concurrent-enrolment test).
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', () => resolve()));
     ds = app.get<DataSource>(getDataSourceToken());
   });
 
