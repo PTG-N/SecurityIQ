@@ -87,7 +87,7 @@ function build(opts: { signer?: any; config?: Record<string, string>; artifacts?
   const config = loadAgentControlConfig({ NODE_ENV: 'test', ...(opts.config ?? {}) });
   const kp = keyPair();
   const keys = noRotation({
-    signerFor: jest.fn(async () => opts.signer ?? ({
+    signerFor: jest.fn(async (_tenantId: string) => opts.signer ?? ({
       algorithm: 'Ed25519', publicKeyBytes: () => kp.pub,
       sign: async (b: Buffer) => signEd25519(kp.privateKey, b),
     })),
