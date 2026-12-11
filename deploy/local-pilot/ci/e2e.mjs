@@ -1,0 +1,251 @@
+// End-to-end proof of the local pilot stack (.github/workflows/local-pilot.yml).
+//
+// Drives the SAME admin and response APIs the console uses, as the seeded
+// pilot users, against a real Linux agent that runs as root in the network
+// namespace SIQ_NETNS (so isolating it cannot cut the CI runner off):
+//
+//   device appears -> RUN_APPROVED_QUERY processes -> ISOLATE_ENDPOINT
+//   (proposed, approved by another user, gates, executed; the namespace can
+//   still reach the proxy, nothing else) -> RELEASE_ISOLATION (reversal with
+//   a reason) -> automatic quarantine of the harmless SIQ_Test_Marker file and
+//   RESTORE -> COLLECT_ARTEFACT triage (approved) uploaded and downloaded ->
+//   console pages -> revoke.
+//
+// Node 22, no dependencies. Writes a summary to $GITHUB_STEP_SUMMARY.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
+const WEB = process.env.SIQ_WEB || 'http://127.0.0.1:3100';
+const ADMIN = `${API}/api/v1/agent-control/admin`;
+const RESP = `${API}/api/v1/response`;
+const NETNS = process.env.SIQ_NETNS || 'siqagent';
+const PROXY = process.env.SIQ_PROXY_URL || 'https://10.200.1.1:8443';
+const OUTSIDE = process.env.SIQ_OUTSIDE_URL || 'http://10.200.2.1:18080/';
+const CA = process.env.SIQ_CA;
+const MARKER_DIR = process.env.SIQ_MARKER_DIR || '/tmp/siq-marker';
+const OUT = process.env.SIQ_OUT || 'e2e-out';
+const proven = [];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function log(msg) { console.log(`[${new Date().toISOString().slice(11, 19)}] ${msg}`); }
+function prove(what) { proven.push(what); log(`PROVEN: ${what}`); }
+function fail(msg) { throw new Error(msg); }
+
+async function call(method, url, { token, json, ok = [200, 201] } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (json !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(url, { method, headers, body: json === undefined ? undefined : JSON.stringify(json) });
+  const buf = Buffer.from(await res.arrayBuffer());
+  let data = null;
+  try { data = buf.length ? JSON.parse(buf.toString('utf8')) : null; } catch { data = null; }
+  if (!ok.includes(res.status)) fail(`${method} ${url}: HTTP ${res.status} ${buf.toString('utf8').slice(0, 500)}`);
+  return { status: res.status, data, buf, headers: res.headers };
+}
+
+async function until(what, secs, fn, every = 3000) {
+  const end = Date.now() + secs * 1000;
+  let last;
+  while (Date.now() < end) {
+    try { last = await fn(); } catch (err) { last = err; }
+    if (last && !(last instanceof Error)) return last;
+    await sleep(every);
+  }
+  fail(`timed out after ${secs}s waiting for ${what}${last instanceof Error ? `: ${last.message}` : ''}`);
+}
+
+/** curl from inside the agent's namespace; true when an HTTP answer came back. */
+function reachFromAgentNs(url, extra = []) {
+  const r = spawnSync('sudo', ['ip', 'netns', 'exec', NETNS, 'curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}',
+    '--max-time', '6', ...extra, url], { encoding: 'utf8' });
+  const code = (r.stdout || '').trim();
+  return { ok: r.status === 0 && code !== '000' && code !== '', code, err: (r.stderr || '').trim() };
+}
+
+async function login(email) {
+  const { data } = await call('POST', `${API}/api/v1/auth/dev-login`, { json: { email } });
+  return data.token;
+}
+
+async function commands(t, dev) {
+  return (await call('GET', `${ADMIN}/devices/${dev}/commands?limit=100`, { token: t })).data.items;
+}
+
+async function waitCommand(t, dev, id, secs = 180, want = ['succeeded']) {
+  return until(`command ${id} to finish`, secs, async () => {
+    const c = (await commands(t, dev)).find((x) => x.id === id);
+    if (!c) return null;
+    if (['failed', 'rejected', 'unsupported', 'expired'].includes(c.status)) fail(`command ${c.type} ${id} ended ${c.status}: ${JSON.stringify(c.result)}`);
+    return want.includes(c.status) ? c : null;
+  });
+}
+
+async function device(t, dev) {
+  return (await call('GET', `${ADMIN}/devices/${dev}`, { token: t })).data;
+}
+
+async function responseAction(admin, approver, dev, actionType, parameters) {
+  const { data: a } = await call('POST', `${RESP}/actions`, { token: admin, json: {
+    actionType, targetType: 'endpoint', targetId: dev, automationLevel: 'one_click_approve', parameters } });
+  log(`${actionType}: proposed ${a.actionKey} by pilot-admin`);
+  // Separation of duties: the proposer may not approve.
+  const self = await call('POST', `${RESP}/actions/${a.actionKey}/approve`, { token: admin, ok: [403] });
+  if (self.status !== 403) fail('the proposer approved their own action');
+  await call('POST', `${RESP}/actions/${a.actionKey}/approve`, { token: approver });
+  log(`${actionType}: approved by pilot-approver (the proposer's own approval is refused: 403)`);
+  const { data: pf } = await call('GET', `${RESP}/actions/${a.actionKey}/preflight`, { token: admin });
+  if (!pf.decision.allowed) fail(`${actionType} gates blocked: ${JSON.stringify(pf.decision.remediation)} context ${JSON.stringify(pf.context)}`);
+  const { data: ex } = await call('POST', `${RESP}/actions/${a.actionKey}/execute`, { token: admin });
+  if (!ex.dispatch?.dispatched) fail(`${actionType} not dispatched: ${ex.dispatch?.detail}`);
+  log(`${actionType}: all eight gates passed; executed: ${ex.dispatch.detail}`);
+  return { key: a.actionKey, commandId: ex.dispatch.reference };
+}
+
+async function main() {
+  mkdirSync(OUT, { recursive: true });
+  const admin = await login('pilot-admin@securityiq.dev');
+  const approver = await login('pilot-approver@securityiq.dev');
+
+  // 1. The device appears in the admin device list (Agent Fleet -> Devices).
+  const row = await until('the agent to appear in the device list', 240, async () => {
+    const { data } = await call('GET', `${ADMIN}/devices?limit=50`, { token: admin });
+    return (data.items ?? []).find((d) => d.status === 'active' && (d.states ?? []).includes('online')) ?? null;
+  });
+  const dev = row.device_id;
+  prove(`device ${dev} (${row.hostname}, ${row.platform}) enrolled through the mTLS proxy and is online in the device list`);
+  writeFileSync(join(OUT, 'device-id.txt'), dev);
+
+  // Respond healthy and the first posture report (identity confidence for the gates).
+  await until('respond module healthy and the pilot policy applied', 240, async () => {
+    const d = await device(admin, dev);
+    const respond = (d.heartbeat?.moduleHealth ?? []).find((m) => m.module === 'respond');
+    return respond?.state === 'healthy' && d.policy.applied && d.policy.applied === d.policy.latest ? d : null;
+  });
+  const ep = await until('the first posture report', 240, async () => {
+    const { data } = await call('GET', `${API}/api/v1/endpoints`, { token: admin });
+    const e = (data.items ?? []).find((x) => x.deviceId === dev);
+    return e && Number(e.identityConfidence) > 0 ? e : null;
+  });
+  log(`identity confidence ${ep.identityConfidence} (${ep.confidenceBand})`);
+
+  // 2. RUN_APPROVED_QUERY (no approval needed: agent_command:issue).
+  {
+    const { data: c } = await call('POST', `${ADMIN}/devices/${dev}/commands`, { token: admin, json: { type: 'RUN_APPROVED_QUERY', params: { queryId: 'processes' } } });
+    const done = await waitCommand(admin, dev, c.id);
+    const rows = done.result?.output?.rows ?? [];
+    const self = rows.find((r) => String(r.name ?? '').includes('securityiq') || String(r.path ?? '').includes('securityiq-agent'));
+    if (!rows.length || !self) fail(`processes query returned ${rows.length} rows without the agent itself`);
+    prove(`RUN_APPROVED_QUERY processes succeeded: ${done.result.detail}, including the agent (pid ${self.pid})`);
+  }
+
+  // 3. ISOLATE through the response flow and its gates.
+  if (!reachFromAgentNs(OUTSIDE).ok) fail(`before isolation the namespace cannot reach ${OUTSIDE}`);
+  const iso = await responseAction(admin, approver, dev, 'ISOLATE_ENDPOINT', {});
+  await waitCommand(admin, dev, iso.commandId, 180);
+  const isolatedAt = Date.now();
+  await until('the device to report itself isolated', 180, async () => ((await device(admin, dev)).heartbeat?.isolated ? true : null));
+  const blocked = reachFromAgentNs(OUTSIDE);
+  if (blocked.ok) fail(`isolated device still reaches ${OUTSIDE} (HTTP ${blocked.code})`);
+  const proxy = reachFromAgentNs(`${PROXY}/api/v1/agent-control/session`, ['--cacert', CA, '-X', 'POST']);
+  if (!proxy.ok) fail(`isolated device cannot reach the proxy: ${proxy.err}`);
+  const hbAfter = await until('a heartbeat while isolated', 180, async () => {
+    const d = await device(admin, dev);
+    const at = Date.parse(d.heartbeat?.receivedAt ?? d.agent.lastHeartbeatAt ?? 0);
+    return at > isolatedAt + 1000 ? d : null;
+  }, 5000);
+  prove(`ISOLATE_ENDPOINT ${iso.key}: proposed, approved by a second user, 8 gates passed, executed; device isolated `
+    + `(other hosts blocked, proxy still reachable: HTTP ${proxy.code}; heartbeat at ${hbAfter.heartbeat?.receivedAt})`);
+
+  // 4. Release: single-person reversal with a reason.
+  {
+    const missing = await call('POST', `${ADMIN}/devices/${dev}/reversals`, { token: admin, json: { response_action_key: iso.key, reason: '' }, ok: [400] });
+    if (missing.status !== 400) fail('a reversal without a reason was accepted');
+    const { data: r } = await call('POST', `${ADMIN}/devices/${dev}/reversals`, { token: admin,
+      json: { response_action_key: iso.key, reason: 'local pilot CI: isolation test finished' } });
+    await waitCommand(admin, dev, r.id, 180);
+    await until('the device to report itself released', 180, async () => ((await device(admin, dev)).heartbeat?.isolated === false ? true : null));
+    await until('the namespace to reach other hosts again', 60, async () => (reachFromAgentNs(OUTSIDE).ok ? true : null));
+    prove(`RELEASE_ISOLATION ${r.id} (reversal of ${iso.key}, reason required) succeeded; other hosts reachable again`);
+  }
+
+  // 5. Automatic quarantine of the harmless SIQ_Test_Marker file, then restore.
+  {
+    await until('the SIQ_Test_Marker YARA set to be applied', 240, async () => {
+      const d = await device(admin, dev);
+      return d.heartbeat?.updateStatus?.ARTIFACT_KIND_YARA_SET?.state === 'applied' ? true : null;
+    });
+    // A new policy version makes prevent reload its signature sets now
+    // instead of at its next 5-minute poll.
+    const pol = spawnSync('scripts/local-pilot.sh', ['policy'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+    if (pol.status !== 0) fail('republishing the policy failed');
+    await until('prevent to load the YARA set', 180, async () => {
+      const d = await device(admin, dev);
+      const p = (d.heartbeat?.moduleHealth ?? []).find((m) => m.module === 'prevent');
+      return p?.state === 'healthy' && /yara_set:/.test(p.detail ?? '') ? true : null;
+    });
+    mkdirSync(MARKER_DIR, { recursive: true });
+    const marker = join(MARKER_DIR, 'siq-marker.txt');
+    writeFileSync(marker, 'SIQ-TEST-MALWARE-MARKER-7F3A2C');
+    const { data: scan } = await call('POST', `${ADMIN}/devices/${dev}/commands`, { token: admin, json: { type: 'SCAN_PATH', params: { path: MARKER_DIR } } });
+    const q = await until('the automatic quarantine to be reported', 180, async () => {
+      const { data } = await call('GET', `${ADMIN}/devices/${dev}/quarantines`, { token: admin });
+      return (data.items ?? []).find((x) => x.outcome === 'quarantined' && x.detection?.name === 'SIQ_Test_Marker') ?? null;
+    });
+    await waitCommand(admin, dev, scan.id, 120);
+    if (existsSync(marker)) fail('the marker file is still in place after the automatic quarantine');
+    const { data: rs } = await call('POST', `${ADMIN}/devices/${dev}/quarantines/${q.quarantine_id}/restore`, { token: admin,
+      json: { reason: 'local pilot CI: harmless test marker' } });
+    await waitCommand(admin, dev, rs.id, 120);
+    if (readFileSync(marker, 'utf8') !== 'SIQ-TEST-MALWARE-MARKER-7F3A2C') fail('restored file content differs');
+    prove(`automatic quarantine of ${marker} (rule SIQ_Test_Marker, ${q.quarantine_id}) and RESTORE_FILE ${rs.id}: file back with the same content`);
+  }
+
+  // 6. Evidence: COLLECT_ARTEFACT triage (approved), upload, download.
+  {
+    const col = await responseAction(admin, approver, dev, 'COLLECT_ARTEFACT', { artefactId: 'triage' });
+    await waitCommand(admin, dev, col.commandId, 300);
+    const art = await until('the triage bundle upload', 300, async () => {
+      const { data } = await call('GET', `${ADMIN}/devices/${dev}/artefacts`, { token: admin });
+      return (data.items ?? []).find((x) => x.command_id === col.commandId && x.state === 'complete') ?? null;
+    });
+    const dl = await call('GET', `${ADMIN}/artefacts/${art.artefact_ref}`, { token: admin });
+    const sha = createHash('sha256').update(dl.buf).digest('hex');
+    if (sha !== art.sha256 || dl.headers.get('x-securityiq-artefact-sha256') !== sha) fail('downloaded bundle hash mismatch');
+    const bundle = JSON.parse(dl.buf.toString('utf8'));
+    writeFileSync(join(OUT, 'triage-bundle.json'), dl.buf);
+    prove(`COLLECT_ARTEFACT triage ${col.key}: approved, uploaded (${art.size} bytes) and downloaded, sha256 ${sha.slice(0, 16)}... matches; `
+      + `format ${bundle.format ?? '?'}`);
+  }
+
+  // 7. Console pages over HTTP.
+  for (const [path, text] of [['/agent-fleet', 'Agent Fleet'], [`/agent-fleet/devices/${dev}`, 'Agent Fleet · Device'], ['/login', 'pilot-admin@securityiq.dev']]) {
+    const res = await fetch(`${WEB}${path}`);
+    const html = await res.text();
+    if (res.status !== 200 || !html.includes(text)) fail(`console ${path}: HTTP ${res.status}, "${text}" ${html.includes(text) ? 'found' : 'missing'}`);
+  }
+  prove('console pages /agent-fleet, the device page and /login answer 200 with the expected text');
+
+  // 8. Revoke.
+  {
+    const { data: r } = await call('POST', `${ADMIN}/devices/${dev}/revoke`, { token: admin, json: { reason: 'local pilot CI: end of test' } });
+    if (!r.revoked || r.certificates_revoked < 1) fail(`revoke: ${JSON.stringify(r)}`);
+    const d = await device(admin, dev);
+    if (d.agent.status !== 'revoked') fail(`device status ${d.agent.status} after revoke`);
+    prove(`revoke: ${r.certificates_revoked} certificate(s) revoked, ${r.commands_closed} open command(s) closed; device status revoked`);
+  }
+
+  const summary = ['## Local pilot end-to-end', '', ...proven.map((p) => `- ${p}`)].join('\n');
+  console.log(`\n${summary}`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+}
+
+main().catch((err) => {
+  console.error(`E2E FAILED: ${err.message}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Local pilot end-to-end FAILED\n\n${err.message}\n\nProven before the failure:\n${proven.map((p) => `- ${p}`).join('\n')}\n`);
+  }
+  process.exit(1);
+});
