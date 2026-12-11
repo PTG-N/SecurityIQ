@@ -20,8 +20,12 @@
  *   (telemetry + inventory_change) → signed artefact GET → certificate renewal
  *   → revoke-on-supersede; and an agent_operation (INSTALL_PATCHES) from gates
  *   to a completed response action through accepted (decision 3).
+ * The console's routes (decision 12) and the restore of an automatic
+ * quarantine (decision 10) run over HTTP as a user would call them: dev
+ * token → PrincipalMiddleware → CapabilitiesGuard → TenancyInterceptor, as in
+ * main.ts. Twenty concurrent enrolments check the audit chain under load.
  */
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, Logger } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { TypeOrmModule, getDataSourceToken } from '@nestjs/typeorm';
@@ -33,7 +37,10 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
+import { AuthModule } from '../../common/auth/auth.module';
+import { PrincipalMiddleware } from '../../common/auth/principal.middleware';
 import { CommonModule } from '../../common/common.module';
+import { TenancyInterceptor } from '../../common/tenancy/tenancy.interceptor';
 import { TenancyModule } from '../../common/tenancy/tenancy.module';
 import appConfig from '../../config';
 import * as entities from '../../entities';
@@ -51,6 +58,7 @@ import { RECORD_SOFTWARE_SQL } from './wire/software-registry-sql';
 import { deviceIdFromPublicKey, rawPublicKey, signEd25519, verifyEd25519 } from './wire/ed25519';
 import { manifestSigningBytes } from './wire/software-manifest';
 import { buildCsr, buildSelfSignedCa } from './wire/x509';
+import { generateEnrolmentToken } from './wire/tokens';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const OWNER_URL = process.env.DATABASE_OWNER_URL || DATABASE_URL;
@@ -154,6 +162,7 @@ describeDb('agent-control e2e (Postgres)', () => {
       AGENT_TRUSTED_PROXY_ADDRESSES: '127.0.0.1,::1',
       AGENT_SESSION_HOLD_SECONDS: '1', AGENT_SESSION_POLL_INTERVAL_MS: '100',
       AGENT_ARTIFACT_DIR: join(work, 'artifacts'),
+      AUTH_MODE: 'dev', JWT_DEV_SECRET: randomUUID(),
       AGENT_RATE_SESSION_BURST: '100', AGENT_RATE_OTHER_BURST: '100', AGENT_RATE_EVENTS_BURST: '100', AGENT_RATE_ENROL_BURST: '100',
     });
 
@@ -173,6 +182,8 @@ describeDb('agent-control e2e (Postgres)', () => {
         }),
         TenancyModule,
         CommonModule,
+        // The global CapabilitiesGuard (agent routes are @Public), for the console routes.
+        AuthModule,
         // Global in AppModule; the response module's DataSecurityModule needs it.
         PolicyEngineModule,
         AgentControlModule,
@@ -182,8 +193,17 @@ describeDb('agent-control e2e (Postgres)', () => {
     // The same parsers and limits as main.ts (SR-15): agent routes are read
     // by AgentRequestGuard after authentication, enrolment keeps raw bytes.
     installBodyLimits(app, { json: express.json, urlencoded: express.urlencoded }, { v1AgentReportEnabled: false });
+    // As AppModule and main.ts: the principal from the bearer token, then one
+    // tenant-bound transaction per user request.
+    const principals = moduleRef.get(PrincipalMiddleware);
+    app.use((req: any, res: any, next: any) => principals.use(req, res, next));
+    app.useGlobalInterceptors(new TenancyInterceptor(moduleRef.get<DataSource>(getDataSourceToken())));
     await app.init();
     http = app.getHttpServer();
+    // Listen once: given a server that is not listening, supertest listens and
+    // closes it per request, which resets requests still in flight when many
+    // run at once (the concurrent-enrolment test).
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', () => resolve()));
     ds = app.get<DataSource>(getDataSourceToken());
   });
 
@@ -529,6 +549,182 @@ describeDb('agent-control e2e (Postgres)', () => {
     const settled = await inTenant((m) => m.findOne(entities.ResponseAction, { where: { id: actionId, tenantId } }));
     expect(settled.status).toBe('completed');
     expect(settled.outcome).toMatchObject({ agentCommandId: cmd.id, agentStatus: 'succeeded' });
+  });
+
+  it('console (decision 12) and automatic quarantine (decision 10): fleet routes over HTTP, RESTORE_FILE to the agent and back', async () => {
+    const ADMIN = `${API}/admin`;
+    const bearer = (roles: string[], tid = tenantId) =>
+      `Bearer ${PrincipalMiddleware.mintDevToken(process.env.JWT_DEV_SECRET!, { sub: `e2e-${roles[0].toLowerCase()}`, tid, roles })}`;
+    const operator = bearer(['ENDPOINT_SECURITY']);
+    const analyst = bearer(['SOC_ANALYST']);
+    const get = (path: string, auth = operator) => request(http).get(`${ADMIN}/${path}`).set('Authorization', auth);
+    const restore = (qid: string, body: object, auth = operator) =>
+      request(http).post(`${ADMIN}/devices/${deviceId}/quarantines/${qid}/restore`).set('Authorization', auth).send(body);
+
+    // No principal: the global guard refuses before any query runs.
+    await request(http).get(`${ADMIN}/fleet/overview`).expect(401);
+
+    // The agent declares RESTORE_FILE with a healthy respond module (reachability, wire/queue.ts).
+    const at = new Date().toISOString();
+    const heartbeat = { sent_at: at, modules: [{ module: 'respond', state: 'HEALTH_STATE_HEALTHY', since: at }, { module: 'prevent', state: 'HEALTH_STATE_HEALTHY', since: at }],
+      spool_depth: 0, events_dropped: 0, cpu_percent: 0.1, rss_bytes: 20_000_000, isolated: false, clock_skew_ms: 0 };
+    const send = (body: object) => post('session', body, { fingerprint: '' }).expect(200);
+    await send({ hello: { device_id: deviceId, agent_version: '1.0.0', event_schema_version: '2.1.0',
+      modules: ['respond', 'prevent'], supported_commands: ['QUARANTINE_FILE', 'RESTORE_FILE'] }, heartbeat, command_results: [], update_status: [] });
+
+    // The agent quarantines a file by itself and reports it, plus a refused attempt.
+    const qid = `q${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+    const sha = createHash('sha256').update(qid).digest('hex');
+    const auto = (over: Record<string, any>, raw: Record<string, any>) => ({
+      event_key: `e2e-aq-${randomUUID()}`, event_type: 'response_action', severity: 'critical', occurred_at: new Date().toISOString(),
+      device_id: deviceId, hostname: 'e2e-host', module: 'respond', rule: { rule_id: 'SIQ.Hash.Blocklist' }, automatic: true,
+      raw_event: { action: 'QUARANTINE_FILE', automatic: true, detection: 'SIQ.Hash.Blocklist', detection_severity: 'critical',
+        detected_by: 'prevent', detection_event_key: 'e2e-det-1', ...raw }, ...over });
+    const quarantined = auto({ file: { file_path: '/home/e2e/Downloads/evil.bin', file_hash: sha, file_size: 4096 },
+      response_status: 'quarantined', command_id: `auto-${qid}` }, { quarantine_id: qid, sha256: sha });
+    const failed = auto({ file: { file_path: '/etc/e2e-protected.conf' }, response_status: 'failed', command_id: `auto-${randomUUID().replace(/-/g, '')}` },
+      { error: 'refused: protected path' });
+    const ack = await post('events', { device_id: deviceId, schema_version: '2.1.0', agent_version: '1.0.0', events: [quarantined, failed] }).expect(200);
+    expect(ack.body).toMatchObject({ accepted: 2, rejected: 0 });
+
+    // §2 overview.
+    const overview = (await get('fleet/overview').expect(200)).body;
+    expect(overview.total).toBeGreaterThanOrEqual(1);
+    expect(overview.states.online).toBeGreaterThanOrEqual(1);
+    expect(overview.auto_quarantine_24h).toMatchObject({ quarantined: 1, failed: 1 });
+    expect(overview.modules.map((m: any) => m.module)).toEqual(expect.arrayContaining(['respond', 'prevent']));
+    expect(overview.agent_versions.some((v: any) => v.version === '1.0.0')).toBe(true);
+
+    // §1 device list: search, state filter, refusal of an unknown state.
+    const list = (await get('devices?q=E2E-HOST&state=online').expect(200)).body;
+    expect(list.items.map((d: any) => d.device_id)).toContain(deviceId);
+    expect(list).toMatchObject({ limit: 50, offset: 0 });
+    await get('devices?state=bogus').expect(400);
+    expect((await get('devices?state=revoked').expect(200)).body.items.map((d: any) => d.device_id)).not.toContain(deviceId);
+
+    // One device: states, policy, recent commands with action keys (§7), automatic quarantines.
+    const detail = (await get(`fleet/devices/${deviceId}`).expect(200)).body;
+    expect(detail.device).toMatchObject({ device_id: deviceId, hostname: 'e2e-host', status: 'active' });
+    expect(detail.policy.target_version).toMatch(/^\d+$/);
+    expect(detail.recent_commands.find((c: any) => c.type === 'ISOLATE_ENDPOINT')?.response_action_key).toMatch(/^RESP-E2E-/);
+    expect(detail.auto_quarantines.find((q: any) => q.quarantine_id === qid)).toMatchObject({ outcome: 'quarantined', restorable: true, file: { sha256: sha } });
+    await get('fleet/devices/DEV-0000000000000000').expect(404);
+    const cmds = (await get(`devices/${deviceId}/commands`).expect(200)).body.items;
+    expect(cmds.find((c: any) => c.type === 'ISOLATE_ENDPOINT')?.response_action_key).toMatch(/^RESP-E2E-/);
+
+    // Quarantine lists: tenant-wide with filters, and per device.
+    const q1 = (await get(`quarantines?device_id=${deviceId}&outcome=quarantined`).expect(200)).body;
+    expect(q1).toMatchObject({ total: 1 });
+    expect(q1.items[0]).toMatchObject({ quarantine_id: qid, automatic: true, restore: null, restorable: true, detection: { name: 'SIQ.Hash.Blocklist' } });
+    expect((await get('quarantines?q=e2e-protected').expect(200)).body.items.map((q: any) => q.outcome)).toEqual(['failed']);
+    expect((await get(`devices/${deviceId}/quarantines`).expect(200)).body.total).toBe(2);
+    await get('quarantines?outcome=bogus').expect(400);
+
+    // §3 policies, §4 releases, §5 software, §6 rotation.
+    const target = (await get('policies/target').expect(200)).body;
+    expect(target).toMatchObject({ device_group: null, inherited: false });
+    expect((await get(`policies/${target.version}`).expect(200)).body.content).toHaveProperty('posture');
+    await get('policies/not-a-number').expect(400);
+    expect((await get('policy-groups').expect(200)).body.items.some((g: any) => g.device_group === null)).toBe(true);
+    const releases = (await get('artifacts').expect(200)).body.items.map((r: any) => `${r.kind}/${r.version}`);
+    expect(releases).toEqual(expect.arrayContaining(['ARTIFACT_KIND_RULE_BUNDLE/2', 'ARTIFACT_KIND_HASH_SET/2026.12.10.1']));
+    expect((await get('artifacts?kind=ARTIFACT_KIND_HASH_SET').expect(200)).body.items.map((r: any) => r.kind)).toEqual(['ARTIFACT_KIND_HASH_SET']);
+    expect((await get('software-packages').expect(200)).body.items.map((s: any) => s.software_id)).toContain('e2e-tool');
+    await get('command-key/rotations/active/devices').expect(404);
+
+    // Another tenant's operator sees nothing of this device and cannot restore its file.
+    const stranger = bearer(['ENDPOINT_SECURITY'], randomUUID());
+    expect((await get(`devices/${deviceId}/quarantines`, stranger).expect(200)).body.total).toBe(0);
+    await get(`fleet/devices/${deviceId}`, stranger).expect(404);
+    await restore(qid, { reason: 'not mine' }, stranger).expect(404);
+
+    // Restore (decision 11): response:execute, a reason, a quarantine this device reported.
+    await restore(qid, { reason: 'false positive' }, analyst).expect(403);
+    await restore(qid, {}).expect(400);
+    await restore('q-unknown-0000', { reason: 'false positive' }).expect(404);
+    const issued = (await restore(qid, { reason: 'false positive: signed vendor tool' }).expect(201)).body;
+    expect(issued).toMatchObject({ type: 'RESTORE_FILE', device_id: deviceId, status: 'queued', params: { quarantineId: qid },
+      quarantine: { quarantine_id: qid } });
+    await restore(qid, { reason: 'again' }).expect(409);
+    expect((await get(`quarantines?device_id=${deviceId}&outcome=quarantined`).expect(200)).body.items[0])
+      .toMatchObject({ restorable: false, restore: { command_id: issued.id, status: 'queued', issued_by: 'e2e-endpoint_security' } });
+
+    // The agent receives it signed, with the agent_auto_quarantine row as approval reference, and succeeds.
+    const polled = await send({ heartbeat, command_results: [], update_status: [] });
+    const cmd = polled.body.messages.map((m: any) => m.command).find((c: any) => c?.id === issued.id);
+    expect(cmd).toMatchObject({ type: 'RESTORE_FILE', device_id: deviceId, params: { quarantineId: qid }, approval_ref: issued.quarantine.id });
+    expect(verifyEd25519(commandKey, commandSigningBytes({
+      id: cmd.id, type: cmd.type, device_id: cmd.device_id, approval_ref: cmd.approval_ref,
+      issued_at: new Date(cmd.issued_at), expires_at: new Date(cmd.expires_at), params: cmd.params,
+    }), Buffer.from(cmd.signature, 'base64'))).toBe(true);
+    await send({ heartbeat, update_status: [], command_results: [{ command_id: cmd.id, type: cmd.type, status: 'COMMAND_STATUS_SUCCEEDED',
+      detail: 'restored', module: 'respond', finished_at: new Date().toISOString() }] });
+    expect((await get(`devices/${deviceId}/quarantines?outcome=quarantined`).expect(200)).body.items[0])
+      .toMatchObject({ restorable: false, restore: { command_id: cmd.id, status: 'succeeded' } });
+    await restore(qid, { reason: 'once more' }).expect(409);
+    const [audited] = await inTenant((m) => m.query(
+      `SELECT count(*)::int AS n, max(actor) AS actor, max(payload ->> 'reason') AS reason FROM audit_log
+        WHERE action = 'agent.auto_quarantine_restore_issued' AND target_id = $1`, [issued.quarantine.id]));
+    expect(audited).toEqual({ n: 1, actor: 'e2e-endpoint_security', reason: 'false positive: signed vendor tool' });
+  });
+
+  it('audit chain: 20 concurrent enrolments and 20 concurrent refusals lose no record, fork nothing, fail no caller', async () => {
+    const enrolment = app.get(AgentEnrolmentService);
+    const logged = jest.spyOn(Logger.prototype, 'error');
+    try {
+      const N = 20;
+      // Token creation is audited too: twenty at once.
+      const tokens = await Promise.all(Array.from({ length: N }, (_, i) =>
+        inTenant((m) => enrolment.createToken(m, tenantId, 'e2e-operator', { label: `race-${i}`, ttl_hours: 1 }))));
+      const enrolWith = (token: string) => {
+        const key = generateKeyPairSync('ed25519').privateKey;
+        const pub = rawPublicKey(key);
+        const id = deviceIdFromPublicKey(pub);
+        const raw = Buffer.from(JSON.stringify({
+          device_id: id, public_key: pub.toString('base64'), csr: buildCsr(key, id).toString('base64'),
+          hostname: `race-${id.slice(-6).toLowerCase()}`, platform: 'linux', agent_version: '1.0.0',
+          enrolment_token: token, key_backend: 'KEY_BACKEND_SOFTWARE',
+        }));
+        return request(http).post(`${API}/enrol`).set('Content-Type', 'application/json')
+          .set('X-SecurityIQ-Device', id).set('X-SecurityIQ-PublicKey', pub.toString('hex'))
+          .set('X-SecurityIQ-Signature', signEd25519(key, raw).toString('hex'))
+          .send(raw.toString('utf8')).then((r: any) => ({ status: r.status, id, body: r.body }));
+      };
+      // Twenty valid single-use tokens, and twenty well-formed tokens of this
+      // tenant that were never issued (refused; audited after the rollback).
+      const results = await Promise.all([
+        ...tokens.map((t) => enrolWith(t.token)),
+        ...Array.from({ length: N }, () => enrolWith(generateEnrolmentToken(tenantId).token)),
+      ]);
+      const enrolled = results.slice(0, N);
+      const refused = results.slice(N);
+      expect(enrolled.map((r) => r.status)).toEqual(Array(N).fill(200));
+      expect(refused.map((r) => r.status)).toEqual(Array(N).fill(403));
+
+      // Refusals are audited after the response is sent: wait for all of them.
+      const ids = results.map((r) => r.id);
+      const counts = async () => Object.fromEntries((await inTenant((m) => m.query(
+        `SELECT action, count(*)::int AS n FROM audit_log WHERE target_id = ANY($1) GROUP BY action`, [ids])))
+        .map((r: any) => [r.action, r.n]));
+      let seen: Record<string, number> = {};
+      for (let i = 0; i < 100; i++) {
+        seen = await counts();
+        if ((seen['agent.enrolment_refused'] ?? 0) >= N) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(seen).toEqual({ 'agent.enrolled': N, 'agent.enrolment_refused': N });
+
+      // One chain: sequences 1..n without a gap, each record on the previous one's hash.
+      const chain: Array<{ sequence: number; previous_hash: string; hash: string }> = await inTenant((m) => m.query(
+        'SELECT sequence::int AS sequence, previous_hash, hash FROM audit_log WHERE tenant_id = $1 ORDER BY sequence', [tenantId]));
+      expect(chain.map((r) => r.sequence)).toEqual(chain.map((_, i) => i + 1));
+      expect(chain.filter((r, i) => i > 0 && r.previous_hash !== chain[i - 1].hash).map((r) => r.sequence)).toEqual([]);
+
+      // Nothing logged as an audit failure (AgentAuditService swallows and logs them).
+      expect(logged.mock.calls.map((c) => String(c[0])).filter((msg) => /audit|duplicate key|audit_log_sequence_uk/i.test(msg))).toEqual([]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it('isolates tenants: another tenant sees none of this device\'s rows', async () => {
