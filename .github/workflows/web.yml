@@ -1,0 +1,49 @@
+name: web
+
+# apps/security-web (Next.js console, incl. the Agent Fleet section): unit
+# tests for the fleet helpers, tsc --noEmit and a production build.
+# Node and the npm workspaces are set up exactly as in api.yml.
+
+on:
+  push:
+    branches: [main, "feature/**", "lane/**"]
+    paths:
+      - "apps/security-web/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "apps/security-web/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/web.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck-build:
+    name: tsc --noEmit and next build
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      # One lockfile at the root; apps/security-web is an npm workspace.
+      - run: npm ci
+      - name: fleet helpers (node --test, no node_modules needed)
+        run: node --experimental-strip-types --no-warnings --test apps/security-web/src/lib/fleet.test.mjs
+      - name: tsc --noEmit
+        run: npm run typecheck -w @securityiq/web
+      - name: next build
+        run: npm run build -w @securityiq/web
