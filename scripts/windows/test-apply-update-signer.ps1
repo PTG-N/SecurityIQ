@@ -61,7 +61,10 @@ function New-Signed([string]$Name, $Leaf) {
     $r = Set-AuthenticodeSignature -FilePath $f -Certificate $Leaf -HashAlgorithm SHA256
     if ($r.Status -ne 'Valid') { throw "signing $Name failed: $($r.Status) $($r.StatusMessage)" }
   }
-  return Get-AuthenticodeSignature -LiteralPath $f
+  $sig = Get-AuthenticodeSignature -LiteralPath $f
+  $who = if ($sig.SignerCertificate) { "$($sig.SignerCertificate.Subject) $($sig.SignerCertificate.Thumbprint)" } else { '-' }
+  Write-Host "      $Name.exe: $($sig.Status), signer $who"
+  return $sig
 }
 function Assert([bool]$Cond, [string]$What) {
   if (-not $Cond) { throw "FAIL: $What" }
