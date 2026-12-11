@@ -95,6 +95,12 @@ func TestPilotPolicy(t *testing.T) {
 	if err != nil || (p.Canaries.Enabled != nil && !*p.Canaries.Enabled) {
 		t.Errorf("canaries must be on: %v", err)
 	}
+	if err == nil {
+		aq := p.AutoQuarantine
+		if !aq.Enabled || aq.MinSeverity != "high" || aq.MaxPerHour != 20 || aq.IncludeArchives {
+			t.Errorf("prevent.auto_quarantine must be on at high, 20 per hour, archives off (decision 10): %+v", aq)
+		}
+	}
 	tc, err := telemetry.ParseConfig(doc["telemetry"])
 	if err != nil {
 		t.Fatal(err)

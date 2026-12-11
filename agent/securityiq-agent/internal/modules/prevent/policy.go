@@ -57,7 +57,9 @@ type Policy struct {
 	Archives      ArchivePolicy        `json:"archives"`
 	AllowList     AllowListPolicy      `json:"allow_list"`
 	Cache         CachePolicy          `json:"cache"`
-	keys          []sigkey.PublicKey
+	// AutoQuarantine: automatic quarantine of detections (decision 10).
+	AutoQuarantine AutoQuarantinePolicy `json:"auto_quarantine"`
+	keys           []sigkey.PublicKey
 }
 
 // QuickSchedulePolicy configures the quick scan. Paths default to the
@@ -327,6 +329,9 @@ func (p *Policy) validate() error {
 	}
 	if err := p.Archives.validate(); err != nil {
 		return fmt.Errorf("archives: %v", err)
+	}
+	if err := p.AutoQuarantine.validate(); err != nil {
+		return fmt.Errorf("auto_quarantine: %v", err)
 	}
 	if err := p.AllowList.validate(); err != nil {
 		return fmt.Errorf("allow_list: %v", err)

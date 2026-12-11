@@ -25,16 +25,24 @@ func TestValidEventPasses(t *testing.T) {
 
 func TestValidateRejects(t *testing.T) {
 	cases := map[string]func(*Event){
-		"unknown type":      func(e *Event) { e.Type = "proc_start" },
-		"bad severity":      func(e *Event) { e.Severity = "urgent" },
-		"no device":         func(e *Event) { e.DeviceID = "" },
-		"no module":         func(e *Event) { e.Module = "" },
-		"no time":           func(e *Event) { e.OccurredAt = time.Time{} },
-		"process missing":   func(e *Event) { e.Process = nil },
-		"upper-case hash":   func(e *Event) { e.Process.SHA256 = strings.Repeat("A", 64) },
-		"bad technique":     func(e *Event) { e.Rule = &Rule{MitreTechnique: "1059"} },
-		"response, no cmd":  func(e *Event) { e.Type = ResponseAction },
-		"file without path": func(e *Event) { e.Type = FileCreate; e.File = &File{} },
+		"unknown type":              func(e *Event) { e.Type = "proc_start" },
+		"bad severity":              func(e *Event) { e.Severity = "urgent" },
+		"no device":                 func(e *Event) { e.DeviceID = "" },
+		"no module":                 func(e *Event) { e.Module = "" },
+		"no time":                   func(e *Event) { e.OccurredAt = time.Time{} },
+		"process missing":           func(e *Event) { e.Process = nil },
+		"upper-case hash":           func(e *Event) { e.Process.SHA256 = strings.Repeat("A", 64) },
+		"bad technique":             func(e *Event) { e.Rule = &Rule{MitreTechnique: "1059"} },
+		"response, no cmd":          func(e *Event) { e.Type = ResponseAction },
+		"file without path":         func(e *Event) { e.Type = FileCreate; e.File = &File{} },
+		"automatic, not a response": func(e *Event) { e.Automatic = true; e.CommandID = "auto-q1" },
+		"automatic, no auto id": func(e *Event) {
+			e.Type, e.Automatic, e.CommandID = ResponseAction, true, "cmd-1"
+		},
+		"automatic, bare prefix": func(e *Event) {
+			e.Type, e.Automatic, e.CommandID = ResponseAction, true, AutoCommandPrefix
+		},
+		"auto id without automatic": func(e *Event) { e.Type, e.CommandID = ResponseAction, "auto-q1" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -70,6 +78,27 @@ func TestJSONKeysMatchServerColumns(t *testing.T) {
 		if !strings.Contains(s, `"`+col+`"`) {
 			t.Errorf("JSON is missing server column %q", col)
 		}
+	}
+}
+
+// An automatic response_action (decision 10) validates and carries the
+// top-level automatic key.
+func TestAutomaticResponseAction(t *testing.T) {
+	e := valid()
+	e.Type, e.Severity, e.Process = ResponseAction, SevHigh, nil
+	e.Automatic, e.CommandID, e.ResponseStatus = true, AutoCommandPrefix+"q0123", RespQuarantined
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(e)
+	if !strings.Contains(string(raw), `"automatic":true`) {
+		t.Fatalf("json = %s", raw)
+	}
+	e.Automatic = false
+	e.CommandID = "cmd-1"
+	raw, _ = json.Marshal(e)
+	if strings.Contains(string(raw), `"automatic"`) {
+		t.Fatalf("automatic must be omitted when false: %s", raw)
 	}
 }
 

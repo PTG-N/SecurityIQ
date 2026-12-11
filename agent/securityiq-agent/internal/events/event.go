@@ -188,10 +188,21 @@ type Event struct {
 	ResponseStatus ResponseStatus `json:"response_status,omitempty"`
 	// CommandID links a response_action event to the command that caused it.
 	CommandID string `json:"command_id,omitempty"`
+	// Automatic marks a response_action the agent took by itself under
+	// policy, without a command (decision 10, automatic quarantine). Its
+	// CommandID is AutoCommandPrefix + the action's own id (for a
+	// quarantine, "auto-<quarantine id>"), so it never matches a server
+	// command. raw_event.automatic repeats it for servers that store only
+	// the security_event columns.
+	Automatic bool `json:"automatic,omitempty"`
 
 	// Raw keeps the sensor's own payload so nothing is lost in translation.
 	Raw map[string]interface{} `json:"raw_event,omitempty"`
 }
+
+// AutoCommandPrefix starts the command_id of every automatic
+// response_action, and only of those.
+const AutoCommandPrefix = "auto-"
 
 // NewID returns a sortable, collision-resistant event key:
 // 16 hex chars of nanosecond time + 16 hex chars of randomness.
@@ -242,6 +253,16 @@ func (e *Event) Validate() error {
 	}
 	if e.Type == ResponseAction && e.CommandID == "" {
 		errs = append(errs, "response_action events must carry command_id")
+	}
+	if e.Automatic {
+		if e.Type != ResponseAction {
+			errs = append(errs, "only response_action events may be automatic")
+		}
+		if !strings.HasPrefix(e.CommandID, AutoCommandPrefix) || len(e.CommandID) == len(AutoCommandPrefix) {
+			errs = append(errs, "automatic response_action events must carry command_id "+AutoCommandPrefix+"<id>")
+		}
+	} else if e.Type == ResponseAction && strings.HasPrefix(e.CommandID, AutoCommandPrefix) {
+		errs = append(errs, "command_id "+AutoCommandPrefix+"... is reserved for automatic actions")
 	}
 	// Type-specific payload requirements.
 	switch e.Type {

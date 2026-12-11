@@ -235,6 +235,84 @@ and `change=modified`.
 
 **Send back:** `w9-detection.txt`.
 
+### W9a. Automatic quarantine (decision 10)
+
+This uses a harmless test rule, `SIQ_Test_Marker`, which matches a small
+text file holding one marker string. Nothing here is real malware. The
+pilot policy turns on `prevent.auto_quarantine` (`min_severity` `high`,
+`max_per_hour` 20).
+
+**Do** (normal window, in `C:\siq-test`). First publish the test rule as a
+pushed YARA set:
+
+```powershell
+$rule = @'
+rule SIQ_Test_Marker : test
+{
+    meta:
+        description = "SecurityIQ test marker (harmless)"
+        severity = "high"
+    strings:
+        $m = "SIQ-TEST-MALWARE-MARKER-7F3A2C"
+    condition:
+        $m and filesize < 256
+}
+'@
+$set = [ordered]@{
+  format    = "securityiq.prevent.artefact/v1"
+  kind      = "yara_set"
+  version   = "siq-test-marker-1"
+  issued_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+  payload   = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($rule))
+}
+$d = "C:\siq-test\devcp-state\artifacts\ARTIFACT_KIND_YARA_SET"
+New-Item -ItemType Directory -Force $d | Out-Null
+$set | ConvertTo-Json | Set-Content -Encoding ascii "$d\siq-test-marker-1"
+.\devcp.exe update first ARTIFACT_KIND_YARA_SET siq-test-marker-1
+Start-Sleep 60
+.\devcp.exe results
+.\devcp.exe policy first examples\pilot-policy.json
+.\devcp.exe devices | Out-File C:\siq-test\w9a.txt
+```
+
+`devcp results` should show the update installed. `devices` should show
+`prevent` healthy with `sets: yara_set:siq-test-marker-1`.
+
+Then drop a marker file, scan its folder and check the result:
+
+```powershell
+New-Item -ItemType Directory -Force C:\siq-marker | Out-Null
+Set-Content -NoNewline -Encoding ascii C:\siq-marker\siq-marker.txt "SIQ-TEST-MALWARE-MARKER-7F3A2C"
+.\devcp.exe send first SCAN_PATH path=C:\siq-marker | Out-File -Append C:\siq-test\w9a.txt
+Test-Path C:\siq-marker\siq-marker.txt | Out-File -Append C:\siq-test\w9a.txt
+.\devcp.exe events -type detection | Out-File -Append C:\siq-test\w9a.txt
+.\devcp.exe events -type response_action | Out-File -Append C:\siq-test\w9a.txt
+```
+
+**Pass:** `SCAN_PATH` succeeds with `1 malicious`. `Test-Path` prints
+`False`: the file is gone. There is a `detection` line with
+`rule=SIQ_Test_Marker`, and a `response_action` line with
+`status=quarantined`, `rule=SIQ_Test_Marker`, `action=QUARANTINE_FILE` and
+`cmd=auto-q...`. `.\devcp.exe events -type response_action -json` shows
+`"automatic":true` and, under `raw_event`, `quarantine_id`, `detection`,
+`detection_severity` `high`, `detected_by` `prevent` and `sha256`.
+
+Restore the file with the quarantine id: the part of `cmd=` after `auto-`.
+
+```powershell
+.\devcp.exe send first RESTORE_FILE quarantineId=<q... id> | Out-File -Append C:\siq-test\w9a.txt
+Get-Content C:\siq-marker\siq-marker.txt | Out-File -Append C:\siq-test\w9a.txt
+.\devcp.exe policy first examples\test-policy.json
+```
+
+**Pass:** `RESTORE_FILE` prints `SUCCEEDED` and the file holds the marker
+again. Do not scan the folder again after the restore: the pilot policy
+would quarantine it again. Remove it with
+`Remove-Item -Recurse C:\siq-marker`. The last line puts the test policy
+back for the next steps.
+
+**Send back:** `w9a.txt`.
+
 ### W10. Patch check (dry run)
 
 Nothing is installed: the test policy allows installs only as a dry run.
@@ -701,6 +779,78 @@ cd ~/siq-test
 `file_create` `back`.
 
 **Send back:** `l8.txt`.
+
+### L8a. Automatic quarantine (decision 10)
+
+This uses a harmless test rule, `SIQ_Test_Marker`, which matches a small
+text file holding one marker string. Nothing here is real malware. The
+pilot policy turns on `prevent.auto_quarantine` (`min_severity` `high`,
+`max_per_hour` 20).
+
+**Do**, window 3. First publish the test rule as a pushed YARA set:
+
+```sh
+cd ~/siq-test
+cat > /tmp/siq-marker.yar <<'RULE'
+rule SIQ_Test_Marker : test
+{
+    meta:
+        description = "SecurityIQ test marker (harmless)"
+        severity = "high"
+    strings:
+        $m = "SIQ-TEST-MALWARE-MARKER-7F3A2C"
+    condition:
+        $m and filesize < 256
+}
+RULE
+mkdir -p devcp-state/artifacts/ARTIFACT_KIND_YARA_SET
+printf '{"format":"securityiq.prevent.artefact/v1","kind":"yara_set","version":"siq-test-marker-1","issued_at":"%s","payload":"%s"}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(base64 -w0 /tmp/siq-marker.yar)" \
+  > devcp-state/artifacts/ARTIFACT_KIND_YARA_SET/siq-test-marker-1
+./devcp update first ARTIFACT_KIND_YARA_SET siq-test-marker-1
+sleep 60
+./devcp results
+./devcp policy first ../securityiq/agent/securityiq-agent/cmd/devcp/examples/pilot-policy.json
+./devcp devices | tee ~/siq-test/l8a.txt
+```
+
+(Use the path of `pilot-policy.json` in your clone.) `devcp results`
+should show the update installed; `devices` shows `prevent` healthy with
+`sets: yara_set:siq-test-marker-1`.
+
+Then drop a marker file, scan its folder and check the result:
+
+```sh
+mkdir -p ~/siq-marker
+printf 'SIQ-TEST-MALWARE-MARKER-7F3A2C' > ~/siq-marker/siq-marker.txt
+./devcp send first SCAN_PATH path=$HOME/siq-marker | tee -a ~/siq-test/l8a.txt
+ls -l ~/siq-marker | tee -a ~/siq-test/l8a.txt
+./devcp events -type detection | tail -3 | tee -a ~/siq-test/l8a.txt
+./devcp events -type response_action -json | grep '"automatic":true' | tail -1 | tee -a ~/siq-test/l8a.txt
+sudo ls -l /var/tmp/siq-agent-state/modules/respond/quarantine | tee -a ~/siq-test/l8a.txt
+```
+
+**Pass:** `SCAN_PATH` succeeds with `1 malicious`; `~/siq-marker` is
+empty; a `detection` with `rule=SIQ_Test_Marker`; one `response_action`
+JSON line with `"automatic":true`, `"command_id":"auto-q..."`,
+`"response_status":"quarantined"` and, in `raw_event`, `quarantine_id`,
+`detection` `SIQ_Test_Marker`, `detection_severity` `high`, `detected_by`
+`prevent` and `sha256`; the quarantine folder holds `<id>.bin` as
+`-rw-------` owned by root.
+
+Restore it with the `quarantine_id`:
+
+```sh
+./devcp send first RESTORE_FILE quarantineId=<q... id> | tee -a ~/siq-test/l8a.txt
+ls -l ~/siq-marker/siq-marker.txt | tee -a ~/siq-test/l8a.txt
+./devcp policy first linux-policy.json
+```
+
+**Pass:** `RESTORE_FILE` prints `SUCCEEDED`; the file is back, owned by
+you. Do not scan the folder again (it would be quarantined again); remove
+it with `rm -r ~/siq-marker`. The last line puts the L3 policy back.
+
+**Send back:** `l8a.txt`.
 
 ### L9. Rotate the command key
 

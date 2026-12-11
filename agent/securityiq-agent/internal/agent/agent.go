@@ -188,6 +188,7 @@ func New(cfg Config) (*Agent, error) {
 	a.host.Complete = a.addResult
 	a.host.Packages = a.fetchSoftwarePackage
 	a.host.Artefacts = a.readVerifiedArtefact
+	a.host.Quarantine = a.registry.QuarantineDetected // decision 10: prevent → respond
 	if cp, err := agentrt.NewControlPlaneResolver(cfg.ServerURL); err == nil {
 		a.host.ControlPlane = cp.Endpoints // respond's isolation agent permit (SR2-03)
 	} else {

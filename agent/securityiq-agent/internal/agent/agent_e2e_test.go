@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"math/big"
@@ -584,3 +585,25 @@ func (probeModule) Supported() error                            { return nil }
 func (probeModule) Start(context.Context, module.Runtime) error { return nil }
 func (probeModule) Stop(context.Context) error                  { return nil }
 func (probeModule) Health() module.Health                       { return module.Health{State: module.Healthy} }
+
+// The runtime routes automatic quarantine (decision 10) to the registry,
+// which fails closed when no quarantine provider is registered.
+func TestModulesLocalQuarantineIsRoutedAndFailsClosed(t *testing.T) {
+	cp := newFakeCP(t)
+	a, err := New(Config{ServerURL: cp.srv.URL, StateDir: t.TempDir(), RootCAs: cp.rootCAs(),
+		Logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.host.Quarantine == nil {
+		t.Fatal("host has no quarantine route")
+	}
+	rt, ok := a.host.ForModule(probeModule("prevent")).(module.LocalQuarantine)
+	if !ok {
+		t.Fatal("module runtime lacks module.LocalQuarantine")
+	}
+	d := module.Detection{Name: "SIQ_Test_Marker", Severity: "high"}
+	if _, err := rt.QuarantineDetected(context.Background(), "/tmp/x", strings.Repeat("a", 64), d); !errors.Is(err, module.ErrNoQuarantine) {
+		t.Fatalf("no provider registered: err = %v", err)
+	}
+}

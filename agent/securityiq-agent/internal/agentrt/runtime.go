@@ -128,6 +128,11 @@ type Host struct {
 	// (module.ControlPlaneEndpoints; ControlPlaneResolver). Unset means
 	// modules are refused.
 	ControlPlane func(ctx context.Context) ([]netip.AddrPort, error)
+	// Quarantine, when set, routes an automatic quarantine from the named
+	// module to the quarantine provider (module.Registry.QuarantineDetected
+	// in production; module.LocalQuarantine, decision 10). Unset means
+	// modules are refused.
+	Quarantine func(ctx context.Context, caller, path, sha256 string, d module.Detection) (string, error)
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -161,7 +166,18 @@ var (
 	_ module.VerifiedArtefacts = (*moduleRuntime)(nil)
 
 	_ module.ControlPlaneEndpoints = (*moduleRuntime)(nil)
+	_ module.LocalQuarantine       = (*moduleRuntime)(nil)
 )
+
+// QuarantineDetected implements module.LocalQuarantine. The caller is
+// always this runtime's module, so a module cannot ask on behalf of
+// another. It fails closed when the agent has no quarantine route.
+func (r *moduleRuntime) QuarantineDetected(ctx context.Context, path, sha256 string, d module.Detection) (string, error) {
+	if r.host.Quarantine == nil {
+		return "", module.ErrNoQuarantine
+	}
+	return r.host.Quarantine(ctx, r.name, path, sha256, d)
+}
 
 // ControlPlaneEndpoints implements module.ControlPlaneEndpoints; it fails
 // closed when the agent has no endpoint source.

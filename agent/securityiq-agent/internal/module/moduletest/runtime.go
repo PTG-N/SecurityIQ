@@ -21,6 +21,7 @@ var (
 	_ module.VerifiedArtefacts = (*Runtime)(nil)
 
 	_ module.ControlPlaneEndpoints = (*Runtime)(nil)
+	_ module.LocalQuarantine       = (*Runtime)(nil)
 )
 
 // Artefact is a pushed artefact the test pretends the agent has verified.
@@ -49,10 +50,14 @@ type Runtime struct {
 	// it has no endpoint source or cannot resolve the server.
 	ControlPlane    []netip.AddrPort
 	ControlPlaneErr error
-	mu              sync.Mutex
-	events          []events.Event
-	invalid         []error
-	completed       []command.Result
+	// Quarantine serves QuarantineDetected (module.LocalQuarantine): a
+	// started respond module in an end-to-end test, or a fake. Nil returns
+	// module.ErrNoQuarantine, as the real runtime does without a provider.
+	Quarantine module.QuarantineProvider
+	mu         sync.Mutex
+	events     []events.Event
+	invalid    []error
+	completed  []command.Result
 }
 
 // ControlPlaneEndpoints implements module.ControlPlaneEndpoints from
@@ -65,6 +70,25 @@ func (r *Runtime) ControlPlaneEndpoints(context.Context) ([]netip.AddrPort, erro
 		return nil, errors.New("moduletest: no control-plane endpoints")
 	}
 	return append([]netip.AddrPort(nil), r.ControlPlane...), nil
+}
+
+// QuarantineDetected implements module.LocalQuarantine like the real
+// runtime: it stamps this runtime's module name as the detecting module,
+// validates the request and forwards it to Quarantine (fails closed when
+// nil).
+func (r *Runtime) QuarantineDetected(ctx context.Context, path, sha256 string, d module.Detection) (string, error) {
+	if r.Quarantine == nil {
+		return "", module.ErrNoQuarantine
+	}
+	d.Module = r.ModuleName()
+	if err := d.Validate(sha256); err != nil {
+		return "", err
+	}
+	id, err := r.Quarantine.QuarantineDetected(ctx, path, sha256, d)
+	if err == nil && id == "" {
+		return "", errors.New("moduletest: quarantine provider returned no id")
+	}
+	return id, err
 }
 
 // CompleteCommand records late results so tests can assert on them.

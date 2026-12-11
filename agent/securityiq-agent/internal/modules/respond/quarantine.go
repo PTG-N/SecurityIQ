@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/sensors/etw"
 )
 
@@ -127,7 +128,10 @@ var platformProtectStore func(path string) error
 // platformResetACL, if set, makes a restored file inherit its folder's ACL.
 var platformResetACL func(path string) error
 
-var quarantineIDRe = regexp.MustCompile(`^q[0-9a-f]{24}$`)
+var (
+	quarantineIDRe = regexp.MustCompile(`^q[0-9a-f]{24}$`)
+	sha256Re       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 func newQuarantineStore(stateDir string, maxBytes int64) (*quarantineStore, error) {
 	if stateDir == "" {
@@ -157,6 +161,18 @@ func newQuarantineID() (string, error) {
 
 func (q *quarantineStore) binPath(id string) string  { return filepath.Join(q.dir, id+".bin") }
 func (q *quarantineStore) metaPath(id string) string { return filepath.Join(q.dir, id+".json") }
+
+// hashMismatchError: the moved file did not hash to the expected value; it
+// was put back.
+type hashMismatchError struct{ got, want string }
+
+func (e *hashMismatchError) Error() string {
+	return fmt.Sprintf("refused: file hash %s does not match expected %s", e.got, e.want)
+}
+
+// autoCommandID, passed as commandID, records an automatic quarantine as
+// "auto-<quarantine id>" (events.AutoCommandPrefix; decision 10).
+const autoCommandID = events.AutoCommandPrefix
 
 // Quarantine moves path into the store. If wantSHA is set, the moved file
 // must hash to it, otherwise it is put back and the call fails. The hash is
@@ -206,13 +222,16 @@ func (q *quarantineStore) Quarantine(path, wantSHA, commandID string, protected 
 		sum, err = sha256File(bin, 0)
 	}
 	if err == nil && wantSHA != "" && sum != wantSHA {
-		err = fmt.Errorf("refused: file hash %s does not match expected %s", sum, wantSHA)
+		err = &hashMismatchError{got: sum, want: wantSHA}
 	}
 	if err != nil {
 		if rbErr := putBackFile(bin, path, o); rbErr != nil {
 			return QuarantineItem{}, fmt.Errorf("%v; and putting the file back failed: %v (it is held as %s)", err, rbErr, bin)
 		}
 		return QuarantineItem{}, err
+	}
+	if commandID == autoCommandID {
+		commandID = autoCommandID + id
 	}
 	item := QuarantineItem{
 		ID: id, OriginalPath: path, SHA256: sum, Size: o.Size,
