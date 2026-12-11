@@ -1,5 +1,5 @@
 # SecurityIQ agent: file contexts (reference policy, UNTESTED; see README.md)
-/usr/bin/securityiq-agent                           --  gen_context(system_u:object_r:securityiq_exec_t,s0)
+/usr/bin/securityiq-agent(\.new|\.previous)?      --  gen_context(system_u:object_r:securityiq_exec_t,s0)
 /etc/securityiq(/.*)?                                   gen_context(system_u:object_r:securityiq_conf_t,s0)
 /var/lib/securityiq(/.*)?                               gen_context(system_u:object_r:securityiq_var_lib_t,s0)
 /usr/lib/systemd/system/securityiq-agent\.service   --  gen_context(system_u:object_r:securityiq_unit_file_t,s0)

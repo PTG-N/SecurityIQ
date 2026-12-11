@@ -129,3 +129,23 @@ sudo semodule -r securityiq
 sudo restorecon -RFv /usr/bin/securityiq-agent /etc/securityiq /var/lib/securityiq
 sudo systemctl restart securityiq-agent
 ```
+
+## Self-update and the binary's label
+
+A self-update renames a new file over `/usr/bin/securityiq-agent`; a new
+file in `/usr/bin` gets `bin_t`, and the agent would then run unconfined
+without any error. Three layers keep `securityiq_exec_t`:
+
+1. `securityiq.te`: a named type transition labels the updater's
+   `securityiq-agent.new` (created by `unconfined_service_t`) as
+   `securityiq_exec_t` at creation, so the rename keeps it.
+2. `securityiq.fc` matches `securityiq-agent`, `.new` and `.previous`, so
+   `restorecon` gives all three the right type.
+3. `securityiq-agent.service` runs
+   `ExecStartPre=-+/usr/sbin/restorecon -i /usr/bin/securityiq-agent /usr/bin/securityiq-agent.previous`
+   before every start, outside the unit's sandbox; a no-op without SELinux.
+
+The Go updater could also copy the `security.selinux` attribute itself
+(`docs/agent/proposals/release-selinux-update-label.md`, core lane).
+Pilot check: after a console self-update, `ls -Z /usr/bin/securityiq-agent`
+shows `securityiq_exec_t` and `ps -eZ | grep securityiq` shows `securityiq_t`.
