@@ -420,6 +420,67 @@ function Unregister-UpdateTask {
   if ($t) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false }
 }
 
+# Uninstall never releases a network isolation (DEPLOY-INTERNAL.md section
+# 14): a contained device stays contained until the console releases it or
+# IT runs scripts\windows\release-isolation-breakglass.ps1. This only warns
+# (console, C:\Windows\Logs\SecurityIQ\uninstall.log, Application log event
+# 9110) and, when the state folder is purged, keeps the isolation records the
+# break-glass script needs to restore the firewall profiles.
+$IsolationRecords = @('isolation-intent.json', 'isolation-wfp.json', 'isolation.json')
+$SiqLogDir = Join-Path $env:SystemRoot 'Logs\SecurityIQ'
+
+function Get-IsolationEvidence {
+  $found = @()
+  foreach ($n in $IsolationRecords) {
+    $p = Join-Path $StateDir $n
+    if (Test-Path -LiteralPath $p -PathType Leaf) { $found += $p }
+  }
+  $rules = @(Get-NetFirewallRule -DisplayName 'SecurityIQ-Isolation' -ErrorAction SilentlyContinue)
+  if ($rules.Count -gt 0) { $found += "$($rules.Count) firewall rule(s) 'SecurityIQ-Isolation'" }
+  return ,$found
+}
+
+function Write-IsolationWarning([string[]]$Evidence, [string]$Retained) {
+  $msg = "SecurityIQ agent removed from $env:COMPUTERNAME while the device is NETWORK-ISOLATED " +
+    "($($Evidence -join '; ')). The isolation is left in place on purpose: the persistent WFP filters " +
+    "of provider {5E1A3C2B-7D4F-4B8E-9A61-0C2D3E4F5A6B} survive uninstall and reboot. Release it from the " +
+    "SecurityIQ console (reinstall the agent keeping state first), or run the break-glass procedure as " +
+    "Administrator: release-isolation-breakglass.ps1 -Reason '<ticket> <why>' (DEPLOY-INTERNAL.md section 14)."
+  if ($Retained) { $msg += " Isolation records kept in $Retained for that script." }
+  Write-Warning $msg
+  try {
+    if (-not (Test-Path -LiteralPath $SiqLogDir)) {
+      New-Item -ItemType Directory -Force -Path $SiqLogDir | Out-Null
+      & $IcaclsExe $SiqLogDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    }
+    Add-Content -LiteralPath (Join-Path $SiqLogDir 'uninstall.log') -Value ("{0:u} WARNING {1}" -f (Get-Date).ToUniversalTime(), $msg)
+  } catch { }
+  try {
+    $src = 'SecurityIQ Agent Setup'
+    if (-not [Diagnostics.EventLog]::SourceExists($src)) { New-EventLog -LogName Application -Source $src }
+    Write-EventLog -LogName Application -Source $src -EventId 9110 -EntryType Warning -Message $msg
+  } catch { }
+}
+
+# Purge: copy the records out of the state folder before it is deleted.
+function Save-IsolationRecords {
+  $dest = Join-Path $SiqLogDir 'retained-isolation'
+  $copied = $false
+  foreach ($n in $IsolationRecords) {
+    $p = Join-Path $StateDir $n
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
+      if (-not $copied) {
+        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        & $IcaclsExe $SiqLogDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T | Out-Null
+        $copied = $true
+      }
+      Copy-Item -LiteralPath $p -Destination (Join-Path $dest $n) -Force
+    }
+  }
+  if ($copied) { return $dest }
+  return ''
+}
+
 Assert-Admin
 
 # ── MSI rollback: drop a staged token ───────────────────────────────────────
@@ -448,6 +509,15 @@ if ($Uninstall) {
     if (Test-Path -LiteralPath $InstallDir) { Remove-Item -LiteralPath $InstallDir -Recurse -Force }
   }
   $attrs = Get-EntryAttributes $StateDir
+  $isolation = @()
+  if ($null -ne $attrs -and -not ($attrs -band [IO.FileAttributes]::ReparsePoint)) {
+    try { $isolation = Get-IsolationEvidence } catch { $isolation = @() }
+  }
+  if ($isolation.Count -gt 0) {
+    $retained = ''
+    if ($PurgeState) { try { $retained = Save-IsolationRecords } catch { $retained = '' } }
+    Write-IsolationWarning $isolation $retained
+  }
   if ($PurgeState -and $null -ne $attrs) {
     if ($attrs -band [IO.FileAttributes]::ReparsePoint) {
       # Delete the link only; Windows PowerShell 5.1's Remove-Item -Recurse

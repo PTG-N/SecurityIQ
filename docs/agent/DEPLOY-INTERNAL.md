@@ -156,7 +156,7 @@ Actions, preferably in an Environment `release` with required reviewers):
 | `WINDOWS_SIGNING_CERT` | secret | `[Convert]::ToBase64String([IO.File]::ReadAllBytes('siq-sign.pfx'))` |
 | `WINDOWS_SIGNING_CERT_PASSWORD` | secret | the PFX password (long, random) |
 | `WINDOWS_SIGNING_CA_CHAIN` | variable | optional: PEM of issuing + root CA, if the PFX lacks the chain |
-| `WINDOWS_SIGNING_THUMBPRINT` | variable | optional pin of the leaf certificate (update at renewal) |
+| `WINDOWS_SIGNING_THUMBPRINT` | variable | optional pin of the leaf certificate; a comma-separated list is allowed (old and renewed during a renewal) |
 | `WINDOWS_TIMESTAMP_URL` | variable | optional; default `http://timestamp.digicert.com` |
 | `AGENT_REQUIRE_SIGNING` | variable | `true` once the secrets exist: unsigned release runs then fail |
 
@@ -169,17 +169,47 @@ removes certificate, key and chain in an always-run step. Without the
 secrets the job skips signing with a notice. Script:
 `scripts/sign/windows-sign.ps1`.
 
-**Renewal (every year):**
+**Renewal (every year): runbook.** Self-update keeps working across a
+renewal. The updater (`packaging/windows/apply-update.ps1`, run by the
+`\SecurityIQ\Agent Update` task) accepts a staged binary when Windows
+reports its Authenticode signature `Valid` and it comes from the same
+publisher: the installed binary's certificate, **or** a renewed certificate
+with the **same subject**, the Code Signing EKU, issued by the **same
+issuing CA** as the installed binary's certificate. It no longer pins the
+leaf thumbprint. (The agent's own `apply-update` still checks the Ed25519
+command-key signature; nothing in the Go updater pins a certificate.)
 
-- [ ] Issue the new certificate with the **same subject** from the same
-      issuing CA; update the two secrets (and the thumbprint variable).
-- [ ] Ship the next version **as an MSI** (Intune supersedence / GPO), not
-      only as a self-update: the self-updater accepts a new binary only
-      from the **same certificate thumbprint** as the installed one
-      (`packaging/windows/apply-update.ps1`), so the first build signed
-      with the renewed certificate must arrive through the installer.
-      After that, self-updates work again.
-- [ ] Old signatures stay valid after expiry because they are timestamped.
+1. [ ] Six weeks before expiry (CI warns 30 days before): the key custodian
+       creates a new key and CSR and has the **same issuing CA** issue the
+       certificate with the **same subject** (section 4, CSR route).
+2. [ ] Trusted Publishers: add the new leaf `.cer` (GPO/Intune, section 5)
+       **before** the first release signed with it; keep the old one until
+       every device runs a build signed with the new one.
+3. [ ] GitHub: replace `WINDOWS_SIGNING_CERT` and `..._PASSWORD`; set
+       `WINDOWS_SIGNING_THUMBPRINT` to `<old>,<new>` (or only `<new>`).
+4. [ ] Release as usual. Devices self-update to it; `apply-update.log`
+       says "accepted a renewed signing certificate".
+5. [ ] WDAC/AppLocker publisher rules need no change (same subject and CA).
+6. [ ] After the old certificate expires: remove it from Trusted Publishers
+       and from `WINDOWS_SIGNING_THUMBPRINT`. Old signatures stay valid
+       because they are timestamped.
+
+**If the issuing CA itself is renewed or replaced** (new CA certificate
+thumbprint), self-update would refuse the first build signed under it.
+Before that release, push the new issuing CA's SHA-1 thumbprint to every
+device as a policy value (GPO Preferences → Registry, or Intune OMA-URI /
+remediation script), then release:
+
+```
+HKLM\SOFTWARE\Policies\SecurityIQ\Agent
+    AllowedUpdateIssuers   REG_MULTI_SZ   <new issuing CA thumbprint>
+```
+
+Only administrators can write under `HKLM\SOFTWARE\Policies`. The subject
+must still match. Without the value, ship that one version as an MSI
+(Intune supersedence / GPO); after it, self-updates work again. A change of
+**subject** (legal entity renamed) always needs the MSI route, and a WDAC/
+AppLocker rule update.
 
 ### Option: key in Azure Key Vault (stronger; needs approval)
 
@@ -539,7 +569,13 @@ Ansible on Windows (`win_package` with the MSI, `CA_FILE` and
 - **SELinux (RHEL 9):** leave it enforcing. Without extra policy the agent
   runs unconfined. A reference module that confines it
   (`packaging/linux/selinux/`, **untested**) can be trialled in permissive
-  mode on pilot hosts; see its README.
+  mode on pilot hosts; see its README. **Self-update keeps the label:**
+  the agent unit runs `restorecon` on `/usr/bin/securityiq-agent` before
+  every start (`ExecStartPre=-+/usr/sbin/restorecon ...`), the module labels
+  the updater's `securityiq-agent.new` as `securityiq_exec_t` when it is
+  created, and the `.fc` covers `.new` and `.previous`. Pilot check after a
+  self-update: `ls -Z /usr/bin/securityiq-agent` shows `securityiq_exec_t`
+  and `ps -eZ | grep securityiq` shows `securityiq_t`.
 - **Patching hosts:** if the agent will install OS updates, enable the
   `patch-override.conf` drop-in (`packaging/README.md`, section 5).
 - **firewalld / ufw:** the agent's isolation uses its own nftables table;
@@ -604,13 +640,7 @@ security product is impaired.
 | RHEL 9 | `sudo dnf remove securityiq-agent` | then `sudo rm -rf /etc/securityiq /var/lib/securityiq` |
 
 - [ ] **Isolated device:** release isolation from the console **before**
-      uninstalling. The uninstallers do not remove isolation:
-  - Windows: the WFP filters (provider "SecurityIQ") are **persistent**;
-    they survive uninstall and reboot. Recovery: reinstall the same
-    version keeping state (the device is still enrolled) and release from
-    the console.
-  - Linux: the `inet securityiq_isolation` nftables table stays until the
-    next reboot; remove it with `sudo nft delete table inet securityiq_isolation`.
+      uninstalling. See section 14a: uninstalling does **not** release it.
 - [ ] **Roll back to an older version:** downgrades are refused. Uninstall
       keeping state, install the older MSI/package; the device stays
       enrolled. A failed self-update rolls itself back after 5 minutes.
@@ -622,3 +652,73 @@ security product is impaired.
       `rpm -e gpg-pubkey-<keyid>`.
 - [ ] SELinux module (if trialled): `packaging/linux/selinux/README.md`,
       "Remove".
+
+## 14a. Isolation and uninstall; break-glass release
+
+**Decision.** Removing the agent never releases a network isolation. A
+contained device stays contained if someone (or something, e.g. malware
+with admin rights) uninstalls the agent; release is done **centrally**,
+from the console (`RELEASE_ISOLATION`), or by IT with the **break-glass**
+script below. This is the usual EDR behaviour (a contained host must not be
+uncontainable by removing the sensor).
+
+| | What stays after uninstall | How the uninstall tells you |
+| --- | --- | --- |
+| Windows (MSI, `install-agent.ps1 -Uninstall`) | The WFP provider "SecurityIQ Endpoint Agent" `{5E1A3C2B-7D4F-4B8E-9A61-0C2D3E4F5A6B}`, its sublayer `{...5A6C}` and filters are **persistent**: they survive uninstall and reboot. Netsh fallback: the `SecurityIQ-Isolation` firewall rules and the blocking profile policy stay. | MSI log (and a warning box with a UI): "SecurityIQ: WARNING: this device is NETWORK-ISOLATED"; Application log, source `SecurityIQ Agent Setup`, event **9110**; `C:\Windows\Logs\SecurityIQ\uninstall.log`. With `PURGE_STATE=1` the isolation records are kept in `C:\Windows\Logs\SecurityIQ\retained-isolation\` for the break-glass script. |
+| Linux (apt/dnf remove, `install.sh --uninstall`) | The `inet securityiq_isolation` nftables table stays loaded **until the next reboot** (nftables rules are not persistent, and no agent re-applies them). A reinstalled agent with kept state re-isolates from `isolation-intent.json`. | stderr of the package command: "WARNING: this host is NETWORK-ISOLATED"; syslog/journal, tag `securityiq-agent`, `auth.warning`. |
+
+**Preferred recovery:** reinstall the same version keeping state (the device
+is still enrolled; the agent re-applies the isolation and reports in), then
+release from the console.
+
+### Break-glass (console cannot release)
+
+Use only with a ticket and the SOC's approval, at the device's console or an
+out-of-band tool that does not need the blocked network. Both scripts are
+in the release artefact (`release-isolation-breakglass.ps1`, Authenticode-
+signed; `release-isolation-breakglass.sh`) and in `scripts/windows/`,
+`scripts/linux/`. They refuse without a reason, remove **only** SecurityIQ
+objects, log everything, and move the agent's isolation record aside
+(`isolation-intent.json.breakglass-<time>`) so a reinstalled or restarted
+agent does not isolate again. If the agent is still installed and running,
+they refuse unless told to stop it (it is started again afterwards).
+
+**Windows** (elevated Windows PowerShell):
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File .\release-isolation-breakglass.ps1 -Reason "INC0012345 agent removed while isolated, approved by <SOC lead>" -ListOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File .\release-isolation-breakglass.ps1 -Reason "INC0012345 agent removed while isolated, approved by <SOC lead>"
+```
+
+It lists all WFP filters with `netsh wfp show filters` and keeps those whose
+provider is `{5E1A3C2B-7D4F-4B8E-9A61-0C2D3E4F5A6B}`; deletes exactly those
+in one WFP transaction, then the SecurityIQ sublayer and provider (netsh and
+the NetSecurity cmdlets cannot delete another provider's WFP objects, so it
+calls `fwpuclnt.dll` by key); removes `SecurityIQ-Isolation` firewall rules
+with `Remove-NetFirewallRule` and restores the profiles from `isolation.json`
+(`-RestoreDefaultPolicy` sets Windows' default when that record is gone).
+Switches: `-ListOnly`, `-StopAgent`. Log:
+`C:\Windows\Logs\SecurityIQ\breakglass-<UTC time>.log` (plus the netsh dump);
+Application log, source `SecurityIQ Break-Glass`: **9101** released (Warning),
+**9102** nothing to release, **9103** failed or refused. Exit codes 0 / 1 /
+2 (no reason, not elevated) / 3 (agent running).
+
+**Linux** (root):
+
+```
+sudo ./release-isolation-breakglass.sh --reason "INC0012345 agent removed while isolated, approved by <SOC lead>" --list
+sudo ./release-isolation-breakglass.sh --reason "INC0012345 agent removed while isolated, approved by <SOC lead>"
+```
+
+It logs `nft -a list table inet securityiq_isolation`, deletes that one
+table and nothing else, and moves `/var/lib/securityiq/isolation-intent.json`
+aside. Options: `--list`, `--stop-agent`, `--state-dir`. Log:
+`/var/log/securityiq/breakglass.log`; syslog/journal tag
+`securityiq-breakglass` (`journalctl -t securityiq-breakglass`). Same exit
+codes as Windows.
+
+**Afterwards:** the console still shows the device as isolated. If the agent
+is installed again, send `RELEASE_ISOLATION` from the console to reconcile;
+otherwise retire the device or note the ticket on it. Forward the break-
+glass events (9101/9103, `securityiq-breakglass`) to the SIEM: every use
+must match a ticket.

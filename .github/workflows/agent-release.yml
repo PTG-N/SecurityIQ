@@ -147,6 +147,8 @@ jobs:
           done
           for d in pkgs/*.deb; do dpkg-deb -I "$d"; dpkg-deb -c "$d"; done
           for t in pkgs/*.tar.gz; do tar -tvzf "$t"; done
+          # Isolation break-glass for IT (DEPLOY-INTERNAL.md section 14).
+          install -m 0755 scripts/linux/release-isolation-breakglass.sh pkgs/
       - name: signing tests (throwaway GPG key, apt repository, real apt-get update)
         run: |
           command -v apt-ftparchive >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q apt-utils; }
@@ -176,6 +178,7 @@ jobs:
           path: |
             pkgs/*.deb
             pkgs/*.tar.gz
+            pkgs/release-isolation-breakglass.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.gate.outputs.sign == 'true'
         with:
@@ -279,7 +282,7 @@ jobs:
       # ConstrainedLanguage mode and the install or self-update breaks.
       - name: Authenticode-sign securityiq-agent.exe and the MSI's PowerShell scripts (SHA-256, RFC 3161 timestamp)
         if: steps.gate.outputs.sign == 'true'
-        run: .\scripts\sign\windows-sign.ps1 -Action Sign -Path 'bin\*.exe', 'scripts\install-agent.ps1', 'packaging\windows\apply-update.ps1' -TimestampUrl $env:TIMESTAMP_URL
+        run: .\scripts\sign\windows-sign.ps1 -Action Sign -Path 'bin\*.exe', 'scripts\install-agent.ps1', 'packaging\windows\apply-update.ps1', 'scripts\windows\release-isolation-breakglass.ps1' -TimestampUrl $env:TIMESTAMP_URL
 
       - name: install WiX v4
         run: |
@@ -289,6 +292,9 @@ jobs:
         run: |
           .\packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch x64   -Binary bin\securityiq-agent-windows-amd64.exe -OutDir pkgs
           .\packaging\windows\build-msi.ps1 -Version $env:VERSION -Arch arm64 -Binary bin\securityiq-agent-windows-arm64.exe -OutDir pkgs
+          # Isolation break-glass for IT (DEPLOY-INTERNAL.md section 14): shipped
+          # next to the MSIs, signed above, not installed by them.
+          Copy-Item scripts\windows\release-isolation-breakglass.ps1 pkgs\
       - name: Authenticode-sign the MSIs (SHA-256, RFC 3161 timestamp)
         if: steps.gate.outputs.sign == 'true'
         run: .\scripts\sign\windows-sign.ps1 -Action Sign -Path 'pkgs\*.msi' -TimestampUrl $env:TIMESTAMP_URL
@@ -433,6 +439,7 @@ jobs:
           name: pkg-windows
           path: |
             pkgs/*.msi
+            pkgs/release-isolation-breakglass.ps1
             bin/*.exe
 
   # ON HOLD (programme owner, 10 Dec 2026): internal scope is Windows and
@@ -526,7 +533,7 @@ jobs:
       - name: SHA256SUMS
         working-directory: release
         run: |
-          find . -type f \( -name 'securityiq-agent*' \) -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS
+          find . -type f \( -name 'securityiq-agent*' -o -name 'release-isolation-breakglass*' \) -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
