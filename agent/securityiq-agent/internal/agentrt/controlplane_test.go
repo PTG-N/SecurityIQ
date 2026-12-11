@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,5 +88,26 @@ func TestRuntimeControlPlaneEndpointsFailsClosed(t *testing.T) {
 	h.ControlPlane = func(context.Context) ([]netip.AddrPort, error) { return want, nil }
 	if eps, err := cp.ControlPlaneEndpoints(context.Background()); err != nil || len(eps) != 1 || eps[0] != want[0] {
 		t.Fatalf("got %v %v", eps, err)
+	}
+}
+
+func TestRuntimeLocalQuarantineFailsClosedAndStampsCaller(t *testing.T) {
+	h := host(t, 1)
+	rt := h.ForModule(named("prevent"))
+	lq, ok := rt.(module.LocalQuarantine)
+	if !ok {
+		t.Fatal("runtime does not offer module.LocalQuarantine")
+	}
+	d := module.Detection{Name: "x", Severity: "high"}
+	if _, err := lq.QuarantineDetected(context.Background(), "/tmp/x", strings.Repeat("a", 64), d); !errors.Is(err, module.ErrNoQuarantine) {
+		t.Fatalf("no route must refuse: %v", err)
+	}
+	var caller string
+	h.Quarantine = func(_ context.Context, c, _, _ string, _ module.Detection) (string, error) {
+		caller = c
+		return "q1", nil
+	}
+	if id, err := lq.QuarantineDetected(context.Background(), "/tmp/x", strings.Repeat("a", 64), d); err != nil || id != "q1" || caller != "prevent" {
+		t.Fatalf("id=%q err=%v caller=%q", id, err, caller)
 	}
 }

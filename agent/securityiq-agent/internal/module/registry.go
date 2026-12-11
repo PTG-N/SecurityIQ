@@ -23,7 +23,9 @@ type Registry struct {
 	handlers map[command.Type]string
 	status   map[string]Health // overrides for modules the registry stopped
 	watchers map[events.Type][]string
-	log      *log.Logger
+	// quarantiner is the module implementing QuarantineProvider, if any.
+	quarantiner string
+	log         *log.Logger
 }
 
 // NewRegistry returns an empty registry.
@@ -75,9 +77,53 @@ func (r *Registry) Register(m Module) error {
 			r.watchers[t] = append(r.watchers[t], name)
 		}
 	}
+	if _, ok := m.(QuarantineProvider); ok {
+		if r.quarantiner != "" {
+			return fmt.Errorf("quarantine is provided by both %q and %q", r.quarantiner, name)
+		}
+		r.quarantiner = name
+	}
 	r.modules[name] = m
 	r.order = append(r.order, name)
 	return nil
+}
+
+// QuarantineDetected routes an automatic quarantine (module.LocalQuarantine)
+// from module caller to the registered QuarantineProvider. It stamps the
+// caller as the detecting module, validates the request and fails closed:
+// no provider, a provider that is failed, unsupported or disabled, the
+// provider asking for itself, or a panic all return an error.
+func (r *Registry) QuarantineDetected(ctx context.Context, caller, path, sha256 string, d Detection) (string, error) {
+	r.mu.RLock()
+	owner := r.quarantiner
+	r.mu.RUnlock()
+	if owner == "" {
+		return "", ErrNoQuarantine
+	}
+	if caller == "" || caller == owner {
+		return "", errors.New("refused: automatic quarantine must be requested by a detecting module")
+	}
+	d.Module = caller
+	if err := d.Validate(sha256); err != nil {
+		return "", err
+	}
+	if st := r.statusOf(owner); st == Failed || st == Unsupported || st == Disabled {
+		return "", fmt.Errorf("%w (module %s is %s)", ErrNoQuarantine, owner, st)
+	}
+	p := r.get(owner).(QuarantineProvider)
+	var id string
+	err := r.guard(owner, func() error {
+		var e error
+		id, e = p.QuarantineDetected(ctx, path, sha256, d)
+		return e
+	})
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", errors.New("quarantine provider returned no id")
+	}
+	return id, nil
 }
 
 // Notify fans a validated event out to the modules observing its type,

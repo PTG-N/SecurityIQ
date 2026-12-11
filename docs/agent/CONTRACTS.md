@@ -38,6 +38,7 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | `module.ArtefactUploads` | `UploadArtefact(ctx, commandID, r io.ReaderAt, size, sha256) (ref, error)` | `collect` | `agentrt.Host.Uploads` → chunked upload (WIRE.md "Artefact upload") |
 | `module.ControlPlaneEndpoints` | `ControlPlaneEndpoints(ctx) ([]netip.AddrPort, error)` | `respond` (isolation agent permit, SR2-03) | `agentrt.Host.ControlPlane` → `agentrt.ControlPlaneResolver` for the configured `server_url`: the URL's port (443 when absent); its IP literal, or the addresses the agent resolves for its host (system resolver, cached 5 min; unspecified and multicast addresses dropped). A failed lookup or no usable address is an error, never stale or empty. The agent's transport uses no proxy |
 | `module.VerifiedArtefacts` | `ReadVerifiedArtefact(kind) (data []byte, version string, err error)` | `collect` (query catalogue), `prevent` (YARA and hash sets), `patch` (catalogue) — adoption is up to each lane | `agentrt.Host.Artefacts` → `agent.ReadVerifiedArtifact`: `<kind>/current` must equal a `<kind>/<version>` whose `.sig` verifies with the command-key ring (the enrolment key, or the keys a stored rotation allows now), on every call |
+| `module.LocalQuarantine` | `QuarantineDetected(ctx, path, sha256, module.Detection) (quarantineID, error)` | `prevent` (automatic quarantine, decision 10) | `agentrt.Host.Quarantine` → `module.Registry.QuarantineDetected` → the one registered `module.QuarantineProvider` (`respond`), i.e. the `QUARANTINE_FILE` code path and store. The runtime stamps `Detection.Module` with the calling module; the provider cannot call itself. Refused (`module.ErrNoQuarantine`) when no provider is registered or it is failed, unsupported or disabled. `Detection.Validate`: name 1–128 of `[A-Za-z0-9_.:-]`, severity `high` or `critical`, `sha256` lowercase hex and required: the moved file must still hash to it, otherwise it is put back and the call fails (`module.ErrQuarantineChanged`). The returned id works with `RESTORE_FILE` |
 
 `ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
 `ARTIFACT_KIND_RULE_BUNDLE`, `_YARA_SET`, `_PATCH_CATALOGUE`,
@@ -46,9 +47,11 @@ software packages are refused. `module.ErrNoArtefact` means nothing of that
 kind is installed (use built-in defaults); any other error means an
 artefact exists but did not verify, and the module must refuse it, never
 read the file itself. Modules never get the command key.
-`moduletest.Runtime.Artefacts` serves fake artefacts in unit tests, and
+`moduletest.Runtime.Artefacts` serves fake artefacts in unit tests,
 `moduletest.Runtime.ControlPlane` / `ControlPlaneErr` fake endpoints (empty
-means an error).
+means an error), and `moduletest.Runtime.Quarantine` (a started `respond`
+module or a fake `module.QuarantineProvider`; nil means
+`module.ErrNoQuarantine`) serves `QuarantineDetected`.
 
 `UploadArtefact` hashes `r` once and refuses a size or SHA-256 mismatch
 before sending anything; it then sends 4 MiB chunks from the server's
@@ -76,7 +79,7 @@ use is one chunk whatever the size.
 | `device_connect`, `device_blocked` | — | policy / device control |
 | `detection` | `rule` recommended | telemetry, prevent |
 | `scan_result` | `file` recommended | prevent |
-| `response_action` | `command_id` | respond |
+| `response_action` | `command_id` (automatic actions: `automatic: true` and `command_id` `auto-<id>`, see below) | respond |
 | `patch_status` | — | patch |
 | `policy_drift` | — | posture, software |
 | `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory, collect (scheduled query diffs, `raw_event.source: "collect"`) |
@@ -90,6 +93,33 @@ redacted the same way.
 Every event needs `event_key` (use `events.NewID`), `event_type`, `severity`,
 `occurred_at`, `device_id` and `module`. Hashes are lowercase hex SHA-256.
 MITRE techniques look like `T1059` or `T1059.001`.
+
+### Automatic response actions (decision 10)
+
+A `response_action` the agent took by itself under policy, with no
+command, has the top-level key `automatic: true` and `command_id`
+`auto-<action id>` (`events.AutoCommandPrefix`; for a quarantine,
+`auto-<quarantine id>`, or `auto-<event_key>` when it was refused and no
+quarantine id exists). `Validate` refuses `automatic` on any other event
+type, an automatic event without an `auto-` id, and an `auto-` id on a
+non-automatic event, so it can never be confused with a server command.
+The server maps only `security_event` columns, so `raw_event` repeats the
+facts. An automatic quarantine carries:
+
+| Field | Value |
+| --- | --- |
+| `severity` | the detection's severity (`high` or `critical`) |
+| `response_status` | `quarantined` (`failed` when refused, with `raw_event.error`) |
+| `file.file_path`, `file.file_hash`, `file.file_size` | the file; `file_hash` is the detected SHA-256 |
+| `rule.rule_id` | the detection name |
+| `raw_event.action` | `QUARANTINE_FILE` |
+| `raw_event.automatic` | `true` |
+| `raw_event.quarantine_id` | the id for `RESTORE_FILE` (success only) |
+| `raw_event.detection` | the detection name |
+| `raw_event.detection_severity` | `high` or `critical` |
+| `raw_event.detected_by` | the detecting module (`prevent`) |
+| `raw_event.detection_event_key` | the detection event's `event_key`, when known |
+| `raw_event.sha256` | the detected SHA-256 |
 
 ### Event shedding
 
