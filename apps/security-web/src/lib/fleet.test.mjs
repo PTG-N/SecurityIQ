@@ -156,7 +156,7 @@ test('policy JSON validation and the pilot template', () => {
   const v = core.validatePolicyJson(JSON.stringify(PILOT_POLICY_TEMPLATE), '');
   assert.ok(v.ok, JSON.stringify(v));
   assert.deepEqual(Object.keys(v.value.sections).sort(), ['inventory', 'patch', 'posture', 'prevent', 'respond', 'software', 'telemetry']);
-  assert.deepEqual(v.value.stripped, ['_comment', '_respond', '_software', '_telemetry']);
+  assert.deepEqual(v.value.stripped, ['_comment', '_respond', '_software', '_prevent', '_telemetry']);
   assert.equal(v.value.device_group, null);
   assert.ok(v.warnings.some((w) => /CHANGE-ME/.test(w)));
 
