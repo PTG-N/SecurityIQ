@@ -208,3 +208,29 @@ test('capabilities and aggregates', () => {
   assert.equal(core.formatBytes(1536), '1.5 KB');
   assert.equal(core.formatBytes('12'), '12 B');
 });
+
+test('isolation: the server resolution, else the heartbeat flag; summaries name the source and method', () => {
+  const now = new Date('2026-12-11T10:00:00Z');
+  const base = {
+    agent: { status: 'active', lastHeartbeatAt: '2026-12-11T09:59:00Z' }, commandKey: null,
+    heartbeat: { receivedAt: '2026-12-11T09:59:00Z', isolated: false, moduleHealth: [] },
+  };
+  // Server resolution wins (e.g. an agent that does not report: from commands).
+  const fromCommands = { isolated: true, source: 'commands', since: '2026-12-11T09:00:00Z', method: null };
+  assert.deepEqual(core.deviceStates({ ...base, isolation: fromCommands }, now), ['online', 'isolated']);
+  assert.deepEqual(core.deviceIsolation({ ...base, isolation: fromCommands }), fromCommands);
+  assert.match(core.isolationSummary(fromCommands), /succeeded ISOLATE_ENDPOINT.*does not report/);
+  assert.equal(core.isolationLabel(fromCommands), 'from commands');
+  const reported = { isolated: true, source: 'heartbeat', since: '2026-12-11T09:30:00Z', method: 'wfp' };
+  assert.match(core.isolationSummary(reported), /Isolated by Windows Filtering Platform, as the agent reports/);
+  assert.equal(core.isolationLabel(reported), 'Windows Filtering Platform');
+  assert.equal(core.isolationLabel({ ...reported, method: 'nft' }), 'nftables');
+  // A reported "not isolated" overrides the legacy heartbeat flag.
+  assert.deepEqual(core.deviceStates({ ...base, heartbeat: { ...base.heartbeat, isolated: true },
+    isolation: { isolated: false, source: 'heartbeat', since: null, method: null } }, now), ['online']);
+  assert.equal(core.isolationSummary({ isolated: false, source: 'heartbeat', since: null, method: null }), 'Not isolated.');
+  // Older servers (no isolation field): the heartbeat columns.
+  assert.deepEqual(core.deviceIsolation({ heartbeat: { ...base.heartbeat, isolated: true, isolatedSince: '2026-12-11T09:30:00Z', isolationMethod: 'pf' } }),
+    { isolated: true, source: 'heartbeat', since: '2026-12-11T09:30:00Z', method: 'pf' });
+  assert.deepEqual(core.deviceIsolation({ heartbeat: null }), { isolated: false, source: null, since: null, method: null });
+});

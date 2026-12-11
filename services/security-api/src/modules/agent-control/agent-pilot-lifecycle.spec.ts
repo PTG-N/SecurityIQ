@@ -11,6 +11,7 @@ import { rawPublicKey, signEd25519, verifyEd25519 } from './wire/ed25519';
 import { REVERSAL_TYPES, planReversal } from './wire/reversal';
 import { TARGET_POLICY_SQL, TARGETED_DEVICES_SQL, parsePolicyGroup, policyIsNewer } from './wire/policy-target';
 import { CLOSE_REVOKED_DEVICE_COMMANDS_SQL } from './wire/queue';
+import { DEVICE_ISOLATION_SQL } from './wire/isolation';
 
 /**
  * Round 11: the pilot device lifecycle walked against the code —
@@ -299,17 +300,30 @@ describe('device revoke closes what can no longer finish', () => {
     expect(audit.append).toHaveBeenCalledWith(m, expect.objectContaining({ action: 'response.failed', targetId: 'RESP-ISO' }));
   });
 
-  it('the revoke route closes commands and warns when the device last reported itself isolated', async () => {
+  it('the revoke route closes commands and warns when the device is isolated (heartbeat report, else command history)', async () => {
     const enrolment = { revokeDevice: jest.fn(async () => ({ certificates: 1 })) };
     const commands = { closeForRevokedDevice: jest.fn(async () => ({ closed: 3, responseActions: 1 })) };
-    const manager: any = { findOne: async (e: any) => (e?.name === 'AgentHeartbeat' ? { isolated: true } : null) };
+    let row: any = { isolated: true, isolation_source: 'heartbeat', isolated_since: new Date('2026-12-11T09:30:00Z'), isolation_method: 'nft' };
+    const queries: any[] = [];
+    const manager: any = { query: async (sql: string, params: any[]) => { queries.push({ sql, params }); return row ? [row] : []; } };
     const controller = new AgentControlAdminController({ manager } as any, enrolment as any, commands as any, {} as any, {} as any, {} as any,
       loadAgentControlConfig({ NODE_ENV: 'test' }));
-    const res = await controller.revokeDevice({ tenantId: TENANT, userId: 'admin' } as any, DEVICE, { reason: 'stolen' });
+    const revoke = () => controller.revokeDevice({ tenantId: TENANT, userId: 'admin' } as any, DEVICE, { reason: 'stolen' });
+    const res = await revoke();
     expect(commands.closeForRevokedDevice).toHaveBeenCalledWith(manager, TENANT, DEVICE);
-    expect(res).toMatchObject({ revoked: true, certificates_revoked: 1, commands_closed: 3, response_actions_failed: 1, last_reported_isolated: true });
-    expect((res as any).warning).toMatch(/ISOLATED.*RELEASE_ISOLATION/);
-    manager.findOne = async () => ({ isolated: false });
-    expect((await controller.revokeDevice({ tenantId: TENANT, userId: 'admin' } as any, DEVICE, {})).warning).toBe(undefined);
+    expect(queries[0].sql).toBe(DEVICE_ISOLATION_SQL);
+    expect(queries[0].params).toEqual([TENANT, DEVICE]);
+    expect(res).toMatchObject({ revoked: true, certificates_revoked: 1, commands_closed: 3, response_actions_failed: 1, last_reported_isolated: true,
+      isolation: { isolated: true, source: 'heartbeat', since: '2026-12-11T09:30:00.000Z', method: 'nft' } });
+    expect((res as any).warning).toMatch(/last reported itself ISOLATED.*RELEASE_ISOLATION/);
+    // An agent that does not report isolation: the newest isolate command decides.
+    row = { isolated: true, isolation_source: 'commands', isolated_since: '2026-12-11T09:00:00.000Z', isolation_method: null };
+    const derived = await revoke();
+    expect(derived).toMatchObject({ last_reported_isolated: true, isolation: { source: 'commands', method: null } });
+    expect((derived as any).warning).toMatch(/succeeded ISOLATE_ENDPOINT.*RELEASE_ISOLATION/);
+    row = { isolated: false, isolation_source: 'heartbeat', isolated_since: null, isolation_method: null };
+    expect((await revoke()).warning).toBe(undefined);
+    row = null;
+    expect(await revoke()).toMatchObject({ last_reported_isolated: false, isolation: { isolated: false, source: null } });
   });
 });

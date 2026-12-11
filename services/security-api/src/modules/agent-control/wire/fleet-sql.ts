@@ -7,6 +7,7 @@
  *
  * Dependency-free (for the self-check and the Postgres check).
  */
+import { ISOLATION_COLUMNS, LAST_ISOLATION_COMMAND_JOIN, isolationView } from './isolation';
 
 /**
  * Device states, one definition for every view (docs/agent/proposals/
@@ -16,7 +17,9 @@
  *   (AGENT_RESPOND_HEARTBEAT_MAX_AGE_SECONDS: the age past which a response
  *   action is refused);
  * - `stale`: not revoked and not online;
- * - `isolated`: the last heartbeat says isolated (with online or stale);
+ * - `isolated`: the agent's heartbeat isolation report says isolated; for an
+ *   agent that sends no report, its newest succeeded ISOLATE_ENDPOINT /
+ *   RELEASE_ISOLATION is an isolate (wire/isolation.ts; with online or stale);
  * - `reenrolment_needed`: flagged by a command-key rotation (SR-22).
  */
 export const DEVICE_STATES = ['online', 'stale', 'isolated', 'revoked', 'reenrolment_needed'] as const;
@@ -34,7 +37,7 @@ export const FLEET_DEVICES_CTE = `
   ), dev AS (
     SELECT a.device_id, a.hostname, a.platform, a.agent_version, a.key_backend, a.status, a.device_group,
            a.enrolled_at, a.last_heartbeat_at, e.os_version,
-           h.received_at AS heartbeat_at, coalesce(h.isolated, false) AS isolated,
+           h.received_at AS heartbeat_at,${ISOLATION_COLUMNS},
            CASE WHEN jsonb_typeof(h.module_health) = 'array' THEN h.module_health ELSE '[]'::jsonb END AS module_health,
            h.policy_version_applied, h.cpu_percent, h.rss_bytes, h.spool_depth,
            k.reported_sha256, coalesce(k.needs_reenrolment, false) AS needs_reenrolment,
@@ -46,6 +49,7 @@ export const FLEET_DEVICES_CTE = `
       LEFT JOIN agent_heartbeat h ON h.tenant_id = a.tenant_id AND h.device_id = a.device_id
       LEFT JOIN agent_device_command_key k ON k.tenant_id = a.tenant_id AND k.device_id = a.device_id
       LEFT JOIN endpoint e ON e.tenant_id = a.tenant_id AND e.device_id = a.device_id
+      ${LAST_ISOLATION_COMMAND_JOIN}
      WHERE a.tenant_id = $1
   )`;
 
@@ -265,6 +269,7 @@ export function deviceView(r: Record<string, any>) {
     device_id: r.device_id, hostname: r.hostname, platform: r.platform, os_version: r.os_version ?? null,
     agent_version: r.agent_version, device_group: r.device_group ?? null, status: r.status,
     last_heartbeat_at: r.heartbeat_at ?? r.last_heartbeat_at ?? null, isolated: r.isolated === true,
+    isolation: isolationView(r),
     needs_reenrolment: r.needs_reenrolment === true,
     reports_current_key: r.reports_current_key === null || r.reports_current_key === undefined ? null : r.reports_current_key === true,
     module_health: moduleHealthList(r.module_health).map((m) => ({ module: m.module, state: m.state, detail: m.detail ?? '', since: m.since ?? null })),

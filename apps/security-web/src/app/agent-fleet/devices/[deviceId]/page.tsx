@@ -15,7 +15,7 @@ import { DeviceActions } from '@/components/fleet/DeviceActions';
 import { fleet } from '@/lib/fleet';
 import {
   ADMIN, CAP, type DeviceCommand, type DeviceRevoked, type ReversalCandidate, actionKeyMap, commandTimeline,
-  deviceStates, errorStatus, formatBytes, formatTime, reversalCandidates, shortSha, validateReversal,
+  deviceIsolation, deviceStates, errorStatus, formatBytes, isolationSummary, formatTime, reversalCandidates, shortSha, validateReversal,
 } from '@/lib/fleet-core';
 
 function safeDecode(s: string): string {
@@ -54,6 +54,9 @@ export default function AgentFleetDevicePage() {
 
   const d = device.data;
   const hb = d.heartbeat;
+  // The server's resolution: the agent's heartbeat report, else (agents that
+  // do not report it) the newest succeeded isolate / release command.
+  const isolation = deviceIsolation(d);
   const states = deviceStates(d);
   const cmds = commands.data ?? [];
   const candidates = reversalCandidates(cmds, actionKeyMap(actions.data));
@@ -84,9 +87,16 @@ export default function AgentFleetDevicePage() {
           signed with the new key until it is re-enrolled with a fresh token.
         </Notice>
       )}
-      {hb?.isolated && (
+      {isolation.isolated && (
         <Notice tone="warn" title="Isolated.">
-          The device reports network isolation. Release it under <a href="#reversals" className="underline">Reversals</a> below.
+          {isolationSummary(isolation)}
+          {isolation.since && <> Since {formatTime(isolation.since)}.</>}{' '}
+          {revoked ? (
+            <>A revoked device can no longer receive RELEASE_ISOLATION: a local administrator must remove the isolation.</>
+          ) : (
+            <>The device reaches only the control plane and the allowed hosts. Release it under{' '}
+              <a href="#reversals" className="underline">Reversals</a> below.</>
+          )}
         </Notice>
       )}
 
@@ -240,7 +250,7 @@ export default function AgentFleetDevicePage() {
       </Card>
 
       <RevokeDialog open={revokeOpen} onClose={() => setRevokeOpen(false)} deviceId={deviceId}
-        hostname={d.agent.hostname} isolated={!!hb?.isolated} onDone={refresh} />
+        hostname={d.agent.hostname} isolated={isolation.isolated} onDone={refresh} />
       <ReversalDialog candidate={reversal} onClose={() => setReversal(null)} deviceId={deviceId} onDone={refresh} />
     </FleetShell>
   );

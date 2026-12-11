@@ -9,6 +9,7 @@ import { AgentPolicyService, WirePolicy } from './agent-policy.service';
 import { AgentWakeupService } from './agent-wakeup.service';
 import { AgentDeviceContext, withTenant } from './agent-tenancy';
 import { normaliseHealthState } from './wire/queue';
+import { parseHeartbeatIsolation } from './wire/isolation';
 import { selectUpdateNotices } from './wire/artifact-version';
 import type { WireUpdateNotice } from './wire/artifact-version';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
@@ -164,7 +165,11 @@ export class AgentSessionService {
       hb.eventsDropped = String(Math.max(0, int(b.events_dropped)));
       hb.cpuPercent = Math.max(0, Number(b.cpu_percent) || 0);
       hb.rssBytes = String(Math.max(0, int(b.rss_bytes)));
-      hb.isolated = b.isolated === true;
+      const iso = parseHeartbeatIsolation(b);
+      hb.isolated = iso.isolated;
+      hb.isolationReported = iso.reported;
+      hb.isolatedSince = iso.since;
+      hb.isolationMethod = iso.method;
       hb.clockSkewMs = String(int(b.clock_skew_ms));
       await manager.update(DeviceAgent, { tenantId: device.tenantId, deviceId: device.deviceId }, { lastHeartbeatAt: now });
     }

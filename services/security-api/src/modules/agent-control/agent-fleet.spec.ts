@@ -319,6 +319,7 @@ describe('Agent Fleet console APIs (console-missing-apis.md)', () => {
     expect(r.items[0]).toEqual({
       device_id: DEVICE, hostname: 'qg-lt-0142', platform: 'windows', os_version: '10.0.22631', agent_version: '0.9.0',
       device_group: 'pilot-windows', status: 'active', last_heartbeat_at: '2026-12-11T09:59:00Z', isolated: false,
+      isolation: { isolated: false, source: null, since: null, method: null },
       needs_reenrolment: false, reports_current_key: true,
       module_health: [{ module: 'telemetry', state: 'healthy', detail: '', since: 's' }], states: ['online'],
     });
@@ -329,6 +330,25 @@ describe('Agent Fleet console APIs (console-missing-apis.md)', () => {
     expect(deviceStates({ status: 'revoked', online: false, isolated: true, needs_reenrolment: true })).toEqual(['revoked']);
     expect(deviceStates({ status: 'active', online: false, isolated: true, needs_reenrolment: true })).toEqual(['stale', 'isolated', 'reenrolment_needed']);
     expect(deviceStates({ status: 'active', online: true })).toEqual(['online']);
+  });
+
+  it('§1 isolation: the heartbeat report, else the newest isolate / release command (wire/isolation.ts)', async () => {
+    const { FLEET_DEVICES_CTE, FLEET_COUNTS_SQL, DEVICE_LIST_SQL, FLEET_DEVICE_SQL, deviceView } = require('./wire/fleet-sql');
+    const { ISOLATION_COLUMNS, LAST_ISOLATION_COMMAND_JOIN, DEVICE_ISOLATION_SQL } = require('./wire/isolation');
+    // One definition for the list, the overview count, one device and the revoke warning.
+    for (const sql of [FLEET_DEVICES_CTE, FLEET_COUNTS_SQL, DEVICE_LIST_SQL, FLEET_DEVICE_SQL, DEVICE_ISOLATION_SQL]) {
+      expect(sql).toContain(ISOLATION_COLUMNS);
+      expect(sql).toContain(LAST_ISOLATION_COMMAND_JOIN);
+    }
+    expect(ISOLATION_COLUMNS).toMatch(/WHEN coalesce\(h\.isolation_reported, false\) THEN h\.isolated/);
+    expect(LAST_ISOLATION_COMMAND_JOIN).toMatch(/status = 'succeeded'[\s\S]*'ISOLATE_ENDPOINT', 'RELEASE_ISOLATION'[\s\S]*ORDER BY c\.finished_at DESC/);
+    const reported = deviceView(deviceRow({ isolated: true, isolation_source: 'heartbeat',
+      isolated_since: new Date('2026-12-11T09:30:00Z'), isolation_method: 'wfp' }));
+    expect(reported).toMatchObject({ isolated: true, states: ['online', 'isolated'],
+      isolation: { isolated: true, source: 'heartbeat', since: '2026-12-11T09:30:00.000Z', method: 'wfp' } });
+    const derived = deviceView(deviceRow({ isolated: true, isolation_source: 'commands', isolated_since: '2026-12-11T09:00:00Z', isolation_method: null }));
+    expect(derived).toMatchObject({ isolated: true, isolation: { source: 'commands', method: null } });
+    expect(deviceView(deviceRow({ isolation_method: 'iptables' })).isolation.method).toBeNull();
   });
 
   it('§1 current key: the active rotation\'s new key; unknown key gives null, not a guess', async () => {

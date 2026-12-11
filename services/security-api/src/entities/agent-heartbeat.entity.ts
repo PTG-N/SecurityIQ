@@ -38,8 +38,24 @@ export class AgentHeartbeat extends TenantEntity {
   @Column({ name: 'rss_bytes', type: 'bigint', default: 0 })
   rssBytes: string;
 
+  /**
+   * Isolated as last reported. With `isolationReported` false the agent
+   * sent no isolation report: use wire/isolation.ts, which falls back to
+   * the newest isolate / release command.
+   */
   @Column({ type: 'boolean', default: false })
   isolated: boolean;
+
+  /** The latest heartbeat carried `isolation` (migration 1736000000000). */
+  @Column({ name: 'isolation_reported', type: 'boolean', default: false })
+  isolationReported: boolean;
+
+  @Column({ name: 'isolated_since', type: 'timestamptz', nullable: true })
+  isolatedSince: Date | null;
+
+  /** wfp, netsh, nft or pf; NULL when not isolated or unknown. */
+  @Column({ name: 'isolation_method', type: 'text', nullable: true })
+  isolationMethod: string | null;
 
   @Column({ name: 'clock_skew_ms', type: 'bigint', default: 0 })
   clockSkewMs: string;

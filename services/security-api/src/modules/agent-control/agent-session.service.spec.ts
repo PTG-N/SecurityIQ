@@ -108,6 +108,25 @@ describe('session inbound', () => {
     expect(manager.saved).toContain(hb);
   });
 
+  it('stores the heartbeat isolation report (local-stack-heartbeat-isolated.md)', async () => {
+    const { service, manager, hb } = build();
+    const beat = (extra: object) => service.apply(manager, device, { heartbeat: { sent_at: '2026-12-11T10:00:00Z', modules: [], ...extra } });
+    // No report (older agent): the legacy flag only, not reported.
+    await beat({ isolated: false });
+    expect(hb).toMatchObject({ isolated: false, isolationReported: false, isolatedSince: null, isolationMethod: null });
+    await beat({ isolated: true, isolation: { isolated: true, since: '2026-12-11T09:30:00Z', method: 'nft' } });
+    expect(hb).toMatchObject({ isolated: true, isolationReported: true, isolationMethod: 'nft' });
+    expect(hb.isolatedSince.toISOString()).toBe('2026-12-11T09:30:00.000Z');
+    // The report wins over the legacy flag; unknown methods and bad times are dropped.
+    await beat({ isolated: false, isolation: { isolated: true, since: 'yesterday', method: 'iptables' } });
+    expect(hb).toMatchObject({ isolated: true, isolationReported: true, isolatedSince: null, isolationMethod: null });
+    await beat({ isolated: false, isolation: { isolated: false, since: '2026-12-11T09:30:00Z', method: 'wfp' } });
+    expect(hb).toMatchObject({ isolated: false, isolationReported: true, isolatedSince: null, isolationMethod: null });
+    // A later heartbeat without a report clears it (agent downgraded).
+    await beat({ isolated: false });
+    expect(hb.isolationReported).toBe(false);
+  });
+
   it('keeps supported_commands unknown when Hello omits it', async () => {
     const { service, manager, hb } = build();
     await service.apply(manager, device, { hello: { device_id: device.deviceId } });

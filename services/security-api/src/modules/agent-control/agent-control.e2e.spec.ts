@@ -612,6 +612,28 @@ describeDb('agent-control e2e (Postgres)', () => {
     const cmds = (await get(`devices/${deviceId}/commands`).expect(200)).body.items;
     expect(cmds.find((c: any) => c.type === 'ISOLATE_ENDPOINT')?.response_action_key).toMatch(/^RESP-E2E-/);
 
+    // Isolation (local-stack-heartbeat-isolated.md). This agent's heartbeats
+    // carry no isolation report, so its succeeded ISOLATE_ENDPOINT (step 5)
+    // decides: isolated, from command history.
+    const isoOf = async () => (await get(`devices?q=E2E-HOST`).expect(200)).body.items.find((d: any) => d.device_id === deviceId);
+    expect(await isoOf()).toMatchObject({ isolated: true, isolation: { isolated: true, source: 'commands', method: null } });
+    expect((await get(`devices/${deviceId}`).expect(200)).body.isolation).toMatchObject({ isolated: true, source: 'commands' });
+    // The heartbeat report replaces the derivation: not isolated ...
+    await send({ heartbeat: { ...heartbeat, isolation: { isolated: false } }, command_results: [], update_status: [] });
+    expect(await isoOf()).toMatchObject({ isolated: false, isolation: { isolated: false, source: 'heartbeat' } });
+    expect((await isoOf()).states).not.toContain('isolated');
+    expect((await get('devices?state=isolated').expect(200)).body.items.map((d: any) => d.device_id)).not.toContain(deviceId);
+    // ... and isolated, with since and method, in the list, the count and one device.
+    const isoSince = '2026-12-11T09:30:00.000Z';
+    const before = (await get('fleet/overview').expect(200)).body.states.isolated;
+    await send({ heartbeat: { ...heartbeat, isolated: true, isolation: { isolated: true, since: isoSince, method: 'nft' } }, command_results: [], update_status: [] });
+    expect(await isoOf()).toMatchObject({ isolated: true, states: expect.arrayContaining(['isolated']), isolation: { isolated: true, source: 'heartbeat', since: isoSince, method: 'nft' } });
+    expect((await get('devices?state=isolated').expect(200)).body.items.map((d: any) => d.device_id)).toContain(deviceId);
+    expect((await get('fleet/overview').expect(200)).body.states.isolated).toBe(before + 1);
+    expect((await get(`fleet/devices/${deviceId}`).expect(200)).body.device.isolation).toMatchObject({ isolated: true, method: 'nft' });
+    expect((await get(`devices/${deviceId}`).expect(200)).body.isolation).toEqual({ isolated: true, source: 'heartbeat', since: isoSince, method: 'nft' });
+    await send({ heartbeat: { ...heartbeat, isolation: { isolated: false } }, command_results: [], update_status: [] });
+
     // Quarantine lists: tenant-wide with filters, and per device.
     const q1 = (await get(`quarantines?device_id=${deviceId}&outcome=quarantined`).expect(200)).body;
     expect(q1).toMatchObject({ total: 1 });
