@@ -151,3 +151,4 @@ wazuh/config/ca-bundle.pem
 *.bak
 bin/
 dist/
+deploy/local-pilot/.state/

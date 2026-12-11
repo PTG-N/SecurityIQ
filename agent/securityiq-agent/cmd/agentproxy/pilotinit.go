@@ -35,12 +35,14 @@ import (
 //	ca/agent-tls-ca.pem, ca/agent-tls-ca-key.pem   root 0644 / 0600  CA of the proxy's server certificate
 //	proxy/server.pem, proxy/server-key.pem          proxy 0644 / 0600
 //	proxy/device-ca.pem                             0644             verifies agents' client certificates
+//	proxy/agent-tls-ca.pem                          0644             health check (= ca/agent-tls-ca.pem)
 //	api/command-key.pem                             api 0600         dev file command-key provider (P-256, ES256)
 //	api/device-ca.pem, api/device-ca-key.pem        api 0644 / 0600  dev file device-CA provider (P-256)
 //	api/secrets.json                                api 0600         database passwords, dev token secret, v1 secret
 //	db/postgres-password                            db 0600          POSTGRES_PASSWORD_FILE
 //	agent/ca.pem                                    host 0644        the CA agents pin (= ca/agent-tls-ca.pem)
 //	agent/securityiq-agent-*                        host 0755        agent binaries copied from -agents
+//	agent/rules/baseline.json                       host 0644        posture rule bundle (serve --rules)
 const (
 	stateCA    = "ca"
 	stateProxy = "proxy"
@@ -159,6 +161,10 @@ func (p *pilotInit) run() error {
 		return err
 	}
 	if err := p.write(p.path(stateAgent, "ca.pem"), pemCert(tlsCA.Raw), p.hu, 0o644); err != nil {
+		return err
+	}
+	// For the proxy container's own health check.
+	if err := p.write(p.path(stateProxy, "agent-tls-ca.pem"), pemCert(tlsCA.Raw), p.proxyUID, 0o644); err != nil {
 		return err
 	}
 
@@ -321,6 +327,16 @@ func (p *pilotInit) copyAgents() error {
 			return err
 		}
 		if err := p.write(p.path(stateAgent, e.Name()), raw, p.hu, 0o755); err != nil {
+			return err
+		}
+	}
+	// The posture rule bundle the agent evaluates (serve --rules).
+	if raw, err := os.ReadFile(filepath.Join(p.agents, "rules", "baseline.json")); err == nil {
+		if err := os.MkdirAll(p.path(stateAgent, "rules"), 0o755); err != nil {
+			return err
+		}
+		p.own(p.path(stateAgent, "rules"), p.hu, 0o755)
+		if err := p.write(p.path(stateAgent, "rules", "baseline.json"), raw, p.hu, 0o644); err != nil {
 			return err
 		}
 	}

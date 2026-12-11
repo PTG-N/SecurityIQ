@@ -288,6 +288,8 @@ func TestPilotInit(t *testing.T) {
 	agents := t.TempDir()
 	_ = os.WriteFile(filepath.Join(agents, "securityiq-agent-linux-amd64"), []byte("bin"), 0o755)
 	_ = os.WriteFile(filepath.Join(agents, "other"), []byte("x"), 0o644)
+	_ = os.MkdirAll(filepath.Join(agents, "rules"), 0o755)
+	_ = os.WriteFile(filepath.Join(agents, "rules", "baseline.json"), []byte("{}"), 0o644)
 	initArgs := []string{"pilot-init", "-state", dir, "-hosts", "192.0.2.10, pilot.example", "-api-uid", "-1", "-proxy-uid", "-1", "-db-uid", "-1", "-agents", agents}
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), initArgs, &out, &errb); code != 0 {
@@ -295,7 +297,7 @@ func TestPilotInit(t *testing.T) {
 	}
 	for _, f := range []string{"api/command-key.pem", "api/device-ca.pem", "api/device-ca-key.pem", "api/secrets.json",
 		"proxy/server.pem", "proxy/server-key.pem", "proxy/device-ca.pem", "db/postgres-password",
-		"agent/ca.pem", "agent/securityiq-agent-linux-amd64", "ca/agent-tls-ca-key.pem"} {
+		"agent/ca.pem", "agent/securityiq-agent-linux-amd64", "agent/rules/baseline.json", "ca/agent-tls-ca-key.pem"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			t.Errorf("missing %s", f)
 		}
