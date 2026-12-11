@@ -22,6 +22,17 @@ const SEED_USERS = [
   { email: 'admin@securityiq.dev', role: 'Platform Admin' },
 ];
 
+/**
+ * Local pilot stack only (deploy/local-pilot): its two seeded users are
+ * listed first when the console is built with NEXT_PUBLIC_LOCAL_PILOT=1.
+ * Sign-in itself is still the API's development sign-in, which the API
+ * refuses outside development.
+ */
+const LOCAL_PILOT_USERS = process.env.NEXT_PUBLIC_LOCAL_PILOT === '1' ? [
+  { email: 'pilot-admin@securityiq.dev', role: 'Local pilot: Admin (fleet, propose, execute, release, revoke)' },
+  { email: 'pilot-approver@securityiq.dev', role: 'Local pilot: Approver (approves response actions)' },
+] : [];
+
 export default function LoginPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +69,7 @@ export default function LoginPage() {
           </div>
 
           <div className="divide-y divide-slate-100 max-h-[26rem] overflow-y-auto">
-            {SEED_USERS.map((u) => (
+            {[...LOCAL_PILOT_USERS, ...SEED_USERS].map((u) => (
               <button
                 key={u.email}
                 onClick={() => signIn(u.email)}
