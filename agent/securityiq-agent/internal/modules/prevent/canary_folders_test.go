@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,14 @@ import (
 // TestMain points the default canary folder at a temporary root, so no test
 // ever writes to /var/lib/securityiq or a real drive root.
 func TestMain(m *testing.M) {
+	// On macOS $TMPDIR is under /var, a symbolic link to /private/var, and
+	// automatic quarantine rightly refuses a path with a linked component:
+	// give every test (t.TempDir) the real path.
+	if runtime.GOOS != "windows" {
+		if real, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
+			os.Setenv("TMPDIR", real)
+		}
+	}
 	root, err := os.MkdirTemp("", "prevent-canary-root-")
 	if err != nil {
 		panic(err)
