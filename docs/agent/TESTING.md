@@ -877,7 +877,70 @@ lines print `SUCCEEDED`.
 
 **Send back:** `l9.txt`.
 
-### L10. CPU and memory over 30 minutes
+### L10. CPU and memory over 30 minutes (one command: L-soak)
+
+The limits are **under 2% average CPU** (of the whole machine) and
+**under 150 MB memory**. One script does the whole step, like W14 on
+Windows. You do not need windows 1, 2 and 3 for this step.
+
+**Before:** stop the agent and devcp from L3 to L9 (Ctrl+C in windows 1 and
+2), and an installed agent (`sudo systemctl stop securityiq-agent`). The
+script refuses while an old `securityiq-agent` or `devcp` runs; add
+`--stop-old` to have it stop them. It needs Go 1.24+ on root's PATH (or in
+`/usr/local/go/bin`) and `python3`.
+
+**Do** (one line, from the checkout):
+
+```sh
+sudo ~/src/securityiq/agent/securityiq-agent/cmd/devcp/scripts/linux-soak.sh
+```
+
+It takes about 33 minutes. For a quick try first, add ` --minutes 5`. Use
+` --pilot` to load `examples/pilot-policy.json` instead of
+`examples/test-policy.json`, or ` --policy FILE` for your own.
+
+What it does:
+
+1. Checks that it runs as root.
+2. Builds both programs into a **new** folder
+   `/var/tmp/siq-run/<date-time>/bin`.
+3. Starts devcp on free loopback ports and reads the agent address, CA file
+   and enrolment token from `devcp status -json`.
+4. Starts the agent with `--ca` and a new state folder (the token only in
+   the agent's environment), waits for `ENROL` and `HELLO`, loads the policy
+   and waits up to 90 s for every module to report `healthy`.
+5. Every 10 seconds: runs `true` and a `sleep` the next round stops;
+   creates, appends to, renames and deletes small files in
+   `/tmp/siq-soak-<time>`; looks up three DNS names; every third round, one
+   HTTPS request (needs internet; a failure is only counted).
+6. Every 10 seconds records the agent's CPU (share of all cores, from
+   `/proc/<pid>/stat`) and RSS in `usage.csv`.
+7. Stops the agent and devcp with SIGINT, also after an error or Ctrl+C
+   (trap), and writes `summary.txt`.
+
+**Pass:** the last lines are
+
+```
+Send back this one folder (zip it). It holds no keys:
+    /var/tmp/siq-run/<date-time>/send-back
+```
+
+and `summary.txt` starts with `RESULT PASS`, with `cpu avg ... PASS` and
+`rss max ... PASS`. The exit code is 0 on PASS. It also lists module health
+at start and end, and the events devcp received by type (`process_start`,
+`process_exit`, `network_connect` on most VMs).
+
+**Send back:** `tar czf ~/l10-soak.tgz -C /var/tmp/siq-run/<date-time> send-back`.
+Never send the `private` folder next to it (test keys, agent state).
+Enrolment tokens in `devcp.log` are redacted.
+
+**Optional, noisy machine:** add ` --minutes 10 --noisy` (a file flood for
+the whole run). A `FAIL` on CPU there is a useful result; send it back too.
+
+Smoke test of the script (release lane, 11 Dec 2026, Ubuntu 24.04, 2 CPUs,
+3 minutes): `RESULT PASS`, cpu avg 0.12%, rss max 23.35 MB.
+
+#### L10 manual fallback
 
 The limits are **under 2% average CPU** of the machine and **under
 150 MB memory**.
