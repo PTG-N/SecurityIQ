@@ -32,4 +32,8 @@ server:
   store:
     engine: "sqlite"
 
-    encryptionKey: "2XuQRTaO41XyeEHFkgq+Int0BJa0Rgj2DxEPg8iSdzU="
+    # Generated per deployment (openssl rand -base64 32) and kept out of git.
+
+    # The key committed here before 11 Dec 2026 is compromised: never reuse it.
+
+    encryptionKey: ""
