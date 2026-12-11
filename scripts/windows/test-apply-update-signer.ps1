@@ -50,14 +50,15 @@ function New-Leaf($Ca, [string]$Cn) {
   [void]$added.Add("Cert:\CurrentUser\My\$($c.Thumbprint)")
   return $c
 }
+$script:BaseExe = Join-Path $work 'base.exe'
+Add-Type -TypeDefinition 'public static class SiqSignerTest { public static void Main() { } }' -OutputAssembly $script:BaseExe -OutputType ConsoleApplication
+
 function New-Signed([string]$Name, $Leaf) {
   $f = Join-Path $work "$Name.exe"
-  Copy-Item (Join-Path $env:SystemRoot 'System32\whoami.exe') $f
-  if ($null -eq $Leaf) {
-    # whoami.exe is catalog-signed: one trailing byte takes the copy out of
-    # the catalog, so it is really unsigned.
-    $fs = [IO.File]::Open($f, 'Append'); $fs.WriteByte(0); $fs.Close()
-  } else {
+  # A tiny exe of our own: a copy of a Windows binary would still verify
+  # through its Microsoft catalog signature, whatever we embed.
+  Copy-Item $script:BaseExe $f
+  if ($null -ne $Leaf) {
     $r = Set-AuthenticodeSignature -FilePath $f -Certificate $Leaf -HashAlgorithm SHA256
     if ($r.Status -ne 'Valid') { throw "signing $Name failed: $($r.Status) $($r.StatusMessage)" }
   }
@@ -89,7 +90,7 @@ try {
   $why = Test-SignerContinuity $installed $otherCa
   Assert ($null -ne $why) "same subject, other issuing CA: refused ($why)"
   $unsigned = New-Signed 'unsigned' $null
-  Assert ($unsigned.Status -ne 'Valid') "test file is unsigned ($($unsigned.Status))"
+  Assert ($unsigned.Status -eq 'NotSigned') "test file is unsigned ($($unsigned.Status))"
   $why = Test-SignerContinuity $installed $unsigned
   Assert ($null -ne $why) "unsigned staged binary: refused ($why)"
 
