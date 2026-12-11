@@ -6,6 +6,8 @@ import {
 } from '../../entities';
 import { AgentArtefactUploadService } from './agent-artefact-upload.service';
 import { AgentAuditService } from './agent-audit.service';
+import { AuditService } from '../../common/audit/audit.service';
+import { SerialisedAuditService } from './serialised-audit.service';
 import { AgentPostureService } from './agent-posture.service';
 import { AgentSoftwareCatalogService } from './agent-software-catalog.service';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
@@ -73,6 +75,12 @@ import { DeviceCaService } from './keys/device-ca.service';
       useFactory: (config: AgentControlConfig) => createArtefactUploadStore(config),
       inject: [AGENT_CONTROL_CONFIG],
     },
+    // Every audit write of this module takes the tenant's audit-chain lock
+    // and retries a sequence clash under a savepoint (serialised-audit.service.ts;
+    // proposals/control-plane-audit-sequence-race.md). Not exported: other
+    // modules keep the common AuditService.
+    SerialisedAuditService,
+    { provide: AuditService, useExisting: SerialisedAuditService },
     AgentArtefactUploadService,
     AgentArtifactReleaseService,
     AgentAuditService,
