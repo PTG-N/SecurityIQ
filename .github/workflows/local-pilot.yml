@@ -103,6 +103,27 @@ jobs:
           SIQ_CA: deploy/local-pilot/.state/agent/ca.pem
         run: node deploy/local-pilot/ci/e2e.mjs
 
+      - name: isolation came from the agent's heartbeat (isolate -> isolated, release -> not)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const out = process.env.SIQ_OUT;
+            const iso = JSON.parse(fs.readFileSync(`${out}/isolation-after-isolate.json`, "utf8"));
+            const rel = JSON.parse(fs.readFileSync(`${out}/isolation-after-release.json`, "utf8"));
+            console.log(JSON.stringify({ iso, rel }, null, 2));
+            const bad = [];
+            const i = iso.device.isolation, h = iso.device.heartbeat;
+            if (!(i && i.isolated === true && i.source === "heartbeat" && i.method === "nft" && i.since)) bad.push("after isolate: device isolation");
+            if (!(h.isolated === true && h.isolationReported === true && h.isolationMethod === "nft")) bad.push("after isolate: stored heartbeat");
+            if (!(iso.list && iso.list.isolated === true && iso.list.source === "heartbeat")) bad.push("after isolate: device list");
+            if (!(iso.overview_isolated >= 1)) bad.push("after isolate: overview count");
+            const r = rel.device.isolation, rh = rel.device.heartbeat;
+            if (!(r && r.isolated === false && r.source === "heartbeat")) bad.push("after release: device isolation");
+            if (!(rh.isolated === false && rh.isolationReported === true)) bad.push("after release: stored heartbeat");
+            if (!(rel.list && rel.list.isolated === false)) bad.push("after release: device list");
+            if (bad.length) { for (const b of bad) console.log(`::error::${b}`); process.exit(1); }
+          '
+
       - name: scripts/local-pilot.sh status
         if: always()
         run: scripts/local-pilot.sh status || true

@@ -294,6 +294,7 @@ func TestSessionWireMatchesProto(t *testing.T) {
 	for msg, v := range map[string]interface{}{
 		"SessionRequest": controlplane.SessionRequest{}, "SessionResponse": controlplane.SessionResponse{},
 		"KeyRotation": controlplane.KeyRotation{},
+		"Heartbeat":   controlplane.Heartbeat{}, "IsolationStatus": controlplane.IsolationStatus{},
 	} {
 		block := regexp.MustCompile(`(?s)\nmessage ` + msg + ` \{(.*?)\n\}`).FindSubmatch(raw)
 		if block == nil {

@@ -42,6 +42,7 @@ import { NEWER_SAME_COMMAND_SQL, OPEN_OR_DONE_REVERSAL_SQL } from '../wire/rever
 import { AGENT_CONTROL_MIGRATIONS, MIGRATION_MARKERS_SQL } from '../wire/readiness';
 import * as AQ from '../wire/auto-quarantine';
 import * as FL from '../wire/fleet-sql';
+import * as IS from '../wire/isolation';
 const other0 = '99999999-9999-4999-8999-999999999999';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
 
@@ -685,6 +686,28 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
       && devs([...cte, '', '', 'pilot', 50, 0]).length === 2 && devs([...cte, '', '', '', 1, 1])[0]?.startsWith(`${dB}:false:false:4`));
     check('device list: another tenant sees nothing', n(sub(FL.DEVICE_LIST_SQL, [t, 300, '', '', '', '', 50, 0]) + ';', t2) === '');
     check('device detail: one device', n(`SELECT device_id FROM (${sub(FL.FLEET_DEVICE_SQL, [...cte, dB])}) x;`) === dB);
+    // Isolation (wire/isolation.ts): the heartbeat report, else the newest
+    // succeeded isolate / release command; the same in the count, the list and one device.
+    const isoCmd = (d: string, type: string, status: string, ago: number) => psql(`INSERT INTO agent_command (tenant_id, device_id, type, params, approval_ref, issued_by, issued_at, expires_at, signature, status, finished_at)
+      VALUES ('${t}', '${d}', '${type}', '{}', 'r', 'op', now() - interval '${ago + 1} minutes', now() - interval '${ago + 1} minutes' + interval '5 minutes', 'c2ln', '${status}', ${status === 'succeeded' || status === 'failed' ? `now() - interval '${ago} minutes'` : 'NULL'})`);
+    const isoCount = () => n(`SELECT isolated FROM (${sub(FL.FLEET_COUNTS_SQL, cte)}) x;`);
+    const isoOne = (d: string) => n(sub(IS.DEVICE_ISOLATION_SQL, [t, d]) + ';');
+    isoCmd(dB, 'ISOLATE_ENDPOINT', 'succeeded', 10);
+    check('isolation: an unreported device with a succeeded ISOLATE_ENDPOINT is isolated, from commands', isoOne(dB).startsWith('t|commands|'), isoOne(dB));
+    check('isolation: counted', isoCount() === '2', isoCount());
+    isoCmd(dB, 'RELEASE_ISOLATION', 'failed', 5);
+    check('isolation: a failed release changes nothing', isoOne(dB).startsWith('t|commands|'), isoOne(dB));
+    isoCmd(dB, 'RELEASE_ISOLATION', 'succeeded', 2);
+    check('isolation: a newer succeeded release ends it', isoOne(dB) === 'f|commands||', isoOne(dB));
+    psql(`UPDATE agent_heartbeat SET isolation_reported = true, isolated = true, isolated_since = '2026-12-11T09:30:00Z', isolation_method = 'nft' WHERE tenant_id = '${t}' AND device_id = '${dB}'`);
+    check('isolation: the heartbeat report wins over commands', isoOne(dB).startsWith('t|heartbeat|2026-12-11') && isoOne(dB).endsWith('|nft'), isoOne(dB));
+    check('isolation: list filter and one device agree', devs([...cte, '', 'isolated', '', 50, 0]).length === 2
+      && n(`SELECT isolated FROM (${sub(FL.FLEET_DEVICE_SQL, [...cte, dB])}) x;`) === 't');
+    psql(`UPDATE agent_heartbeat SET isolated = false, isolated_since = NULL, isolation_method = NULL WHERE tenant_id = '${t}' AND device_id = '${dB}'`);
+    check('isolation: reported not isolated wins over an older isolate', isoOne(dB) === 'f|heartbeat||' && isoCount() === '1', isoOne(dB));
+    let badMethod = false;
+    try { psql(`UPDATE agent_heartbeat SET isolation_method = 'iptables' WHERE tenant_id = '${t}' AND device_id = '${dB}'`); } catch { badMethod = true; }
+    check('isolation: the method CHECK refuses an unknown method', badMethod);
     check('rotation pending: nothing without an active rotation', n(sub(FL.ROTATION_PENDING_DEVICES_SQL, [t, 50, 0]) + ';') === '');
     const newKey = randomBytes(32);
     psql(`INSERT INTO agent_command_key_rotation (tenant_id, state, provider, old_key_ref, old_key_sha256, new_key_ref, new_key_sha256, new_public_key, not_before, grace_ends_at, created_by)

@@ -44,11 +44,14 @@ type Module struct {
 	watch    *watcher
 	watchErr error
 	isoErr   error // last isolation re-apply / record failure
-	since    time.Time
-	state    module.HealthState
-	baseCtx  context.Context
-	expiry   *watcher // block-entry expiry loop
-	expErr   error    // last failure to persist lifted entries
+	// isoMethod is the mechanism that applied the isolation since start
+	// (module.IsolationWFP, ...); "" until an Isolate succeeds.
+	isoMethod string
+	since     time.Time
+	state     module.HealthState
+	baseCtx   context.Context
+	expiry    *watcher // block-entry expiry loop
+	expErr    error    // last failure to persist lifted entries
 
 	// now is the clock for block expiry (tests inject a fake one).
 	now func() time.Time
@@ -667,6 +670,9 @@ func (m *Module) isolate(ctx context.Context, c command.Command) (events.Event, 
 	if err == nil {
 		agentPermit = m.prepareIsolation(ctx, opts)
 		err = m.resp.Isolate(ctx, allow)
+		if err == nil {
+			m.noteIsolated()
+		}
 	}
 	var list []string
 	for _, p := range allow {
@@ -703,7 +709,7 @@ func (m *Module) release(ctx context.Context, c command.Command) (events.Event, 
 		err = removeIntent(m.rt.StateDir())
 		if err == nil {
 			m.mu.Lock()
-			m.isoErr = nil
+			m.isoErr, m.isoMethod = nil, ""
 			m.mu.Unlock()
 		}
 	}

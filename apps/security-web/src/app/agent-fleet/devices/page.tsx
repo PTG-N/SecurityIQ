@@ -8,7 +8,7 @@ import { Card, Empty, Loading } from '@/components/ui';
 import { FleetShell } from '@/components/fleet/FleetShell';
 import { HealthPill, QueryState, StatePill, btn, input, labelCls } from '@/components/fleet/parts';
 import { fleet } from '@/lib/fleet';
-import { ADMIN, CAP, DEVICE_STATE_LABELS, type DeviceState, formatTime } from '@/lib/fleet-core';
+import { ADMIN, CAP, DEVICE_STATE_LABELS, type DeviceState, formatTime, isolationLabel } from '@/lib/fleet-core';
 
 const PAGE = 50;
 
@@ -86,7 +86,12 @@ function DevicesList() {
                     <td className="mono">{d.agent_version}</td>
                     <td className="text-xs">{d.device_group ?? <span className="text-slate-400">default</span>}</td>
                     <td className="text-xs text-slate-500">{formatTime(d.last_heartbeat_at)}</td>
-                    <td className="space-x-1">{d.states.map((s) => <StatePill key={s} state={s} />)}</td>
+                    <td className="space-x-1">
+                      {d.states.map((s) => <StatePill key={s} state={s} />)}
+                      {d.isolation?.isolated && (
+                        <div className="text-xs text-slate-400">{isolationLabel(d.isolation)}</div>
+                      )}
+                    </td>
                     <td className="text-xs">
                       {d.needs_reenrolment ? <span className="text-red-700">re-enrol</span>
                         : d.reports_current_key === false ? <span className="text-amber-700">old key</span>

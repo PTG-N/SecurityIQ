@@ -23,6 +23,7 @@ import { AgentKeyRotationService } from './agent-key-rotation.service';
 import { AgentFleetService } from './agent-fleet.service';
 import { DEVICE_KEY_STATE_SQL } from './wire/key-rotation-sql';
 import { TARGETED_DEVICES_SQL } from './wire/policy-target';
+import { DEVICE_ISOLATION_SQL, isolationView } from './wire/isolation';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
 /**
@@ -188,7 +189,11 @@ export class AgentControlAdminController {
     // The policy this device is meant to run: its group's, else the default.
     const latestPolicy = await this.policies.targetFor(m, p.tenantId, agent.deviceGroup ?? null);
     const [keyState] = (await m.query(DEVICE_KEY_STATE_SQL, [p.tenantId, deviceId])) ?? [];
+    const [iso] = (await m.query(DEVICE_ISOLATION_SQL, [p.tenantId, deviceId])) ?? [];
     return {
+      // From the heartbeat's isolation report, else the newest isolate /
+      // release command (wire/isolation.ts).
+      isolation: isolationView(iso),
       commandKey: keyState ? { reportedSha256: keyState.reported_sha256 ?? null, needsReenrolment: keyState.needs_reenrolment === true } : null,
       agent: { deviceId, hostname: agent.hostname, platform: agent.platform, agentVersion: agent.agentVersion,
         keyBackend: agent.keyBackend, status: agent.status, enrolledAt: agent.enrolledAt, lastHeartbeatAt: agent.lastHeartbeatAt,
@@ -296,13 +301,19 @@ export class AgentControlAdminController {
     // Nothing more can reach the device: close its open commands and fail
     // the response actions waiting on them now, not at the next sweep.
     const closed = await this.commands.closeForRevokedDevice(m, p.tenantId, deviceId);
-    const hb = await m.findOne(AgentHeartbeat, { where: { tenantId: p.tenantId, deviceId } });
-    const isolated = hb?.isolated === true;
+    // Isolation as the agent last reported it, else from its newest
+    // isolate / release command (agents that do not report it).
+    const [row] = (await m.query(DEVICE_ISOLATION_SQL, [p.tenantId, deviceId])) ?? [];
+    const isolation = isolationView(row);
+    const isolated = isolation.isolated;
+    const why = isolation.source === 'commands'
+      ? 'The device is ISOLATED: its newest isolate or release command is a succeeded ISOLATE_ENDPOINT (this agent does not report isolation in its heartbeat). '
+      : 'The device last reported itself ISOLATED. ';
     return {
       revoked: true, certificates_revoked: r.certificates,
       commands_closed: closed.closed, response_actions_failed: closed.responseActions,
-      last_reported_isolated: isolated,
-      ...(isolated ? { warning: 'The device last reported itself ISOLATED. A revoked device can no longer receive RELEASE_ISOLATION: '
+      last_reported_isolated: isolated, isolation,
+      ...(isolated ? { warning: why + 'A revoked device can no longer receive RELEASE_ISOLATION: '
         + 'it stays isolated (Windows: persistent WFP filters; Linux: the nftables table, re-applied at agent start) until a local '
         + 'administrator removes the isolation by hand or the machine is reimaged. '
         + 'Release isolation before revoking unless keeping it cut off is the intent.' } : {}),

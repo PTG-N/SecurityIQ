@@ -87,6 +87,19 @@ async function device(t, dev) {
   return (await call('GET', `${ADMIN}/devices/${dev}`, { token: t })).data;
 }
 
+/** The device list item of one device (Agent Fleet -> Devices). */
+async function fleetRow(t, dev) {
+  const { data } = await call('GET', `${ADMIN}/devices?q=${encodeURIComponent(dev)}&limit=50`, { token: t });
+  return (data.items ?? []).find((x) => x.device_id === dev) ?? null;
+}
+
+/** What GET devices/:id says about isolation, for logs and artefacts. */
+function isolationEvidence(d) {
+  const hb = d.heartbeat ?? {};
+  return { isolation: d.isolation ?? null, heartbeat: { receivedAt: hb.receivedAt, isolated: hb.isolated,
+    isolationReported: hb.isolationReported, isolatedSince: hb.isolatedSince, isolationMethod: hb.isolationMethod } };
+}
+
 async function responseAction(admin, approver, dev, actionType, parameters) {
   const { data: a } = await call('POST', `${RESP}/actions`, { token: admin, json: {
     actionType, targetType: 'endpoint', targetId: dev, automationLevel: 'one_click_approve', parameters } });
@@ -146,21 +159,33 @@ async function main() {
   const iso = await responseAction(admin, approver, dev, 'ISOLATE_ENDPOINT', {});
   const isoCmd = await waitCommand(admin, dev, iso.commandId, 180);
   const isolatedAt = Date.now();
-  // The agent does not yet set heartbeat.isolated (docs/agent/proposals/
-  // local-stack-heartbeat-isolated.md), so the proof is the command result
-  // and the network itself.
+  // The proof is the command result, the network itself, and the agent's
+  // own heartbeat report (heartbeat.isolation, WIRE.md "Heartbeat isolation").
   log(`ISOLATE_ENDPOINT result: ${JSON.stringify(isoCmd.result).slice(0, 300)}`);
   const blocked = reachFromAgentNs(OUTSIDE);
   if (blocked.ok) fail(`isolated device still reaches ${OUTSIDE} (HTTP ${blocked.code})`);
   const proxy = reachFromAgentNs(`${PROXY}/api/v1/agent-control/session`, ['--cacert', CA, '-X', 'POST']);
   if (!proxy.ok) fail(`isolated device cannot reach the proxy: ${proxy.err}`);
-  const hbAfter = await until('a heartbeat while isolated', 180, async () => {
+  const hbAfter = await until('a heartbeat reporting isolation', 180, async () => {
     const d = await device(admin, dev);
     const at = Date.parse(d.heartbeat?.receivedAt ?? d.agent.lastHeartbeatAt ?? 0);
-    return at > isolatedAt + 1000 ? d : null;
+    return at > isolatedAt + 1000 && d.heartbeat?.isolationReported === true ? d : null;
   }, 5000);
+  const isoReport = isolationEvidence(hbAfter);
+  if (!hbAfter.heartbeat.isolated || !hbAfter.isolation?.isolated || hbAfter.isolation.source !== 'heartbeat'
+      || hbAfter.isolation.method !== 'nft' || !hbAfter.isolation.since) {
+    fail(`device API does not report isolation from the heartbeat: ${JSON.stringify(isoReport)}`);
+  }
+  const listedIso = await fleetRow(admin, dev);
+  if (!listedIso?.isolated || !(listedIso.states ?? []).includes('isolated') || listedIso.isolation?.source !== 'heartbeat') {
+    fail(`device list does not show the device isolated: ${JSON.stringify(listedIso)}`);
+  }
+  const ovIso = (await call('GET', `${ADMIN}/fleet/overview`, { token: admin })).data;
+  if (!(ovIso.states?.isolated >= 1)) fail(`fleet overview isolated count ${ovIso.states?.isolated}`);
+  writeFileSync(join(OUT, 'isolation-after-isolate.json'), JSON.stringify({ device: isoReport, list: listedIso.isolation, overview_isolated: ovIso.states.isolated }, null, 2));
   prove(`ISOLATE_ENDPOINT ${iso.key}: proposed, approved by a second user, 8 gates passed, executed; device isolated `
-    + `(other hosts blocked, proxy still reachable: HTTP ${proxy.code}; heartbeat at ${hbAfter.heartbeat?.receivedAt})`);
+    + `(other hosts blocked, proxy still reachable: HTTP ${proxy.code}); the heartbeat reports isolated `
+    + `(method ${hbAfter.isolation.method}, since ${hbAfter.isolation.since}) and the device API, the device list and the overview count show it`);
 
   // 4. Release: single-person reversal with a reason.
   {
@@ -169,8 +194,21 @@ async function main() {
     const { data: r } = await call('POST', `${ADMIN}/devices/${dev}/reversals`, { token: admin,
       json: { response_action_key: iso.key, reason: 'local pilot CI: isolation test finished' } });
     await waitCommand(admin, dev, r.id, 180);
+    const releasedAt = Date.now();
     await until('the namespace to reach other hosts again', 60, async () => (reachFromAgentNs(OUTSIDE).ok ? true : null));
-    prove(`RELEASE_ISOLATION ${r.id} (reversal of ${iso.key}, reason required) succeeded; other hosts reachable again`);
+    const hbRel = await until('a heartbeat reporting the release', 180, async () => {
+      const d = await device(admin, dev);
+      const at = Date.parse(d.heartbeat?.receivedAt ?? 0);
+      return at > releasedAt + 1000 && d.heartbeat?.isolationReported === true ? d : null;
+    }, 5000);
+    if (hbRel.heartbeat.isolated || hbRel.isolation?.isolated !== false || hbRel.isolation.source !== 'heartbeat') {
+      fail(`device API still reports isolation after release: ${JSON.stringify(isolationEvidence(hbRel))}`);
+    }
+    const listedRel = await fleetRow(admin, dev);
+    if (listedRel?.isolated !== false || (listedRel.states ?? []).includes('isolated')) fail(`device list still isolated: ${JSON.stringify(listedRel)}`);
+    writeFileSync(join(OUT, 'isolation-after-release.json'), JSON.stringify({ device: isolationEvidence(hbRel), list: listedRel.isolation }, null, 2));
+    prove(`RELEASE_ISOLATION ${r.id} (reversal of ${iso.key}, reason required) succeeded; other hosts reachable again; `
+      + 'the heartbeat reports not isolated and the device API and list agree');
   }
 
   // 5. Automatic quarantine of the harmless SIQ_Test_Marker file, then restore.
@@ -236,7 +274,9 @@ async function main() {
     if (!r.revoked || r.certificates_revoked < 1) fail(`revoke: ${JSON.stringify(r)}`);
     const d = await device(admin, dev);
     if (d.agent.status !== 'revoked') fail(`device status ${d.agent.status} after revoke`);
-    prove(`revoke: ${r.certificates_revoked} certificate(s) revoked, ${r.commands_closed} open command(s) closed; device status revoked`);
+    if (r.last_reported_isolated !== false || r.warning || r.isolation?.source !== 'heartbeat') fail(`revoke isolation: ${JSON.stringify(r)}`);
+    prove(`revoke: ${r.certificates_revoked} certificate(s) revoked, ${r.commands_closed} open command(s) closed; device status revoked; `
+      + 'no isolation warning (the heartbeat reported the release)');
   }
 
   const summary = ['## Local pilot end-to-end', '', ...proven.map((p) => `- ${p}`)].join('\n');

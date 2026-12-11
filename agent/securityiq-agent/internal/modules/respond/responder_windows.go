@@ -234,6 +234,20 @@ func (w *winResponder) IsolationHealth() (bool, string) {
 	return false, w.active
 }
 
+// IsolationMethod reports the mechanism enforcing the isolation: netsh
+// when the fallback is active, WFP otherwise; "" when neither is.
+func (w *winResponder) IsolationMethod() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	switch {
+	case w.degraded != "":
+		return module.IsolationNetsh
+	case w.active != "":
+		return module.IsolationWFP
+	}
+	return ""
+}
+
 // netshPath is the absolute path of netsh.exe in the system directory, so
 // a netsh.exe earlier on PATH is never run.
 func netshPath() string { return filepath.Join(etw.SystemRoot(), "System32", "netsh.exe") }

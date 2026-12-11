@@ -1,7 +1,12 @@
 # Proposal (local-stack lane): the agent reports isolation in its heartbeat
 
 Status: proposed, 11 Dec 2026. For the core lane (contract: module interface
-and `internal/agent`).
+and `internal/agent`). **Applied by core round 10 (11 Dec 2026)**: a
+dedicated `heartbeat.isolation { isolated, since, method }` (proto
+`IsolationStatus`, field 9) from `module.IsolationReporter`, implemented by
+respond from its persisted record; the server stores it (migration
+1736000000000) and falls back to command history for agents that do not
+report it. See WIRE.md "Heartbeat isolation" and CONTRACTS.md "Modules".
 
 ## Finding
 

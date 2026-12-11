@@ -170,8 +170,23 @@ message Heartbeat {
   uint64 events_dropped = 4;
   double cpu_percent = 5;          // agent's own, averaged since last heartbeat
   uint64 rss_bytes = 6;
-  bool isolated = 7;
+  bool isolated = 7;                // mirrors isolation.isolated when isolation is present
   int64 clock_skew_ms = 8;
+  // The isolation-owning module's own report (respond, from its persisted
+  // isolation record). Absent when no module reports one: the server then
+  // derives isolation from the device's last ISOLATE/RELEASE command.
+  IsolationStatus isolation = 9;
+}
+
+// Network isolation as respond reports it. isolated is true exactly while
+// respond's persisted isolation record exists (commanded and not released;
+// re-asserted at agent start). since: when it took effect. method: "wfp",
+// "netsh", "nft" or "pf"; empty when not isolated or not enforced since
+// start (respond's health then says why).
+message IsolationStatus {
+  bool isolated = 1;
+  google.protobuf.Timestamp since = 2;
+  string method = 3;
 }
 
 message Ping { google.protobuf.Timestamp sent_at = 1; }

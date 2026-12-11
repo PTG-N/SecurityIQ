@@ -117,10 +117,24 @@ export interface TokenUse {
 }
 
 export interface ModuleHealth { module: string; state: string; detail?: string; since?: string }
+/**
+ * Device isolation as the server resolves it (wire/isolation.ts): from the
+ * agent's heartbeat report (`source: 'heartbeat'`), else, for agents that do
+ * not report it, from the newest succeeded isolate / release command
+ * (`source: 'commands'`); `source: null` when neither says anything.
+ */
+export type IsolationMethod = 'wfp' | 'netsh' | 'nft' | 'pf';
+export interface DeviceIsolation {
+  isolated: boolean; source: 'heartbeat' | 'commands' | null; since: string | null; method: IsolationMethod | null;
+}
+export const ISOLATION_METHOD_LABELS: Record<IsolationMethod, string> = {
+  wfp: 'Windows Filtering Platform', netsh: 'Windows Firewall (netsh fallback)', nft: 'nftables', pf: 'pf',
+};
 /** The agent_heartbeat entity as TypeORM serialises it (camelCase). */
 export interface Heartbeat {
   deviceId: string; sentAt: string | null; receivedAt: string | null; moduleHealth: ModuleHealth[];
   spoolDepth: number; eventsDropped: string; cpuPercent: number; rssBytes: string; isolated: boolean;
+  isolationReported?: boolean; isolatedSince?: string | null; isolationMethod?: IsolationMethod | null;
   clockSkewMs: string; agentVersion: string | null; eventSchemaVersion: string | null; modules: string[];
   supportedCommands: string[] | null; helloAt: string | null; policyVersionApplied: string | null;
   policyErrors: Record<string, string> | null; policyAckedAt: string | null;
@@ -138,6 +152,8 @@ export interface DeviceDetail {
     status: 'active' | 'silent' | 'revoked'; enrolledAt: string; lastHeartbeatAt: string | null; deviceGroup: string | null;
   };
   heartbeat: Heartbeat | null;
+  /** Absent from servers older than migration 1736000000000: use deviceIsolation(). */
+  isolation?: DeviceIsolation;
   certificates: Certificate[];
   policy: { latest: string | null; deviceGroup: string | null; applied: string | null; errors: Record<string, string> | null; aheadOfTarget: boolean };
 }
@@ -161,7 +177,7 @@ export interface ReversalIssued {
 /** POST devices/:deviceId/revoke */
 export interface DeviceRevoked {
   revoked: true; certificates_revoked: number; commands_closed: number; response_actions_failed: number;
-  last_reported_isolated: boolean; warning?: string;
+  last_reported_isolated: boolean; isolation?: DeviceIsolation; warning?: string;
 }
 
 export interface PolicySummary { version: string; device_group: string | null; sections: string[]; created_by: string; created_at: string }
@@ -217,7 +233,7 @@ export const DEVICE_STATE_LABELS: Record<DeviceState, string> = {
 export interface FleetDevice {
   device_id: string; hostname: string; platform: string; os_version: string | null; agent_version: string;
   device_group: string | null; status: 'active' | 'silent' | 'revoked'; last_heartbeat_at: string | null;
-  isolated: boolean; needs_reenrolment: boolean; reports_current_key: boolean | null;
+  isolated: boolean; isolation?: DeviceIsolation; needs_reenrolment: boolean; reports_current_key: boolean | null;
   module_health: ModuleHealth[]; states: DeviceState[];
 }
 export interface FleetDeviceList { items: FleetDevice[]; total: number; stale_after_seconds: number }
@@ -625,13 +641,36 @@ export function commandTimeline(c: DeviceCommand): Array<{ step: string; at: str
 
 // ── Device state (client-side for one device; the list API computes it server-side) ──
 
-export function deviceStates(d: Pick<DeviceDetail, 'agent' | 'heartbeat' | 'commandKey'>, now = new Date(), staleAfterSeconds = STALE_AFTER_SECONDS): DeviceState[] {
+/** The device's isolation: the server's resolution, else the heartbeat flag (older servers). */
+export function deviceIsolation(d: Pick<DeviceDetail, 'heartbeat' | 'isolation'>): DeviceIsolation {
+  if (d.isolation) return d.isolation;
+  const hb = d.heartbeat;
+  return { isolated: !!hb?.isolated, source: hb ? 'heartbeat' : null, since: hb?.isolatedSince ?? null, method: hb?.isolationMethod ?? null };
+}
+
+/** One line on how isolation is known, for the device page. */
+export function isolationSummary(i: DeviceIsolation): string {
+  if (!i.isolated) return 'Not isolated.';
+  const how = i.method ? ` by ${ISOLATION_METHOD_LABELS[i.method] ?? i.method}` : '';
+  return i.source === 'commands'
+    ? 'Isolated: the newest isolate or release command is a succeeded ISOLATE_ENDPOINT (this agent does not report isolation).'
+    : `Isolated${how}, as the agent reports in its heartbeat.`;
+}
+
+/** Short form for the device list: "nftables" / "from commands". */
+export function isolationLabel(i: DeviceIsolation): string {
+  if (!i.isolated) return '';
+  if (i.source === 'commands') return 'from commands';
+  return i.method ? (ISOLATION_METHOD_LABELS[i.method] ?? i.method) : 'reported';
+}
+
+export function deviceStates(d: Pick<DeviceDetail, 'agent' | 'heartbeat' | 'commandKey'> & Partial<Pick<DeviceDetail, 'isolation'>>, now = new Date(), staleAfterSeconds = STALE_AFTER_SECONDS): DeviceState[] {
   if (d.agent.status === 'revoked') return ['revoked'];
   const out: DeviceState[] = [];
   const last = d.heartbeat?.receivedAt ?? d.agent.lastHeartbeatAt;
   const ageMs = last ? now.getTime() - Date.parse(last) : Infinity;
   out.push(ageMs <= staleAfterSeconds * 1000 && d.agent.status !== 'silent' ? 'online' : 'stale');
-  if (d.heartbeat?.isolated) out.push('isolated');
+  if (deviceIsolation(d).isolated) out.push('isolated');
   if (d.commandKey?.needsReenrolment) out.push('reenrolment_needed');
   return out;
 }

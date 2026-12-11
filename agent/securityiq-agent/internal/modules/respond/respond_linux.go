@@ -142,6 +142,9 @@ func (r *linuxResponder) Isolate(ctx context.Context, allow []netip.Prefix) erro
 	return fw.Isolate(ctx, allow)
 }
 
+// IsolationMethod: Linux isolation is the nftables table.
+func (r *linuxResponder) IsolationMethod() string { return module.IsolationNft }
+
 // ReleaseIsolation deletes the isolation table and nothing else.
 func (r *linuxResponder) ReleaseIsolation(ctx context.Context) error {
 	r.mu.Lock()

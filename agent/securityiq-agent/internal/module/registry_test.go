@@ -162,3 +162,41 @@ func TestRegisterRejectsUnknownObservedType(t *testing.T) {
 		t.Fatal("unknown observed type accepted")
 	}
 }
+
+type isoFake struct {
+	fake
+	status *module.IsolationStatus
+	panics bool
+}
+
+func (f *isoFake) IsolationStatus() *module.IsolationStatus {
+	if f.panics {
+		panic("boom")
+	}
+	return f.status
+}
+
+func TestIsolationStatusMerges(t *testing.T) {
+	r := module.NewRegistry(quiet())
+	if s := r.IsolationStatus(); s != nil {
+		t.Fatalf("no reporters: %+v", s)
+	}
+	_ = r.Register(&fake{name: "plain"})
+	bad := &isoFake{fake: fake{name: "a-panics"}, panics: true}
+	unknown := &isoFake{fake: fake{name: "b-unknown"}}
+	_ = r.Register(bad)
+	_ = r.Register(unknown)
+	if s := r.IsolationStatus(); s != nil {
+		t.Fatalf("panicking and unknown reporters: %+v", s)
+	}
+	not := &isoFake{fake: fake{name: "c-not"}, status: &module.IsolationStatus{}}
+	_ = r.Register(not)
+	if s := r.IsolationStatus(); s == nil || s.Isolated {
+		t.Fatalf("not isolated: %+v", s)
+	}
+	yes := &isoFake{fake: fake{name: "d-yes"}, status: &module.IsolationStatus{Isolated: true, Method: module.IsolationWFP}}
+	_ = r.Register(yes)
+	if s := r.IsolationStatus(); s == nil || !s.Isolated || s.Method != "wfp" {
+		t.Fatalf("isolated: %+v", s)
+	}
+}

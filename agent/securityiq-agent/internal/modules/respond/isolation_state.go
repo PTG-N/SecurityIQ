@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/module"
 )
 
 const isolationIntentFile = "isolation-intent.json"
@@ -54,6 +55,51 @@ type isolationHealther interface {
 // before every Isolate call, including the re-apply at start.
 type isolationOptioner interface {
 	SetIsolationOptions(IsolationOptions)
+}
+
+// isolationMethoder is implemented by every platform Responder: which
+// mechanism enforces the isolation it applied (module.IsolationWFP,
+// IsolationNetsh, IsolationNft, IsolationPF), "" when it cannot tell.
+type isolationMethoder interface {
+	IsolationMethod() string
+}
+
+// noteIsolated records the enforcing mechanism after a successful Isolate.
+func (m *Module) noteIsolated() {
+	method := ""
+	if im, ok := m.resp.(isolationMethoder); ok {
+		method = im.IsolationMethod()
+	}
+	m.mu.Lock()
+	m.isoMethod = method
+	m.mu.Unlock()
+}
+
+// IsolationStatus implements module.IsolationReporter for the heartbeat.
+// It is read from the persisted isolation record on every call, so it is
+// true exactly while an ISOLATE_ENDPOINT is in force and not released,
+// including after a restart (the record is what Start re-applies). A
+// record that cannot be parsed still means "isolated" (the isolation was
+// commanded and never released; Health reports the problem), with no
+// since or method. Nil before Start.
+func (m *Module) IsolationStatus() *module.IsolationStatus {
+	m.mu.Lock()
+	rt, method, isoErr := m.rt, m.isoMethod, m.isoErr
+	m.mu.Unlock()
+	if rt == nil {
+		return nil
+	}
+	in, _, err := readIntent(rt.StateDir())
+	switch {
+	case err != nil:
+		return &module.IsolationStatus{Isolated: true}
+	case in == nil:
+		return &module.IsolationStatus{}
+	}
+	if isoErr != nil {
+		method = "" // not enforced since the failed re-apply
+	}
+	return &module.IsolationStatus{Isolated: true, Since: in.IsolatedAt.UTC(), Method: method}
 }
 
 func intentPath(stateDir string) string { return filepath.Join(stateDir, isolationIntentFile) }
@@ -138,6 +184,9 @@ func (m *Module) reapplyIsolation(ctx context.Context) {
 	}
 	agentPermit := m.prepareIsolation(ctx, opts)
 	err = resp.Isolate(ctx, allow)
+	if err == nil {
+		m.noteIsolated()
+	}
 	m.mu.Lock()
 	m.isoErr = err
 	m.mu.Unlock()
