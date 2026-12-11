@@ -40,6 +40,8 @@ import { TARGET_POLICY_SQL, TARGETED_DEVICES_SQL } from '../wire/policy-target';
 import { CLOSE_REVOKED_DEVICE_COMMANDS_SQL } from '../wire/queue';
 import { NEWER_SAME_COMMAND_SQL, OPEN_OR_DONE_REVERSAL_SQL } from '../wire/reversal';
 import { AGENT_CONTROL_MIGRATIONS, MIGRATION_MARKERS_SQL } from '../wire/readiness';
+import * as AQ from '../wire/auto-quarantine';
+import * as FL from '../wire/fleet-sql';
 const other0 = '99999999-9999-4999-8999-999999999999';
 import { ARTEFACT_BUNDLE_FORMAT, INCOMPLETE_UPLOAD_TTL_HOURS, chunkCount } from '../wire/artefact-upload';
 
@@ -603,6 +605,114 @@ const mustFail = (name: string, sql: string, re: RegExp) => { try { psql(sql); c
     cmd(dI, 'BLOCK_HASH', 'delivered', ', delivered_at', ', now()', `{"sha256":"${'ab'.repeat(32)}","expiresAt":"9999999999"}`, 'gate-5');
     check('reversal: a newer block of the SAME hash supersedes', newer(h1, 'BLOCK_HASH', 'sha256', 'ab'.repeat(32)) !== '');
     check('reversal: RLS: another tenant finds nothing', psql(asApp(other0, sub(OPEN_OR_DONE_REVERSAL_SQL, [t, dI, 'ISOLATE_ENDPOINT', 'gate-2']) + ';')) === '');
+  }
+
+  // ── Round 12: automatic quarantine (decision 10) and the fleet read SQL (decision 12) ──
+  {
+    const t = psql(`INSERT INTO tenant (slug, name) VALUES ('aq-${Date.now()}', 'AQ') RETURNING id`).split('\n')[0];
+    const t2 = psql(`INSERT INTO tenant (slug, name) VALUES ('aq2-${Date.now()}', 'AQ2') RETURNING id`).split('\n')[0];
+    const dA = 'DEV-AQ00000000000001'; const dB = 'DEV-AQ00000000000002'; const dC = 'DEV-AQ00000000000003'; const dD = 'DEV-AQ00000000000004';
+    const sha = 'ab'.repeat(32); const qid = 'q0123456789abcdef01234567';
+    const ev = (over: Record<string, any> = {}, raw: Record<string, any> = {}) => ({
+      event_key: `k-${randomBytes(6).toString('hex')}`, event_type: 'response_action', severity: 'critical', occurred_at: new Date().toISOString(),
+      device_id: dA, hostname: 'pc-a', module: 'respond', file: { file_path: '/home/a/evil', file_hash: sha, file_size: 10 },
+      rule: { rule_id: 'SIQ.Hash.Blocklist' }, response_status: 'quarantined', command_id: `auto-${qid}`, automatic: true,
+      raw_event: { action: 'QUARANTINE_FILE', automatic: true, quarantine_id: qid, detection: 'SIQ.Hash.Blocklist', detection_severity: 'critical',
+        detected_by: 'prevent', detection_event_key: 'det-1', sha256: sha, ...raw }, ...over });
+    const insertRow = (tenant: string, e: any) => {
+      const row = AQ.toAutoQuarantineRow(e, tenant)!;
+      return psql(asApp(tenant, sub(AQ.INSERT_AUTO_QUARANTINE_SQL, AQ.AUTO_QUARANTINE_COLUMNS.map((c) => row[c] ?? null)) + ';'));
+    };
+    const e1 = ev();
+    insertRow(t, e1);
+    insertRow(t, e1); // spool re-send
+    insertRow(t, ev()); // same quarantine id, new event key
+    insertRow(t, ev({ response_status: 'failed', command_id: 'auto-x1' }, { quarantine_id: undefined, error: 'refused: protected path' }));
+    const n = (sql: string, tenant = t) => psql(asApp(tenant, sql));
+    check('auto-quarantine: idempotent per event key and per quarantine id (1 quarantined + 1 failed)',
+      n(`SELECT outcome || ':' || count(*) FROM agent_auto_quarantine GROUP BY outcome ORDER BY outcome;`) === 'failed:1\nquarantined:1');
+    mustFail('auto-quarantine: CHECK quarantined needs its id', asApp(t, `INSERT INTO agent_auto_quarantine (tenant_id, device_id, event_key, outcome, occurred_at)
+      VALUES ('${t}', '${dA}', 'kx', 'quarantined', now());`), /agent_auto_quarantine_id_ck/);
+    mustFail('auto-quarantine: CHECK hash is lowercase hex', asApp(t, `INSERT INTO agent_auto_quarantine (tenant_id, device_id, event_key, outcome, error, file_hash, occurred_at)
+      VALUES ('${t}', '${dA}', 'ky', 'failed', 'e', 'ABC', now());`), /agent_auto_quarantine_hash_ck/);
+    mustFail('auto-quarantine: app cannot UPDATE', asApp(t, `UPDATE agent_auto_quarantine SET outcome = 'failed';`), /permission denied/);
+    mustFail('auto-quarantine: app cannot DELETE', asApp(t, `DELETE FROM agent_auto_quarantine;`), /permission denied/);
+    mustFail('auto-quarantine: RLS refuses a row for another tenant', asApp(t2, `INSERT INTO agent_auto_quarantine (tenant_id, device_id, event_key, outcome, error, occurred_at)
+      VALUES ('${t}', '${dA}', 'kz', 'failed', 'e', now());`), /row-level security/);
+    check('auto-quarantine: RLS hides it from another tenant', n(`SELECT count(*) FROM agent_auto_quarantine;`, t2) === '0');
+
+    const list = (p: unknown[], tenant = t) => n(sub(AQ.LIST_AUTO_QUARANTINE_SQL, p) + ';', tenant).split('\n').filter(Boolean);
+    check('auto-quarantine list: device, outcome and search filters', list([t, dA, '', '', 50, 0]).length === 2
+      && list([t, dA, 'quarantined', '', 50, 0]).length === 1 && list([t, '', '', 'EVIL', 50, 0]).length === 2 && list([t, dB, '', '', 50, 0]).length === 0);
+    check('auto-quarantine list: another tenant sees nothing even naming this tenant', list([t, '', '', '', 50, 0], t2).length === 0);
+    const item = () => n(sub(AQ.AUTO_QUARANTINE_ITEM_SQL, [t, dA, qid]) + ';');
+    check('auto-quarantine item: found by tenant, device and quarantine id, no restore yet', item().includes(qid) && item().endsWith('||||'), item());
+    check('auto-quarantine item: not on another device', n(sub(AQ.AUTO_QUARANTINE_ITEM_SQL, [t, dB, qid]) + ';') === '');
+    const restoreOpen = () => n(sub(AQ.OPEN_OR_DONE_RESTORE_SQL, [t, dA, qid]) + ';');
+    check('restore: none open', restoreOpen() === '');
+    const rid = n(`INSERT INTO agent_command (tenant_id, device_id, type, params, approval_ref, issued_by, issued_at, expires_at, signature, status)
+      VALUES ('${t}', '${dA}', 'RESTORE_FILE', '{"quarantineId":"${qid}"}', 'r', 'op', now(), now() + interval '5 minutes', 'c2ln', 'queued') RETURNING id;`).split('\n')[0];
+    check('restore: a queued RESTORE_FILE for the id blocks another', restoreOpen().startsWith(rid));
+    check('restore: the list shows the restore command and status', item().includes(`${rid}|queued|op|`), item());
+    psql(`UPDATE agent_command SET status = 'failed', finished_at = now() WHERE id = '${rid}'`);
+    check('restore: a failed one does not block another', restoreOpen() === '');
+
+    // Fleet read SQL.
+    const agent = (d: string, status: string, group: string | null, hb: string | null, isolated = false, health = '[]') => {
+      psql(`INSERT INTO device_agent (tenant_id, device_id, public_key, hostname, platform, agent_version, enrolled_at, status, device_group)
+        VALUES ('${t}', '${d}', '${randomBytes(32).toString('hex')}', 'host-${d.slice(-1)}', 'linux', '${d === dB ? '0.10.0' : '0.9.0'}', now(), '${status}', ${lit(group)})`);
+      if (hb) psql(`INSERT INTO agent_heartbeat (tenant_id, device_id, received_at, isolated, module_health) VALUES ('${t}', '${d}', ${hb}, ${isolated}, '${health}')`);
+    };
+    agent(dA, 'active', 'pilot', 'now()', true, '[{"module":"prevent","state":"healthy"},{"module":"respond","state":"HEALTH_STATE_DEGRADED"}]');
+    agent(dB, 'active', null, "now() - interval '1 hour'", false, '[{"module":"prevent","state":"healthy"}]');
+    agent(dC, 'revoked', 'pilot', 'now()');
+    agent(dD, 'silent', null, null);
+    psql(`INSERT INTO agent_device_command_key (tenant_id, device_id, reported_sha256, reported_at, needs_reenrolment, flagged_at)
+      VALUES ('${t}', '${dA}', '${'cd'.repeat(32)}', now(), false, NULL), ('${t}', '${dB}', '${'ef'.repeat(32)}', now(), true, now())`);
+    const cte = [t, 300, 'cd'.repeat(32)];
+    const counts = n(sub(FL.FLEET_COUNTS_SQL, cte) + ';');
+    check('fleet counts: total|online|stale|isolated|revoked|reenrolment_needed', counts === '4|1|2|1|1|1', counts);
+    const health = n(sub(FL.FLEET_MODULE_HEALTH_SQL, cte) + ';').split('\n');
+    check('fleet module health: normalised states over non-revoked devices', health.join(',') === 'prevent|healthy|2,respond|degraded|1', health.join(','));
+    check('fleet versions: non-revoked by version', n(`SELECT * FROM (${sub(FL.FLEET_VERSIONS_SQL, [t])}) x ORDER BY 1;`) === '0.10.0|1\n0.9.0|2');
+    const devs = (p: unknown[]) => n(`SELECT device_id || ':' || online || ':' || coalesce(reports_current_key::text, 'null') || ':' || total FROM (${sub(FL.DEVICE_LIST_SQL, p)}) x;`).split('\n').filter(Boolean);
+    check('device list: all, ordered by hostname, with total', devs([...cte, '', '', '', 50, 0]).join(',')
+      === `${dA}:true:true:4,${dB}:false:false:4,${dC}:false:null:4,${dD}:false:null:4`, devs([...cte, '', '', '', 50, 0]).join(','));
+    check('device list: state filters', devs([...cte, '', 'online', '', 50, 0]).length === 1 && devs([...cte, '', 'stale', '', 50, 0]).length === 2
+      && devs([...cte, '', 'revoked', '', 50, 0]).length === 1 && devs([...cte, '', 'isolated', '', 50, 0]).length === 1
+      && devs([...cte, '', 'reenrolment_needed', '', 50, 0])[0]?.startsWith(dB));
+    check('device list: search (case-insensitive), group, paging', devs([...cte, 'HOST-2', '', '', 50, 0]).length === 1
+      && devs([...cte, '', '', 'pilot', 50, 0]).length === 2 && devs([...cte, '', '', '', 1, 1])[0]?.startsWith(`${dB}:false:false:4`));
+    check('device list: another tenant sees nothing', n(sub(FL.DEVICE_LIST_SQL, [t, 300, '', '', '', '', 50, 0]) + ';', t2) === '');
+    check('device detail: one device', n(`SELECT device_id FROM (${sub(FL.FLEET_DEVICE_SQL, [...cte, dB])}) x;`) === dB);
+    check('rotation pending: nothing without an active rotation', n(sub(FL.ROTATION_PENDING_DEVICES_SQL, [t, 50, 0]) + ';') === '');
+    const newKey = randomBytes(32);
+    psql(`INSERT INTO agent_command_key_rotation (tenant_id, state, provider, old_key_ref, old_key_sha256, new_key_ref, new_key_sha256, new_public_key, not_before, grace_ends_at, created_by)
+      VALUES ('${t}', 'active', 'file', 'old', '${'11'.repeat(32)}', 'new', encode(sha256('\\x${newKey.toString('hex')}'::bytea), 'hex'), '\\x${newKey.toString('hex')}'::bytea,
+        date_trunc('second', now()), date_trunc('second', now()) + interval '24 hours', 'op')`);
+    const newSha = psql(`SELECT new_key_sha256 FROM agent_command_key_rotation WHERE tenant_id = '${t}'`);
+    psql(`UPDATE agent_device_command_key SET reported_sha256 = '${newSha}' WHERE tenant_id = '${t}' AND device_id = '${dA}'`);
+    const pending = n(sub(FL.ROTATION_PENDING_DEVICES_SQL, [t, 50, 0]) + ';').split('\n').map((l) => l.split('|')[0]);
+    check('rotation pending: non-revoked devices not on the new key, flagged first', pending.join(',') === `${dB},${dD}`, pending.join(','));
+    const pend2 = n(`SELECT count(*) FILTER (WHERE key_pending) FROM (${sub(FL.FLEET_DEVICES_CTE + ' SELECT * FROM dev', [t, 300, newSha])}) x;`);
+    check('fleet CTE: key_pending against the active rotation', pend2 === '3', pend2);
+
+    // Policies, releases, software, response action keys.
+    psql(`INSERT INTO agent_policy (tenant_id, version, sections, signature, created_by) VALUES ('${t}', 1, '{"posture":"{\\"interval_minutes\\":60}"}', 's', 'op')`);
+    psql(`INSERT INTO agent_policy (tenant_id, version, sections, signature, created_by, device_group) VALUES ('${t}', 2, '{"prevent":"{}"}', 's', 'op', 'pilot')`);
+    check('policy by version', n(sub(FL.POLICY_BY_VERSION_SQL, [t, '2']) + ';').startsWith('2|pilot|'));
+    check('policy by version: another tenant gets nothing', n(sub(FL.POLICY_BY_VERSION_SQL, [t, '2']) + ';', t2) === '');
+    check('policy history: group filter', n(sub(FL.POLICIES_PAGED_SQL, [t, '-', 50, 0]) + ';').split('\n').length === 1);
+    const targets = n(sub(FL.POLICY_GROUP_TARGETS_SQL, [t]) + ';');
+    check('policy groups: default targets ungrouped devices, pilot its own', targets === '|1|2\npilot|2|1', targets);
+    check('releases: SQL runs (empty)', n(sub(FL.RELEASES_SQL, [t, '', 10]) + ';') === '');
+    check('software packages: SQL runs (empty)', n(sub(FL.SOFTWARE_PACKAGES_SQL, [t, 10]) + ';') === '');
+    check('overview: automatic quarantines in 24 h', n(`SELECT * FROM (${sub(FL.FLEET_AUTO_QUARANTINE_24H_SQL, [t])}) x ORDER BY 1;`) === 'failed|1\nquarantined|1');
+    check('overview: detection outcomes SQL runs', n(sub(FL.FLEET_AUTO_QUARANTINE_DETECTIONS_24H_SQL, [t]) + ';') === '');
+    const ra = n(`INSERT INTO response_action (tenant_id, action_key, action_type, target_type, target_id, mode, automation_level, reversible, status, requested_by)
+      VALUES ('${t}', 'RESP-AQ-1', 'ISOLATE_ENDPOINT', 'endpoint', '${dA}', 'edr_delegate', 'one_click_approve', true, 'completed', 'op') RETURNING id;`).split('\n')[0];
+    const keys = n(FL.RESPONSE_ACTION_KEYS_SQL.replace('$1', `'${t}'`).replace('$2::uuid[]', `'{${ra}}'::uuid[]`) + ';');
+    check('response action keys: id → action_key', keys === `${ra}|RESP-AQ-1`, keys);
   }
 
   console.log(failures ? `\n${failures} FAILED` : '\nall Postgres checks passed');

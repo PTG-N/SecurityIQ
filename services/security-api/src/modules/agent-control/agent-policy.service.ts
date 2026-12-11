@@ -6,6 +6,7 @@ import { CommandKeyService, CommandKeyUnavailableError } from './keys/command-ke
 import { policySigningBytes } from './wire/canonical';
 import { verifyCommandSignature } from './wire/sigkey';
 import { checkPolicySectionPaths } from './wire/policy-paths';
+import { checkAutoQuarantinePolicy } from './wire/auto-quarantine';
 import { LIST_POLICIES_SQL, PolicyGroupError, TARGET_POLICY_SQL, parsePolicyGroup } from './wire/policy-target';
 
 /** Policy as sent: section bytes and signature base64 (proto JSON `bytes`). */
@@ -32,6 +33,7 @@ const RESIGNED_CACHE_MAX = 1000;
  * The server does not interpret section contents — each module owns its
  * schema and validates it — but it guarantees each section is JSON, refuses
  * unsafe paths in the documented path keys (SR-04, wire/policy-paths.ts),
+ * checks `prevent.auto_quarantine` (decision 10, wire/auto-quarantine.ts),
  * and signs the exact bytes it stores and sends.
  */
 @Injectable()
@@ -95,6 +97,12 @@ export class AgentPolicyService {
       // SR-04: no UNC, device or namespace path is signed into a policy.
       const pathErrors = checkPolicySectionPaths(name, parsed);
       if (pathErrors.length) throw new BadRequestException(`Section '${name}': ${pathErrors.slice(0, 10).join('; ')}.`);
+      // Decision 10: automatic quarantine is a device change without a
+      // command, so its keys are checked before the policy is signed.
+      if (name === 'prevent') {
+        const aqErrors = checkAutoQuarantinePolicy(parsed);
+        if (aqErrors.length) throw new BadRequestException(`Section 'prevent': ${aqErrors.slice(0, 10).join('; ')}.`);
+      }
       total += Buffer.byteLength(text, 'utf8');
       out[name] = text;
     }

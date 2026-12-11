@@ -10,6 +10,7 @@
  * Dependency-free (plain TS + node:net) for the self-check.
  */
 import { isIP } from 'node:net';
+import { validateAutomatic } from './auto-quarantine';
 
 export const EVENT_SCHEMA_VERSION = '2.1.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
@@ -58,6 +59,8 @@ export interface WireEvent {
   rule?: Record<string, any> | null;
   response_status?: string;
   command_id?: string;
+  /** Decision 10: a response_action the agent took by itself (command_id `auto-<id>`). */
+  automatic?: boolean;
   raw_event?: Record<string, unknown> | null;
 }
 
@@ -108,6 +111,7 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
   if (proc && str(proc.process_sha256) && !SHA256_RE.test(proc.process_sha256)) errs.push('process_sha256 must be lowercase hex SHA-256');
   if (rule && str(rule.mitre_technique) && !TECHNIQUE_RE.test(rule.mitre_technique)) errs.push('mitre_technique must look like T1059 or T1059.001');
   if (e.event_type === 'response_action' && !str(e.command_id)) errs.push('response_action events must carry command_id');
+  errs.push(...validateAutomatic(e));
   if (e.response_status !== undefined && e.response_status !== '' && !RESPONSE_STATUSES.has(str(e.response_status))) {
     errs.push(`invalid response_status "${str(e.response_status)}"`);
   }
@@ -199,6 +203,7 @@ export function toSecurityEventRow(
       agent: {
         module: e.module,
         command_id: text(e.command_id),
+        automatic: e.automatic === true ? true : undefined,
         schema_version: ctx.schemaVersion,
         agent_version: ctx.agentVersion,
         process: e.process ?? undefined,

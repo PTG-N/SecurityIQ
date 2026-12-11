@@ -195,6 +195,42 @@ limits, `AGENT_SESSION_*`, `AGENT_COMMAND_LIFETIME_SECONDS`,
 `AGENT_SOFTWARE_PUBLISH_TENANTS` stays empty unless software installs are in
 the pilot.
 
+**Legacy v1 posture endpoint (SR-01):** `INGEST_V1_AGENT_REPORT_ENABLED`
+defaults to `false`. Then `POST /api/v1/agent/report` answers **410 Gone**
+with a pointer to `POST /api/v1/agent-control/posture`, and its body is not
+read. Leave it `false` for the pilot: that endpoint is unauthenticated and
+writes into the tenant named `default`. Set `true` only while agents of the
+old generation still report there, and only in a deployment whose `default`
+tenant holds none of the pilot devices.
+
+### Request body limits (SR-15)
+
+`main.ts` installs one parser with a **256 KiB** limit for JSON and
+urlencoded bodies (`services/security-api/src/body-limits.ts`), and turns
+Nest's own parser off. Larger limits apply only on these routes:
+
+| Route | JSON limit | Why |
+| --- | --- | --- |
+| `POST /api/v1/agent-control/admin/policies` | 1 MiB | signed policy is capped at 256 KiB of section text; sections sent as JSON strings are escaped |
+| `POST /api/v1/agent/report` | 5 MiB, **only while** `INGEST_V1_AGENT_REPORT_ENABLED=true` | the old agents' posture batch (same cap as `agent-control/posture`) |
+
+Smaller or different on purpose:
+
+- `POST /api/v1/agent-control/enrol`: 64 KiB, raw bytes kept for the body
+  signature (unauthenticated).
+- Every other `/api/v1/agent-control/*` route except `admin/*` is not parsed
+  before authentication: `AgentRequestGuard` reads the body with the route's
+  own cap (session, events and posture 5 MiB; renew and upload-complete
+  64 KiB; upload chunks 4 MiB raw) after checking the device, its key and
+  certificate and the request signature.
+- Uploads (`admin/software-packages/*`, `admin/artifacts/*`) are streamed as
+  `application/octet-stream`; the JSON and form parsers never read them.
+
+A body over its limit gets `413` (`application/problem+json`, connection
+closed); invalid JSON gets `400` with a fixed title. Set the reverse proxy's
+own body limit at or above the largest of these (agent uploads: 4 MiB per
+chunk; software packages: `AGENT_SOFTWARE_PACKAGE_MAX_BYTES`).
+
 ---
 
 ## 4. Migrations
@@ -217,6 +253,7 @@ agent-control ones, which must all be present, are:
 1735900000000-ResponseAgentOperations   1735960000000-AgentCommandKeyRotation
 1735910000000-AgentArtefactUpload       1735970000000-AgentKeyResign
 1735920000000-AgentTenantSettings       1735980000000-AgentDeviceGroupPolicy
+                                        1735990000000-AgentAutoQuarantine
 ```
 
 All are additive. Never run `migration:revert` on the pilot database. The
@@ -472,6 +509,23 @@ rehearse a rotation once while all devices are online.
    isolation (also `UNBLOCK_HASH`, `UNBLOCK_PROCESS`, `RESTORE_FILE` for the
    other reversible actions); audited. Result:
    `GET $API/devices/<id>/commands`. The device must be online.
+6a. **Automatic quarantine** (decision 10; pilot policy
+   `prevent.auto_quarantine.enabled: true`). Publishing a policy checks
+   `prevent.auto_quarantine`: `enabled` and `include_archives` booleans,
+   `min_severity` `high` or `critical`, `max_per_hour` 0–1000; unknown keys
+   are refused (400). Each automatic action arrives as a `response_action`
+   event (`automatic: true`, `command_id` `auto-<id>`; these are not server
+   commands) and is recorded per device with the file, SHA-256 and
+   detection: `GET $API/quarantines` (filters `device_id`, `outcome`, `q`)
+   or `GET $API/devices/<id>/quarantines`. To restore a false positive:
+   ```bash
+   curl -sS -X POST "$API/devices/<device id>/quarantines/<quarantine id>/restore" -H "Authorization: Bearer $EXECUTOR" \
+     -H 'Content-Type: application/json' -d '{"reason":"signed in-house tool, false positive"}'
+   ```
+   Needs `response:execute` and a reason (decision 11); audited
+   (`agent.auto_quarantine_restore_issued`); only a quarantine id the device
+   reported, once while a restore is open or done; the device must be
+   online. The item shows the restore command and its status.
 7. **Revoke** (lost or compromised device):
    `POST $API/devices/<id>/revoke` with `{"reason":"…"}`. All its calls are
    refused, certificates revoked, open commands closed and waiting response

@@ -15,6 +15,8 @@ import { AgentTenantSettingsService } from './agent-tenant-settings.service';
 import { AgentCommandService } from './agent-command.service';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig, loadAgentControlConfig } from './agent-control.config';
 import { AgentControlAdminController } from './agent-control-admin.controller';
+import { AgentFleetController } from './agent-fleet.controller';
+import { AgentFleetService } from './agent-fleet.service';
 import { AgentControlController } from './agent-control.controller';
 import { AgentEnrolmentService } from './agent-enrolment.service';
 import { AgentEventsService } from './agent-events.service';
@@ -52,7 +54,7 @@ import { DeviceCaService } from './keys/device-ca.service';
     DetectionModule,
     DataSecurityModule,
   ],
-  controllers: [AgentControlController, AgentControlAdminController],
+  controllers: [AgentControlController, AgentControlAdminController, AgentFleetController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -77,6 +79,7 @@ import { DeviceCaService } from './keys/device-ca.service';
     AgentCommandService,
     AgentEnrolmentService,
     AgentEventsService,
+    AgentFleetService,
     AgentKeyRotationService,
     AgentKeyResignService,
     AgentPolicyService,

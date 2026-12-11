@@ -5,28 +5,24 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { DataSource } from 'typeorm';
 import * as express from 'express';
 import { AppModule } from './app.module';
+import { installBodyLimits, largerLimitRoutes } from './body-limits';
+import { ingestV1AgentReportEnabled } from './modules/ingest/ingest-flags';
 import { ProblemFilter } from './common/errors/problem.filter';
 import { TenancyInterceptor } from './common/tenancy/tenancy.interceptor';
 import cookieParser from 'cookie-parser';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bufferLogs: false });
+  const app = await NestFactory.create(AppModule, { bufferLogs: false, bodyParser: false });
   app.use(cookieParser());
   const logger = new Logger('bootstrap');
 
-  // Agent sweeps carry the full process table: ~650 KB raw, ~55 KB gzipped.
-  // Express defaults to 100 KB, which silently rejects every real endpoint.
-  // The cap is generous but finite — an unbounded body limit on an
-  // unauthenticated ingest endpoint is a denial-of-service primitive.
-  app.use(express.json({
-    limit: '16mb',
-    // Agent request signatures cover the exact bytes sent (docs/agent/WIRE.md),
-    // so keep them for the agent-control routes only.
-    verify: (req: any, _res: unknown, buf: Buffer) => {
-      if (req.originalUrl?.startsWith('/api/v1/agent-control/')) req.rawBody = Buffer.from(buf);
-    },
-  }));
-  app.use(express.urlencoded({ limit: '16mb', extended: true }));
+  // SR-15 (decision 12): a small default body limit, larger limits only on
+  // the routes in body-limits.ts, and agent routes parsed only after
+  // authentication (by AgentRequestGuard). Nest's own parser is off
+  // (bodyParser: false above), so nothing else reads a body first.
+  const bodyOpts = { v1AgentReportEnabled: ingestV1AgentReportEnabled() };
+  installBodyLimits(app, { json: express.json, urlencoded: express.urlencoded }, bodyOpts);
+  for (const r of largerLimitRoutes(bodyOpts)) logger.log(`body limit ${r.limitBytes} bytes: ${r.route}`);
 
   app.enableCors({
     origin: process.env.WEB_ORIGIN?.split(',') ?? ['http://localhost:3100'],

@@ -1,6 +1,8 @@
 # Proposal (console lane): admin routes the Agent Fleet console needs
 
 **For:** control-plane lane (`services/security-api/src/modules/agent-control/`).
+**Status (control-plane round 12, 11 Dec 2026):** IMPLEMENTED in `agent-fleet.controller.ts` / `agent-fleet.service.ts` with these shapes (§1–§7). Additive extras: list responses also carry `limit`, `offset`, `next_offset`; §2 adds `auto_quarantine_24h`; §6 is paged (`limit` ≤ 500) and adds `total`; §3's 404 and §6's 404 use the API's problem+json (`title`, not `message`). Also new: `GET fleet/devices/:deviceId`, `GET policies/target?device_group=`, `GET policy-groups`, `GET quarantines`, `GET devices/:deviceId/quarantines`, `POST devices/:deviceId/quarantines/:quarantineId/restore`.
+
 **Status:** proposed 11 Dec 2026. The console (`apps/security-web/src/app/agent-fleet/`)
 already calls these routes with exactly the shapes below and shows an
 "API pending" panel while the server answers `404 Cannot GET …`. Types:

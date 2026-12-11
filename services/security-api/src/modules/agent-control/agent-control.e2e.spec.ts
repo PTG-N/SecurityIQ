@@ -27,6 +27,7 @@ import { Test } from '@nestjs/testing';
 import { TypeOrmModule, getDataSourceToken } from '@nestjs/typeorm';
 import { X509Certificate, createHash, generateKeyPairSync, randomUUID } from 'crypto';
 import * as express from 'express';
+import { installBodyLimits } from '../../body-limits';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -175,12 +176,9 @@ describeDb('agent-control e2e (Postgres)', () => {
       ],
     }).compile();
     app = moduleRef.createNestApplication({ bodyParser: false });
-    app.use(express.json({
-      limit: '16mb',
-      verify: (req: any, _res: unknown, buf: Buffer) => {
-        if (req.originalUrl?.startsWith('/api/v1/agent-control/')) req.rawBody = Buffer.from(buf);
-      },
-    }));
+    // The same parsers and limits as main.ts (SR-15): agent routes are read
+    // by AgentRequestGuard after authentication, enrolment keeps raw bytes.
+    installBodyLimits(app, { json: express.json, urlencoded: express.urlencoded }, { v1AgentReportEnabled: false });
     await app.init();
     http = app.getHttpServer();
     ds = app.get<DataSource>(getDataSourceToken());
