@@ -690,11 +690,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\release-isolation-breakgla
 powershell -NoProfile -ExecutionPolicy Bypass -File .\release-isolation-breakglass.ps1 -Reason "INC0012345 agent removed while isolated, approved by <SOC lead>"
 ```
 
-It lists all WFP filters with `netsh wfp show filters` and keeps those whose
-provider is `{5E1A3C2B-7D4F-4B8E-9A61-0C2D3E4F5A6B}`; deletes exactly those
-in one WFP transaction, then the SecurityIQ sublayer and provider (netsh and
+It saves a `netsh wfp show filters` dump as evidence, lists every filter
+from the WFP engine itself (`FwpmFilterEnum0`; the netsh dump was seen to
+omit filters, so it never decides) and keeps those whose provider is
+`{5E1A3C2B-7D4F-4B8E-9A61-0C2D3E4F5A6B}`; deletes exactly those by key in
+one WFP transaction, then the SecurityIQ sublayer and provider (netsh and
 the NetSecurity cmdlets cannot delete another provider's WFP objects, so it
-calls `fwpuclnt.dll` by key); removes `SecurityIQ-Isolation` firewall rules
+calls `fwpuclnt.dll`); removes `SecurityIQ-Isolation` firewall rules
 with `Remove-NetFirewallRule` and restores the profiles from `isolation.json`
 (`-RestoreDefaultPolicy` sets Windows' default when that record is gone).
 Switches: `-ListOnly`, `-StopAgent`. Log:

@@ -15,8 +15,9 @@
   that does not need the network the isolation blocks. It:
 
     1. refuses to start without -Reason (ticket number and why);
-    2. dumps every WFP filter with `netsh wfp show filters` and keeps the
-       ones whose provider is the SecurityIQ provider
+    2. lists every WFP filter from the engine (FwpmFilterEnum0; a
+       `netsh wfp show filters` dump is saved next to the log as evidence)
+       and keeps the ones whose provider is the SecurityIQ provider
        {5E1A3C2B-7D4F-4B8E-9A61-0C2D3E4F5A6B} (internal/modules/respond/
        wfp_plan.go). Nothing else is ever touched;
     3. deletes exactly those filters by key in one WFP transaction, then the
@@ -153,11 +154,29 @@ if ($null -ne $svc -and $svc.Status -ne 'Stopped' -and -not $ListOnly) {
   $restartAgent = $true
 }
 
-# ── 2. Find the SecurityIQ filters (netsh dump, provider key match) ─────────
+# ── 2. Find the SecurityIQ filters ──────────────────────────────────────────
+# The list comes from the WFP engine itself (FwpmFilterEnum0): it is the
+# only complete source. `netsh wfp show filters` is kept as evidence, but CI
+# showed it can leave out filters (two identical PERMIT filters of one
+# provider appeared once), so it never decides what is deleted.
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 namespace SecurityIQBreakGlass {
+  [StructLayout(LayoutKind.Sequential)] public struct DisplayData { public IntPtr Name; public IntPtr Description; }
+  [StructLayout(LayoutKind.Sequential)] public struct ByteBlob { public uint Size; public IntPtr Data; }
+  [StructLayout(LayoutKind.Sequential)] public struct Value0 { public uint Type; public IntPtr Value; }
+  [StructLayout(LayoutKind.Sequential)] public struct Action0 { public uint Type; public Guid FilterType; }
+  // FWPM_FILTER0 (fwpmtypes.h); same layout as internal/sensors/etw/wfp Filter0.
+  [StructLayout(LayoutKind.Sequential)] public struct Filter0 {
+    public Guid FilterKey; public DisplayData Display; public uint Flags; public IntPtr ProviderKey; public ByteBlob ProviderData;
+    public Guid LayerKey; public Guid SubLayerKey; public Value0 Weight; public uint NumConditions; public IntPtr Conditions;
+    public Action0 Action; public ulong Context0; public ulong Context1; public IntPtr Reserved; public ulong FilterId; public Value0 EffectiveWeight;
+  }
+  public class FilterInfo {
+    public Guid Key; public Guid Provider; public Guid Layer; public Guid SubLayer; public ulong Id; public uint Action; public string Name;
+  }
   public static class Wfp {
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmEngineOpen0(IntPtr serverName, uint authnService, IntPtr authIdentity, IntPtr session, out IntPtr engine);
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmEngineClose0(IntPtr engine);
@@ -167,6 +186,42 @@ namespace SecurityIQBreakGlass {
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmFilterDeleteByKey0(IntPtr engine, ref Guid key);
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmSubLayerDeleteByKey0(IntPtr engine, ref Guid key);
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmProviderDeleteByKey0(IntPtr engine, ref Guid key);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmFilterCreateEnumHandle0(IntPtr engine, IntPtr template, out IntPtr enumHandle);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmFilterDestroyEnumHandle0(IntPtr engine, IntPtr enumHandle);
+    [DllImport("fwpuclnt.dll")] static extern uint FwpmFilterEnum0(IntPtr engine, IntPtr enumHandle, uint requested, out IntPtr entries, out uint returned);
+    [DllImport("fwpuclnt.dll")] static extern void FwpmFreeMemory0(ref IntPtr p);
+
+    // Every filter in the engine (no template: nothing is pre-filtered).
+    public static List<FilterInfo> AllFilters(IntPtr engine) {
+      var list = new List<FilterInfo>();
+      IntPtr e;
+      uint rc = FwpmFilterCreateEnumHandle0(engine, IntPtr.Zero, out e);
+      if (rc != 0) throw new Exception(String.Format("FwpmFilterCreateEnumHandle0 0x{0:X8}", rc));
+      try {
+        while (true) {
+          IntPtr entries; uint n;
+          rc = FwpmFilterEnum0(engine, e, 256, out entries, out n);
+          if (rc != 0) throw new Exception(String.Format("FwpmFilterEnum0 0x{0:X8}", rc));
+          try {
+            for (int i = 0; i < n; i++) {
+              IntPtr fp = Marshal.ReadIntPtr(entries, i * IntPtr.Size);
+              Filter0 f = (Filter0)Marshal.PtrToStructure(fp, typeof(Filter0));
+              var fi = new FilterInfo();
+              fi.Key = f.FilterKey; fi.Layer = f.LayerKey; fi.SubLayer = f.SubLayerKey; fi.Id = f.FilterId; fi.Action = f.Action.Type;
+              fi.Provider = f.ProviderKey == IntPtr.Zero ? Guid.Empty : (Guid)Marshal.PtrToStructure(f.ProviderKey, typeof(Guid));
+              fi.Name = f.Display.Name == IntPtr.Zero ? "" : Marshal.PtrToStringUni(f.Display.Name);
+              list.Add(fi);
+            }
+          } finally {
+            if (entries != IntPtr.Zero) FwpmFreeMemory0(ref entries);
+          }
+          if (n < 256) break;
+        }
+      } finally {
+        FwpmFilterDestroyEnumHandle0(engine, e);
+      }
+      return list;
+    }
   }
 }
 '@
@@ -177,50 +232,35 @@ $FWP_E_SUBLAYER_NOT_FOUND = [uint32]2150760455  # 0x80320007
 $FWP_E_NOT_FOUND          = [uint32]2150760456  # 0x80320008
 $FWP_E_IN_USE             = [uint32]2150760458  # 0x8032000A
 function Hex([uint32]$Code) { return ('0x{0:X8}' -f $Code) }
+function Format-Action([uint32]$Type) {
+  switch ($Type) { 0x1001 { 'BLOCK' } 0x1002 { 'PERMIT' } default { Hex $Type } }
+}
 
+# Evidence first: the whole filter table as netsh sees it.
 $dump = Join-Path $LogDir "breakglass-$Stamp-filters.xml"
 $p = Start-Process -FilePath $NetshExe -ArgumentList @('wfp', 'show', 'filters', "file=`"$dump`"") -Wait -PassThru -NoNewWindow
-if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $dump)) {
-  Write-Log "failed: netsh wfp show filters exited $($p.ExitCode)"
-  Write-AppEvent 9103 'Error' "SecurityIQ break-glass failed on $env:COMPUTERNAME by $($id.Name): cannot list WFP filters (netsh exit $($p.ExitCode)). Reason given: $Reason"
+if ($p.ExitCode -eq 0) { Write-Log "netsh wfp show filters: saved as $dump" }
+else { Write-Log "netsh wfp show filters exited $($p.ExitCode) (evidence only; continuing)" }
+
+$h = [IntPtr]::Zero
+$rc = [SecurityIQBreakGlass.Wfp]::FwpmEngineOpen0([IntPtr]::Zero, 10, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$h)   # RPC_C_AUTHN_WINNT
+if ($rc -ne 0) {
+  Write-Log "failed: cannot open the WFP engine ($(Hex $rc))"
+  Write-AppEvent 9103 'Error' "SecurityIQ break-glass failed on $env:COMPUTERNAME by $($id.Name): cannot open the WFP engine ($(Hex $rc)). Reason given: $Reason"
   exit 1
 }
-$xml = New-Object Xml.XmlDocument
-$xml.Load($dump)
-
-function ConvertTo-Guid($Text) {
-  $g = [Guid]::Empty
-  if ($null -ne $Text -and [Guid]::TryParse(([string]$Text).Trim(), [ref]$g)) { return $g }
-  return [Guid]::Empty
+try {
+  $all = [SecurityIQBreakGlass.Wfp]::AllFilters($h)
+} catch {
+  [void][SecurityIQBreakGlass.Wfp]::FwpmEngineClose0($h)
+  Write-Log "failed: cannot list WFP filters: $($_.Exception.Message)"
+  Write-AppEvent 9103 'Error' "SecurityIQ break-glass failed on $env:COMPUTERNAME by $($id.Name): cannot list WFP filters. Reason given: $Reason"
+  exit 1
 }
-
-$ours = New-Object System.Collections.ArrayList
-$foreignInSubLayer = 0
-foreach ($item in $xml.SelectNodes('//item[filterKey]')) {
-  $prov = $item.SelectSingleNode('providerKey')
-  $sub = $item.SelectSingleNode('subLayerKey')
-  $provGuid = if ($prov) { ConvertTo-Guid $prov.InnerText } else { [Guid]::Empty }
-  $subGuid = if ($sub) { ConvertTo-Guid $sub.InnerText } else { [Guid]::Empty }
-  if ($provGuid -ne $ProviderKey) {
-    if ($subGuid -eq $SubLayerKey) { $foreignInSubLayer++ }
-    continue
-  }
-  $key = ConvertTo-Guid $item.SelectSingleNode('filterKey').InnerText
-  if ($key -eq [Guid]::Empty) { continue }
-  $name = $item.SelectSingleNode('displayData/name')
-  $layer = $item.SelectSingleNode('layerKey')
-  $action = $item.SelectSingleNode('action/type')
-  $fid = $item.SelectSingleNode('filterId')
-  [void]$ours.Add([pscustomobject]@{
-    Key = $key
-    Id = if ($fid) { $fid.InnerText } else { '' }
-    Name = if ($name) { $name.InnerText } else { '' }
-    Layer = if ($layer) { $layer.InnerText } else { '' }
-    Action = if ($action) { $action.InnerText } else { '' }
-  })
-}
-Write-Log "WFP: $($ours.Count) filter(s) of provider {$ProviderKey} (netsh dump kept as $dump)"
-foreach ($f in $ours) { Write-Log ("  filter {0} id {1} {2} {3} '{4}'" -f $f.Key, $f.Id, $f.Layer, $f.Action, $f.Name) }
+$ours = @($all | Where-Object { $_.Provider -eq $ProviderKey })
+$foreignInSubLayer = @($all | Where-Object { $_.Provider -ne $ProviderKey -and $_.SubLayer -eq $SubLayerKey }).Count
+Write-Log "WFP: $($all.Count) filter(s) in the engine, $($ours.Count) of provider {$ProviderKey}"
+foreach ($f in $ours) { Write-Log ("  filter {0} id {1} layer {2} sublayer {3} {4} '{5}'" -f $f.Key, $f.Id, $f.Layer, $f.SubLayer, (Format-Action $f.Action), $f.Name) }
 if ($foreignInSubLayer -gt 0) {
   Write-Log "WFP: $foreignInSubLayer filter(s) of another provider sit in the SecurityIQ sublayer; they are left alone and the sublayer stays"
 }
@@ -239,6 +279,7 @@ foreach ($dir in @($StateDir, $RetainedDir)) {
 Write-Log "isolation records: $(if ($records.Count) { $records -join ', ' } else { 'none' })"
 
 if ($ListOnly) {
+  [void][SecurityIQBreakGlass.Wfp]::FwpmEngineClose0($h)
   Write-Log 'list only: nothing changed'
   exit 0
 }
@@ -246,51 +287,45 @@ if ($ListOnly) {
 # ── 3. Delete the filters, the sublayer and the provider ────────────────────
 $errors = New-Object System.Collections.ArrayList
 $removed = New-Object System.Collections.ArrayList
-$h = [IntPtr]::Zero
-$rc = [SecurityIQBreakGlass.Wfp]::FwpmEngineOpen0([IntPtr]::Zero, 10, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$h)   # RPC_C_AUTHN_WINNT
-if ($rc -ne 0) {
-  [void]$errors.Add("FwpmEngineOpen0 $(Hex $rc)")
-} else {
-  try {
-    if ($ours.Count -gt 0) {
-      $rc = [SecurityIQBreakGlass.Wfp]::FwpmTransactionBegin0($h, 0)
-      if ($rc -ne 0) { throw "FwpmTransactionBegin0 $(Hex $rc)" }
-      $ok = $true
-      foreach ($f in $ours) {
-        $k = $f.Key
-        $rc = [SecurityIQBreakGlass.Wfp]::FwpmFilterDeleteByKey0($h, [ref]$k)
-        if ($rc -eq 0) { continue }
-        if ($rc -eq $FWP_E_FILTER_NOT_FOUND -or $rc -eq $FWP_E_NOT_FOUND) { Write-Log "  filter {$k} already gone"; continue }
-        [void]$errors.Add("delete filter {$k}: $(Hex $rc)")
-        $ok = $false
-        break
-      }
-      if ($ok) {
-        $rc = [SecurityIQBreakGlass.Wfp]::FwpmTransactionCommit0($h)
-        if ($rc -ne 0) { [void]$errors.Add("FwpmTransactionCommit0 $(Hex $rc)") }
-        else { foreach ($f in $ours) { [void]$removed.Add("WFP filter {$($f.Key)}") } }
-      } else {
-        [void][SecurityIQBreakGlass.Wfp]::FwpmTransactionAbort0($h)
-        Write-Log 'no filter was deleted (transaction aborted)'
-      }
+try {
+  if ($ours.Count -gt 0) {
+    $rc = [SecurityIQBreakGlass.Wfp]::FwpmTransactionBegin0($h, 0)
+    if ($rc -ne 0) { throw "FwpmTransactionBegin0 $(Hex $rc)" }
+    $ok = $true
+    foreach ($f in $ours) {
+      $k = $f.Key
+      $rc = [SecurityIQBreakGlass.Wfp]::FwpmFilterDeleteByKey0($h, [ref]$k)
+      if ($rc -eq 0) { continue }
+      if ($rc -eq $FWP_E_FILTER_NOT_FOUND -or $rc -eq $FWP_E_NOT_FOUND) { Write-Log "  filter {$k} already gone"; continue }
+      [void]$errors.Add("delete filter {$k}: $(Hex $rc)")
+      $ok = $false
+      break
     }
-    if ($errors.Count -eq 0) {
-      $k = $SubLayerKey
-      $rc = [SecurityIQBreakGlass.Wfp]::FwpmSubLayerDeleteByKey0($h, [ref]$k)
-      if ($rc -eq 0) { [void]$removed.Add("WFP sublayer {$SubLayerKey}") }
-      elseif ($rc -eq $FWP_E_IN_USE) { Write-Log "WFP sublayer {$SubLayerKey} kept: still used by another provider's filters" }
-      elseif ($rc -ne $FWP_E_SUBLAYER_NOT_FOUND -and $rc -ne $FWP_E_NOT_FOUND) { [void]$errors.Add("delete sublayer: $(Hex $rc)") }
-      $k = $ProviderKey
-      $rc = [SecurityIQBreakGlass.Wfp]::FwpmProviderDeleteByKey0($h, [ref]$k)
-      if ($rc -eq 0) { [void]$removed.Add("WFP provider {$ProviderKey}") }
-      elseif ($rc -eq $FWP_E_IN_USE) { Write-Log "WFP provider {$ProviderKey} kept: still referenced" }
-      elseif ($rc -ne $FWP_E_PROVIDER_NOT_FOUND -and $rc -ne $FWP_E_NOT_FOUND) { [void]$errors.Add("delete provider: $(Hex $rc)") }
+    if ($ok) {
+      $rc = [SecurityIQBreakGlass.Wfp]::FwpmTransactionCommit0($h)
+      if ($rc -ne 0) { [void]$errors.Add("FwpmTransactionCommit0 $(Hex $rc)") }
+      else { foreach ($f in $ours) { [void]$removed.Add("WFP filter {$($f.Key)}") } }
+    } else {
+      [void][SecurityIQBreakGlass.Wfp]::FwpmTransactionAbort0($h)
+      Write-Log 'no filter was deleted (transaction aborted)'
     }
-  } catch {
-    [void]$errors.Add($_.Exception.Message)
-  } finally {
-    [void][SecurityIQBreakGlass.Wfp]::FwpmEngineClose0($h)
   }
+  if ($errors.Count -eq 0) {
+    $k = $SubLayerKey
+    $rc = [SecurityIQBreakGlass.Wfp]::FwpmSubLayerDeleteByKey0($h, [ref]$k)
+    if ($rc -eq 0) { [void]$removed.Add("WFP sublayer {$SubLayerKey}") }
+    elseif ($rc -eq $FWP_E_IN_USE) { Write-Log "WFP sublayer {$SubLayerKey} kept: still used by another provider's filters" }
+    elseif ($rc -ne $FWP_E_SUBLAYER_NOT_FOUND -and $rc -ne $FWP_E_NOT_FOUND) { [void]$errors.Add("delete sublayer: $(Hex $rc)") }
+    $k = $ProviderKey
+    $rc = [SecurityIQBreakGlass.Wfp]::FwpmProviderDeleteByKey0($h, [ref]$k)
+    if ($rc -eq 0) { [void]$removed.Add("WFP provider {$ProviderKey}") }
+    elseif ($rc -eq $FWP_E_IN_USE) { Write-Log "WFP provider {$ProviderKey} kept: still referenced" }
+    elseif ($rc -ne $FWP_E_PROVIDER_NOT_FOUND -and $rc -ne $FWP_E_NOT_FOUND) { [void]$errors.Add("delete provider: $(Hex $rc)") }
+  }
+} catch {
+  [void]$errors.Add($_.Exception.Message)
+} finally {
+  [void][SecurityIQBreakGlass.Wfp]::FwpmEngineClose0($h)
 }
 
 # ── 4. netsh fallback: rules and profile policy ─────────────────────────────

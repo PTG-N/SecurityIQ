@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2329  # cleanup, write_summary, stop_cleanly run from the EXIT trap
 # linux-soak.sh — one-command Linux soak test of the SecurityIQ agent against
 # devcp (TESTING.md, L-soak). The Linux twin of windows-soak.ps1.
 #
