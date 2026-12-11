@@ -27,6 +27,10 @@
 #     created, and refuse once the state is tampered with. Nothing on the
 #     host changes.
 # Nothing is written into the repository.
+# Whole file: `test && pass || fail` is exact here, pass() only prints and cannot fail.
+# shellcheck disable=SC2015
+# Whole file: $ in grep patterns and `sh -c` scripts is literal on purpose.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -587,7 +591,8 @@ SANDBOX
   set +e
   # Any PEM certificate will do as a CA pin for the input checks: nothing
   # there connects successfully. The devcp part uses devcp's own CA.
-  CAPEM="$(ls /etc/ssl/certs/*.pem 2>/dev/null | head -n 1)"
+  CAPEM=""
+  for c in /etc/ssl/certs/*.pem; do [ -f "$c" ] && { CAPEM="$c"; break; }; done
   if [ -z "$CAPEM" ]; then
     CAPEM="$WORK/ca.pem"
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/ca.key" -subj /CN=sandbox -days 1 -out "$CAPEM" >/dev/null 2>&1

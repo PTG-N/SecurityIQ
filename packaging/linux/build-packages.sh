@@ -105,5 +105,8 @@ if [ "$WANT_RPM" -eq 1 ]; then
     --define "agent_version ${VERSION//-/.}" \
     --define "stageroot $R" \
     --target "$RPM_ARCH" >/dev/null
-  find "$WORK/rpmbuild/RPMS" -name '*.rpm' -exec cp {} "$OUT/" \; -exec sh -c 'echo "built $1/$(basename "$2")"' _ "$OUT" {} \;
+  find "$WORK/rpmbuild/RPMS" -name '*.rpm' -print | while IFS= read -r rpm; do
+    cp "$rpm" "$OUT/"
+    echo "built $OUT/${rpm##*/}"
+  done
 fi

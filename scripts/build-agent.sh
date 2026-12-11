@@ -15,6 +15,8 @@ VERSION="${VERSION:-0.1.0}"
 mkdir -p "$OUT"
 
 # POSIX-sh compatible build loop, so it runs unchanged inside alpine.
+# The script is literal on purpose: the container's sh expands it.
+# shellcheck disable=SC2016
 BUILD_SCRIPT='
 set -e
 LDFLAGS="-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=__VERSION__"
@@ -64,7 +66,9 @@ fi
 
 echo ""
 echo "binaries in dist/agent:"
-ls -lh "$OUT" | tail -n +2 | awk '{printf "  %-44s %s\n", $9, $5}'
+for f in "$OUT"/*; do
+  [ -f "$f" ] && printf '  %-44s %s\n' "${f##*/}" "$(du -h "$f" | cut -f1)"
+done
 
 # Checksums let a target machine verify it received the binary you built.
 cd "$OUT"
