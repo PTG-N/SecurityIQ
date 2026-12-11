@@ -45,6 +45,11 @@ pass() { printf '  ok    %s\n' "$*"; }
 fail() { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 skip() { printf '  skip  %s\n' "$*"; }
 check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
+# Like check, but shows the tool's findings when it fails (linters).
+check_shown() {
+  local what="$1" out; shift
+  if out="$("$@" 2>&1)"; then pass "$what"; else fail "$what"; printf '%s\n' "$out" | sed 's/^/        /'; fi
+}
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -71,8 +76,8 @@ BASH_LIBS=(scripts/sign/gpg-lib.sh)
 for f in "${SH_SCRIPTS[@]}"; do check "sh -n $f" sh -n "$ROOT/$f"; done
 for f in "${BASH_SCRIPTS[@]}" "${BASH_LIBS[@]}"; do check "bash -n $f" bash -n "$ROOT/$f"; done
 if command -v shellcheck >/dev/null 2>&1; then
-  for f in "${SH_SCRIPTS[@]}"; do check "shellcheck $f" shellcheck -s sh "$ROOT/$f"; done
-  for f in "${BASH_SCRIPTS[@]}" "${BASH_LIBS[@]}"; do check "shellcheck $f" shellcheck -s bash -x "$ROOT/$f"; done
+  for f in "${SH_SCRIPTS[@]}"; do check_shown "shellcheck $f" shellcheck -s sh "$ROOT/$f"; done
+  for f in "${BASH_SCRIPTS[@]}" "${BASH_LIBS[@]}"; do check_shown "shellcheck $f" shellcheck -s bash -x "$ROOT/$f"; done
 else
   skip "shellcheck not installed"
 fi
