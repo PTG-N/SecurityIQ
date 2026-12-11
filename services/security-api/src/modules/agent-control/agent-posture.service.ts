@@ -11,6 +11,7 @@ import { scoreIdentityConfidence } from '../scoring/identity-confidence';
 import { AgentDeviceContext, withTenant } from './agent-tenancy';
 import { isPostureRefusal, parsePostureBatch } from './wire/posture';
 import { keyBackendForScoring } from './wire/key-backend';
+import { withAssumedIdentity } from './wire/dev-identity';
 
 /**
  * Posture reports from authenticated agents (SR-01; WIRE.md "Posture
@@ -97,11 +98,12 @@ export class AgentPostureService {
       }));
     }
 
-    const attributes = identityAttributes(report);
+    // Development / local pilot only (wire/dev-identity.ts; inert in production).
+    const { attributes, assumed } = withAssumedIdentity(identityAttributes(report));
     await manager.save(Evidence, manager.create(Evidence, {
       tenantId, evidenceType: 'posture_snapshot', subjectType: 'endpoint', subjectId: deviceId,
       sourceSystem: 'securityiq-agent', authority: 'authoritative',
-      body: { summary: report.summary, quality, attributes, verified: true },
+      body: { summary: report.summary, quality, attributes, verified: true, ...(assumed.length ? { assumedAttributes: assumed } : {}) },
       sensitivity: 'internal', validFrom: collectedAt, validTo: null, observedAt: collectedAt,
       source: `agent/${report.agent_version}`, confidence: 1.0,
     }));
