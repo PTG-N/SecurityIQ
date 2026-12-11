@@ -33,7 +33,7 @@ name: agent-release
 # runner) needs a signing tool that is not approved yet: see
 # docs/agent/DEPLOY-INTERNAL.md, "Option: key in Azure Key Vault".
 
-on:
+# macOS secrets (job ON HOLD):
 #     APPLE_SIGNING_IDENTITY ("Developer ID Application: ..."),
 #     APPLE_INSTALLER_IDENTITY ("Developer ID Installer: ..."),
 #     APPLE_CERTS_P12 (base64, both identities), APPLE_CERTS_PASSWORD,
@@ -41,6 +41,7 @@ on:
 #     APPLE_NOTARY_ISSUER
 # Without them the artefacts are unsigned: pilot use only, never the fleet.
 
+# Releases only: an agent-vX.Y.Z tag or a manual run. Never on branch pushes.
 on:
   push:
     tags: ["agent-v*"]
