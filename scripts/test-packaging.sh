@@ -26,6 +26,11 @@
 #     state check (config.SecureStateDir) must pass on what the installer
 #     created, and refuse once the state is tampered with. Nothing on the
 #     host changes.
+#  7. isolation break-glass (root only, needs unshare and nft): in a private
+#     network and mount namespace, loads a SecurityIQ-shaped isolation table
+#     and a decoy table, and checks that release-isolation-breakglass.sh
+#     refuses without --reason, changes nothing with --list, deletes only
+#     `inet securityiq_isolation`, moves the isolation record aside and logs.
 # Nothing is written into the repository.
 # Whole file: `test && pass || fail` is exact here, pass() only prints and cannot fail.
 # shellcheck disable=SC2015
@@ -74,6 +79,8 @@ BASH_SCRIPTS=(
   scripts/deploy/intune/macos-platform-script.sh
   scripts/test-signing.sh scripts/sign/sign-detached.sh scripts/sign/sign-rpms.sh
   scripts/sign/make-apt-repo.sh scripts/sign/make-yum-repo.sh
+  scripts/linux/release-isolation-breakglass.sh
+  agent/securityiq-agent/cmd/devcp/scripts/linux-soak.sh
 )
 # Sourced, not run: syntax only.
 BASH_LIBS=(scripts/sign/gpg-lib.sh)
@@ -98,6 +105,9 @@ want() { # want <file> <regex> <description>
 want "$UNIT" '^DefaultDependencies=no$'                       "agent unit: DefaultDependencies=no"
 want "$UNIT" '^Before=network-pre\.target$'                   "agent unit: Before=network-pre.target"
 want "$UNIT" '^Wants=network-pre\.target$'                    "agent unit: Wants=network-pre.target"
+want "$UNIT" '^ExecStartPre=-\+/usr/sbin/restorecon -i /usr/bin/securityiq-agent( |$)' "agent unit: restorecon of the binary before start (SELinux label after self-update)"
+want "$ROOT/packaging/linux/selinux/securityiq.fc" '^/usr/bin/securityiq-agent\(\\\.new\|\\\.previous\)\?' "SELinux .fc: covers .new and .previous"
+want "$ROOT/packaging/linux/package-hooks" 'NETWORK-ISOLATED' "package-hooks remove: warns when the host is isolated"
 want "$UNIT" '^After=local-fs\.target'                        "agent unit: After=local-fs.target"
 want "$UNIT" '^Conflicts=shutdown\.target$'                   "agent unit: Conflicts=shutdown.target"
 want "$UNIT" '^RequiresMountsFor=.*/var/lib/securityiq'       "agent unit: RequiresMountsFor state dir"
@@ -603,6 +613,47 @@ SANDBOX
   [ "$src" -eq 0 ] || FAILS=$((FAILS + 1))
 else
   skip "sandbox needs root, unshare and overlayfs (or --no-sandbox was given)"
+fi
+
+# ── 7. isolation break-glass in a private network namespace ─────────────────
+echo "7. isolation break-glass (Linux)"
+if [ "$(id -u)" -eq 0 ] && command -v unshare >/dev/null 2>&1 && command -v nft >/dev/null 2>&1 &&
+   unshare -n true 2>/dev/null; then
+  BG="$ROOT/scripts/linux/release-isolation-breakglass.sh"
+  mkdir -p "$WORK/bg-state"
+  echo '{"allow":["192.0.2.1/32"],"command_id":"ci"}' > "$WORK/bg-state/isolation-intent.json"
+  cat > "$WORK/bg.sh" <<'BG'
+set -u
+BG=$1 S=$2
+# Private /var/log: the script's log stays inside this namespace.
+mount -t tmpfs tmpfs /var/log
+r=0
+ok() { printf '  ok    %s\n' "$*"; }
+bad() { printf '  FAIL  %s\n' "$*"; r=1; }
+nft add table inet securityiq_isolation
+nft add chain inet securityiq_isolation output '{ type filter hook output priority 0; policy drop; }'
+nft add table inet decoy
+"$BG" --state-dir "$S" >/dev/null 2>&1; e=$?
+[ "$e" -eq 2 ] && nft list table inet securityiq_isolation >/dev/null 2>&1 && ok "refuses without --reason (exit 2), table kept" || bad "no --reason: exit $e"
+"$BG" --reason "CI-1 list" --list --state-dir "$S" >/dev/null 2>&1; e=$?
+[ "$e" -eq 0 ] && nft list table inet securityiq_isolation >/dev/null 2>&1 && [ -f "$S/isolation-intent.json" ] && ok "--list changes nothing" || bad "--list: exit $e"
+"$BG" --reason "CI-1 break-glass test" --state-dir "$S" >/dev/null 2>&1; e=$?
+[ "$e" -eq 0 ] && ok "release exits 0" || bad "release: exit $e"
+nft list table inet securityiq_isolation >/dev/null 2>&1 && bad "isolation table still loaded" || ok "inet securityiq_isolation deleted"
+nft list table inet decoy >/dev/null 2>&1 && ok "decoy table kept" || bad "decoy table deleted"
+[ ! -e "$S/isolation-intent.json" ] && ls "$S"/isolation-intent.json.breakglass-* >/dev/null 2>&1 && ok "isolation record moved aside" || bad "isolation record not moved aside"
+grep -q 'reason: CI-1 break-glass test' /var/log/securityiq/breakglass.log && grep -q 'removed: nftables table inet securityiq_isolation' /var/log/securityiq/breakglass.log &&
+  ok "breakglass.log names the reason and what was removed" || bad "breakglass.log incomplete"
+"$BG" --reason "CI-1 second run" --state-dir "$S" 2>&1 | grep -q 'nothing to release' && ok "second run: nothing to release" || bad "second run"
+exit $r
+BG
+  set +e
+  unshare -n -m bash "$WORK/bg.sh" "$BG" "$WORK/bg-state"
+  bgr=$?
+  set -e
+  [ "$bgr" -eq 0 ] || FAILS=$((FAILS + 1))
+else
+  skip "break-glass test needs root, unshare -n and nft"
 fi
 
 echo

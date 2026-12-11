@@ -12,6 +12,8 @@ on:
       - "scripts/package-*.sh"
       - "scripts/test-packaging.sh"
       - "scripts/install-agent.*"
+      - "scripts/windows/**"
+      - "scripts/linux/**"
   pull_request:
     paths:
       - "agent/**"
@@ -22,6 +24,8 @@ on:
       - "scripts/package-*.sh"
       - "scripts/test-packaging.sh"
       - "scripts/install-agent.*"
+      - "scripts/windows/**"
+      - "scripts/linux/**"
 
 permissions:
   contents: read
@@ -100,6 +104,33 @@ jobs:
         with:
           go-version-file: agent/securityiq-agent/go.mod
       - run: go test -count=1 ./...
+
+  windows-scripts:
+    # The Windows scripts we ship must parse under Windows PowerShell 5.1,
+    # and the isolation break-glass must remove exactly the SecurityIQ WFP
+    # objects (test-breakglass.ps1 adds them with the agent's GUIDs plus a
+    # decoy provider; PERMIT filters only, so the runner keeps its network).
+    name: windows scripts (parse, isolation break-glass, update signer)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: .
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: parse every .ps1 (Windows PowerShell 5.1)
+        run: |
+          $bad = 0
+          Get-ChildItem -Recurse -Include *.ps1 -Path scripts, packaging, agent | ForEach-Object {
+            $t = $null; $e = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$e)
+            if ($e) { $bad++; Write-Host "::error file=$($_.FullName)::$($e[0].Message) (line $($e[0].Extent.StartLineNumber))" } else { Write-Host "ok    $($_.FullName)" }
+          }
+          if ($bad) { exit 1 }
+      - name: isolation break-glass removes only SecurityIQ WFP objects
+        run: .\scripts\windows\test-breakglass.ps1
+      - name: self-update accepts a renewed signing certificate from the same issuing CA
+        run: .\scripts\windows\test-apply-update-signer.ps1
 
   macos-tests:
     name: test on macos

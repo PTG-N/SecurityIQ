@@ -160,6 +160,31 @@ remove() {
     # shellcheck disable=SC2086
     systemctl disable --now $UNITS >/dev/null 2>&1 || true
   fi
+  warn_if_isolated
+}
+
+# Removing the agent never releases a network isolation (DEPLOY-INTERNAL.md
+# section 14): a contained host stays contained until the console releases
+# it or IT runs the break-glass script. Say so loudly; change nothing.
+warn_if_isolated() {
+  isolated=""
+  if command -v nft >/dev/null 2>&1 && nft list table inet securityiq_isolation >/dev/null 2>&1; then
+    isolated="nftables table inet securityiq_isolation is loaded"
+  elif [ -f "$STATE/isolation-intent.json" ]; then
+    isolated="$STATE/isolation-intent.json records an isolation"
+  fi
+  [ -n "$isolated" ] || return 0
+  cat >&2 <<MSG
+securityiq-agent: WARNING: this host is NETWORK-ISOLATED by SecurityIQ
+($isolated). Removing the agent does NOT release the isolation: the host
+stays contained (until the next reboot on Linux, as nftables rules are not
+persistent). Release it from the SecurityIQ console before removing the
+agent, or, if the console cannot, run the break-glass procedure as root:
+  release-isolation-breakglass.sh --reason "<ticket> <why>"
+(scripts/linux/ in the release; docs/agent/DEPLOY-INTERNAL.md section 14).
+MSG
+  logger -t securityiq-agent -p auth.warning -- \
+    "agent removed while the host is network-isolated ($isolated); isolation left in place" 2>/dev/null || true
 }
 
 case "${1:-}" in

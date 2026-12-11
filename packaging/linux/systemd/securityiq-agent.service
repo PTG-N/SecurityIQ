@@ -63,6 +63,16 @@ Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # The CA pin is mandatory (review SR-05): the agent refuses to start without
 # it and never uses the system roots. The package install fails when no
 # ca.pem is provided, so this file exists on every installed host.
+# SELinux (RHEL 9 with packaging/linux/selinux loaded): a self-update renames
+# a new file over the binary, which then carries the /usr/bin default label
+# bin_t instead of securityiq_exec_t, and the agent would silently run
+# unconfined (docs/agent/proposals/release-selinux-update-label.md). Put the
+# file-context label back before every start, so the exec below transitions
+# into securityiq_t. "+": outside this unit's sandbox (ProtectSystem makes
+# /usr read-only here); "-": a host without restorecon (Ubuntu) or with
+# SELinux disabled carries on. Fixed path and arguments, no shell. -i skips
+# a missing .previous.
+ExecStartPre=-+/usr/sbin/restorecon -i /usr/bin/securityiq-agent /usr/bin/securityiq-agent.previous
 ExecStart=/usr/bin/securityiq-agent serve --ca /etc/securityiq/ca.pem
 Restart=always
 RestartSec=10

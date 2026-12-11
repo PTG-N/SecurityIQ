@@ -365,7 +365,11 @@ reinstall.
 | RHEL/Fedora | `sudo dnf remove securityiq-agent` | then `sudo rm -rf /etc/securityiq /var/lib/securityiq` |
 | Tarball | `sudo ./install.sh --uninstall` | `sudo ./install.sh --uninstall --purge` |
 
-Uninstalling stops the service first. If you remove everything, the device
+Uninstalling stops the service first. It **does not release a network
+isolation**: an isolated device stays isolated (Windows: persistent WFP
+filters; Linux: the nftables table until reboot) and the uninstaller prints
+and logs a warning. Release from the console first, or use the break-glass
+scripts (`docs/agent/DEPLOY-INTERNAL.md`, section 14a). If you remove everything, the device
 must enrol again with a new token. Also retire the device in the console.
 
 ## 8. Troubleshooting

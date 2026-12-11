@@ -27,8 +27,9 @@
     WINDOWS_SIGNING_CA_CHAIN       optional: PEM bundle of the issuing and
                                    root CA certificates (public; a variable),
                                    for a PFX exported without its chain
-    WINDOWS_SIGNING_THUMBPRINT     optional pin: SHA-1 thumbprint the
-                                   certificate in the PFX must have
+    WINDOWS_SIGNING_THUMBPRINT     optional pin: SHA-1 thumbprint(s) the
+                                   certificate in the PFX must have; a comma-
+                                   separated list is allowed (old + renewed)
 
   Fail closed: a missing secret, a PFX with no or several private keys, a
   certificate without the Code Signing EKU (1.3.6.1.5.5.7.3.3), an expired
@@ -117,8 +118,10 @@ function Import-SigningCert {
   $now = Get-Date
   if ($leaf.NotBefore -gt $now -or $leaf.NotAfter -lt $now) { throw "certificate $($leaf.Thumbprint) is not valid now ($($leaf.NotBefore) - $($leaf.NotAfter))" }
   if ($env:WINDOWS_SIGNING_THUMBPRINT) {
-    $pin = ($env:WINDOWS_SIGNING_THUMBPRINT -replace '[\s:]', '').ToUpperInvariant()
-    if ($pin -ne $leaf.Thumbprint) { throw "certificate thumbprint $($leaf.Thumbprint) does not match WINDOWS_SIGNING_THUMBPRINT" }
+    # A comma- or semicolon-separated list, so the variable can hold the old
+    # and the renewed certificate during a renewal.
+    $pins = @(($env:WINDOWS_SIGNING_THUMBPRINT -split '[,;]') | ForEach-Object { ($_ -replace '[\s:]', '').ToUpperInvariant() } | Where-Object { $_ })
+    if ($pins -notcontains $leaf.Thumbprint) { throw "certificate thumbprint $($leaf.Thumbprint) is not in WINDOWS_SIGNING_THUMBPRINT" }
   }
   if ($leaf.NotAfter -lt $now.AddDays(30)) {
     Write-Host "::warning::code-signing certificate expires $($leaf.NotAfter.ToString('u')): renew it (see docs/agent/DEPLOY-INTERNAL.md)"

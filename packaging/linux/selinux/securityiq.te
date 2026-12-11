@@ -197,3 +197,18 @@ optional_policy(`
 	allow securityiq_t systemd_resolved_var_run_t:sock_file write_sock_file_perms;
 	allow securityiq_t systemd_resolved_t:unix_stream_socket connectto;
 ')
+
+########################################################################
+# Self-update keeps the label (docs/agent/proposals/release-selinux-update-
+# label.md). The updater (securityiq-agent-update.service, running as
+# unconfined_service_t) writes /usr/bin/securityiq-agent.new and renames it
+# over the binary; a new file in /usr/bin would get bin_t. This named type
+# transition labels the .new file securityiq_exec_t when it is created, so
+# the rename keeps it. Two more layers cover a host where it does not apply:
+# securityiq.fc also matches .new and .previous, and the agent unit runs
+# `restorecon` on the binary before every start (ExecStartPre).
+require {
+	type unconfined_service_t;
+	type bin_t;
+}
+type_transition unconfined_service_t bin_t:file securityiq_exec_t "securityiq-agent.new";
