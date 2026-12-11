@@ -41,7 +41,8 @@ A lane that needs a contract change writes the proposal in
 | windows | `lane/windows` | `internal/modules/telemetry/*_windows.go`, `internal/modules/respond/*_windows.go`, `internal/sensors/etw/` | `telemetry`, `respond` |
 | linux | `lane/linux` | `internal/modules/telemetry/*_linux.go`, `internal/modules/respond/*_linux.go`, `internal/sensors/ebpf/` | `telemetry`, `respond` |
 | macos | `lane/macos` | `internal/modules/telemetry/*_darwin.go`, `internal/modules/respond/*_darwin.go`, `internal/sensors/esf/` | `telemetry`, `respond` |
-| control-plane | `lane/control-plane` | `services/security-api/src/modules/agent-control/`, new migrations, `dispatcher.service.ts` (`edr_delegate` and `agent_operation` branches only), the four agent-operation entries in `modules/response/action-catalogue.ts` (approved 9 Dec 2026) | — |
+| control-plane | `lane/control-plane` | `services/security-api/src/modules/agent-control/`, new migrations, `dispatcher.service.ts` (`edr_delegate` and `agent_operation` branches only), the four agent-operation entries in `modules/response/action-catalogue.ts` (approved 9 Dec 2026), the body limits in `main.ts` and the v1 agent-report flag in `modules/ingest` (decision 12, 11 Dec 2026) | — |
+| console | `lane/console` | `apps/security-web/src/app/agent-fleet/`, `apps/security-web/src/components/fleet/`, `apps/security-web/src/lib/fleet*.ts`, one nav entry in the existing shell (decision 12) | — |
 | patch | `lane/patch` | `internal/modules/patch/`, `internal/modules/software/` | `patch`, `software` |
 | prevent | `lane/prevent` | `internal/modules/prevent/`, `internal/modules/inventory/`, `agent/securityiq-agent/rules/` | `prevent`, `inventory` |
 | collect | `lane/collect` | `internal/modules/collect/`, `agent/securityiq-agent/catalogues/` | `collect` |
