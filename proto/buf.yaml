@@ -13,6 +13,9 @@ lint:
     - RPC_REQUEST_RESPONSE_UNIQUE
     - RPC_REQUEST_STANDARD_NAME
     - RPC_RESPONSE_STANDARD_NAME
+    # The service name is on the wire (gRPC path /securityiq.agent.v1.AgentControl/...)
+    # and in the server's agent-control module; renaming it breaks every agent.
+    - SERVICE_SUFFIX
 breaking:
   use:
     - FILE
