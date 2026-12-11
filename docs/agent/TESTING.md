@@ -1023,6 +1023,92 @@ Stop the agent and devcp (Ctrl+C). Zip `~/siq-test` **without**
 
 ---
 
+## Part D: Level 2 (pilot server) checks in the console
+
+For the Level-2 test against the pilot server (`docs/agent/DEPLOY-SERVER.md`)
+the same checks can be done in the web console instead of `curl`. Sign in
+as a user whose role holds the capability named in each step; a button you
+may not use is shown as "Requires …". A panel marked **API pending** means
+the server does not have that route yet
+(`docs/agent/proposals/console-missing-apis.md`): use the `curl` in
+DEPLOY-SERVER.md for that step.
+
+### D1. Readiness (`endpoint:agent_manage`)
+
+- **Do:** open **Agent Fleet** in the left menu. Press **Re-run readiness**.
+- **Pass:** the badge says **Ready** and no red problem is listed. Yellow
+  warnings are allowed but write them down.
+- **Send back:** a screenshot of the readiness card.
+
+### D2. Enrolment token (`endpoint:agent_manage`)
+
+- **Do:** **Enrolment tokens** → Kind *Reusable*, Label `pilot wave 1`,
+  Device group (e.g. `pilot-windows`), Max devices, Expires in 14 days →
+  **Create token**. Press **Copy**, store the token in the deployment tool,
+  then press **I have stored it: hide**.
+- **Pass:** the token is shown once, in the yellow box, and never again
+  (reload the page: the list shows the token without its value). An expiry
+  above 90 days is refused before sending.
+- **Send back:** a screenshot of the list (never of the token).
+
+### D3. Policy (`agent_policy:publish`)
+
+- **Do:** **Policies** → **Load pilot template**. Replace every `CHANGE-ME`
+  value. Set the device group or leave it empty for the tenant default.
+  **Review and publish…** → **Publish**.
+- **Pass:** the green note gives the new version and `devices_targeted`
+  above 0 once devices have enrolled (0 usually means a mistyped group).
+  An unknown section name is refused before sending.
+
+### D4. Enrol the pilot devices
+
+- **Do:** install the agent with the token from D2 (Parts A–C). Then
+  **Enrolment tokens** → the number under **Uses** → open each device.
+- **Pass:** each device page shows its states (Online), **Module health**
+  with every module `ok` or explained, and **Policy** applied = target.
+
+### D5. Rule bundle and hash set (`endpoint:agent_manage`)
+
+- **Do:** **Releases** → Kind *Rule bundle*, Version `2026.12.11.1`,
+  platform and arch `any`, choose the file → **Publish release**. Repeat
+  for *Hash set*. Then publish the same version again.
+- **Pass:** the first publish shows size and SHA-256; the repeat shows a
+  red **Refused: version not higher.** with the server's message. On a
+  device page, **Command key and releases** lists the new versions after
+  the next poll.
+
+### D6. Commands, evidence and release of isolation (`response:execute`)
+
+- **Do:** isolate a **VM** through the normal response flow (approval
+  gates; not from the Agent Fleet pages). Open the VM's device page.
+- **Pass:** **Recent commands** shows `ISOLATE_ENDPOINT` going issued →
+  delivered → (accepted →) succeeded, and the device shows **Isolated**.
+- **Do:** under **Reversals**, **Release isolation**, type a reason, issue.
+- **Pass:** a `RELEASE_ISOLATION` command appears and succeeds, the
+  Isolated state clears, and the audit log has `agent.reversal_issued`
+  with your reason. A blank reason is refused.
+- **Do:** after an approved `COLLECT_ARTEFACT`, **Evidence** (or the device
+  page) → **Download**.
+- **Pass:** the file downloads and the page shows the expected SHA-256;
+  the audit log has `agent.artefact_downloaded`.
+
+### D7. Key rotation (`config:write` and `endpoint:agent_manage`)
+
+- **Do:** with all pilot devices online, **Key rotation** → **Start
+  rotation…**, switch in 5 minutes, tick the box, **Start rotation**.
+- **Pass:** the page shows the switch time, the grace end 24 h later and
+  *Reporting new key* rising to all devices within a few polls.
+
+### D8. Revoke a device (`endpoint:agent_manage`)
+
+- **Do:** on a throw-away VM's device page, **Revoke device**, give a
+  reason and type the hostname.
+- **Pass:** the dialog reports certificates revoked and commands closed
+  (and warns if the device was isolated); the agent's next calls are
+  refused.
+
+---
+
 ## What each part proves
 
 | Area | Windows | Linux | Mac |
@@ -1035,3 +1121,4 @@ Stop the agent and devcp (Ctrl+C). Zip `~/siq-test` **without**
 | Command-key rotation (SR-22) | W13 | L9 | M11 |
 | CPU and memory budget | W14 | L10 | M12 |
 | Isolation (RISK) | W15, W16 | L11 | M13 |
+| Pilot server through the console (Level 2) | D1–D8 | D1–D8 | D1–D8 |
