@@ -106,6 +106,11 @@ function ResponseActionsCard({ deviceId, revoked }: { deviceId: string; revoked:
     onSuccess: (r, key) => { setNote(`${key}: ${r.dispatch?.detail ?? 'executed'}`); refresh(); },
   });
   const error = propose.error || approve.error || check.error || execute.error;
+  // The agent does not report isolation in its heartbeat yet
+  // (docs/agent/proposals/local-stack-heartbeat-isolated.md): derive it
+  // from the newest succeeded isolate / release command.
+  const commands = useCommands(deviceId);
+  const lastIso = (commands.data ?? []).find((c) => ['ISOLATE_ENDPOINT', 'RELEASE_ISOLATION'].includes(c.type) && c.status === 'succeeded');
 
   return (
     <Card title="Response actions (approval flow)">
@@ -136,6 +141,12 @@ function ResponseActionsCard({ deviceId, revoked }: { deviceId: string; revoked:
           </button>
         </Gate>
       </form>
+      {lastIso?.type === 'ISOLATE_ENDPOINT' && (
+        <Notice tone="warn" title="Isolated (from its last command).">
+          ISOLATE_ENDPOINT succeeded {formatTime(lastIso.finished_at ?? lastIso.issued_at)}: the device reaches only the control
+          plane. Release it under Reversals below.
+        </Notice>
+      )}
       {note && <Notice tone="info">{note}</Notice>}
       <ErrorText error={error} />
       {!can(CAP.caseRead) ? <Empty message="Listing response actions needs case:read." /> : !mine.length ? (
