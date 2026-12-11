@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -305,7 +306,7 @@ func TestPilotInit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "agent/other")); err == nil {
 		t.Error("copied a file that is not an agent binary")
 	}
-	if st, _ := os.Stat(filepath.Join(dir, "api/command-key.pem")); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(filepath.Join(dir, "api/command-key.pem")); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Errorf("command key mode %v", st.Mode().Perm())
 	}
 	ca, err := readCert(filepath.Join(dir, "agent/ca.pem"))
