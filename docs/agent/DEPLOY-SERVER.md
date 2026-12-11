@@ -195,6 +195,42 @@ limits, `AGENT_SESSION_*`, `AGENT_COMMAND_LIFETIME_SECONDS`,
 `AGENT_SOFTWARE_PUBLISH_TENANTS` stays empty unless software installs are in
 the pilot.
 
+**Legacy v1 posture endpoint (SR-01):** `INGEST_V1_AGENT_REPORT_ENABLED`
+defaults to `false`. Then `POST /api/v1/agent/report` answers **410 Gone**
+with a pointer to `POST /api/v1/agent-control/posture`, and its body is not
+read. Leave it `false` for the pilot: that endpoint is unauthenticated and
+writes into the tenant named `default`. Set `true` only while agents of the
+old generation still report there, and only in a deployment whose `default`
+tenant holds none of the pilot devices.
+
+### Request body limits (SR-15)
+
+`main.ts` installs one parser with a **256 KiB** limit for JSON and
+urlencoded bodies (`services/security-api/src/body-limits.ts`), and turns
+Nest's own parser off. Larger limits apply only on these routes:
+
+| Route | JSON limit | Why |
+| --- | --- | --- |
+| `POST /api/v1/agent-control/admin/policies` | 1 MiB | signed policy is capped at 256 KiB of section text; sections sent as JSON strings are escaped |
+| `POST /api/v1/agent/report` | 5 MiB, **only while** `INGEST_V1_AGENT_REPORT_ENABLED=true` | the old agents' posture batch (same cap as `agent-control/posture`) |
+
+Smaller or different on purpose:
+
+- `POST /api/v1/agent-control/enrol`: 64 KiB, raw bytes kept for the body
+  signature (unauthenticated).
+- Every other `/api/v1/agent-control/*` route except `admin/*` is not parsed
+  before authentication: `AgentRequestGuard` reads the body with the route's
+  own cap (session, events and posture 5 MiB; renew and upload-complete
+  64 KiB; upload chunks 4 MiB raw) after checking the device, its key and
+  certificate and the request signature.
+- Uploads (`admin/software-packages/*`, `admin/artifacts/*`) are streamed as
+  `application/octet-stream`; the JSON and form parsers never read them.
+
+A body over its limit gets `413` (`application/problem+json`, connection
+closed); invalid JSON gets `400` with a fixed title. Set the reverse proxy's
+own body limit at or above the largest of these (agent uploads: 4 MiB per
+chunk; software packages: `AGENT_SOFTWARE_PACKAGE_MAX_BYTES`).
+
 ---
 
 ## 4. Migrations

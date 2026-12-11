@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Headers, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/auth/capabilities.guard';
 import { EnrolDto, ReportBatchDto } from './ingest.dto';
 import { IngestService } from './ingest.service';
+import { IngestV1ReportEnabledGuard } from './ingest-flags';
 
 /**
  * The endpoint agent's only two endpoints.
@@ -34,9 +35,11 @@ export class IngestController {
     return this.ingest.deviceStatus(deviceId, signature, `/api/v1/agent/status/${deviceId}`);
   }
 
+  /** SR-01: 410 Gone unless INGEST_V1_AGENT_REPORT_ENABLED=true (ingest-flags.ts). */
   @Public()
   @Post('report')
-  @ApiOperation({ summary: 'Accept a batch of posture snapshots and rule results' })
+  @UseGuards(IngestV1ReportEnabledGuard)
+  @ApiOperation({ summary: 'Accept a batch of posture snapshots and rule results (off unless INGEST_V1_AGENT_REPORT_ENABLED=true)' })
   report(@Body() dto: ReportBatchDto) {
     return this.ingest.ingestBatch(dto.device_id, dto.reports ?? []);
   }
