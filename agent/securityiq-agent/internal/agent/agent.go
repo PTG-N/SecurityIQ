@@ -439,6 +439,14 @@ func (a *Agent) buildSession() (controlplane.SessionRequest, sentState) {
 		CommandResults: s.results, PolicyAck: s.ack, UpdateStatus: s.updates,
 		CommandKeySHA256: a.keys.CurrentSHA256(),
 	}
+	if iso := a.registry.IsolationStatus(); iso != nil {
+		rep := &controlplane.IsolationStatus{Isolated: iso.Isolated, Method: iso.Method}
+		if iso.Isolated && !iso.Since.IsZero() {
+			since := iso.Since.UTC()
+			rep.Since = &since
+		}
+		req.Heartbeat.Isolated, req.Heartbeat.Isolation = iso.Isolated, rep
+	}
 	if req.CommandResults == nil {
 		req.CommandResults = []controlplane.CommandResult{}
 	}

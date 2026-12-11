@@ -85,6 +85,41 @@ are described in "Command key rotation" below.
   not signed by the device beyond the request signature, which proves only
   that the enrolled key sent them.
 
+### Heartbeat isolation
+
+`Heartbeat.isolation` (proto `IsolationStatus`, field 9; core round 10,
+proposal `local-stack-heartbeat-isolated.md`) is the isolation-owning
+module's own report (`module.IsolationReporter`, implemented by `respond`):
+
+```
+heartbeat: { ..., isolated: bool,
+             isolation?: { isolated: bool, since?: RFC 3339, method?: "wfp" | "netsh" | "nft" | "pf" } }
+```
+
+- `isolation.isolated` comes from respond's persisted isolation record: true
+  exactly while an `ISOLATE_ENDPOINT` is in force and not released, also
+  after an agent restart (the record is what respond re-applies at start).
+  `since` is when that isolation took effect; `method` the mechanism that
+  enforces it now (`wfp`, the Windows `netsh` fallback, Linux `nft`, macOS
+  `pf`), absent when not isolated or not enforced since start (a failed
+  re-apply; respond's module health then says why).
+- The legacy `isolated` flag mirrors `isolation.isolated` when the report is
+  present.
+- `isolation` is **absent** when no module reports (older agents; respond not
+  started). The server then stores `isolation_reported = false` and resolves
+  isolation from the device's newest **succeeded** `ISOLATE_ENDPOINT` /
+  `RELEASE_ISOLATION` command (`isolation_source: "commands"`); with the
+  report it uses the report (`"heartbeat"`). One definition
+  (`services/security-api/.../wire/isolation.ts`) serves the device list
+  (`isolated`, `isolation`, the `isolated` state and filter), the fleet
+  overview count, `GET admin/devices/:id` (`isolation`) and the
+  revoke-while-isolated warning (`POST admin/devices/:id/revoke`:
+  `last_reported_isolated`, `isolation`, `warning`).
+- Like a command result, the report is self-reported (SR-24): it tells the
+  console what the agent believes, not that containment is verified.
+- The server ignores an unknown `method` and an unparsable `since` (stored as
+  NULL), never guesses them.
+
 ## Signing keys: Ed25519 or P-256 (decision 8)
 
 `EnrolResponse.command_public_key` is either a 32-byte raw Ed25519 key or a

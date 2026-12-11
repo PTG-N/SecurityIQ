@@ -143,6 +143,9 @@ func (r *darwinResponder) Isolate(ctx context.Context, allow []netip.Prefix) err
 	return r.fw.Isolate(ctx, allow)
 }
 
+// IsolationMethod: macOS isolation is the pf anchor.
+func (r *darwinResponder) IsolationMethod() string { return module.IsolationPF }
+
 // ReleaseIsolation flushes the anchor and drops the agent's pf reference.
 func (r *darwinResponder) ReleaseIsolation(ctx context.Context) error {
 	return r.fw.Release(ctx)

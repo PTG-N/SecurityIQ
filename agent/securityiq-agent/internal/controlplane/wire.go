@@ -76,6 +76,19 @@ type Heartbeat struct {
 	RSSBytes      uint64         `json:"rss_bytes"`
 	Isolated      bool           `json:"isolated"`
 	ClockSkewMs   int64          `json:"clock_skew_ms"`
+	// Isolation is the owning module's report (respond); absent when no
+	// module reports one (older agents, respond not started). Isolated
+	// mirrors Isolation.Isolated when present.
+	Isolation *IsolationStatus `json:"isolation,omitempty"`
+}
+
+// IsolationStatus mirrors the proto message: whether network isolation is
+// in force, since when, and the method enforcing it ("wfp", "netsh",
+// "nft", "pf"; empty when unknown).
+type IsolationStatus struct {
+	Isolated bool       `json:"isolated"`
+	Since    *time.Time `json:"since,omitempty"`
+	Method   string     `json:"method,omitempty"`
 }
 
 // CommandResult mirrors the proto message (status as enum name).

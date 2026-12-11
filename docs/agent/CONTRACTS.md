@@ -27,6 +27,21 @@ observes `file_create`, `file_modify`, `file_rename`, `file_delete` and
 `fim_change` for on-access scanning and ransomware heuristics. Observers
 never see their own events; a panicking observer is marked failed.
 
+A module may implement `module.IsolationReporter`
+(`IsolationStatus() *module.IsolationStatus`, `internal/module/isolation.go`)
+to report network isolation in every heartbeat (WIRE.md "Heartbeat
+isolation"). `respond` implements it from its persisted isolation record
+(`isolation-intent.json` under its StateDir): `Isolated` is true exactly
+while that record exists, i.e. an `ISOLATE_ENDPOINT` succeeded and no
+`RELEASE_ISOLATION` has since; it survives restarts and is the record Start
+re-applies. `Since` is the record's `isolated_at`; `Method` is the mechanism
+that applied it since start: `wfp`, `netsh` (Windows fallback), `nft`
+(Linux) or `pf` (macOS), empty when not isolated or when the re-apply
+failed (respond's health is then degraded). A corrupt record reports
+isolated with no since or method (never "not isolated"). Nil before Start:
+the heartbeat then carries no report. `Registry.IsolationStatus` merges
+reporters (any isolated wins; a panicking reporter counts as no report).
+
 ## Optional Runtime capabilities
 
 A module type-asserts its `module.Runtime` for these; each fails closed

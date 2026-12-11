@@ -254,6 +254,7 @@ agent-control ones, which must all be present, are:
 1735910000000-AgentArtefactUpload       1735970000000-AgentKeyResign
 1735920000000-AgentTenantSettings       1735980000000-AgentDeviceGroupPolicy
                                         1735990000000-AgentAutoQuarantine
+                                        1736000000000-AgentHeartbeatIsolation
 ```
 
 All are additive. Never run `migration:revert` on the pilot database. The
