@@ -202,6 +202,11 @@ export function loadAgentControlConfig(env: Record<string, string | undefined> =
     // certificate has quietly dropped half of its authentication.
     throw new Error('AGENT_REQUIRE_CLIENT_CERT=false is refused when NODE_ENV=production');
   }
+  if (production && (env.AGENT_DEV_ASSUMED_IDENTITY ?? '').trim() !== '') {
+    // Local pilot switch (wire/dev-identity.ts): identity attributes that
+    // were never observed must not feed the decision gates in production.
+    throw new Error('AGENT_DEV_ASSUMED_IDENTITY is refused when NODE_ENV=production');
+  }
   const backend = storageBackend(env.AGENT_STORAGE_BACKEND);
   return {
     production,

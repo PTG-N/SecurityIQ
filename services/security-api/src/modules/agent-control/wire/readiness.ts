@@ -128,6 +128,9 @@ export function configProblems(config: AgentControlConfig, env: Env): ReadinessP
   if (set(env, 'AZURE_CLIENT_SECRET') && production) {
     warn('dev_flags', 'AZURE_CLIENT_SECRET is set: Key Vault and Blob are reached with a standing client secret; prefer the managed identity (or workload identity).');
   }
+  if (set(env, 'AGENT_DEV_ASSUMED_IDENTITY')) {
+    err('dev_flags', 'AGENT_DEV_ASSUMED_IDENTITY is set: owner, business unit and network zone are assumed, not observed, and raise identity confidence (local pilot only).');
+  }
   if ((env.JWT_DEV_SECRET ?? '') === 'dev-only-not-for-any-shared-environment') {
     err('dev_flags', 'JWT_DEV_SECRET is the public development value.');
   }

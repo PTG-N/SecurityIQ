@@ -11,6 +11,7 @@ import {
   btn, btnDanger, btnPrimary, input, labelCls,
 } from '@/components/fleet/parts';
 import { EvidenceTable } from '@/components/fleet/EvidenceTable';
+import { DeviceActions } from '@/components/fleet/DeviceActions';
 import { fleet } from '@/lib/fleet';
 import {
   ADMIN, CAP, type DeviceCommand, type DeviceRevoked, type ReversalCandidate, actionKeyMap, commandTimeline,
@@ -139,6 +140,8 @@ export default function AgentFleetDevicePage() {
           </dl>
         </Card>
       </div>
+
+      <DeviceActions deviceId={deviceId} revoked={revoked} />
 
       <Card title="Reversals" className="scroll-mt-4" action={
         <Gate allowed={can(CAP.respond)} capability={CAP.respond}>

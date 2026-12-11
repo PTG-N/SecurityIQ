@@ -1,0 +1,224 @@
+# SecurityIQ LOCAL PILOT stack: one machine with Docker, console in the
+# browser, agents on this machine or on VMs. NOT FOR PRODUCTION: it runs the
+# API with development switches (dev sign-in, dev key files, assumed
+# identity attributes) that the API refuses with NODE_ENV=production.
+#
+# Use scripts/local-pilot.sh (Linux) or scripts/local-pilot.ps1 (Windows):
+# they create the state folder, set the variables below and wait for the
+# stack. Manual use, from the repository root:
+#
+#   docker compose -f deploy/local-pilot/docker-compose.yml run --rm local-pilot-init
+#   docker compose -f deploy/local-pilot/docker-compose.yml up -d --build
+#
+# Every secret, key and CA is generated on this machine by local-pilot-init
+# into deploy/local-pilot/.state (git-ignored). Nothing secret is in this
+# file or in an image.
+#
+# Variables (all optional):
+#   SIQ_PILOT_HOSTS   extra names/addresses for the agent proxy certificate
+#                     (the scripts put this machine's LAN address here)
+#   SIQ_HOST_UID      owner of .state/agent on Linux (the scripts set it)
+#   SIQ_API_PORT      8000   console -> API, bound to 127.0.0.1
+#   SIQ_WEB_PORT      3100   console, bound to 127.0.0.1
+#   SIQ_PROXY_PORT    8443   agents -> proxy, on every interface (VMs)
+#   SIQ_PILOT_SUBNET  172.30.231.0/24 and SIQ_PROXY_IP 172.30.231.10: the
+#                     proxy's fixed address, the only one the API trusts
+#                     X-Client-Cert-Sha256 from. Change both if the subnet
+#                     clashes with a network of yours.
+
+name: securityiq-local-pilot
+
+networks:
+  pilot:
+    ipam:
+      config:
+        - subnet: ${SIQ_PILOT_SUBNET:-172.30.231.0/24}
+
+volumes:
+  pgdata:
+  api-data:
+
+services:
+  # One-shot: keys, CAs, passwords, proxy certificate, agent binaries.
+  local-pilot-init:
+    build:
+      context: ../../agent/securityiq-agent
+      dockerfile: cmd/agentproxy/Dockerfile
+    image: securityiq-local-pilot/agentproxy:latest
+    user: "0"
+    command:
+      - pilot-init
+      - -state
+      - /state
+      - -hosts
+      - ${SIQ_PILOT_HOSTS:-}
+      - -host-uid
+      - ${SIQ_HOST_UID:--1}
+      - -agents
+      - /opt/agents
+    volumes:
+      - ./.state:/state
+    network_mode: none
+    restart: "no"
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: securityiq
+      POSTGRES_PASSWORD_FILE: /run/pilot-db/postgres-password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./.state/db:/run/pilot-db:ro
+    networks: [pilot]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d securityiq"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    depends_on:
+      local-pilot-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # One-shot: migrations as the owner, application role password, seed,
+  # the two local pilot users. Runs on every "up"; all steps are idempotent.
+  migrate:
+    build:
+      context: ../..
+      dockerfile: services/security-api/Dockerfile
+      target: migrate
+    image: securityiq-local-pilot/api-migrate:latest
+    command: ["node", "/local-pilot/migrate.mjs"]
+    environment:
+      NODE_ENV: development
+      SIQ_STATE_DIR: /state
+      SIQ_DB_HOST: postgres
+    volumes:
+      - ./.state/api:/state/api:ro
+      - ./node:/local-pilot:ro
+    networks: [pilot]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  security-api:
+    build:
+      context: ../..
+      dockerfile: services/security-api/Dockerfile
+      target: runtime
+    image: securityiq-local-pilot/api:latest
+    command: ["node", "/local-pilot/api.mjs"]
+    environment:
+      # Development mode on purpose (dev sign-in, dev file keys); every switch
+      # below that is development-only is refused by the API in production.
+      NODE_ENV: development
+      AUTH_MODE: dev
+      PORT: "8000"
+      SIQ_STATE_DIR: /state
+      SIQ_DB_HOST: postgres
+      GRAPH_PROJECTION_ENABLED: "false"   # Neo4j is optional; the agent flows do not use it
+      AI_MODE: rules
+      WEB_ORIGIN: http://localhost:${SIQ_WEB_PORT:-3100},http://127.0.0.1:${SIQ_WEB_PORT:-3100}
+      INGEST_V1_AGENT_REPORT_ENABLED: "false"
+      # Agent control plane (docs/agent/DEPLOY-SERVER.md section 3)
+      AGENT_COMMAND_KEY_PROVIDER: file
+      AGENT_COMMAND_KEY_FILE: /state/api/command-key.pem
+      AGENT_COMMAND_KEY_ROTATION_DIR: /data/rotated-command-keys
+      AGENT_DEVICE_CA_PROVIDER: file
+      AGENT_DEVICE_CA_KEY_FILE: /state/api/device-ca-key.pem
+      AGENT_DEVICE_CA_CERT_FILE: /state/api/device-ca.pem
+      AGENT_REQUIRE_CLIENT_CERT: "true"
+      AGENT_TRUSTED_PROXY_ADDRESSES: ${SIQ_PROXY_IP:-172.30.231.10}
+      AGENT_APPROVAL_MAX_AGE_MINUTES: "30"
+      AGENT_STORAGE_BACKEND: filesystem
+      AGENT_ARTIFACT_DIR: /data/artifacts
+      AGENT_ARTEFACT_UPLOAD_DIR: /data/uploads
+      # Local pilot only (wire/dev-identity.ts): test VMs have no CMDB owner,
+      # business unit or zone, so the identity gate (>= 75) could never pass.
+      AGENT_DEV_ASSUMED_IDENTITY: local pilot
+    volumes:
+      - ./.state/api:/state/api:ro
+      - ./node:/local-pilot:ro
+      - api-data:/data
+    ports:
+      - "127.0.0.1:${SIQ_API_PORT:-8000}:8000"
+    networks: [pilot]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/health').then(r=>r.json()).then(h=>process.exit(h.status==='ok'?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  security-web:
+    build:
+      context: ../..
+      dockerfile: apps/security-web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:${SIQ_API_PORT:-8000}
+        NEXT_PUBLIC_LOCAL_PILOT: "1"
+    image: securityiq-local-pilot/web:latest
+    ports:
+      - "127.0.0.1:${SIQ_WEB_PORT:-3100}:3100"
+    networks: [pilot]
+    depends_on:
+      security-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Run by the scripts after start-up (profile "tools", never by "up"):
+  # token, pilot policy, test YARA set, status (node/setup.mjs).
+  pilot-setup:
+    image: securityiq-local-pilot/api-migrate:latest
+    profiles: ["tools"]
+    command: ["node", "/local-pilot/setup.mjs", "up"]
+    environment:
+      NODE_ENV: development
+      SIQ_API_URL: http://security-api:8000
+      SIQ_ALLOW_HOSTS: ${SIQ_ALLOW_HOSTS:-}
+    volumes:
+      - ./node:/local-pilot:ro
+      - ../../agent/securityiq-agent/cmd/devcp/examples:/local-pilot-policy:ro
+    networks: [pilot]
+    restart: "no"
+
+  # mTLS front end for agents (DEPLOY-SERVER.md section 5). Its fixed
+  # address is AGENT_TRUSTED_PROXY_ADDRESSES above.
+  agentproxy:
+    image: securityiq-local-pilot/agentproxy:latest
+    command:
+      - serve
+      - -listen
+      - :8443
+      - -upstream
+      - http://security-api:8000
+      - -cert
+      - /state/proxy/server.pem
+      - -key
+      - /state/proxy/server-key.pem
+      - -client-ca
+      - /state/proxy/device-ca.pem
+    volumes:
+      - ./.state/proxy:/state/proxy:ro
+    ports:
+      - "${SIQ_PROXY_PORT:-8443}:8443"
+    networks:
+      pilot:
+        ipv4_address: ${SIQ_PROXY_IP:-172.30.231.10}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/agentproxy", "healthcheck", "-addr", "127.0.0.1:8443", "-ca", "/state/proxy/agent-tls-ca.pem"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      local-pilot-init:
+        condition: service_completed_successfully
+      security-api:
+        condition: service_healthy
+    restart: unless-stopped
