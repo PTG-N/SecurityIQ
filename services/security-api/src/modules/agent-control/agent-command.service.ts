@@ -21,6 +21,7 @@ import { AgentDeviceContext, bindTenant, returningRows, rfc3339 } from './agent-
 import { CommandKeyService, CommandKeyUnavailableError, DeviceKeyRefusedError } from './keys/command-key.service';
 import { CONSUME_APPROVAL_SQL, EXPLICIT_APPROVAL_SQL, GATED_APPROVAL_SQL } from './wire/approval-sql';
 import { approvalParamsMatch } from './wire/approval-binding';
+import { AUTO_QUARANTINE_ITEM_SQL, OPEN_OR_DONE_RESTORE_SQL } from './wire/auto-quarantine';
 import { NEWER_SAME_COMMAND_SQL, OPEN_OR_DONE_REVERSAL_SQL, REVERSAL_TYPES, SUPERSEDED_BY_KEY, planReversal } from './wire/reversal';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
@@ -599,6 +600,62 @@ export class AgentCommandService {
         reversalType: plan.type, reversalCommandId: command.id, params: plan.params, reason },
     });
     return { command, originalActionId: action!.id, originalCommandId: orig.id };
+  }
+
+  /**
+   * Decision 10 + 11: restore a file the agent quarantined AUTOMATICALLY.
+   * There is no response action to reverse, so the item must be one the
+   * device itself reported (agent_auto_quarantine, outcome quarantined, this
+   * tenant and device); the parameter is the quarantine id it reported,
+   * never caller input beyond picking the item. Like a reversal: one person
+   * with response:execute and a written reason (decision 11), audited
+   * (`agent.auto_quarantine_restore_issued`), the same reachability rule as
+   * any response command, and at most one RESTORE_FILE per item open or
+   * succeeded (whichever route issued it). The command's approval reference
+   * is the agent_auto_quarantine row id: what authorised the change being
+   * undone was the signed policy, recorded by that row.
+   */
+  async issueAutoQuarantineRestore(manager: EntityManager, input: {
+    tenantId: string; deviceId: string; quarantineId: string; reason: string; actor: string; lifetimeSeconds?: number;
+  }): Promise<{ command: AgentCommand; item: Record<string, any> }> {
+    const reason = String(input.reason ?? '').trim().slice(0, 500);
+    if (!reason) throw new BadRequestException('A reason is required to restore a quarantined file.');
+    const quarantineId = String(input.quarantineId ?? '');
+    const [item] = (await manager.query(AUTO_QUARANTINE_ITEM_SQL, [input.tenantId, input.deviceId, quarantineId.slice(0, 128)])) ?? [];
+    if (!item) throw new NotFoundException(`Device ${input.deviceId} has reported no automatic quarantine ${quarantineId.slice(0, 64)}.`);
+    if (item.outcome !== 'quarantined' || !UUID_RE.test(String(item.id))) {
+      throw new ConflictException('That automatic quarantine failed on the device; nothing was moved.');
+    }
+    const [open] = (await manager.query(OPEN_OR_DONE_RESTORE_SQL, [input.tenantId, input.deviceId, item.quarantine_id])) ?? [];
+    if (open) throw new ConflictException(`This file already has a RESTORE_FILE command (${open.id}, ${open.status}).`);
+
+    const hb = await manager.findOne(AgentHeartbeat, { where: { tenantId: input.tenantId, deviceId: input.deviceId } });
+    const agent = await manager.findOne(DeviceAgent, { where: { tenantId: input.tenantId, deviceId: input.deviceId } });
+    const eligibility = responseEligibility({
+      agentStatus: agent?.status ?? 'none', heartbeatReceivedAt: hb?.receivedAt ?? null, modules: hb?.moduleHealth ?? null,
+      supportedCommands: hb?.supportedCommands ?? null, commandType: 'RESTORE_FILE', now: new Date(),
+      maxHeartbeatAgeMs: this.config.respondHeartbeatMaxAgeSeconds * 1000,
+    });
+    if (!eligibility.eligible) throw new ConflictException(`The SecurityIQ agent cannot take RESTORE_FILE now: ${eligibility.reason}.`);
+
+    let command: AgentCommand;
+    try {
+      command = await this.issue(manager, {
+        tenantId: input.tenantId, deviceId: input.deviceId, type: 'RESTORE_FILE', params: { quarantineId: item.quarantine_id },
+        approvalRef: String(item.id), responseActionId: null, lifetimeSeconds: input.lifetimeSeconds, actor: input.actor,
+      }, { reversal: true });
+    } catch (err) {
+      if (err instanceof CommandRefusedError) throw new BadRequestException(err.message);
+      if (err instanceof CommandKeyUnavailableError) throw new ServiceUnavailableException(err.message);
+      throw err;
+    }
+    await this.audit.append(manager, {
+      tenantId: input.tenantId, actor: input.actor, action: 'agent.auto_quarantine_restore_issued',
+      targetType: 'agent_auto_quarantine', targetId: String(item.id),
+      payload: { deviceId: input.deviceId, quarantineId: item.quarantine_id, eventKey: item.event_key,
+        filePath: item.file_path, sha256: item.file_hash, detection: item.detection, commandId: command.id, reason },
+    });
+    return { command, item };
   }
 
   // ── Delivery ───────────────────────────────────────────────────────────

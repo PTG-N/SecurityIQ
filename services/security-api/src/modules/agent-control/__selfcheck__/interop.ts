@@ -63,6 +63,7 @@ import { commandSigningBytes, policySigningBytes } from '../wire/canonical';
 import { signCommand, toWireCommand } from '../wire/command-wire';
 import { deviceIdFromPublicKey, fromBase64, rawPublicKey, verifyEd25519 } from '../wire/ed25519';
 import { isInventoryHistory, validateEvent } from '../wire/events';
+import { toAutoQuarantineRow } from '../wire/auto-quarantine';
 import { precheckSignature, verifyRequestSignature } from '../wire/request-auth';
 import type { SignatureInput } from '../wire/request-auth';
 import { generateEnrolmentToken, hashEnrolmentToken, parseEnrolmentToken } from '../wire/tokens';
@@ -171,10 +172,18 @@ async function main() {
         assert.equal(json.schema_version.split('.')[0], '2');
         for (const e of json.events) assert.deepEqual(validateEvent(e, deviceId), [], e.event_type);
         assert.equal(isInventoryHistory(json.events[1].event_type), true);
+        // Decision 10: the Go automatic quarantine maps to an agent_auto_quarantine row.
+        assert.equal(json.events[2].automatic, true);
+        assert.deepEqual(toAutoQuarantineRow(json.events[2], 't'), {
+          tenant_id: 't', device_id: deviceId, event_key: json.events[2].event_key, outcome: 'quarantined',
+          quarantine_id: 'q0123456789abcdef01234567', file_path: '/home/a/evil', file_hash: 'ab'.repeat(32), file_size: 10,
+          detection: 'SIQ.Hash.Blocklist', detection_severity: 'critical', detected_by: 'prevent', detection_event_key: 'det-1',
+          error: null, hostname: null, occurred_at: json.events[2].occurred_at,
+        });
       }
     }
     ok('ts: the request signatures of the real Go controlplane.Client verify (enrol, renew, session, events, GET artefact); tampered copies fail');
-    ok('ts: Go CSRs verify (proof of possession, CN = device id); Go events (incl. inventory_change) pass server validation');
+    ok('ts: Go CSRs verify (proof of possession, CN = device id); Go events (incl. inventory_change and an automatic quarantine) pass server validation; the quarantine maps to its record');
 
     // ── 2. TypeScript signs, Go verifies — with every command key provider ──
     // Ed25519 and P-256 file keys (development) and the Key Vault EC-HSM key

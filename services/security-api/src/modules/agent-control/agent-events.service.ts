@@ -6,6 +6,7 @@ import {
   EVENT_SCHEMA_VERSION, MAX_BATCH_BYTES, MAX_EVENTS_PER_BATCH, WireEvent, isInventoryHistory, toChangeEventRow,
   toSecurityEventRow, validateEvent,
 } from './wire/events';
+import { AUTO_QUARANTINE_COLUMNS, INSERT_AUTO_QUARANTINE_SQL, toAutoQuarantineRow } from './wire/auto-quarantine';
 
 export interface UploadAck {
   accepted: number;
@@ -43,6 +44,11 @@ const MAX_REASONS = 20;
  * `inventory_change` events are asset-inventory history, not telemetry: they
  * are written to `change_event` (prior/current state) and never to
  * security_event, so detections, alerts and correlation never see them.
+ *
+ * An automatic quarantine (decision 10: `response_action`, `automatic: true`,
+ * `raw_event.action` QUARANTINE_FILE) is stored in security_event like any
+ * event AND recorded in `agent_auto_quarantine` (file, hash, detection,
+ * quarantine id), in the same transaction, for the console and RESTORE_FILE.
  */
 @Injectable()
 export class AgentEventsService {
@@ -61,12 +67,16 @@ export class AgentEventsService {
     const events: unknown[] = Array.isArray(batch.events) ? batch.events : [];
     if (events.length > MAX_EVENTS_PER_BATCH) throw new PayloadTooLargeException(`Batches are limited to ${MAX_EVENTS_PER_BATCH} events.`);
 
-    const { rows, changes, rejected, reasons } = AgentEventsService.prepare(device, batch, events);
+    const { rows, changes, autoQuarantines, rejected, reasons } = AgentEventsService.prepare(device, batch, events);
     if (rows.length || changes.length) {
       await withTenant(this.dataSource, device.tenantId, async (m) => {
         if (rows.length) await this.insert(m, rows);
         if (changes.length) await this.insertChanges(m, changes);
+        for (const q of autoQuarantines) await m.query(INSERT_AUTO_QUARANTINE_SQL, AUTO_QUARANTINE_COLUMNS.map((c) => q[c] ?? null));
       });
+    }
+    if (autoQuarantines.length) {
+      this.logger.log(`device ${device.deviceId}: ${autoQuarantines.length} automatic quarantine report(s)`);
     }
     if (rejected || Number(batch.dropped) > 0) {
       this.logger.warn(`device ${device.deviceId}: ${rows.length} accepted, ${rejected} rejected, ${Number(batch.dropped) || 0} dropped on device`);
@@ -78,6 +88,7 @@ export class AgentEventsService {
   static prepare(device: AgentDeviceContext, batch: Record<string, any>, events: unknown[]) {
     const rows: Record<string, unknown>[] = [];
     const changes: Record<string, unknown>[] = [];
+    const autoQuarantines: Record<string, unknown>[] = [];
     const reasons: string[] = [];
     const seen = new Set<string>();
     let rejected = 0;
@@ -98,8 +109,10 @@ export class AgentEventsService {
       };
       if (isInventoryHistory(ev.event_type)) changes.push(toChangeEventRow(ev, ctx));
       else rows.push(toSecurityEventRow(ev, ctx));
+      const aq = toAutoQuarantineRow(ev, device.tenantId);
+      if (aq) autoQuarantines.push(aq);
     });
-    return { rows, changes, rejected, reasons };
+    return { rows, changes, autoQuarantines, rejected, reasons };
   }
 
   private async insert(manager: EntityManager, rows: Record<string, unknown>[]): Promise<void> {
