@@ -27,6 +27,10 @@
 #     created, and refuse once the state is tampered with. Nothing on the
 #     host changes.
 # Nothing is written into the repository.
+# Whole file: `test && pass || fail` is exact here, pass() only prints and cannot fail.
+# shellcheck disable=SC2015
+# Whole file: $ in grep patterns and `sh -c` scripts is literal on purpose.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -45,6 +49,11 @@ pass() { printf '  ok    %s\n' "$*"; }
 fail() { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 skip() { printf '  skip  %s\n' "$*"; }
 check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
+# Like check, but shows the tool's findings when it fails (linters).
+check_shown() {
+  local what="$1" out; shift
+  if out="$("$@" 2>&1)"; then pass "$what"; else fail "$what"; printf '%s\n' "$out" | sed 's/^/        /'; fi
+}
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -71,8 +80,8 @@ BASH_LIBS=(scripts/sign/gpg-lib.sh)
 for f in "${SH_SCRIPTS[@]}"; do check "sh -n $f" sh -n "$ROOT/$f"; done
 for f in "${BASH_SCRIPTS[@]}" "${BASH_LIBS[@]}"; do check "bash -n $f" bash -n "$ROOT/$f"; done
 if command -v shellcheck >/dev/null 2>&1; then
-  for f in "${SH_SCRIPTS[@]}"; do check "shellcheck $f" shellcheck -s sh "$ROOT/$f"; done
-  for f in "${BASH_SCRIPTS[@]}" "${BASH_LIBS[@]}"; do check "shellcheck $f" shellcheck -s bash -x "$ROOT/$f"; done
+  for f in "${SH_SCRIPTS[@]}"; do check_shown "shellcheck $f" shellcheck -s sh "$ROOT/$f"; done
+  for f in "${BASH_SCRIPTS[@]}" "${BASH_LIBS[@]}"; do check_shown "shellcheck $f" shellcheck -s bash -x "$ROOT/$f"; done
 else
   skip "shellcheck not installed"
 fi
@@ -582,7 +591,8 @@ SANDBOX
   set +e
   # Any PEM certificate will do as a CA pin for the input checks: nothing
   # there connects successfully. The devcp part uses devcp's own CA.
-  CAPEM="$(ls /etc/ssl/certs/*.pem 2>/dev/null | head -n 1)"
+  CAPEM=""
+  for c in /etc/ssl/certs/*.pem; do [ -f "$c" ] && { CAPEM="$c"; break; }; done
   if [ -z "$CAPEM" ]; then
     CAPEM="$WORK/ca.pem"
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "$WORK/ca.key" -subj /CN=sandbox -days 1 -out "$CAPEM" >/dev/null 2>&1

@@ -363,7 +363,11 @@ export interface TokenForm {
 export interface TokenRequestBody {
   kind: TokenKind; label?: string; device_group?: string; max_devices?: number; expires_in_days: number;
 }
-export type Validated<T> = { ok: true; value: T; warnings: string[] } | { ok: false; errors: string[]; warnings: string[] };
+// Both branches name both fields: the web app compiles without strict, where
+// `if (!v.ok)` does not narrow a boolean discriminant.
+export type Validated<T> =
+  | { ok: true; value: T; errors?: undefined; warnings: string[] }
+  | { ok: false; value?: undefined; errors: string[]; warnings: string[] };
 
 export function validateTokenForm(f: TokenForm): Validated<TokenRequestBody> {
   const errors: string[] = [];
@@ -642,7 +646,7 @@ export function moduleHealthMatrix(devices: Array<{ module_health: ModuleHealth[
       m.set(h.module, row);
     }
   }
-  return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([module, states]) => ({ module, states }));
+  return Array.from(m.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([module, states]) => ({ module, states }));
 }
 
 export function healthTone(state: string): 'good' | 'warn' | 'bad' | 'muted' {

@@ -19,7 +19,7 @@ function currentByTarget(items: PolicySummary[]): PolicySummary[] {
     const cur = seen.get(k);
     if (!cur || BigInt(p.version) > BigInt(cur.version)) seen.set(k, p);
   }
-  return [...seen.values()].sort((a, b) => (a.device_group ?? '').localeCompare(b.device_group ?? ''));
+  return Array.from(seen.values()).sort((a, b) => (a.device_group ?? '').localeCompare(b.device_group ?? ''));
 }
 
 export default function AgentFleetPoliciesPage() {

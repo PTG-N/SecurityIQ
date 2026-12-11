@@ -568,6 +568,7 @@ func TestModulesGetControlPlaneEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer a.Close() // an open replay log stops TempDir cleanup on Windows
 	rt, ok := a.host.ForModule(probeModule("respond")).(module.ControlPlaneEndpoints)
 	if !ok {
 		t.Fatal("module runtime lacks module.ControlPlaneEndpoints")
@@ -595,6 +596,7 @@ func TestModulesLocalQuarantineIsRoutedAndFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer a.Close() // an open replay log stops TempDir cleanup on Windows
 	if a.host.Quarantine == nil {
 		t.Fatal("host has no quarantine route")
 	}

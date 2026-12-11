@@ -28,8 +28,9 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$VERSION" ] && [ -n "$OUT" ] && { [ -n "$BIN_ARM64" ] || [ -n "$BIN_AMD64" ]; } || {
-  echo "usage: $0 --version X.Y.Z --binary-arm64 PATH [--binary-amd64 PATH] --out DIR" >&2; exit 2; }
+if [ -z "$VERSION" ] || [ -z "$OUT" ] || { [ -z "$BIN_ARM64" ] && [ -z "$BIN_AMD64" ]; }; then
+  echo "usage: $0 --version X.Y.Z --binary-arm64 PATH [--binary-amd64 PATH] --out DIR" >&2; exit 2
+fi
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $VERSION" >&2; exit 2; }
 for t in pkgbuild productbuild codesign; do
   command -v "$t" >/dev/null 2>&1 || { echo "$t not found: build the .pkg on macOS" >&2; exit 1; }

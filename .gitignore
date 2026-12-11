@@ -31,6 +31,10 @@ id_rsa*
 *credentials*.json
 !**/node_modules/**
 
+# Velociraptor server config: holds the CA, frontend and gateway private keys.
+server.config.yaml
+**/server.config.yaml
+
 # Wazuh / GVM / AWX artifacts that may carry credentials
 wazuh-install-files.tar
 wazuh_envs

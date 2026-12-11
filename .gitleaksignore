@@ -1,0 +1,51 @@
+# gitleaks fingerprints (commit:file:rule:line) of findings reviewed on
+# 11 Dec 2026 and classified as NOT secrets. One line per finding, so the
+# same text anywhere else, or in a later commit, is still reported.
+# Real secrets are never listed here: remove them and rotate them.
+
+# Redaction tests (agent/securityiq-agent/internal/{events,modules/collect}): fake
+# credentials the redactor must mask: admin:S3cretPass, alice:Hunter2Pass,
+# AKIAABCDEFGHIJKLMNOP, ghp_abcdefghij.../ghp_Ab12Cd34Ef..., and a JWT whose
+# signature is base64 "signature_here". Not secrets; history cannot be rewritten.
+504322672930465728a191c01470c4844773fdda:agent/securityiq-agent/internal/modules/collect/redact_test.go:curl-auth-header:16
+504322672930465728a191c01470c4844773fdda:agent/securityiq-agent/internal/modules/collect/redact_test.go:curl-auth-user:16
+504322672930465728a191c01470c4844773fdda:agent/securityiq-agent/internal/modules/collect/redact_test.go:curl-auth-user:17
+504322672930465728a191c01470c4844773fdda:agent/securityiq-agent/internal/modules/collect/redact_test.go:curl-auth-user:74
+504322672930465728a191c01470c4844773fdda:agent/securityiq-agent/internal/modules/collect/redact_test.go:github-pat:33
+504322672930465728a191c01470c4844773fdda:agent/securityiq-agent/internal/modules/collect/redact_test.go:jwt:32
+73f8268d4cf1d2b98e98c6c5c95e26c7e079ee71:agent/securityiq-agent/internal/events/redact_test.go:aws-access-token:27
+73f8268d4cf1d2b98e98c6c5c95e26c7e079ee71:agent/securityiq-agent/internal/events/redact_test.go:curl-auth-header:18
+73f8268d4cf1d2b98e98c6c5c95e26c7e079ee71:agent/securityiq-agent/internal/events/redact_test.go:curl-auth-user:18
+73f8268d4cf1d2b98e98c6c5c95e26c7e079ee71:agent/securityiq-agent/internal/events/redact_test.go:github-pat:26
+78063b089afb09433416bf79f0ff12df33b59ff9:agent/securityiq-agent/internal/events/redact_test.go:aws-access-token:27
+78063b089afb09433416bf79f0ff12df33b59ff9:agent/securityiq-agent/internal/events/redact_test.go:curl-auth-header:18
+78063b089afb09433416bf79f0ff12df33b59ff9:agent/securityiq-agent/internal/events/redact_test.go:curl-auth-user:18
+78063b089afb09433416bf79f0ff12df33b59ff9:agent/securityiq-agent/internal/events/redact_test.go:github-pat:26
+bda0a1e13f5d02bacaba5297f7f71cf7f0de91a1:agent/securityiq-agent/internal/modules/collect/redact_test.go:curl-auth-header:16
+bda0a1e13f5d02bacaba5297f7f71cf7f0de91a1:agent/securityiq-agent/internal/modules/collect/redact_test.go:curl-auth-user:16
+bda0a1e13f5d02bacaba5297f7f71cf7f0de91a1:agent/securityiq-agent/internal/modules/collect/redact_test.go:curl-auth-user:17
+bda0a1e13f5d02bacaba5297f7f71cf7f0de91a1:agent/securityiq-agent/internal/modules/collect/redact_test.go:curl-auth-user:74
+bda0a1e13f5d02bacaba5297f7f71cf7f0de91a1:agent/securityiq-agent/internal/modules/collect/redact_test.go:github-pat:33
+bda0a1e13f5d02bacaba5297f7f71cf7f0de91a1:agent/securityiq-agent/internal/modules/collect/redact_test.go:jwt:32
+c3506106934061f9ea24474b07f4c4971f3530fa:agent/securityiq-agent/internal/events/redact_diff_test.go:aws-access-token:46
+c3506106934061f9ea24474b07f4c4971f3530fa:agent/securityiq-agent/internal/events/redact_diff_test.go:curl-auth-header:42
+c3506106934061f9ea24474b07f4c4971f3530fa:agent/securityiq-agent/internal/events/redact_diff_test.go:curl-auth-user:42
+c3506106934061f9ea24474b07f4c4971f3530fa:agent/securityiq-agent/internal/events/redact_diff_test.go:github-pat:46
+
+# Review proof-of-concept redaction tests under docs/agent/reviews: the same
+# fake admin:S3cretPass fixture.
+23459e948065b461b2b36cafd95d67c2ee2c8c0b:docs/agent/reviews/poc/unc_and_redaction_test.go:curl-auth-header:39
+23459e948065b461b2b36cafd95d67c2ee2c8c0b:docs/agent/reviews/poc/unc_and_redaction_test.go:curl-auth-user:39
+45b78404df1e077a8158b90366f92fdfc4d9985b:docs/agent/reviews/poc2/fuzz/redact_fuzz_test.go:curl-auth-header:15
+45b78404df1e077a8158b90366f92fdfc4d9985b:docs/agent/reviews/poc2/fuzz/redact_fuzz_test.go:curl-auth-user:15
+
+# agent-readiness.spec.ts: fake Azure account key (base64 of "SECRET-KEY-V...")
+# that the readiness check must reject.
+2a7e64d6990463de0f2a4eebc61285ecff37f867:services/security-api/src/modules/agent-control/agent-readiness.spec.ts:generic-api-key:101
+
+# docker-compose.tools.yml healthcheck: the Wazuh indexer's public default
+# admin:admin for the local, loopback-only dev stack (see the file's header).
+a152a06446402b8bb07aaa0b6727f8107a1ddbf9:docker-compose.tools.yml:curl-auth-user:59
+
+# greenbone-report.xml: asset_key is a scan-asset UUID, not a key.
+a152a06446402b8bb07aaa0b6727f8107a1ddbf9:greenbone-report.xml:generic-api-key:156

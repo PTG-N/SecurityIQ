@@ -86,8 +86,10 @@ fi
 safe_ancestor() {
   _a="$1"
   _s="$(stat_of "$_a")" || return 1
-  set -- $_s
-  _uid="$1"; _mode="$3"; shift 3; _type="$*"
+  # Split the fields with read, not an unquoted expansion (no globbing).
+  read -r _uid _gid _mode _type <<EOF
+$_s
+EOF
   if [ "$_uid" != 0 ] && [ "$_uid" != "$TUID" ]; then
     echo "secure-dir: $_a is owned by uid $_uid, not root" >&2
     return 1
@@ -136,10 +138,12 @@ untrusted_reason() {
   if [ -L "$DIR" ]; then echo "it is a symlink"; return; fi
   if [ ! -d "$DIR" ]; then echo "it is not a directory"; return; fi
   _s="$(stat_of "$DIR")" || { echo "cannot stat it"; return; }
-  set -- $_s
-  if [ "$1" != "$TUID" ]; then echo "it is owned by uid $1"; return; fi
-  if [ $((0$3 & 002)) -ne 0 ] || { [ $((0$3 & 020)) -ne 0 ] && [ "$2" != "$TGID" ]; }; then
-    echo "it is writable by others (mode $3)"; return
+  read -r _uid _gid _mode _type <<EOF
+$_s
+EOF
+  if [ "$_uid" != "$TUID" ]; then echo "it is owned by uid $_uid"; return; fi
+  if [ $((0$_mode & 002)) -ne 0 ] || { [ $((0$_mode & 020)) -ne 0 ] && [ "$_gid" != "$TGID" ]; }; then
+    echo "it is writable by others (mode $_mode)"; return
   fi
   if [ "$NOLINKS" -eq 1 ]; then
     _link="$(find "$DIR" -xdev -type l -print 2>&1 | head -n 1)" || _link="(find failed)"
@@ -182,8 +186,11 @@ chown -h "$TUID:$TGID" -- "$DIR" || die "cannot chown $DIR"
 chmod "$MODE" -- "$DIR" || die "cannot chmod $DIR"
 
 # Verify the result rather than trusting the commands above.
-set -- $(stat_of "$DIR")
+_s="$(stat_of "$DIR")" || die "cannot stat $DIR after the take-over"
+read -r _uid _gid _mode _type <<EOF
+$_s
+EOF
 want_mode="$(printf '%o' $((0$MODE)))"
-[ "$1" = "$TUID" ] && [ "$2" = "$TGID" ] && [ "$(printf '%o' $((0$3)))" = "$want_mode" ] ||
-  die "$DIR is $1:$2 mode $3 after the take-over, expected $TUID:$TGID $MODE"
+[ "$_uid" = "$TUID" ] && [ "$_gid" = "$TGID" ] && [ "$(printf '%o' $((0$_mode)))" = "$want_mode" ] ||
+  die "$DIR is $_uid:$_gid mode $_mode after the take-over, expected $TUID:$TGID $MODE"
 exit 0

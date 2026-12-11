@@ -37,6 +37,7 @@ import { CommonModule } from '../../common/common.module';
 import { TenancyModule } from '../../common/tenancy/tenancy.module';
 import appConfig from '../../config';
 import * as entities from '../../entities';
+import { PolicyEngineModule } from '../policy-engine/policy-engine.module';
 import { DispatcherService } from '../response/dispatcher.service';
 import { AgentCommandService } from './agent-command.service';
 import { AgentArtifactReleaseService } from './agent-artifact-release.service';
@@ -172,6 +173,8 @@ describeDb('agent-control e2e (Postgres)', () => {
         }),
         TenancyModule,
         CommonModule,
+        // Global in AppModule; the response module's DataSecurityModule needs it.
+        PolicyEngineModule,
         AgentControlModule,
       ],
     }).compile();
@@ -394,6 +397,8 @@ describeDb('agent-control e2e (Postgres)', () => {
     expect(revoked).toBe(1);
     await post('session', { heartbeat: hello.heartbeat }, { fingerprint: certFingerprint }).expect(401);
     await post('session', { heartbeat: hello.heartbeat }, { fingerprint: newFingerprint }).expect(200);
+    // The old certificate is revoked now: later tests talk as the renewed agent.
+    certFingerprint = newFingerprint;
   });
 
   it('fleet token (decision 9): concurrent enrolments never exceed max_devices; each use recorded', async () => {

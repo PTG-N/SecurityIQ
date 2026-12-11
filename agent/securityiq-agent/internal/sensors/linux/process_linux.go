@@ -234,6 +234,11 @@ func (s *ProcessSensor) readNetlink(ctx context.Context, pc *procConnector, q ch
 				case it.info.Exe == "" && !it.info.KernelThread():
 					// A zombie: stat is still there, exe and cmdline are not.
 					it.err = errExited
+					if it.info.PPID <= 0 {
+						// Being reaped: the kernel reports ppid 0 once the
+						// task is no longer alive. The fork event knows it.
+						it.info.PPID = parents[ev.TGID]
+					}
 				}
 				delete(parents, ev.TGID)
 			case ProcExit:

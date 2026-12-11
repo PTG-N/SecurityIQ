@@ -17,6 +17,8 @@
 #      createrepo_c): sign, rpmkeys OK, unsigned rpm refused by the repo
 #      builder, repomd.xml.asc verifies
 # CI runs it on ubuntu (1-3) and in the Fedora container (1, 2, 4).
+# Whole file: `test && pass || fail` is exact here, pass() only prints and cannot fail.
+# shellcheck disable=SC2015
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -133,8 +135,7 @@ if have dpkg-deb && { have apt-ftparchive || have dpkg-scanpackages; }; then
         -o APT::Architecture=amd64 -o APT::Sandbox::User=root -o Debug::NoLocking=1 \
         -o Acquire::Languages=none "$@"
     }
-    out="$(aptrun "$R/securityiq-archive-keyring.gpg" update 2>&1)"
-    if [ $? -eq 0 ] && ! printf '%s' "$out" | grep -Eq '^(W|E):'; then pass "apt-get update accepts the signed repository"; else fail "apt-get update: $out"; fi
+    if out="$(aptrun "$R/securityiq-archive-keyring.gpg" update 2>&1)" && ! printf '%s' "$out" | grep -Eq '^(W|E):'; then pass "apt-get update accepts the signed repository"; else fail "apt-get update: $out"; fi
     (cd "$WORK" && aptrun "$R/securityiq-archive-keyring.gpg" download securityiq-agent >/dev/null 2>&1) &&
       [ -f "$WORK/securityiq-agent_1.2.3_amd64.deb" ] && pass "apt-get download fetches the package" || fail "apt-get download failed"
     rm -rf "$A"
@@ -158,7 +159,8 @@ fi
 echo "4. rpm signing and yum repository"
 if have rpmbuild && have rpmsign && have rpmkeys; then
   bash "$ROOT/packaging/linux/build-packages.sh" --rpm --version 1.2.3 --arch amd64 --binary "$FAKEBIN" --out "$WORK/rpms" >/dev/null
-  RPM="$(ls "$WORK"/rpms/*.rpm | head -n 1)"
+  RPM=""
+  for r in "$WORK"/rpms/*.rpm; do [ -f "$r" ] && { RPM="$r"; break; }; done
   cp "$RPM" "$WORK/unsigned.rpm"
   ok_if "sign-rpms.sh signs and verifies"      "$S/sign-rpms.sh" "$RPM"
   DB="$WORK/rpmdb"; mkdir -p "$DB"; rpmkeys --dbpath "$DB" --initdb >/dev/null 2>&1

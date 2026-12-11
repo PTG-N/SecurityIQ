@@ -33,7 +33,12 @@ describe('SR-01: INGEST_V1_AGENT_REPORT_ENABLED', () => {
 
   it('off (false): still 410', () => {
     process.env.INGEST_V1_AGENT_REPORT_ENABLED = 'false';
-    expect(() => new IngestV1ReportEnabledGuard().canActivate()).toThrow(V1_AGENT_REPORT_GONE_MESSAGE);
+    // The guard throws a problem+json body, so the message is Nest's generic
+    // "Gone Exception"; the pointer to agent-control is in the response body.
+    let err: any;
+    try { new IngestV1ReportEnabledGuard().canActivate(); } catch (e) { err = e; }
+    expect(err?.getStatus()).toBe(410);
+    expect(err.getResponse()).toMatchObject({ status: 410, detail: V1_AGENT_REPORT_GONE_MESSAGE });
   });
 
   it('on (true): the route runs as before, with a 5 MiB body limit', () => {

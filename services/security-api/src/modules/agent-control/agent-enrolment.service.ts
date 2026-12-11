@@ -5,7 +5,7 @@ import {
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
-import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
+import { DataSource, EntityManager, FindOptionsWhere, IsNull, MoreThan } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
 import { AgentCertificate, AgentEnrolmentToken, AgentEnrolmentTokenUse, DeviceAgent, Endpoint } from '../../entities';
 import { AGENT_CONTROL_CONFIG, AgentControlConfig } from './agent-control.config';
@@ -342,7 +342,7 @@ export class AgentEnrolmentService {
         throw new BadRequestException('csr key does not match the enrolled device key.');
       }
 
-      const liveWhere = { tenantId: device.tenantId, deviceId: device.deviceId, status: 'issued', revokedAt: IsNull(), notAfter: MoreThan(now) };
+      const liveWhere: FindOptionsWhere<AgentCertificate> = { tenantId: device.tenantId, deviceId: device.deviceId, status: 'issued', revokedAt: IsNull(), notAfter: MoreThan(now) };
       const current = device.certificateFingerprint
         ? await manager.findOne(AgentCertificate, { where: { ...liveWhere, fingerprintSha256: device.certificateFingerprint } })
         : await manager.findOne(AgentCertificate, { where: liveWhere, order: { notAfter: 'DESC' } });
