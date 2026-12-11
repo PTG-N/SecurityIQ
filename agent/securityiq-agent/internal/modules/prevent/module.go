@@ -42,8 +42,11 @@ var (
 // YARA-subset rules), on-demand, scheduled and on-access scans, and
 // ransomware detection through canaries and a mass-modification heuristic.
 //
-// It never quarantines or deletes: a malicious verdict becomes a detection
-// event carrying the file hash, and the respond module acts on it.
+// It never deletes. A malicious verdict becomes a detection event carrying
+// the file hash; when prevent.auto_quarantine allows it (decision 10), the
+// module also asks the respond module, through module.LocalQuarantine, to
+// quarantine the file (autoquarantine.go). Otherwise the respond module
+// acts on it through an approved QUARANTINE_FILE.
 type Module struct {
 	mu      sync.Mutex
 	rt      module.Runtime
@@ -86,6 +89,8 @@ type Module struct {
 
 	// firstRunDelay is the minimum wait before the first scheduled scan.
 	firstRunDelay time.Duration
+	// autoQ is the automatic-quarantine rate cap (decision 10).
+	autoQ autoQLimiter
 }
 
 // New returns a module with default (empty) policy.
@@ -117,6 +122,16 @@ func (m *Module) Health() module.Health {
 	if d := m.dropped.Load(); d > 0 && h.State == module.Healthy {
 		h.State = module.Degraded
 		h.Detail = fmt.Sprintf("on-access queue dropped %d files", d)
+	}
+	if aq := m.pol.AutoQuarantine; aq.Enabled && h.State != module.Disabled {
+		if limited, n := m.autoQ.degraded(m.now(), aq.perHour()); limited {
+			detail := fmt.Sprintf("automatic quarantine paused: %d in the last hour reached max_per_hour %d; detections are reported only", n, aq.perHour())
+			if h.State == module.Healthy {
+				h.State, h.Detail = module.Degraded, detail
+			} else {
+				h.Detail += "; " + detail
+			}
+		}
 	}
 	return h
 }
@@ -272,7 +287,9 @@ func (m *Module) emit(e events.Event) {
 		return
 	}
 	now := m.now().UTC()
-	e.ID = events.NewID(now)
+	if e.ID == "" {
+		e.ID = events.NewID(now)
+	}
 	if e.OccurredAt.IsZero() {
 		e.OccurredAt = now
 	}
@@ -330,17 +347,25 @@ func (m *Module) emitFileResult(r FileResult, trigger, scanID, commandID string)
 	m.emit(events.Event{Type: events.ScanResult, Severity: sev, File: file, Rule: rule,
 		ResponseStatus: events.RespDetected, CommandID: commandID, Raw: raw})
 	if r.Verdict == VerdictMalicious {
-		// Detection only: QUARANTINE_FILE needs approval through the decision
-		// gates, and no policy allows automatic quarantine yet
-		// (docs/agent/proposals/prevent-auto-quarantine.md). The console can
-		// raise the approval with these parameters; for an archive member it
-		// is the archive on disk that is quarantined.
-		raw["recommended_action"] = map[string]interface{}{"type": "QUARANTINE_FILE",
+		// The console can raise an approved QUARANTINE_FILE with these
+		// parameters; for an archive member it is the archive on disk that
+		// is quarantined. When prevent.auto_quarantine allows it, the file
+		// is quarantined now (decision 10) and raw_event.auto_quarantine
+		// reports the outcome; respond emits the automatic response_action.
+		draw := make(map[string]interface{}, len(raw)+2)
+		for k, v := range raw {
+			draw[k] = v
+		}
+		draw["recommended_action"] = map[string]interface{}{"type": "QUARANTINE_FILE",
 			"params": map[string]interface{}{"path": r.Path, "sha256": r.SHA256}}
+		key := events.NewID(m.now())
+		if aq := m.autoQuarantine(r, top, key); aq != nil {
+			draw["auto_quarantine"] = aq
+		}
 		f2 := *file
 		r2 := *rule
-		m.emit(events.Event{Type: events.Detection, Severity: sev, File: &f2, Rule: &r2,
-			ResponseStatus: events.RespDetected, CommandID: commandID, Raw: raw})
+		m.emit(events.Event{ID: key, Type: events.Detection, Severity: sev, File: &f2, Rule: &r2,
+			ResponseStatus: events.RespDetected, CommandID: commandID, Raw: draw})
 	}
 }
 

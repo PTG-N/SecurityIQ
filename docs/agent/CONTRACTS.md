@@ -336,11 +336,31 @@ original command id and `raw_event.trigger: "isolation_reapply"`); only
 | `cache.enabled` | `true` | Clean-file cache for scheduled scans only (never on-access) |
 | `cache.max_entries` | 200000 | ≤ 1000000 |
 | `cache.max_age` | `168h` | `1h`–`720h` |
+| `auto_quarantine.enabled` | `false` | Decision 10. `true`: a detection at or above `min_severity` is quarantined at once through `module.LocalQuarantine` (respond's `QUARANTINE_FILE` path and store), without a command |
+| `auto_quarantine.min_severity` | `high` | `high` or `critical`; any other value refuses the policy. Only `hash` and `yara` findings of a `malicious` verdict count |
+| `auto_quarantine.max_per_hour` | 20 | 0–1000 (0 = default). Attempts in any rolling hour; beyond it detections are reported with `auto_quarantine.status: "rate_limited"` and health is `degraded` until the window has room |
+| `auto_quarantine.include_archives` | `false` | When the only qualifying findings are archive members, `true` quarantines the archive file itself; `false` reports only |
 
 Detections carry `raw_event.recommended_action` (`{"type":
 "QUARANTINE_FILE", "params": {path, sha256}}`) so the console can raise the
-gated command. Automatic quarantine is **not** allowed: it needs an
-architect decision (`proposals/prevent-auto-quarantine.md`).
+gated command.
+
+Automatic quarantine (decision 10, `auto_quarantine.enabled`) runs before
+the detection event is emitted, and the detection reports the outcome in
+`raw_event.auto_quarantine`: `{"status": "quarantined", "quarantine_id":
+"q…"}` (plus `"archive": true` for an archive), or `status` `skipped`,
+`rate_limited`, `changed` or `failed` with a `reason`. The key is absent
+when automatic quarantine is off. It is never attempted for a verdict
+other than `malicious`, heuristic findings (incomplete or unscannable
+content, archive bombs, `SIQ.Heuristics.Scan.Incomplete`), findings below
+`min_severity`, files under `allow_list.paths` or with an allow-listed
+hash, canaries or anything in an agent canary folder, or archive members
+unless `include_archives`. The file is hashed again just before the call
+(`changed` when it differs) and respond checks the moved file's hash once
+more. respond emits the `response_action` described in "Automatic response
+actions", whose `raw_event.detection_event_key` is the detection's
+`event_key`; `RESTORE_FILE` with the `quarantine_id` restores it (approval
+required as for any `RESTORE_FILE`).
 
 Default canary folders: `X:\$SecurityIQ-Canary\` on every Windows fixed
 drive (hidden + system), `/var/lib/securityiq/canary` on Linux and macOS.
