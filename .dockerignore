@@ -1,0 +1,21 @@
+# Build context for services/security-api/Dockerfile and
+# apps/security-web/Dockerfile (both build from the repository root).
+# Never send local state, secrets or build output into an image.
+.git
+**/node_modules
+**/.next
+**/dist
+**/*.tsbuildinfo
+deploy/local-pilot/.state
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/agent-state
+**/devcp-state
+bin
+greenbone
+wazuh
+netbird
+tools
+*.log
