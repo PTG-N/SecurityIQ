@@ -163,6 +163,9 @@ func cmdServe(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	o.Hosts = hosts
 	o.Out = stdout
+	// Tokens are printed only to an interactive terminal; redirected output
+	// (logs, the soak scripts' send-back folders) never holds one.
+	o.HideTokens = !isTerminal(stdout)
 	s, err := newServer(o)
 	if err != nil {
 		return err

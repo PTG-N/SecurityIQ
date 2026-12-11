@@ -1,7 +1,7 @@
 # Proposal (release lane): keep enrolment tokens out of the soak send-back folder
 
 **For:** core lane (`cmd/devcp/scripts/windows-soak.ps1`, `cmd/devcp`).
-**Status:** proposed 11 Dec 2026 (release round 6). No contract change.
+**Status:** applied by the core lane 11 Dec 2026: devcp prints tokens only to an interactive terminal (`HideTokens`); redirected output says `<hidden: run 'devcp token'>`. No contract change.
 
 ## Problem
 

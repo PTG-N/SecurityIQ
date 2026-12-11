@@ -45,6 +45,10 @@ type serveOptions struct {
 	AllowNonLoopback bool
 	PollHold         time.Duration // how long a session long poll is held (25 s)
 	Out              io.Writer
+	// HideTokens keeps enrolment tokens out of Out (they stay in the 0600
+	// enrolment.token file and `devcp token`). Set when Out is not a
+	// terminal, so logs and send-back folders never hold a token.
+	HideTokens bool
 	// Now, in tests, replaces the clock that decides which command key
 	// signs (rotate-key). Default time.Now.
 	Now func() time.Time
@@ -273,6 +277,9 @@ func (s *server) printInstructions() {
 	s.mu.Lock()
 	tok := s.token
 	s.mu.Unlock()
+	if s.opts.HideTokens {
+		tok = "<hidden: run 'devcp token'>"
+	}
 	fmt.Fprintf(s.opts.Out, `
 devcp is listening.
   agent API     %s   (command key %s)
@@ -578,8 +585,12 @@ func (s *server) handleEnrol(w http.ResponseWriter, r *http.Request) {
 	_ = writeFile0600(filepath.Join(s.opts.Dir, "enrolment.token"), []byte(next+"\n"))
 	writeJSON(w, controlplane.EnrolResponse{Accepted: true, TenantID: "devcp-test-tenant",
 		ClientCertificate: certPEM, CommandPublicKey: s.keys.activePub(), CertificateExpiresAt: notAfter.UTC()})
+	shown := next
+	if s.opts.HideTokens {
+		shown = "<hidden: run 'devcp token'>"
+	}
 	s.say("ENROL %s (%s, %s, agent %s) enrolled; next enrolment token: %s",
-		req.DeviceID, req.Hostname, req.Platform, req.AgentVersion, next)
+		req.DeviceID, req.Hostname, req.Platform, req.AgentVersion, shown)
 }
 
 func (s *server) handleRenew(w http.ResponseWriter, _ *http.Request, d *device, body []byte) {
