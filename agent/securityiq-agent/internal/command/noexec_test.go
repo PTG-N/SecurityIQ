@@ -31,6 +31,8 @@ var processSpawners = map[string]struct {
 	"internal/modules/respond/responder_windows.go": {1, "netsh.exe from System32 with fixed argument lists (isolation fallback)"},
 	"internal/sensors/esf/pf.go":                    {1, "pfctl with fixed arguments (macOS isolation)"},
 	"internal/sensors/linux/isolate_linux.go":       {2, "nft with a generated ruleset of validated prefixes (Linux isolation)"},
+	"internal/modules/webfilter/system_linux.go":    {1, "systemctl try-reload-or-restart systemd-resolved.service, fixed arguments (APPLY_DNS_FILTER)"},
+	"internal/modules/webfilter/system_darwin.go":   {1, "/usr/sbin/networksetup -listallnetworkservices / -getdnsservers / -setdnsservers with service names from its own output (APPLY_DNS_FILTER)"},
 }
 
 // spawnCalls are selector calls that start a process without os/exec.

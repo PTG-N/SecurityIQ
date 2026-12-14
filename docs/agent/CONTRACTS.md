@@ -246,6 +246,7 @@ and fails if a key is missing from the table of its section below.
 | `software` | patch lane | ignored | `patch-policy.md` |
 | `collect` | collect lane | **refused** | `collect-policy-and-catalogue.md` |
 | `access` | ztna lane | ignored | `ztna-contracts.md` |
+| `webfilter` | ztna lane | ignored | `ztna-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -523,6 +524,33 @@ matches no app is refused locally (`not_an_app`), and every connection is
 refused locally while `module.IsolationView` reports isolation
 (`device_isolated`). One `access_connection` event per connection (refusals
 deduplicated per target and reason for 10 s).
+
+### `webfilter`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | Off (or no section): no listener, health `disabled`; `APPLY_DNS_FILTER` then fails |
+| `listen` | `127.0.0.1:53` | Loopback address and port (UDP and TCP). `APPLY_DNS_FILTER` on Windows and macOS needs port 53 |
+| `upstreams` | none | 1–8 IP addresses with optional `:port` (default 53), tried in order. **Required when enabled**: the filter never guesses its resolvers. The listen address itself is refused |
+| `upstream_timeout` | `2s` | 100ms–10s per upstream |
+| `blocked_categories` | `[]` | ≤ 256 names `[a-z0-9][a-z0-9_-]{0,63}`, looked up in the signed `ARTIFACT_KIND_WEB_CATEGORIES` list. Without an installed list nothing is blocked by category (health says so) |
+| `block_domains` | `[]` | ≤ 100,000 domains; each covers its subdomains (a leading `*.` is accepted and means the same) |
+| `allow_domains` | `[]` | Same syntax; wins over block lists, categories, safe search and the CNAME check |
+| `safe_search` | `false` | Google, Bing, YouTube and DuckDuckGo answered with a CNAME to their enforcement names (`ZTNA-SWG-DESIGN.md` 5.1) |
+| `block_ipv4` | `0.0.0.0` | A answer for a blocked name (e.g. an internal block page) |
+| `block_ipv6` | `::` | AAAA answer; other types get NODATA |
+| `block_ttl` | 60 | 0–86400 seconds |
+| `log_queries` | `blocked` | `none`, `blocked` or `all`: which queries emit `dns_query` (optional type, shed first) |
+| `sni.enabled` | `false` | Run the SNI-checking CONNECT proxy (no TLS interception); point `access.pac_default` at it |
+| `sni.listen` | `127.0.0.1:3129` | Loopback only |
+
+A forwarded answer whose CNAME chain reaches a blocked name is replaced by
+the block answer (`reason: cname`). When every upstream fails the client
+gets `SERVFAIL` and health is `degraded` until an answer succeeds; blocked
+names are answered locally whatever the upstreams do (also while
+isolated). The category list is re-read every 5 minutes; one that fails
+to verify or parse is refused, the previous stays (health `degraded`).
+`web_block` at most once per name, method and reason per minute.
 
 ## Command support by OS
 

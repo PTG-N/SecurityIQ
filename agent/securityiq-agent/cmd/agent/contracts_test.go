@@ -23,6 +23,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/respond"
 	"github.com/securityiq/agent/internal/modules/software"
 	"github.com/securityiq/agent/internal/modules/telemetry"
+	"github.com/securityiq/agent/internal/modules/webfilter"
 )
 
 func contractsDoc(t *testing.T) string {
@@ -105,6 +106,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"software":  software.Config{},
 		"collect":   collect.Policy{},
 		"access":    access.Config{},
+		"webfilter": webfilter.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
