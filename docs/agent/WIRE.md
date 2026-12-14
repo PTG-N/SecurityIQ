@@ -345,7 +345,7 @@ Server rules before issuing a command:
 ## Artefact signature (security review SR-07)
 
 Every pushed artefact kind (agent binary, rule bundle, YARA set, patch and
-query catalogues, hash set) is signed over length-prefixed fields, each
+query catalogues, hash set, web categories) is signed over length-prefixed fields, each
 `<decimal byte length>:<bytes>\n`, in this order:
 
 1. the literal `securityiq-artifact-v1`

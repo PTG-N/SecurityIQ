@@ -192,7 +192,13 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1735980000000-AgentDeviceGroupPolicy', marker: `${col('agent_policy', 'device_group')} AND ${col('device_agent', 'device_group')}` },
   { name: '1735990000000-AgentAutoQuarantine', marker: `to_regclass('public.agent_auto_quarantine') IS NOT NULL` },
   { name: '1736000000000-AgentHeartbeatIsolation', marker: col('agent_heartbeat', 'isolation_reported') },
+  { name: '1736010000000-AgentWebCategoriesKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_WEB_CATEGORIES') },
 ];
+
+/** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */
+function checkMentions(table: string, value: string): string {
+  return `EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.${table}') AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%${value}%')`;
+}
 
 function col(table: string, column: string): string {
   return `EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.${table}') AND attname = '${column}' AND NOT attisdropped)`;

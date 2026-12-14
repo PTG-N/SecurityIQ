@@ -57,7 +57,9 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 
 `ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
 `ARTIFACT_KIND_RULE_BUNDLE`, `_YARA_SET`, `_PATCH_CATALOGUE`,
-`_QUERY_CATALOGUE` and `_HASH_SET` (new, proto value 8). Agent binaries and
+`_QUERY_CATALOGUE`, `_HASH_SET` (proto value 8) and `_WEB_CATEGORIES`
+(proto value 9, decision 14: webfilter category lists, format
+`securityiq.web-categories/v1`, at most 50 MB; `ZTNA-SWG-DESIGN.md` 5.4). Agent binaries and
 software packages are refused. `module.ErrNoArtefact` means nothing of that
 kind is installed (use built-in defaults); any other error means an
 artefact exists but did not verify, and the module must refuse it, never
