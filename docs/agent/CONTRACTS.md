@@ -17,6 +17,7 @@ code wins and this file is the bug.
 | `software` | patch | Installed-software inventory with allow/deny drift (`policy_drift`); approved install and uninstall from the signed package catalogue | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` |
 | `collect` | collect | Approved queries (osquery replacement, no SQL) and forensic artefact bundles (Velociraptor replacement) | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` |
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
+| `access` | ztna | Private access (ZPA replacement, decision 14): loopback HTTP/CONNECT proxy with PAC, SOCKS5 and per-app forwards; each connection is one HTTP/2 stream to an access gateway over mTLS (`ZTNA-SWG-DESIGN.md`) | — |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -242,6 +243,7 @@ and fails if a key is missing from the table of its section below.
 | `patch` | patch lane | ignored | `patch-policy.md` |
 | `software` | patch lane | ignored | `patch-policy.md` |
 | `collect` | collect lane | **refused** | `collect-policy-and-catalogue.md` |
+| `access` | ztna lane | ignored | `ztna-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -487,6 +489,38 @@ no SQL, path, program or argument field) are specified in
 `proposals/collect-policy-and-catalogue.md` §2–4. `COLLECT_ARTEFACT`
 returns `accepted`, completes with the bundle summary, then uploads the
 bundle (WIRE.md "Artefact upload").
+
+### `access`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | Off (or no section): no listeners, health `disabled` |
+| `http_listen` | `127.0.0.1:3128` | Loopback only (`127.0.0.1`, `::1`), else the section is refused. HTTP proxy: `CONNECT host:port`, absolute-URI `http://` requests, and `GET /proxy.pac` |
+| `socks_listen` | `127.0.0.1:1080` | Loopback only. SOCKS5 CONNECT, no authentication, names passed unresolved |
+| `pac_default` | `DIRECT` | What the PAC returns for non-app hosts: `;`-separated `DIRECT` or `PROXY`/`SOCKS`/`SOCKS5` on a loopback address (e.g. the webfilter SNI proxy) |
+| `gateways` | `[]` | ≤ 16. Apps need at least one when enabled |
+| `gateways.id` | — | `[a-z0-9][a-z0-9._-]{0,63}`, unique |
+| `gateways.address` | — | `host:port` the device dials |
+| `gateways.server_name` | — | Name or IP the gateway certificate must hold |
+| `gateways.certificate_pem` | — | The gateway's own certificate, registered with the control plane; the **only** trust anchor for that gateway (`module.GatewayDialer`). Missing refuses the section |
+| `apps` | `[]` | ≤ 512 |
+| `apps.id` | — | Same shape as gateway ids, unique |
+| `apps.name` | — | Display name |
+| `apps.hosts` | — | 1–64: exact names, `*.suffix` (two labels or more after `*.`), IP addresses, CIDR blocks (not `/0`). Names match names only; IPs match IP and CIDR entries only |
+| `apps.ports` | — | 1–64: numbers or `"a-b"` ranges |
+| `apps.gateways` | all | Gateway ids that serve the app, tried in `gateways` order; failover only when a gateway is unreachable, never after a refusal |
+| `forwards` | `[]` | ≤ 64 per-app loopback forwards |
+| `forwards.listen` | — | Loopback address, unique, not a proxy port |
+| `forwards.app` | — | An app id |
+| `forwards.target` | — | `host:port` inside that app |
+| `connect_timeout` | `20s` | 1s–2m: TLS to the gateway and its answer |
+
+The apps here are a routing table, not an authorisation: the gateway
+decides every connection from its own signed access policy. A target that
+matches no app is refused locally (`not_an_app`), and every connection is
+refused locally while `module.IsolationView` reports isolation
+(`device_isolated`). One `access_connection` event per connection (refusals
+deduplicated per target and reason for 10 s).
 
 ## Command support by OS
 

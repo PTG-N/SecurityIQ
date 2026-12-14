@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
@@ -26,5 +27,6 @@ func laneModules() []module.Module {
 		patch.New(),     // patch lane
 		software.New(),  // patch lane
 		collect.New(),   // collect lane
+		access.New(),    // ztna lane (decision 14)
 	}
 }

@@ -370,3 +370,10 @@ func (r *idleReader) stalled() bool {
 	defer r.mu.Unlock()
 	return r.last.IsZero() || time.Since(r.last) >= r.d
 }
+
+// Call sends a signed JSON request to apiPrefix+path (for example
+// "access-gateway/session"), with the same pinned CA, client certificate
+// and request signature as every other call. Used by cmd/accessgw.
+func (c *Client) Call(ctx context.Context, method, path string, body, out interface{}, timeout time.Duration) error {
+	return c.do(ctx, method, path, body, out, timeout)
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
@@ -103,6 +104,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"patch":     patch.Config{},
 		"software":  software.Config{},
 		"collect":   collect.Policy{},
+		"access":    access.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
