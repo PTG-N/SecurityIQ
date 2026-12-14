@@ -1,0 +1,13 @@
+{
+  "format": "securityiq.vuln-bundle/v1",
+  "created_at": "2026-12-14T00:00:00Z",
+  "description": "CI fixture: one synthetic advisory for the synthetic package siq-vuln-fixture",
+  "files": [
+    {
+      "path": "osv/siq-vuln-fixture.json",
+      "feed": "osv",
+      "sha256": "4704b7970f2731e4d6f88ef475708c1ee8e46819f317a732d8240dffae0ccd8e",
+      "scope": "delta"
+    }
+  ]
+}

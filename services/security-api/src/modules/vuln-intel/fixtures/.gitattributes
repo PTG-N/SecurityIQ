@@ -1,0 +1,2 @@
+# Hashes in the bundle manifests cover the exact bytes: never convert line endings.
+* -text
