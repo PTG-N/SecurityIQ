@@ -18,12 +18,21 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
       .toEqual(new Set(['CrowdStrike Falcon', 'Zscaler', 'ManageEngine Endpoint Central']));
   });
 
-  it('keeps vulnerability scanning and ZTNA/SWG as gaps with a decision pending', () => {
-    for (const module of ['Falcon Spotlight', 'Platform Bundle (ZIA + ZPA)']) {
-      expect(find(module).status).toBe('gap');
-      expect(find(module).decisionPending).toBe(true);
-    }
+  it('keeps vulnerability scanning as a gap with a decision pending', () => {
+    expect(find('Falcon Spotlight').status).toBe('gap');
+    expect(find('Falcon Spotlight').decisionPending).toBe(true);
     expect(find('Falcon Spotlight').shortfall).toMatch(/CVE matching is not built yet/);
+  });
+
+  it('claims ZTNA/SWG only as partial, naming what the incumbent does that we do not (decision 14)', () => {
+    const z = find('Platform Bundle (ZIA + ZPA)');
+    expect(z.status).toBe('partial');
+    expect(z.decisionPending).toBe(false);
+    expect(z.agentModules).toEqual(['access', 'webfilter']);
+    for (const gap of [/PoP/, /no TLS/, /DLP/, /CASB/, /Managed devices only/, /relay is phase 2/]) expect(z.shortfall).toMatch(gap);
+    expect(find('Cyber Threat Protection').status).toBe('partial');
+    expect(find('Cyber Threat Protection').shortfall).toMatch(/No file sandbox and no IPS/);
+    expect(find('Browser Isolation').status).toBe('gap');
   });
 
   it('does not claim NGAV or EDR coverage beyond partial', () => {
@@ -33,7 +42,8 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
   });
 
   it('only names agent modules that exist', () => {
-    const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent']);
+    const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
+      'access', 'webfilter']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

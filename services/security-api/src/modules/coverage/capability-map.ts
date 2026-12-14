@@ -24,7 +24,9 @@ export type CoverageStatus =
   | 'out_of_scope';
 
 export type AgentModule =
-  | 'telemetry' | 'prevent' | 'respond' | 'inventory' | 'patch' | 'software' | 'collect' | 'posture' | 'agent';
+  | 'telemetry' | 'prevent' | 'respond' | 'inventory' | 'patch' | 'software' | 'collect' | 'posture' | 'agent'
+  // Decision 14 (batch Z): private access and web filtering.
+  | 'access' | 'webfilter';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -121,17 +123,28 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
   {
     domain: 'network_web_security', incumbent: 'Zscaler', module: 'Platform Bundle (ZIA + ZPA)',
     monitoringFunction: 'Secure web gateway, zero-trust network access, DLP, CASB',
-    securityIq: 'None. The agent does not proxy web traffic or broker application access.',
-    agentModules: [], status: 'gap', decisionPending: true,
-    shortfall: 'SWG and ZTNA are gaps — decision pending (build, buy, or keep the incumbent). DLP and CASB are not planned.',
+    securityIq: 'Decision 14, batch Z (docs/agent/ZTNA-SWG-DESIGN.md). Private access: access module (loopback PAC/CONNECT, SOCKS5 '
+      + 'and per-app forwards; each connection one HTTP/2 stream over mTLS to a SecurityIQ access gateway) and accessgw, which '
+      + 'decides every connection from command-key-signed policy (app, device group, signed-in users, isolation, posture, agent '
+      + 'health) and closes open connections a refresh denies. Web filtering: webfilter module (loopback DNS filter with block '
+      + 'and allow lists, signed category lists, safe search, CNAME-cloaking check; optional SNI check). Console: Access.',
+    agentModules: ['access', 'webfilter'], status: 'partial', decisionPending: false,
+    shortfall: 'No global PoP network: we run our own gateways, and phase 1 needs the device to reach the gateway directly '
+      + '(corporate network or VPN); the no-inbound-port relay is phase 2. TCP apps only, and only for clients that use the proxy, '
+      + 'SOCKS or a forward (no transparent capture without a network driver). Web filtering is DNS and SNI only: no TLS '
+      + 'inspection, URL paths, DLP, sandboxing or CASB, and an application with its own DNS-over-HTTPS bypasses it. Per-user '
+      + 'rules use the users logged in on the device, not an IdP login per connection. Managed devices only. Category data is '
+      + 'only as good as the list we publish. Unit, integration and local-pilot tests only; no VM run.',
     dimension: 'D4',
   },
   {
     domain: 'network_web_security', incumbent: 'Zscaler', module: 'Cyber Threat Protection',
     monitoringFunction: 'Sandbox detonation, IPS, DNS security',
-    securityIq: 'telemetry records DNS queries on Windows and Linux for investigation. Nothing is blocked.',
-    agentModules: ['telemetry'], status: 'gap', decisionPending: true,
-    shortfall: 'No sandbox, no IPS and no DNS blocking; part of the pending SWG decision.',
+    securityIq: 'webfilter blocks DNS lookups of listed and categorised domains (including malware and phishing categories from '
+      + 'the signed category list) and of names whose CNAME chain reaches one. telemetry records DNS queries on Windows and Linux.',
+    agentModules: ['webfilter', 'telemetry'], status: 'partial', decisionPending: true,
+    shortfall: 'DNS (and optional SNI) blocking only. No file sandbox and no IPS: no decision has been taken on either. Threat '
+      + 'domains are only as current as the category list we publish.',
     dimension: 'D4',
   },
   {
@@ -154,7 +167,8 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     monitoringFunction: 'Unified admin console',
     securityIq: 'The SecurityIQ console: Agent Fleet (enrolment, signed policies, releases, commands), endpoint pages, risk, audit.',
     agentModules: [], status: 'covered', decisionPending: false,
-    shortfall: 'Covers endpoints only; there is no network-security policy to administer until the SWG/ZTNA decision.',
+    shortfall: 'The Access section administers private apps, gateways, access rules and shows connections and web blocks; '
+      + 'web-filter lists are set in the signed agent policy (no list editor yet).',
   },
 
   // ── ManageEngine Endpoint Central: patch and asset management ──────────────
@@ -231,8 +245,9 @@ export const SECURITYIQ_CONTRIBUTION = [
 
 export const COVERAGE_NOTE =
   'Each incumbent module against the SecurityIQ agent module that replaces it. Endpoint security is partly covered and '
-  + 'mostly not yet run on real machines (docs/agent/STATUS.md). Vulnerability scanning and ZTNA/SWG are gaps with a '
-  + 'decision pending; nothing here claims coverage that is not built.';
+  + 'mostly not yet run on real machines (docs/agent/STATUS.md). Private access and DNS/SNI web filtering are built in user '
+  + 'mode (decision 14) with named gaps against the incumbent; vulnerability scanning is a gap with a decision pending. '
+  + 'Nothing here claims coverage that is not built.';
 
 export function coverageSummary() {
   const by = (status: CoverageStatus) => CAPABILITY_MAP.filter((c) => c.status === status).length;
