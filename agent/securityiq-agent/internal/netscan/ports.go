@@ -1,7 +1,8 @@
 package netscan
 
 // TopPorts is the TCP port list in the order a job's top_ports takes from
-// (most common first, after nmap's frequency order), followed by the ports
+// (most common first, by how often each port is found open on internal
+// networks), followed by the ports
 // the built-in checks need. A job's top_ports picks a prefix of it.
 var TopPorts = []int{
 	80, 23, 443, 21, 22, 25, 3389, 110, 445, 139, 143, 53, 135, 3306, 8080, 1723, 111, 995, 993, 5900,
