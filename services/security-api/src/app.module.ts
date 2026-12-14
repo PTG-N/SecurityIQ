@@ -13,7 +13,7 @@ import { TenancyModule } from './common/tenancy/tenancy.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { AgentsModule } from './modules/agents/agents.module';
 import { AgentControlModule } from './modules/agent-control/agent-control.module';
-import { ConnectorsModule } from './modules/connectors/connectors.module';
+import { CoverageModule } from './modules/coverage/coverage.module';
 import { DetectionModule } from './modules/detection/detection.module';
 import { EndpointSecurityModule } from './modules/endpoint-security/endpoint-security.module';
 import { EndpointManagementModule } from './modules/endpoint-management/endpoint-management.module';
@@ -21,7 +21,6 @@ import { PolicyEngineModule } from './modules/policy-engine/policy-engine.module
 import { DataSecurityModule } from './modules/data-security/data-security.module';
 import { AiSecurityModule } from './modules/ai-security/ai-security.module';
 import { VulnerabilityModule } from './modules/vulnerability/vulnerability.module';
-import { ScenariosModule } from './modules/scenarios/scenarios.module';
 import { GraphProjectionModule } from './modules/graph-projection/graph-projection.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { HuntingModule } from './modules/hunting/hunting.module';
@@ -48,8 +47,6 @@ import { ScoringModule } from './modules/scoring/scoring.module';
         // Never true. The schema is owned by migrations, which also create the
         // non-owner role and force RLS — synchronize would silently undo that.
         synchronize: false,
-        // Temporary GVM re-observation investigation: capture the exact
-        // TypeORM UPDATE and its bound values for scan_report_id.
         logging: ['query', 'error', 'warn'] as any,
       }),
     }),
@@ -61,7 +58,7 @@ import { ScoringModule } from './modules/scoring/scoring.module';
     AgentControlModule,
     IdentityModule,
     AgentsModule,
-    ConnectorsModule,
+    CoverageModule,
     DetectionModule,
     EndpointSecurityModule,
     EndpointManagementModule,
@@ -69,7 +66,6 @@ import { ScoringModule } from './modules/scoring/scoring.module';
     DataSecurityModule,
     AiSecurityModule,
     VulnerabilityModule,
-    ScenariosModule,
     RiskModule,
     NotificationsModule,
     ResponseModule,
