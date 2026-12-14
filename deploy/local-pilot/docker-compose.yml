@@ -33,10 +33,19 @@ networks:
     ipam:
       config:
         - subnet: ${SIQ_PILOT_SUBNET:-172.30.231.0/24}
+  # Private access (decision 14, profile "access"): the "internal network"
+  # behind the access gateway. internal: no route out; agents reach it only
+  # through their local proxy and the gateway.
+  internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SIQ_INTERNAL_SUBNET:-172.30.232.0/24}
 
 volumes:
   pgdata:
   api-data:
+  gateway-data:
 
 services:
   # One-shot: keys, CAs, passwords, proxy certificate, agent binaries.
@@ -221,4 +230,59 @@ services:
         condition: service_completed_successfully
       security-api:
         condition: service_healthy
+    restart: unless-stopped
+
+  # ── Private access (decision 14), profile "access" ─────────────────────────
+  # docs/agent/ZTNA-SWG-DESIGN.md. Not started by "up": the CI end-to-end test
+  # (ci/e2e.mjs) creates the gateway in the console API and starts these with
+  # its one-time registration code and single-use enrolment token.
+  #
+  #   SIQ_GATEWAY_TOKEN / SIQ_GATEWAY_CODE  from POST admin/access/gateways
+  #   SIQ_GATEWAY_ID     gateway id (gw-pilot)
+  #   SIQ_GATEWAY_NAMES  names/addresses agents dial (this machine's address)
+  #   SIQ_GATEWAY_PORT   8444, on every interface (agents and VMs)
+  access-gateway:
+    image: securityiq-local-pilot/agentproxy:latest
+    profiles: ["access"]
+    entrypoint: ["/usr/local/bin/accessgw"]
+    command:
+      - serve
+      - -server
+      - https://agentproxy:8443
+      - -ca
+      - /state/agent/ca.pem
+      - -state
+      - /var/lib/accessgw
+      - -listen
+      - :8444
+      - -register-if-needed
+      - -gateway-id
+      - ${SIQ_GATEWAY_ID:-gw-pilot}
+      - -names
+      - ${SIQ_GATEWAY_NAMES:-localhost}
+    environment:
+      SECURITYIQ_ENROLMENT_SECRET: ${SIQ_GATEWAY_TOKEN:-}
+      SECURITYIQ_GATEWAY_CODE: ${SIQ_GATEWAY_CODE:-}
+    volumes:
+      - ./.state/agent/ca.pem:/state/agent/ca.pem:ro
+      - gateway-data:/var/lib/accessgw
+    ports:
+      - "${SIQ_GATEWAY_PORT:-8444}:8444"
+    networks: [pilot, internal]
+    depends_on:
+      agentproxy:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # A harmless internal test app: HTTP on 8080, a TCP echo on 7000.
+  access-app:
+    image: python:3.12-alpine
+    profiles: ["access"]
+    command: ["python3", "-u", "/app/access-app.py"]
+    volumes:
+      - ./ci/access-app.py:/app/access-app.py:ro
+    networks:
+      internal:
+        ipv4_address: ${SIQ_INTERNAL_APP_IP:-172.30.232.20}
+        aliases: [app.siq-internal.test]
     restart: unless-stopped

@@ -1,4 +1,5 @@
-# Local pilot agent proxy (cmd/agentproxy) plus the agent binaries the
+# Local pilot agent proxy (cmd/agentproxy), the access gateway (cmd/accessgw),
+# plus the agent binaries the
 # local pilot hands out. Build context: agent/securityiq-agent
 #
 #   docker build -f cmd/agentproxy/Dockerfile -t securityiq-agentproxy agent/securityiq-agent
@@ -16,6 +17,7 @@ COPY rules/ rules/
 ENV CGO_ENABLED=0 GOFLAGS=-trimpath GOTOOLCHAIN=local
 ARG AGENT_VERSION=local-pilot
 RUN go build -ldflags "-s -w" -o /out/agentproxy ./cmd/agentproxy \
+ && go build -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=${AGENT_VERSION}" -o /out/accessgw ./cmd/accessgw \
  && for t in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do \
       os=${t%/*}; arch=${t#*/}; ext=; [ "$os" = windows ] && ext=.exe; \
       GOOS=$os GOARCH=$arch go build -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=${AGENT_VERSION}" \
@@ -26,6 +28,9 @@ RUN go build -ldflags "-s -w" -o /out/agentproxy ./cmd/agentproxy \
 FROM alpine:3.20
 RUN adduser -D -H -u 10001 agentproxy
 COPY --from=build /out/agentproxy /usr/local/bin/agentproxy
+# The access gateway (decision 14), run by the "access" profile of the local pilot.
+COPY --from=build /out/accessgw /usr/local/bin/accessgw
+RUN mkdir -p /var/lib/accessgw && chown 10001:10001 /var/lib/accessgw && chmod 0700 /var/lib/accessgw
 COPY --from=build /out/agents /opt/agents
 USER 10001
 EXPOSE 8443

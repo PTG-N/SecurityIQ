@@ -118,6 +118,151 @@ async function responseAction(admin, approver, dev, actionType, parameters) {
   return { key: a.actionKey, commandId: ex.dispatch.reference };
 }
 
+// ── Private access and web filtering (decision 14) ───────────────────────────
+
+const ACCESS = `${ADMIN}/access`;
+const GW_HOST = (process.env.SIQ_PILOT_HOSTS || '10.200.1.1').split(',')[0].trim();
+const APP_URL = 'http://app.siq-internal.test:8080/pilot';
+const APP_DIRECT_URL = `http://${process.env.SIQ_INTERNAL_APP_IP || '172.30.232.20'}:8080/`;
+const DNS_UPSTREAM = process.env.SIQ_DNS_UPSTREAM || '10.200.2.1:5300';
+const BLOCKED_DOMAIN = 'blocked.siq-test.example';
+
+/** Run a command in the agent's namespace; stdout trimmed, ok = exit 0. */
+function inNs(cmd, args, input) {
+  const r = spawnSync('sudo', ['ip', 'netns', 'exec', NETNS, cmd, ...args], { encoding: 'utf8', input, timeout: 30000 });
+  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim(), status: r.status };
+}
+
+/** The internal app through the agent's SOCKS5 proxy (names resolved by the gateway). */
+function viaSocks() {
+  return inNs('curl', ['-sS', '--max-time', '15', '--socks5-hostname', '127.0.0.1:1080', APP_URL]);
+}
+
+/** Raw TCP through the per-app loopback forward 127.0.0.1:17000 -> app:7000 (echo). */
+function viaForward() {
+  return inNs('python3', ['-c', `import socket
+s = socket.create_connection(("127.0.0.1", 17000), timeout=10)
+s.sendall(b"siq-raw-tcp-echo")
+buf = b""
+while len(buf) < 16:
+    d = s.recv(64)
+    if not d: break
+    buf += d
+print(buf.decode())`]);
+}
+
+function dnsA(name) {
+  return inNs('python3', ['deploy/local-pilot/ci/dnsq.py', name, '127.0.0.1', '53']).out;
+}
+
+async function accessEvents(t, kind, pred) {
+  const { data } = await call('GET', `${ACCESS}/${kind}?limit=200`, { token: t });
+  return (data.items ?? []).find(pred) ?? null;
+}
+
+/**
+ * Set up private access the way the console does (Access page), start the
+ * gateway with its one-time code, publish the agent sections, and prove the
+ * agent reaches an internal app only through its proxy and the gateway, and
+ * that the DNS filter blocks a listed domain and resolves others.
+ */
+async function accessAndWebFilter(admin, dev) {
+  await call('POST', `${ACCESS}/apps`, { token: admin, json: {
+    app_key: 'pilot-app', name: 'Local pilot internal app', hosts: ['app.siq-internal.test'], ports: ['8080', '7000'] } });
+  await call('POST', `${ACCESS}/rules`, { token: admin, json: {
+    rule_key: 'pilot-allow', app_key: 'pilot-app', priority: 100, action: 'allow', device_groups: ['local-pilot'],
+    require: { max_state_age_seconds: 300 } } });
+  const { data: gw } = await call('POST', `${ACCESS}/gateways`, { token: admin, json: {
+    gateway_key: 'gw-pilot', name: 'Local pilot gateway', address: `${GW_HOST}:8444` } });
+  if (!gw.registration_code || !gw.enrolment_token) fail('gateway creation returned no registration code or token');
+  log(`gateway gw-pilot created (registration code and single-use token shown once)`);
+
+  const up = spawnSync('docker', ['compose', '-f', 'deploy/local-pilot/docker-compose.yml', '--profile', 'access', 'up', '-d',
+    'access-app', 'access-gateway'], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'],
+    env: { ...process.env, SIQ_GATEWAY_TOKEN: gw.enrolment_token, SIQ_GATEWAY_CODE: gw.registration_code,
+      SIQ_GATEWAY_ID: 'gw-pilot', SIQ_GATEWAY_NAMES: GW_HOST } });
+  if (up.status !== 0) fail('docker compose --profile access up failed');
+  const online = await until('the gateway to register and poll its signed policy', 180, async () => {
+    const { data } = await call('GET', `${ACCESS}/gateways`, { token: admin });
+    const g = (data.items ?? []).find((x) => x.gateway_key === 'gw-pilot');
+    return g?.state === 'online' && g.policy_version ? g : null;
+  });
+  prove(`access gateway gw-pilot enrolled like an agent (device ${online.device_id}), registered its certificate with the one-time code `
+    + `and polls the signed access policy (version ${online.policy_version}) over outbound mTLS`);
+
+  const { data: pub } = await call('POST', `${ACCESS}/publish`, { token: admin, json: {
+    device_group: 'local-pilot',
+    options: { forwards: [{ listen: '127.0.0.1:17000', app: 'pilot-app', target: 'app.siq-internal.test:7000' }] },
+    webfilter: { enabled: true, listen: '127.0.0.1:53', upstreams: [DNS_UPSTREAM], block_domains: [BLOCKED_DOMAIN], log_queries: 'blocked' },
+  } });
+  if (!pub.sections.includes('access') || !pub.sections.includes('respond')) fail(`publish kept the wrong sections: ${pub.sections}`);
+  await until('the access and webfilter modules to apply the new policy', 240, async () => {
+    const d = await device(admin, dev);
+    const h = Object.fromEntries((d.heartbeat?.moduleHealth ?? []).map((m) => [m.module, m]));
+    return String(d.policy.applied) === String(pub.version) && h.access?.state === 'healthy' && h.webfilter?.state === 'healthy' ? d : null;
+  });
+  log(`policy ${pub.version} applied: access and webfilter healthy`);
+
+  // The app is NOT reachable directly from the agent's namespace.
+  const direct = inNs('curl', ['-sS', '--max-time', '6', APP_DIRECT_URL]);
+  if (direct.ok) fail(`the internal app is reachable directly (${direct.out}); the test network is wrong`);
+  // HTTP through SOCKS5 and through the HTTP proxy; raw TCP through a forward.
+  const socks = await until('the internal app through SOCKS5 and the gateway', 90, async () => {
+    const r = viaSocks();
+    return r.ok && r.out.includes('SIQ-INTERNAL-APP-OK') ? r : null;
+  });
+  const httpProxy = inNs('curl', ['-sS', '--max-time', '15', '-x', 'http://127.0.0.1:3128', APP_URL]);
+  if (!httpProxy.ok || !httpProxy.out.includes('SIQ-INTERNAL-APP-OK')) fail(`HTTP proxy: ${httpProxy.err || httpProxy.out}`);
+  const tcp = viaForward();
+  if (tcp.out !== 'siq-raw-tcp-echo') fail(`raw TCP through the forward: ${tcp.err || tcp.out}`);
+  const pac = inNs('curl', ['-sS', '--max-time', '5', 'http://127.0.0.1:3128/proxy.pac']);
+  if (!pac.out.includes('"app.siq-internal.test"')) fail(`PAC: ${pac.out}`);
+  const gwAllow = await until('the gateway allow event', 90, async () => accessEvents(admin, 'connections',
+    (e) => e.raw_event?.decided_by === 'gateway' && e.raw_event?.decision === 'allow' && e.raw_event?.client_device_id === dev));
+  await until('the agent allow event', 90, async () => accessEvents(admin, 'connections',
+    (e) => e.device_id === dev && e.raw_event?.decided_by === 'gateway' && e.module === 'access' && e.raw_event?.decision === 'allow'));
+  prove(`private access: the app (${APP_DIRECT_URL}) is unreachable directly, reachable through SOCKS5 ("${socks.out}"), the HTTP proxy and `
+    + `a raw TCP forward (echo), all via gateway gw-pilot (rule ${gwAllow.raw_event.rule_id}); the PAC routes the app host; `
+    + 'access_connection events from the agent and the gateway');
+
+  // Policy deny: a higher-priority deny rule for the group, applied at the gateway within one poll.
+  await call('POST', `${ACCESS}/rules`, { token: admin, json: {
+    rule_key: 'pilot-deny', app_key: 'pilot-app', priority: 1, action: 'deny', device_groups: ['local-pilot'] } });
+  await until('the deny rule to block the app', 90, async () => (viaSocks().ok ? null : true));
+  const deny = await until('the rule_deny event', 90, async () => accessEvents(admin, 'connections',
+    (e) => e.raw_event?.reason === 'rule_deny' && e.raw_event?.decided_by === 'gateway' && e.raw_event?.client_device_id === dev));
+  await call('DELETE', `${ACCESS}/rules/pilot-deny`, { token: admin });
+  await until('the app to be reachable again after the deny rule is removed', 90, async () => (viaSocks().ok ? true : null));
+  prove(`policy deny: rule pilot-deny refused the connection at the gateway (rule ${deny.raw_event.rule_id}); removing it restored access`);
+
+  // DNS filter.
+  const blockedAnswer = await until('the DNS filter to answer', 60, async () => { const a = dnsA(BLOCKED_DOMAIN); return a ? a : null; });
+  if (blockedAnswer !== '0.0.0.0') fail(`${BLOCKED_DOMAIN} resolved to ${blockedAnswer}, want the block address 0.0.0.0`);
+  const sub = dnsA(`www.${BLOCKED_DOMAIN}`);
+  const allowed = dnsA('allowed.siq-test.example');
+  if (sub !== '0.0.0.0' || allowed !== '10.200.2.1') fail(`DNS filter: subdomain ${sub}, allowed name ${allowed}`);
+  const wb = await until('the web_block event', 90, async () => accessEvents(admin, 'web-blocks',
+    (e) => e.device_id === dev && e.domain === BLOCKED_DOMAIN));
+  prove(`web filter: ${BLOCKED_DOMAIN} and its subdomain answer 0.0.0.0 (reason ${wb.raw_event.reason}), allowed.siq-test.example `
+    + `resolves through the upstream (${allowed}); web_block reported`);
+}
+
+/** While isolated: no private access (refused by the agent), web filtering still answers. */
+async function accessWhileIsolated(admin, dev) {
+  const r = viaSocks();
+  if (r.ok) fail(`isolated device still reaches the internal app: ${r.out}`);
+  const ev = await until('the device_isolated access event', 90, async () => accessEvents(admin, 'connections',
+    (e) => e.device_id === dev && e.raw_event?.reason === 'device_isolated'));
+  const a = dnsA(BLOCKED_DOMAIN);
+  if (a !== '0.0.0.0') fail(`while isolated the DNS filter answered ${a} for ${BLOCKED_DOMAIN}`);
+  prove(`isolation: private access refused (reason device_isolated, decided by ${ev.raw_event.decided_by}); the DNS filter still blocks`);
+}
+
+async function accessAfterRelease() {
+  await until('private access after release', 120, async () => (viaSocks().ok ? true : null));
+  prove('after release: the internal app is reachable again through the gateway');
+}
+
 const OPEN_SOURCE_TEXT = [/wazuh/i, /greenbone/i, /\bAWX\b/, /velociraptor/i, /osquery/i, /clamav/i, /netbird/i, /openziti/i];
 const openSourceHits = (text) => OPEN_SOURCE_TEXT.filter((re) => re.test(text)).map(String);
 
@@ -190,7 +335,7 @@ async function consoleOnAgent(admin, dev) {
 /** The rewritten console pages and every script they load contain no open-source tool name. */
 async function consolePagesClean(dev) {
   const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
-    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance'];
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access'];
   const scripts = new Set();
   const bad = [];
   for (const path of pages) {
@@ -249,6 +394,9 @@ async function main() {
     prove(`RUN_APPROVED_QUERY processes succeeded: ${done.result.detail}, including the agent (pid ${self.pid})`);
   }
 
+  // 2b. Private access and web filtering (decision 14).
+  await accessAndWebFilter(admin, dev);
+
   // 3. ISOLATE through the response flow and its gates.
   if (!reachFromAgentNs(OUTSIDE).ok) fail(`before isolation the namespace cannot reach ${OUTSIDE}`);
   const iso = await responseAction(admin, approver, dev, 'ISOLATE_ENDPOINT', {});
@@ -277,6 +425,7 @@ async function main() {
   }
   const ovIso = (await call('GET', `${ADMIN}/fleet/overview`, { token: admin })).data;
   if (!(ovIso.states?.isolated >= 1)) fail(`fleet overview isolated count ${ovIso.states?.isolated}`);
+  await accessWhileIsolated(admin, dev);
   writeFileSync(join(OUT, 'isolation-after-isolate.json'), JSON.stringify({ device: isoReport, list: listedIso.isolation, overview_isolated: ovIso.states.isolated }, null, 2));
   prove(`ISOLATE_ENDPOINT ${iso.key}: proposed, approved by a second user, 8 gates passed, executed; device isolated `
     + `(other hosts blocked, proxy still reachable: HTTP ${proxy.code}); the heartbeat reports isolated `
@@ -304,6 +453,7 @@ async function main() {
     writeFileSync(join(OUT, 'isolation-after-release.json'), JSON.stringify({ device: isolationEvidence(hbRel), list: listedRel.isolation }, null, 2));
     prove(`RELEASE_ISOLATION ${r.id} (reversal of ${iso.key}, reason required) succeeded; other hosts reachable again; `
       + 'the heartbeat reports not isolated and the device API and list agree');
+    await accessAfterRelease();
   }
 
   // 5. Automatic quarantine of the harmless SIQ_Test_Marker file, then restore.
@@ -359,7 +509,7 @@ async function main() {
   await consolePagesClean(dev);
 
   // 7. Console pages over HTTP.
-  for (const [path, text] of [['/agent-fleet', 'Agent Fleet'], [`/agent-fleet/devices/${dev}`, 'Agent Fleet · Device'], ['/login', 'pilot-admin@securityiq.dev']]) {
+  for (const [path, text] of [['/agent-fleet', 'Agent Fleet'], [`/agent-fleet/devices/${dev}`, 'Agent Fleet · Device'], ['/login', 'pilot-admin@securityiq.dev'], ['/access', 'Access']]) {
     const res = await fetch(`${WEB}${path}`);
     const html = await res.text();
     if (res.status !== 200 || !html.includes(text)) fail(`console ${path}: HTTP ${res.status}, "${text}" ${html.includes(text) ? 'found' : 'missing'}`);
