@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestServerCertificateIsSelfSignedForTheNamesAndKept(t *testing.T) {
 	if _, err := tls.LoadX509KeyPair(certPath(dir), keyPath(dir)); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(keyPath(dir)); fi.Mode().Perm()&0o077 != 0 {
+	if fi, _ := os.Stat(keyPath(dir)); runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("key mode %v", fi.Mode())
 	}
 	again, _ := ensureServerCert(dir, []string{"other.test"})
