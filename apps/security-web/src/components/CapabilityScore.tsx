@@ -79,9 +79,12 @@ export function CapabilityScore({ assessment, tone }: {
                       </span>
                     </td>
                     <td className="text-slate-600 text-xs">
-                      {c.openSourceImplementation ?? c.implementation}
-                      {c.tools?.length ? (
-                        <div className="text-slate-400 mt-1">{c.tools.join(' · ')}</div>
+                      {c.implementation}
+                      {c.components?.length ? (
+                        <div className="text-slate-400 mt-1">{c.components.join(' · ')}</div>
+                      ) : null}
+                      {c.verification ? (
+                        <div className="text-slate-400 mt-1">Verified: {c.verification}</div>
                       ) : null}
                     </td>
                     {tone === 'prevention' && (
@@ -104,6 +107,12 @@ export function CapabilityScore({ assessment, tone }: {
             ) : null}
           </div>
         )}
+
+        {assessment.gaps?.length ? (
+          <ul className="text-[11px] text-slate-500 mt-4 pt-3 border-t border-slate-100 space-y-1">
+            {assessment.gaps.map((g: string, i: number) => <li key={i}><sup>{i + 1}</sup> {g}</li>)}
+          </ul>
+        ) : null}
       </div>
     </div>
   );
