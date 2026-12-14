@@ -2,6 +2,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { ADMIN, ARTIFACT_KIND_LABELS } from '@/lib/fleet-core';
 import { PageHeader, Shell } from '@/components/Shell';
 import { Band, Card, Empty, Loading } from '@/components/ui';
 
@@ -9,7 +10,9 @@ export default function GovernancePage() {
   const rules = useQuery({
     queryKey: ['rules'], queryFn: () => api('/api/v1/rules'), retry: false,
   });
-  const bundle = useQuery({ queryKey: ['bundle'], queryFn: () => api('/api/v1/rules/bundle') });
+  const bundle = useQuery({ queryKey: ['bundle'], queryFn: () => api('/api/v1/rules/bundle'), retry: false });
+  // Signed artefact releases (agent-control): what SecurityIQ agents actually receive.
+  const releases = useQuery({ queryKey: ['agent-releases'], queryFn: () => api(`${ADMIN}/artifacts`), retry: false });
   const rbac = useQuery({ queryKey: ['rbac'], queryFn: () => api('/api/v1/admin/rbac-matrix') });
 
   return (
@@ -63,25 +66,67 @@ export default function GovernancePage() {
           )}
         </Card>
 
+        <Card
+          title="Signed releases served to SecurityIQ agents"
+          action={<span className="text-xs text-slate-500">published in Agent Fleet → Releases</span>}
+        >
+          {releases.isLoading ? <Loading /> : releases.isError ? (
+            <Empty message="You cannot list agent releases." hint="Listing releases needs endpoint:read." />
+          ) : !releases.data?.items?.length ? (
+            <Empty
+              message="No signed release has been published."
+              hint="Rule bundles, YARA and hash sets, patch and query catalogues and agent binaries reach agents only as signed releases."
+            />
+          ) : (
+            <table className="data">
+              <thead>
+                <tr><th>Kind</th><th>Version</th><th>Platform</th><th>SHA-256</th><th className="text-right">Size</th><th>Published</th></tr>
+              </thead>
+              <tbody>
+                {releases.data.items.map((r: any) => (
+                  <tr key={`${r.kind}-${r.version}-${r.platform}-${r.arch}`}>
+                    <td className="text-sm">{(ARTIFACT_KIND_LABELS as Record<string, string>)[r.kind] ?? r.kind}</td>
+                    <td className="mono text-xs">{r.version}</td>
+                    <td className="text-xs text-slate-600">{r.platform}/{r.arch}</td>
+                    <td className="mono text-xs" title={r.sha256}>{String(r.sha256 ?? '').slice(0, 16)}…</td>
+                    <td className="text-right text-xs">{Number(r.size).toLocaleString()} B</td>
+                    <td className="text-xs text-slate-500">
+                      {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
+                      {r.created_by && <div className="text-slate-400">{r.created_by}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <p className="text-xs text-slate-500 mt-4 pt-3 border-t border-slate-100">
+            Every release is signed by the tenant&apos;s key. Agents verify the signature and refuse a tampered or older
+            version; posture rules reach agents as rule-bundle releases.
+          </p>
+        </Card>
+
         <div className="grid grid-cols-2 gap-6">
-          <Card title="Rule bundle served to agents">
-            {bundle.isLoading ? <Loading /> : (
+          <Card title="Server rules engine bundle (legacy, not served to SecurityIQ agents)">
+            {bundle.isLoading ? <Loading /> : bundle.isError ? (
+              <Empty message="The server rules engine bundle is not available." />
+            ) : (
               <div className="text-sm space-y-2">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Bundle</span>
-                  <span className="mono">{bundle.data?.bundle_id} v{bundle.data?.version}</span>
+                  <span className="mono">{bundle.data?.bundle_id || '—'}{bundle.data?.version ? ` v${bundle.data.version}` : ''}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Rules served</span>
+                  <span className="text-slate-500">Rules</span>
                   <span className="font-medium">{bundle.data?.rules?.length ?? 0}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Content hash</span>
-                  <span className="mono text-xs">{bundle.data?.content_hash?.slice(0, 24)}…</span>
+                  <span className="mono text-xs">{bundle.data?.content_hash ? `${bundle.data.content_hash.slice(0, 24)}…` : '—'}</span>
                 </div>
                 <p className="text-xs text-slate-500 pt-2 border-t border-slate-100">
-                  Draft and deprecated rules are stripped before serving — an agent never holds a rule it
-                  must not evaluate. The hash lets the agent refuse a tampered or downgraded bundle.
+                  The rule lifecycle above (draft, shadow, active) runs in the server&apos;s rules engine. Its bundle was
+                  served to the earlier report-only agent, which is switched off; SecurityIQ agents take their rules
+                  only from the signed releases above.
                 </p>
               </div>
             )}
