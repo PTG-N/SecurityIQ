@@ -562,3 +562,108 @@ Retries:
 The agent completes the command with its summary first, then uploads. It
 resumes from `next` after a failure, and deletes the local bundle only once
 it has an `artefact_ref`.
+
+## Network scanner (decision 14, 1b)
+
+The scanner node (`cmd/scanner`, docs/agent/SCANNER.md) enrols with
+`POST enrol` like an agent, using a single-use **scanner token** (an agent
+enrolment token recorded in `network_scanner_token`). Its routes are
+agent-control routes, so the same rules apply as to every agent call: the
+mTLS proxy, the client certificate and the request signature
+(`AgentRequestGuard`). Every route also requires a registered, active
+scanner.
+
+| Method and path | Request body | Response body | Notes |
+| --- | --- | --- | --- |
+| `POST scanner/register` | `{version, hostname, allow_ranges[], profiles[], icmp}` | `{scanner_id, name, status}` | First call after start. Refused (403) unless the device enrolled with a scanner token. Refused if revoked. |
+| `POST scanner/heartbeat` | `{version, state: idle\|running, current_job?, allow_ranges[]}` | `{ok}` | Every poll interval. |
+| `POST scanner/jobs/next` | `{}` | `{job: ScanJob \| null, poll_after_seconds}` | The next approved job whose window is open, signed now. The scope is checked again first: a retired range cancels the job. |
+| `POST scanner/jobs/{id}/ack` | `{accepted, reason?}` | `{ok}` | The scanner's verdict: `running`, or `refused` with the reason. |
+| `POST scanner/jobs/{id}/results` | `ScanResult` (at most 5 MiB) | `{accepted, status, findings, new_findings, resolved}` | Once per job, only from its scanner. Hosts and findings outside the job's approved ranges are dropped. |
+
+`ScanJob` (all times Unix seconds, `signature` standard base64):
+
+```
+{ id: "nsj-<24 hex>", scanner_id, tenant_id, profile: "discovery" | "standard" | "tls-only",
+  approval_ref: "approval:<job uuid>" | "schedule:<schedule uuid>",
+  targets: [CIDR | address | host name], approved_ranges: [CIDR],
+  rate: { max_probes_per_second, max_probes_per_host_per_second, max_concurrency },
+  top_ports, allow_anonymous_ftp, issued_at, expires_at, not_before, not_after, signature }
+```
+
+`expires_at` is `min(not_after, issued_at + 15 min)`: the job must be
+started soon after dispatch.
+
+`ScanResult`:
+
+```
+{ job_id, status: "completed" | "partial" | "failed", detail?, profile,
+  started_at, finished_at, hosts_tried, icmp, refused[],
+  hosts: [{ address, name?, alive, method, ports: [{ port, proto, service?, product?, version?, cpe?, banner?, tls? }] }],
+  findings: [{ host, port?, type, check_id, title, severity, service?, cpe?, evidence?, remediation? }],
+  probes: { count, refused_scope, sha256 } }
+```
+
+### Scan job signature
+
+The command key (Ed25519, or ES256 `r||s`; the device's key as for
+artefacts, `signerForDevice`) signs length-prefixed fields, each
+`<decimal byte length>:<bytes>\n`, in this order:
+
+1. the literal `securityiq-scan-job-v1`
+2. `id`
+3. `scanner_id`
+4. `tenant_id`
+5. `profile`
+6. `approval_ref`
+7. `issued_at`
+8. `expires_at`
+9. `not_before`
+10. `not_after`
+11. `rate.max_probes_per_second`
+12. `rate.max_probes_per_host_per_second`
+13. `rate.max_concurrency`
+14. `top_ports`
+15. `allow_anonymous_ftp`, as `true` or `false`
+16. the number of `approved_ranges`, then each range, sorted by byte order
+17. the number of `targets`, then each target, sorted by byte order
+
+Every number is decimal. `securityiq-scan-job-v1` is in the server's
+`SIGNING_DOMAINS`, so the command key signs it and still signs nothing
+without a domain.
+
+**Golden vector** (pinned by `TestScanJobSigningBytesGolden` in Go and
+`scan-job.spec.ts` in the control plane): id `nsj-0001`, scanner
+`DEV-0123456789ABCDEF`, tenant `11111111-2222-4333-8444-555555555555`,
+profile `standard`, approval `approval:9f1c`, issued 1765195200,
+expires 1765198800, window 1765195200 to 1765209600, rates 200/20/64,
+top ports 100, no anonymous FTP, range `10.20.0.0/24`, targets
+`10.20.0.17` and `10.20.0.0/28`. Signed bytes:
+
+```
+22:securityiq-scan-job-v1
+8:nsj-0001
+20:DEV-0123456789ABCDEF
+36:11111111-2222-4333-8444-555555555555
+8:standard
+13:approval:9f1c
+10:1765195200
+10:1765198800
+10:1765195200
+10:1765209600
+3:200
+2:20
+2:64
+3:100
+5:false
+1:1
+12:10.20.0.0/24
+1:2
+12:10.20.0.0/28
+10:10.20.0.17
+```
+
+Ed25519 signature with the seed 32 × `0x07` (deterministic):
+`KbBz8ghSs55BKeSt3t+8gwwmMlV7qNAPe9bYEiqvuthEVAYdWAxYOfVaIub+UkJYYZsVj2ysj+A5YArBo0j1Bw==`.
+Go and Node give the same bytes and the same signature. The local pilot
+signs with ES256 (P-256), which the CI run proves end to end.
