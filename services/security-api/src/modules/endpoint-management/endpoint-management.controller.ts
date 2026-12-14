@@ -1,18 +1,14 @@
-import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
 import { Requires } from '../../common/auth/capabilities.guard';
 import { CurrentUser, Principal } from '../../common/auth/principal';
 import { TenantContext } from '../../common/tenancy/tenant-context';
 import { Endpoint } from '../../entities';
-import { DeploymentPlatform } from './deployment/deployment-adapter';
-import { DeploymentService } from './deployment/deployment.service';
 import { EndpointManagementService, FleetFilters } from './endpoint-management.service';
 import { EndpointPolicyService } from './endpoint-policy.service';
 import { EndpointReportsService } from './endpoint-reports.service';
-import { WazuhSyncService } from './wazuh-sync.service';
+import { AGENT_STATUSES } from './agent-status';
 
 /**
  * Central endpoint & device management API.
@@ -22,9 +18,10 @@ import { WazuhSyncService } from './wazuh-sync.service';
  * the D1 identity-confidence view, and other screens depend on its shape.
  * This controller mounts alongside it rather than changing it.
  *
- * Read routes take the EXISTING `endpoint:read`. Only genuine write actions
- * against the estate take `endpoint:agent_manage`, and every one of those is
- * audited before it acts.
+ * Read routes take the EXISTING `endpoint:read`. Agent status, module health
+ * and isolation come from the SecurityIQ agent's records (agent-status.ts).
+ * Enrolment, policy, revocation and response live in Agent Fleet
+ * (agent-control); there is no second path to them here.
  */
 @ApiTags('endpoint-management')
 @Controller('api/v1/endpoint-management')
@@ -33,11 +30,8 @@ export class EndpointManagementController {
     private readonly fleet: EndpointManagementService,
     private readonly reports: EndpointReportsService,
     private readonly policy: EndpointPolicyService,
-    private readonly sync: WazuhSyncService,
-    private readonly deployment: DeploymentService,
     private readonly audit: AuditService,
     private readonly ctx: TenantContext,
-    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   // ── Fleet views (§4) ───────────────────────────────────────────────────────
@@ -51,7 +45,7 @@ export class EndpointManagementController {
 
   @Get('endpoints')
   @Requires('endpoint:read')
-  @ApiOperation({ summary: 'Endpoint table: employee, device, OS, agent, status, last seen, risk' })
+  @ApiOperation({ summary: 'Endpoint table: employee, device, OS, agent status, last heartbeat, risk' })
   list(@CurrentUser() principal: Principal, @Query() query: FleetFilters) {
     return this.fleet.list(principal, query);
   }
@@ -63,36 +57,9 @@ export class EndpointManagementController {
     return this.fleet.detail(principal, deviceId);
   }
 
-  @Patch('endpoints/:deviceId/scan-target')
-  @Requires('endpoint:write')
-  @ApiOperation({ summary: 'Set the scanner-reachable address for one endpoint' })
-  async setScanTarget(
-    @CurrentUser() principal: Principal,
-    @Param('deviceId') deviceId: string,
-    @Body() body: { scanTarget: string | null },
-  ) {
-    const target = body?.scanTarget === null ? null : body?.scanTarget?.trim();
-    if (target !== null && (!target || target.length > 255 || /\s|:\/\//.test(target))) {
-      throw new BadRequestException('scanTarget must be a hostname or IP address without a scheme, path, or whitespace.');
-    }
-    const endpoint = await this.ctx.manager.findOne(Endpoint, {
-      where: { tenantId: principal.tenantId, deviceId },
-    });
-    if (!endpoint) throw new BadRequestException(`Endpoint ${deviceId} not found.`);
-    const before = endpoint.scanTarget;
-    endpoint.scanTarget = target;
-    await this.ctx.manager.save(endpoint);
-    await this.audit.append(this.ctx.manager, {
-      tenantId: principal.tenantId, actor: principal.userId,
-      action: 'endpoint.scan_target.updated', targetType: 'endpoint', targetId: deviceId,
-      payload: { before, after: target },
-    });
-    return { deviceId, scanTarget: endpoint.scanTarget };
-  }
-
   @Get('anomalies')
   @Requires('endpoint:read')
-  @ApiOperation({ summary: 'Missing, offline, outdated, duplicate and never-connected agents' })
+  @ApiOperation({ summary: 'Missing, offline, outdated, revoked, isolated, degraded and never-reported agents' })
   anomalies(@CurrentUser() principal: Principal) {
     return this.fleet.anomalies(principal);
   }
@@ -101,7 +68,7 @@ export class EndpointManagementController {
 
   @Get('policy')
   @Requires('endpoint:read')
-  @ApiOperation({ summary: 'Agent groups and the corporate endpoint policy Wazuh enforces' })
+  @ApiOperation({ summary: 'Agent policy device groups and what each agent module enforces' })
   policyGroups(@CurrentUser() principal: Principal) {
     return this.policy.groups(principal);
   }
@@ -142,145 +109,6 @@ export class EndpointManagementController {
             this.reports.catalogue().items.map((r) => r.key).join(', ')}.`,
         });
     }
-  }
-
-  // ── Deployment (§8) ────────────────────────────────────────────────────────
-
-  @Get('deployment/capabilities')
-  @Requires('endpoint:read')
-  @ApiOperation({ summary: 'Which deployment platforms can actually install an agent' })
-  deploymentCapabilities() {
-    return this.deployment.capabilities();
-  }
-
-  @Get('deployment/package')
-  @Requires('endpoint:read')
-  @ApiOperation({ summary: 'Enrolment package, configuration and instructions. Installs nothing.' })
-  enrollmentPackage(
-    @Query('platform') platform: string,
-    @Query('agentGroup') agentGroup?: string,
-  ) {
-    if (!['windows', 'darwin', 'linux'].includes(platform)) {
-      throw new BadRequestException({
-        type: 'https://securityiq/errors/invalid-platform',
-        title: 'Invalid platform', status: 400,
-        detail: `platform must be one of windows, darwin, linux. Received '${platform}'.`,
-      });
-    }
-    return this.deployment.enrollmentPackage(platform as any, agentGroup);
-  }
-
-  /**
-   * Ask a configured platform to install the agent on one endpoint.
-   *
-   * Audited BEFORE dispatch, with the reason the caller gave. Auditing after
-   * the fact loses exactly the records that matter: the deployment that hung,
-   * and the one someone later denies requesting.
-   */
-  @Post('deployment/deploy')
-  @Requires('endpoint:agent_manage')
-  @ApiOperation({ summary: 'Delegate agent installation to a deployment platform' })
-  async deploy(
-    @CurrentUser() principal: Principal,
-    @Body() body: { deviceId: string; platform: DeploymentPlatform; agentGroup?: string; reason: string },
-  ) {
-    if (!body?.reason?.trim()) {
-      throw new BadRequestException({
-        type: 'https://securityiq/errors/reason-required',
-        title: 'Reason required', status: 400,
-        detail: 'Deploying software to someone\'s machine requires a stated reason. It is recorded in the audit trail.',
-      });
-    }
-
-    const endpoint = await this.ctx.manager.findOne(Endpoint, {
-      where: { tenantId: principal.tenantId, deviceId: body.deviceId },
-    });
-    if (!endpoint) {
-      throw new BadRequestException({
-        type: 'https://securityiq/errors/unknown-endpoint',
-        title: 'Unknown endpoint', status: 400,
-        detail: `No endpoint '${body.deviceId}' in this tenant.`,
-      });
-    }
-
-    await this.audit.append(this.ctx.manager, {
-      tenantId: principal.tenantId,
-      actor: principal.userId,
-      action: 'endpoint.agent_deployment_requested',
-      targetType: 'endpoint',
-      targetId: endpoint.deviceId,
-      payload: {
-        platform: body.platform, hostname: endpoint.hostname,
-        agentGroup: body.agentGroup ?? null, reason: body.reason,
-      },
-    });
-
-    const result = await this.deployment.deploy(body.platform, {
-      deviceId: endpoint.deviceId,
-      hostname: endpoint.hostname,
-      platform: (endpoint.platform as any) ?? 'linux',
-      agentGroup: body.agentGroup,
-      reason: body.reason,
-    });
-
-    await this.audit.append(this.ctx.manager, {
-      tenantId: principal.tenantId,
-      actor: principal.userId,
-      action: 'endpoint.agent_deployment_result',
-      targetType: 'endpoint',
-      targetId: endpoint.deviceId,
-      payload: { ...result, reason: body.reason },
-    });
-
-    return result;
-  }
-
-  // ── Sync (§5) ──────────────────────────────────────────────────────────────
-
-  @Post('sync')
-  @Requires('endpoint:agent_manage')
-  @ApiOperation({ summary: 'Project current Wazuh agent state onto the endpoint inventory' })
-  async syncNow(@CurrentUser() principal: Principal) {
-    const result = await this.sync.syncTenant(principal.tenantId);
-
-    await this.audit.append(this.ctx.manager, {
-      tenantId: principal.tenantId,
-      actor: principal.userId,
-      action: 'endpoint.agent_sync',
-      targetType: 'tenant',
-      targetId: principal.tenantId,
-      payload: {
-        agentsSeen: result.agentsSeen, updated: result.endpointsUpdated,
-        created: result.endpointsCreated, skipped: result.skipped, detail: result.detail,
-      },
-    });
-
-    return result;
-  }
-
-  /**
-   * Re-derive lifecycle without contacting Wazuh.
-   *
-   * An agent becomes OFFLINE because time passed, not because Wazuh said so.
-   * Without this, an endpoint last synced while healthy would read ACTIVE
-   * indefinitely once the manager became unreachable.
-   */
-  @Post('refresh-lifecycle')
-  @Requires('endpoint:agent_manage')
-  @ApiOperation({ summary: 'Recompute agent lifecycle from stored state and elapsed time' })
-  async refreshLifecycle(@CurrentUser() principal: Principal) {
-    const changed = await this.sync.refreshLifecycle(this.ctx.manager, principal.tenantId);
-
-    await this.audit.append(this.ctx.manager, {
-      tenantId: principal.tenantId,
-      actor: principal.userId,
-      action: 'endpoint.lifecycle_refreshed',
-      targetType: 'tenant',
-      targetId: principal.tenantId,
-      payload: { changed },
-    });
-
-    return { changed, note: 'Lifecycle recomputed from stored agent state and elapsed time.' };
   }
 
   // ── Ownership (§3) ─────────────────────────────────────────────────────────
@@ -357,8 +185,7 @@ export class EndpointManagementController {
       deviceClasses: classes.map((r: any) => r.v),
       departments: departments.map((r: any) => r.v),
       locations,
-      managementStates: ['managed', 'unmanaged', 'unsupported', 'decommissioned', 'unknown'],
-      lifecycleStates: ['ACTIVE', 'OFFLINE', 'ENROLL', 'UPGRADE_REQUIRED', 'DISABLED', 'DECOMMISSIONED', 'NO_AGENT'],
+      agentStatuses: AGENT_STATUSES,
     };
   }
 }
