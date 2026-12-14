@@ -393,8 +393,8 @@ func (n *node) flushPendingResults(ctx context.Context) {
 	}
 }
 
-// maxResultBytes keeps an upload under the server's body limit.
-const maxResultBytes = 15 << 20
+// maxResultBytes keeps an upload under the server's 5 MiB limit (and the mTLS proxy's 6 MiB).
+const maxResultBytes = 5 << 20
 
 // fitResult drops banners, then hosts without findings, until the result
 // fits; anything dropped makes the status partial.

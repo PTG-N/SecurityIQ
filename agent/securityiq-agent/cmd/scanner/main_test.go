@@ -55,7 +55,7 @@ func TestSafeIDAndHostname(t *testing.T) {
 
 func TestFitResultTruncates(t *testing.T) {
 	r := &netscan.Result{Status: "completed"}
-	for i := 0; i < 80000; i++ {
+	for i := 0; i < 30000; i++ {
 		r.Hosts = append(r.Hosts, netscan.HostResult{Address: "10.0.0.1", Ports: []netscan.PortResult{{Port: 80, Banner: strings.Repeat("x", 190)}}})
 	}
 	fitResult(r)

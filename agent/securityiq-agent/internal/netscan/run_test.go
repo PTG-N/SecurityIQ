@@ -196,3 +196,18 @@ func TestParsePrefixRefusals(t *testing.T) {
 		t.Fatal("empty allow list accepted")
 	}
 }
+
+// The control plane caps top_ports at the same number (wire/scan-job.ts
+// LIMITS.maxTopPorts); the list has no duplicates.
+func TestTopPortsList(t *testing.T) {
+	if len(TopPorts) != 128 {
+		t.Fatalf("len(TopPorts) = %d; update LIMITS.maxTopPorts in the control plane too", len(TopPorts))
+	}
+	seen := map[int]bool{}
+	for _, p := range TopPorts {
+		if seen[p] {
+			t.Fatalf("duplicate port %d", p)
+		}
+		seen[p] = true
+	}
+}
