@@ -9,8 +9,8 @@ import { TenantContext } from '../../common/tenancy/tenant-context';
  * Cross-vendor correlation and unified timeline (Zscaler Part 3 §26, §27, §30).
  *
  * This is the capability the whole multi-vendor architecture exists to deliver:
- * one device, every source, one chronological story. A GVM vulnerability, an
- * agent detection, a Zscaler malicious-domain access and an AWX remediation are
+ * one device, every source, one chronological story. A vulnerability finding, an
+ * agent detection, a posture failure and a gated response action are
  * four vendors' opinions about the same machine, and an investigator needs them
  * on one line of time, not in four consoles.
  *
@@ -265,7 +265,7 @@ export class CorrelationService {
     return {
       at: v.lastSeenAt.toISOString(),
       kind: 'vulnerability',
-      source: (v.sourceSystem ?? 'GVM').toUpperCase(),
+      source: (v.sourceSystem ?? 'unknown').toUpperCase(),
       sourceProduct: null,
       title: v.cve ? `${v.cve}: ${v.name}` : v.name,
       severity: v.severity,
@@ -283,8 +283,8 @@ export class CorrelationService {
     return {
       at: new Date(at).toISOString(),
       kind: 'remediation',
-      source: 'AWX',
-      sourceProduct: (a as any).awxJobTemplate ?? null,
+      source: 'SECURITYIQ',
+      sourceProduct: (a.outcome as any)?.target ?? null,
       title: `${a.actionType} (${a.status})`,
       severity: null,
       ref: a.actionKey,

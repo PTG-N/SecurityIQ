@@ -18,8 +18,8 @@ describe('endpoint management reuses existing capabilities', () => {
   });
 
   it('mints no capability for endpoint policy management, which does not exist', () => {
-    // SecurityIQ displays policy; Wazuh enforces it (§7). A capability guarding
-    // an action that cannot happen is a promise the product does not keep.
+    // Agent policy is published through agent-control's own capabilities (§7).
+    // A capability guarding an action that cannot happen is a promise the product does not keep.
     expect(allCapabilities().some((c) => /policy.*manage|manage.*policy/i.test(c))).toBe(false);
   });
 

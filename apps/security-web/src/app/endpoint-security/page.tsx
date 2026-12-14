@@ -47,7 +47,7 @@ export default function EndpointSecurityPage() {
     <Shell>
       <PageHeader
         title="Endpoint Security"
-        subtitle="EDR detection, investigation and response across the estate, built on Wazuh, Velociraptor, osquery and ClamAV."
+        subtitle="What the SecurityIQ agent sees and does: telemetry, detection (signatures, YARA rules, archives, hash sets), response (isolate, kill, block, quarantine, automatic quarantine) and investigation (approved queries, evidence bundles)."
       >
         <Link
           href="/endpoint-security/hunt"
@@ -68,23 +68,16 @@ export default function EndpointSecurityPage() {
           <CapabilityScore assessment={data.capability.prevention} tone="prevention" />
         </div>
 
-        {data.wazuhNote && (
-          <div className="card border-amber-300 bg-amber-50 px-5 py-3 text-sm text-amber-900">
-            <strong>Wazuh manager unreachable.</strong> {data.wazuhNote}
-          </div>
-        )}
-
         <div className="grid grid-cols-4 gap-4">
           <Stat label="Total endpoints" value={s.totalEndpoints}
-            sub={`${s.healthy} healthy`} />
-          <Stat label="Healthy" value={s.healthy} tone="good"
-            sub={s.silentAgents ? `${s.silentAgents} agent(s) silent` : 'All agents reporting'} />
+            sub={`${s.totalEndpoints - s.noAgent} with a SecurityIQ agent, ${s.noAgent} without`} />
+          <Stat label="Healthy" value={s.healthy} tone={s.healthy ? 'good' : 'default'}
+            sub={`Heartbeating now${s.isolated ? `; ${s.isolated} isolated` : ''}${s.outdated ? `; ${s.outdated} outdated` : ''}`} />
           <Stat
             label="Disconnected"
-            // NULL is rendered as "unknown", never as zero. See the service comment.
-            value={s.disconnected === null ? '—' : s.disconnected}
+            value={s.disconnected}
             tone={s.disconnected ? 'warn' : 'default'}
-            sub={s.disconnected === null ? 'Wazuh unreachable — not a count of zero' : 'Wazuh agent status'}
+            sub={`No agent heartbeat for ${s.offlineAfterMinutes} min${s.revoked ? `; ${s.revoked} revoked` : ''}`}
           />
           <Stat label="Critical endpoints" value={s.critical} tone={s.critical ? 'bad' : 'good'}
             sub="With critical or high detections" />
@@ -94,11 +87,13 @@ export default function EndpointSecurityPage() {
           <Stat label="High-risk identity" value={s.highRisk}
             tone={s.highRisk ? 'warn' : 'good'} sub="Below PROVISIONAL confidence" />
           <Stat label="Active threats" value={s.activeThreats}
-            tone={s.activeThreats ? 'bad' : 'good'} sub="Open critical / high detections" />
-          <Stat label="Open incidents" value={s.openIncidents}
-            tone={s.openIncidents ? 'warn' : 'good'} sub="Unresolved alerts" />
-          <Stat label="Vulnerable endpoints" value={s.vulnerableEndpoints}
-            tone={s.vulnerableEndpoints ? 'warn' : 'good'} sub="With known CVEs" />
+            tone={s.activeThreats ? 'bad' : 'good'} sub="Open critical / high detections (agent: last 7 days)" />
+          <Stat label="Auto-quarantined" value={s.autoQuarantined24h}
+            tone={s.autoQuarantineFailed24h ? 'warn' : 'default'}
+            sub={`Last 24 h${s.autoQuarantineFailed24h ? `; ${s.autoQuarantineFailed24h} failed` : ''}`} />
+          <Stat label="Missing OS patches" value={s.devicesMissingPatches}
+            tone={s.devicesMissingPatches ? 'warn' : 'default'}
+            sub={s.devicesPatchAssessed ? `Devices (${s.missingPatches} updates); ${s.devicesPatchAssessed} assessed` : 'No patch assessment has arrived'} />
         </div>
 
         <Card title="Detection trend — 14 days">
@@ -131,13 +126,14 @@ export default function EndpointSecurityPage() {
             {data.threatSeverity?.length ? (
               <table className="data">
                 <thead>
-                  <tr><th>Severity</th><th>Status</th><th className="text-right">Count</th></tr>
+                  <tr><th>Severity</th><th>Status</th><th>Source</th><th className="text-right">Count</th></tr>
                 </thead>
                 <tbody>
                   {data.threatSeverity.map((r: any, i: number) => (
                     <tr key={i}>
                       <td><Band value={r.severity} scale="state" /></td>
                       <td className="text-slate-600">{r.status}</td>
+                      <td className="text-slate-500 text-xs">{r.origin === 'agent' ? 'SecurityIQ agent' : 'Detection engine'}</td>
                       <td className="text-right font-medium">{r.count}</td>
                     </tr>
                   ))}
@@ -169,7 +165,7 @@ export default function EndpointSecurityPage() {
             ) : (
               <Empty
                 message="No MITRE-mapped detections."
-                hint="Mappings come from Wazuh and the seeded ATT&CK reference table. None are inferred."
+                hint={data.notes?.mitre ?? 'Only detections whose rule carries an ATT&CK technique tag are mapped. None are inferred.'}
               />
             )}
           </Card>
@@ -223,14 +219,17 @@ export default function EndpointSecurityPage() {
               </thead>
               <tbody>
                 {data.recentDetections.map((d: any) => (
-                  <tr key={d.detection_key}>
+                  <tr key={`${d.origin}-${d.detection_key}`}>
                     <td>
-                      <Link
-                        href={`/endpoint-security/detections/${encodeURIComponent(d.detection_key)}`}
-                        className="text-sky-700 hover:underline font-medium"
-                      >
-                        {d.name}
-                      </Link>
+                      {d.origin === 'engine' ? (
+                        <Link
+                          href={`/endpoint-security/detections/${encodeURIComponent(d.detection_key)}`}
+                          className="text-sky-700 hover:underline font-medium"
+                        >
+                          {d.name}
+                        </Link>
+                      ) : <span className="font-medium">{d.name}</span>}
+                      <div className="text-xs text-slate-400">{d.origin === 'agent' ? 'SecurityIQ agent' : 'Detection engine'}</div>
                       {!d.actionable && (
                         <span className="ml-2 pill bg-slate-100 text-slate-600 border border-slate-200">
                           shadow
@@ -239,7 +238,7 @@ export default function EndpointSecurityPage() {
                     </td>
                     <td className="text-slate-600">{d.hostname ?? d.device_id}</td>
                     <td><Band value={d.severity} scale="state" /></td>
-                    <td className="mono">{d.mitre_technique ?? d.technique}</td>
+                    <td className="mono">{d.mitre_technique ?? '—'}</td>
                     <td className="text-slate-600">{d.status}</td>
                     <td className="text-slate-500 text-xs">
                       {new Date(d.detected_at).toLocaleString()}
@@ -252,56 +251,57 @@ export default function EndpointSecurityPage() {
         </Card>
 
         <Card
-          title="Malware detection"
-          action={
-            <span className="text-xs text-slate-500">{data.malware.label}</span>
-          }
+          title="Prevention (prevent module)"
+          action={<span className="text-xs text-slate-500">{data.prevent.label}</span>}
         >
-          <div className="grid grid-cols-3 gap-4 mb-4">
+          <div className="grid grid-cols-4 gap-4 mb-4">
             <div>
-              <div className="text-xs text-slate-500 uppercase tracking-wide">Infected</div>
-              <div className={`text-2xl font-semibold mt-1 ${data.malware.infected ? 'text-red-600' : 'text-emerald-600'}`}>
-                {data.malware.infected}
+              <div className="text-xs text-slate-500 uppercase tracking-wide">Detections, 7 days</div>
+              <div className={`text-2xl font-semibold mt-1 ${data.prevent.detections7d ? 'text-red-600' : 'text-slate-900'}`}>
+                {data.prevent.detections7d}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500 uppercase tracking-wide">Scan errors</div>
-              <div className={`text-2xl font-semibold mt-1 ${data.malware.errored ? 'text-amber-600' : 'text-slate-900'}`}>
-                {data.malware.errored}
-              </div>
-              <div className="text-xs text-slate-500 mt-1">
-                A scan that failed has not proven a file clean
+              <div className="text-xs text-slate-500 uppercase tracking-wide">Scan results, 7 days</div>
+              <div className="text-2xl font-semibold mt-1">{data.prevent.scanResults7d}</div>
+              <div className="text-xs text-slate-500 mt-1">From {data.prevent.devicesReporting7d} device(s)</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-500 uppercase tracking-wide">Auto-quarantined, 24 h</div>
+              <div className="text-2xl font-semibold mt-1">{data.prevent.autoQuarantined24h}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-500 uppercase tracking-wide">Quarantine failures, 24 h</div>
+              <div className={`text-2xl font-semibold mt-1 ${data.prevent.autoQuarantineFailed24h ? 'text-amber-600' : 'text-slate-900'}`}>
+                {data.prevent.autoQuarantineFailed24h}
               </div>
             </div>
           </div>
           <p className="text-xs text-slate-500 border-t border-slate-100 pt-3">
-            {data.malware.positioning}
+            Signature and rule based: a file is flagged only when a published hash set or rule describes it. A device
+            that reports no scan results has not been shown clean. Quarantined files are listed and restored in
+            Agent Fleet → Devices.
           </p>
         </Card>
 
         <Card title="Response enforceability">
           <p className="text-sm text-slate-600 mb-3">
-            What this deployment could actually enforce today. An action that is not enforceable is
-            still recorded and gated — it simply does not take effect, and you should know that
-            before approving it rather than afterwards.
+            Every endpoint response is a signed command to the device&apos;s SecurityIQ agent, after the
+            eight decision gates. It takes effect only on a device whose agent is online and whose respond
+            module is healthy; otherwise the action is recorded and gated but not enforced.
           </p>
           <table className="data">
             <thead>
-              <tr><th>Action</th><th>Command</th><th>Enforceable</th><th>Detail</th></tr>
+              <tr><th>Action</th><th>Agent command</th><th>Windows</th><th>Linux</th><th>macOS</th></tr>
             </thead>
             <tbody>
               {data.responseCapability?.actions?.map((a: any) => (
                 <tr key={a.actionType}>
                   <td className="mono">{a.actionType}</td>
                   <td className="mono text-slate-500">{a.command ?? '—'}</td>
-                  <td>
-                    <span className={`pill ${a.enforceable
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
-                      {a.enforceable ? 'yes' : 'no'}
-                    </span>
-                  </td>
-                  <td className="text-slate-600 text-xs">{a.reason}</td>
+                  <td className="text-xs text-slate-600">{a.support?.windows ?? 'no'}</td>
+                  <td className="text-xs text-slate-600">{a.support?.linux ?? 'no'}</td>
+                  <td className="text-xs text-slate-600">{a.support?.macos ?? 'no'}</td>
                 </tr>
               ))}
             </tbody>

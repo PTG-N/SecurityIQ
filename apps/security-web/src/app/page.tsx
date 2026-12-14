@@ -3,79 +3,26 @@
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { ADMIN } from '@/lib/fleet-core';
 import { Shell, PageHeader } from '@/components/Shell';
 import { Band, Card, Empty, Loading, Stat } from '@/components/ui';
 
 export default function OverviewPage() {
   // retry:false so a 403 surfaces immediately as "not permitted" rather than
   // being retried into a spinner and then rendered as zeroes.
-  /**
-   * "Open Dashboard" goes through the API, not straight to the tool.
-   *
-   * The API signs in server-side and redirects, so the browser arrives with a
-   * session already established and no login prompt. Credentials stay in the
-   * API process: putting them in NEXT_PUBLIC_* would compile them into this
-   * bundle for anyone to read, and putting them in a URL would leave them in
-   * history, proxy logs and the Referer header.
-   *
-   * Tools SecurityIQ cannot sign in to still open — the user just meets that
-   * tool's own login form, which `dashboards` reports up front via `autoLogin`.
-   */
-  const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-  const dashboards = useQuery({
-    queryKey: ['dashboards'], queryFn: () => api('/api/v1/integrations/dashboards'), retry: false,
-  });
-  const dashboardFor = (key: string) =>
-    (dashboards.data?.items ?? []).find((d: any) => d.key === key) ?? null;
-
-  /**
-   * Open a tool console, signed in.
-   *
-   * The tab is opened SYNCHRONOUSLY on the click and navigated afterwards.
-   * Opening it after the await instead would make it a programmatic popup,
-   * which browsers block — the sign-in would succeed and nothing would appear.
-   *
-   * `credentials: 'include'` matters: the response carries the tool's session
-   * cookie, and without it the browser discards that cookie and the console
-   * still asks for a password.
-   */
-  const openConsole = async (key: string) => {
-    const tab = window.open('', '_blank');
-    try {
-      const res = await fetch(
-        `${API}/api/v1/integrations/dashboards/${key}/open`,
-        {
-          credentials: 'include',
-          cache: 'no-store',
-          headers: {
-            ...(typeof window !== 'undefined' && localStorage.getItem('securityiq.token')
-              ? { Authorization: `Bearer ${localStorage.getItem('securityiq.token')}` }
-              : {}),
-          },
-        },
-      );
-      const body = await res.json();
-      if (!res.ok || !body?.url) {
-        if (tab) tab.close();
-        window.alert(body?.detail ?? `Could not open the ${key} console.`);
-        return;
-      }
-      if (tab) tab.location.href = body.url;
-      else window.open(body.url, '_blank', 'noopener,noreferrer');
-    } catch (err: any) {
-      if (tab) tab.close();
-      window.alert(`Could not reach the API to open the ${key} console: ${err?.message ?? err}`);
-    }
-  };
-
   const posture = useQuery({
     queryKey: ['posture'], queryFn: () => api('/api/v1/reporting/risk-posture'), retry: false,
   });
   const scorecard = useQuery({
     queryKey: ['scorecard'], queryFn: () => api('/api/v1/reporting/scorecard'), retry: false,
   });
-  const health = useQuery({
-    queryKey: ['integration-health'], queryFn: () => api('/api/v1/integrations/health'), retry: false,
+  // Agent fleet health (decision 13): the SecurityIQ agent is the only
+  // endpoint integration, so its fleet is what "integration health" means.
+  const fleet = useQuery({
+    queryKey: ['fleet-overview'], queryFn: () => api(`${ADMIN}/fleet/overview`), retry: false,
+  });
+  const readiness = useQuery({
+    queryKey: ['fleet-readiness'], queryFn: () => api(`${ADMIN}/readiness`), retry: false,
   });
 
   /**
@@ -102,11 +49,23 @@ export default function OverviewPage() {
     .filter((p: any) => ['P1', 'P2'].includes(p.priority))
     .reduce((t: number, p: any) => t + Number(p.count), 0);
 
+  const f: any = fleet.data;
+  const active = f ? f.total - (f.states?.revoked ?? 0) : 0;
+  const online = f?.states?.online ?? 0;
+  const moduleRows = (f?.modules ?? []).map((m: any) => {
+    const states: Record<string, number> = m.states ?? {};
+    const total = Object.values(states).reduce((t, n) => t + Number(n), 0);
+    const healthy = Number(states.healthy ?? 0);
+    const notApplicable = Number(states.disabled ?? 0) + Number(states.unsupported ?? 0);
+    return { module: m.module as string, states, healthy, notHealthy: total - healthy - notApplicable };
+  });
+  const r: any = readiness.data;
+
   return (
     <Shell>
       <PageHeader
         title="Overview"
-        subtitle="Continuous security intelligence across endpoints, AI agents, relationships, risk and change."
+        subtitle="Continuous security intelligence across endpoints, AI agents, relationships, risk and change, from the SecurityIQ agent."
       />
 
       <div className="p-8 space-y-6">
@@ -138,10 +97,12 @@ export default function OverviewPage() {
               tone={shadowAgents > 0 ? 'warn' : 'good'}
             />
             <Stat
-              label="Integrations"
-              value={health.isError ? '—' : `${(health.data ?? []).filter((h: any) => h.health === 'healthy').length}/${(health.data ?? []).length}`}
-              sub="Wazuh · GVM · AWX reachable"
-              tone={!health.isError && (health.data ?? []).every((h: any) => h.health === 'healthy') ? 'good' : 'warn'}
+              label="SecurityIQ agents online"
+              value={fleet.isError ? '—' : f ? `${online}/${active}` : '…'}
+              sub={fleet.isError
+                ? 'Your role does not hold endpoint:read'
+                : `${f?.states?.stale ?? 0} not heartbeating · ${f?.states?.isolated ?? 0} isolated`}
+              tone={!f ? 'default' : active && online === active ? 'good' : 'warn'}
             />
           </div>
         )}
@@ -152,7 +113,7 @@ export default function OverviewPage() {
               {posture.isLoading ? <Loading /> : confidence.length === 0 ? (
                 <Empty
                   message="No endpoints reporting yet."
-                  hint="Run the agent with `npm run agent:run`, or configure the Wazuh connector to pull the existing estate."
+                  hint="Enrol a SecurityIQ agent with a token from Agent Fleet. Its first posture report creates the endpoint."
                 />
               ) : (
                 <div className="space-y-2">
@@ -229,59 +190,80 @@ export default function OverviewPage() {
           )}
         </Card>
 
-        <Card title="Integration health" action={<Link href="/compliance" className="text-xs text-sky-600 hover:underline">coverage map →</Link>}>
-          {health.isLoading ? <Loading /> : health.isError ? (
-            <Empty message="Your role does not hold integration:read." />
+        <Card
+          title="Agent fleet health"
+          action={<Link href="/agent-fleet" className="text-xs text-sky-600 hover:underline">Agent Fleet →</Link>}
+        >
+          {fleet.isLoading ? <Loading /> : fleet.isError ? (
+            <Empty message="Your role does not hold endpoint:read." hint="This is a permission boundary, not an empty fleet." />
+          ) : !f?.total ? (
+            <Empty message="No SecurityIQ agent is enrolled yet." hint="Create an enrolment token in Agent Fleet and install the agent." />
           ) : (
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Connector</th>
-                  <th>Purpose</th>
-                  <th>Health</th>
-                  <th>Detail</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(health.data ?? []).map((h: any) => (
-                  <tr key={h.metadata.key}>
-                    <td className="font-medium">{h.metadata.name}</td>
-                    <td className="text-xs text-slate-500 max-w-md">{h.metadata.purpose}</td>
-                    <td>
-                      <span className={`pill ${h.health === 'healthy' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : h.health === 'not_configured' ? 'bg-slate-100 text-slate-600 border border-slate-200'
-                          : 'bg-amber-50 text-amber-800 border border-amber-200'
-                        }`}>{h.health.replace(/_/g, ' ')}</span>
-                    </td>
-                    <td className="text-xs text-slate-500">{h.detail}</td>
-
-                    <td>
-                      {(() => {
-                        const d = dashboardFor(h.metadata.key);
-                        if (!d?.url) {
-                          return <span className="text-xs text-slate-400">Not available</span>;
-                        }
-                        return (
-                          <button
-                            onClick={() => openConsole(h.metadata.key)}
-                            title={d.detail}
-                            className="text-xs text-sky-600 hover:underline whitespace-nowrap"
-                          >
-                            Open Dashboard ↗
-                            {d.autoLogin && (
-                              <span className="ml-1 text-emerald-600" title="Signed in automatically">
-                                ●
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })()}
-                    </td>
-                  </tr>
+            <div className="space-y-5">
+              <div className="grid grid-cols-5 gap-3 text-sm">
+                {([
+                  ['Enrolled', f.total], ['Online', online], ['Not heartbeating', f.states?.stale ?? 0],
+                  ['Isolated', f.states?.isolated ?? 0], ['Revoked', f.states?.revoked ?? 0],
+                ] as Array<[string, number]>).map(([label, n]) => (
+                  <div key={label} className="border border-slate-200 rounded px-3 py-2">
+                    <div className="text-xs text-slate-500">{label}</div>
+                    <div className="text-lg font-semibold">{n}</div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
+              </div>
+
+              {moduleRows.length === 0 ? (
+                <Empty message="No module health reported yet." hint="Module health arrives with the first heartbeat." />
+              ) : (
+                <table className="data">
+                  <thead>
+                    <tr><th>Agent module</th><th>Healthy</th><th>Not healthy</th><th>States reported</th></tr>
+                  </thead>
+                  <tbody>
+                    {moduleRows.map((m: any) => (
+                      <tr key={m.module}>
+                        <td className="font-medium mono">{m.module}</td>
+                        <td className="text-emerald-700">{m.healthy}</td>
+                        <td className={m.notHealthy > 0 ? 'text-amber-700 font-medium' : 'text-slate-400'}>{m.notHealthy}</td>
+                        <td className="text-xs text-slate-500">
+                          {Object.entries(m.states).map(([st, n]) => `${st} ${n}`).join(' · ')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              <div className="grid grid-cols-2 gap-6 text-sm">
+                <div>
+                  <div className="text-xs text-slate-500 uppercase tracking-wide mb-1">Agent versions</div>
+                  {(f.agent_versions ?? []).map((v: any) => (
+                    <div key={v.version} className="flex justify-between py-0.5">
+                      <span className="mono">{v.version}</span><span>{v.devices}</span>
+                    </div>
+                  ))}
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500 uppercase tracking-wide mb-1">Control-plane readiness</div>
+                  {readiness.isError ? (
+                    <p className="text-xs text-slate-500">The readiness check needs endpoint:agent_manage.</p>
+                  ) : readiness.isLoading ? <Loading /> : (
+                    <>
+                      <p className={`text-sm ${r?.ready ? 'text-emerald-700' : 'text-amber-800'}`}>
+                        {r?.ready ? 'Ready' : 'Not ready'}: {(r?.problems ?? []).length} problem(s)
+                      </p>
+                      <ul className="text-xs text-slate-500 mt-1 space-y-0.5 max-h-32 overflow-y-auto">
+                        {(r?.problems ?? []).map((p: any, i: number) => (
+                          <li key={i}>
+                            <span className={p.severity === 'error' ? 'text-red-600' : 'text-amber-700'}>{p.severity}</span> {p.detail}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
           )}
         </Card>
       </div>

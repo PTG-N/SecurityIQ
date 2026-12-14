@@ -124,6 +124,24 @@ jobs:
             if (bad.length) { for (const b of bad) console.log(`::error::${b}`); process.exit(1); }
           '
 
+      - name: decision 13 - console data from the agent only, upload dir ready
+        run: |
+          node -e '
+            const fs = require("fs");
+            const out = process.env.SIQ_OUT;
+            const em = JSON.parse(fs.readFileSync(`${out}/endpoint-management.json`, "utf8"));
+            const es = JSON.parse(fs.readFileSync(`${out}/endpoint-security.json`, "utf8"));
+            const ready = JSON.parse(fs.readFileSync(`${out}/readiness.json`, "utf8"));
+            console.log(JSON.stringify({ em, es, readiness: ready.problems }, null, 2));
+            const bad = [];
+            if (em.row.agentStatus !== "healthy") bad.push(`agent status ${em.row.agentStatus}, not healthy`);
+            if (em.management.agentStatus === "no_agent") bad.push("device with our agent shown as no agent");
+            if (!(es.totalEndpoints >= 1 && es.healthy >= 1)) bad.push("endpoint security counts do not include the device");
+            const storage = (ready.problems || []).filter((p) => p.check === "storage_reachable");
+            if (storage.length) bad.push(`upload/artefact directory: ${storage.map((p) => p.detail).join("; ")}`);
+            if (bad.length) { for (const b of bad) console.log(`::error::${b}`); process.exit(1); }
+          '
+
       - name: scripts/local-pilot.sh status
         if: always()
         run: scripts/local-pilot.sh status || true

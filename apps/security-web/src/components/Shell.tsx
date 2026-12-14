@@ -24,7 +24,6 @@ const NAV = [
   { href: '/compliance', label: 'Compliance', capability: 'report:read' },
   { href: '/governance', label: 'Governance', capability: 'policy:read' },
   { href: '/audit', label: 'Audit', capability: 'audit:read' },
-  { href: '/scenarios', label: 'Live Scenarios', capability: 'scenario:run' },
 ];
 
 export function Shell({ children }: { children: React.ReactNode }) {

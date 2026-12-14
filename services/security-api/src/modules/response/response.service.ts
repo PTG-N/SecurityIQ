@@ -175,11 +175,10 @@ export class ResponseService {
 
       // Dispatch acceptance is NOT completion.
       //
-      // AWX returns 201 when it ACCEPTS a job, not when the job succeeds. The
-      // playbook may still fail on bad credentials, an unreachable host, or a
-      // task error. Marking 'completed' here would report remediations that
-      // never happened — so a dispatched action becomes 'executing', and only
-      // the job outcome moves it to 'completed' or 'failed'.
+      // A signed command delivered to the agent is not a command executed: the
+      // device may refuse it, fail, or never come back. Marking 'completed'
+      // here would report remediations that never happened, so a dispatched
+      // action becomes 'executing', and only the agent's result moves it on.
       //
       // Internal actions are the exception: nothing external runs, so
       // acceptance genuinely is completion.

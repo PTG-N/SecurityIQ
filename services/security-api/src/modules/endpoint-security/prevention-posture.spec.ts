@@ -24,7 +24,7 @@ describe('no capability claims parity with a commercial NGAV', () => {
     const ml = PREVENTION_CAPABILITIES.find((c) => c.key === 'ml_prevention')!;
     expect(ml.coverage).toBe('gap');
     expect(ml.score).toBeLessThanOrEqual(1);
-    expect(ml.tools).toHaveLength(0);
+    expect(ml.components).toHaveLength(0);
   });
 
   it('keeps kernel-level enforcement scored as the gap it is', () => {
@@ -36,7 +36,7 @@ describe('no capability claims parity with a commercial NGAV', () => {
   it('attributes exploit mitigation to the OS, not to SecurityIQ', () => {
     const exploit = PREVENTION_CAPABILITIES.find((c) => c.key === 'exploit_mitigation')!;
     expect(exploit.coverage).toBe('native_os_only');
-    expect(exploit.openSourceImplementation).toMatch(/native OS controls/i);
+    expect(exploit.implementation).toMatch(/native OS controls/i);
   });
 
   it('names a remaining gap for every prevention capability, including the covered ones', () => {
@@ -51,20 +51,40 @@ describe('no capability claims parity with a commercial NGAV', () => {
     expect(assessment.statement).toMatch(/^PARTIAL/);
   });
 
-  it('uses the agreed positioning sentence for EDR, without claiming equivalence', () => {
+  it('describes the agent\'s own EDR capabilities, without claiming equivalence', () => {
     const statement = assessEdr().statement;
-    expect(statement).toMatch(/substantial EDR, detection, investigation and response/);
-    expect(statement).toMatch(/remain partially covered/);
+    expect(statement).toMatch(/SecurityIQ agent/);
+    expect(statement).toMatch(/telemetry/);
+    expect(statement).toMatch(/isolate, kill, block, quarantine and\s+automatic quarantine/);
     expect(statement).not.toMatch(/equivalent|parity|same as|replaces CrowdStrike/i);
+  });
+
+  it('carries the honest gaps as footnotes on both assessments', () => {
+    for (const a of [assessEdr(), assessPrevention()]) {
+      const gaps = a.gaps.join(' ');
+      expect(gaps).toMatch(/No machine-learning prevention/);
+      expect(gaps).toMatch(/macOS without the Endpoint Security entitlement/);
+    }
+  });
+
+  it('names no open-source tool anywhere in the capability statement', () => {
+    const text = JSON.stringify([assessEdr(), assessPrevention()]);
+    expect(text).not.toMatch(/wazuh|velociraptor|osquery|clamav|greenbone|openvas|awx|ansible|netbird|openziti|zscaler/i);
+  });
+
+  it('says where every capability has actually run', () => {
+    for (const c of [...PREVENTION_CAPABILITIES, ...EDR_CAPABILITIES]) {
+      expect(c.verification.length).toBeGreaterThan(5);
+    }
   });
 });
 
 describe('the assessments land near their stated targets', () => {
-  it('scores EDR around 4', () => {
+  it('scores EDR below its target of 4 until the modules have run on VMs', () => {
     const edr = assessEdr();
     expect(edr.target).toBe(4);
-    expect(edr.score).toBeGreaterThanOrEqual(3.5);
-    expect(edr.score).toBeLessThanOrEqual(4.4);
+    expect(edr.score).toBeGreaterThanOrEqual(2.5);
+    expect(edr.score).toBeLessThan(edr.target);
   });
 
   it('scores next-gen AV / exploit prevention around 2', () => {
@@ -83,7 +103,7 @@ describe('the assessments land near their stated targets', () => {
     const limitations = assessEdr().limitations.join(' ');
     expect(limitations).toMatch(/sampled/i);
     expect(limitations).toMatch(/local administrator/i);
-    expect(limitations).toMatch(/indexer/i);
+    expect(limitations).toMatch(/sheds optional events/i);
   });
 });
 
