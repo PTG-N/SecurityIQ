@@ -68,10 +68,13 @@ type Config struct {
 
 // Agent is one running agent.
 type Agent struct {
-	cfg      Config
-	log      *log.Logger
-	id       *identity.Identity
-	creds    *credentials
+	cfg   Config
+	log   *log.Logger
+	id    *identity.Identity
+	creds *credentials
+	// credMu guards creds for readers outside the session loop (the
+	// gateway dialer); the loop itself writes under it.
+	credMu   sync.RWMutex
 	keys     *commandKeys // command-key ring; nil until enrolled
 	client   *controlplane.Client
 	registry *module.Registry
@@ -189,6 +192,8 @@ func New(cfg Config) (*Agent, error) {
 	a.host.Packages = a.fetchSoftwarePackage
 	a.host.Artefacts = a.readVerifiedArtefact
 	a.host.Quarantine = a.registry.QuarantineDetected // decision 10: prevent → respond
+	a.host.Gateways = a.dialGateway                   // decision 14: access → gateway
+	a.host.Isolation = a.registry.IsolationStatus     // decision 14: access refuses while isolated
 	if cp, err := agentrt.NewControlPlaneResolver(cfg.ServerURL); err == nil {
 		a.host.ControlPlane = cp.Endpoints // respond's isolation agent permit (SR2-03)
 	} else {
@@ -284,7 +289,9 @@ func (a *Agent) Enrol(ctx context.Context) error {
 	if err := a.id.MarkEnrolled(a.cfg.StateDir, resp.TenantID); err != nil {
 		return err
 	}
+	a.credMu.Lock()
 	a.creds, a.keys = creds, keys
+	a.credMu.Unlock()
 	a.log.Printf("enrolled device %s with tenant %s", a.id.DeviceID, resp.TenantID)
 	return nil
 }
@@ -617,7 +624,9 @@ func (a *Agent) maybeRenew(ctx context.Context) {
 		a.log.Printf("renewed certificate unusable: %v", err)
 		return
 	}
+	a.credMu.Lock()
 	a.creds.ClientCertificate = string(resp.ClientCertificate)
+	a.credMu.Unlock()
 	if err := a.creds.save(a.cfg.StateDir); err != nil {
 		a.log.Printf("could not persist renewed certificate: %v", err)
 	}

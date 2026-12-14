@@ -2,6 +2,7 @@ package agentrt
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -133,6 +134,13 @@ type Host struct {
 	// in production; module.LocalQuarantine, decision 10). Unset means
 	// modules are refused.
 	Quarantine func(ctx context.Context, caller, path, sha256 string, d module.Detection) (string, error)
+	// Gateways, when set, dials an access gateway with the device
+	// certificate (module.GatewayDialer, decision 14). Unset means modules
+	// are refused.
+	Gateways func(ctx context.Context, t module.GatewayTarget) (*tls.Conn, error)
+	// Isolation, when set, reports the merged isolation status
+	// (module.IsolationView; Registry.IsolationStatus in production).
+	Isolation func() *module.IsolationStatus
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -167,6 +175,8 @@ var (
 
 	_ module.ControlPlaneEndpoints = (*moduleRuntime)(nil)
 	_ module.LocalQuarantine       = (*moduleRuntime)(nil)
+	_ module.GatewayDialer         = (*moduleRuntime)(nil)
+	_ module.IsolationView         = (*moduleRuntime)(nil)
 )
 
 // QuarantineDetected implements module.LocalQuarantine. The caller is
@@ -286,3 +296,21 @@ func (r *moduleRuntime) CompleteCommand(res command.Result) {
 type alwaysAllow struct{}
 
 func (alwaysAllow) Allow() bool { return true }
+
+// DialGateway implements module.GatewayDialer; it fails closed when the
+// agent has no dialer (module.ErrNoGatewayDialer).
+func (r *moduleRuntime) DialGateway(ctx context.Context, t module.GatewayTarget) (*tls.Conn, error) {
+	if r.host.Gateways == nil {
+		return nil, module.ErrNoGatewayDialer
+	}
+	return r.host.Gateways(ctx, t)
+}
+
+// CurrentIsolation implements module.IsolationView; nil when the agent has
+// no isolation source or no module reports.
+func (r *moduleRuntime) CurrentIsolation() *module.IsolationStatus {
+	if r.host.Isolation == nil {
+		return nil
+	}
+	return r.host.Isolation()
+}
