@@ -1,10 +1,10 @@
 import { netscanFindingKey, parseScanResult, resolvableCheck } from './results';
 
-const KEY = 'nsj-0123456789abcdef01234567';
+const JOB_ID = 'nsj-0123456789abcdef01234567';
 
 function body(over: Record<string, unknown> = {}) {
   return {
-    job_id: KEY, status: 'completed', profile: 'standard', started_at: 1765195200, finished_at: 1765195260, hosts_tried: 14, icmp: false,
+    job_id: JOB_ID, status: 'completed', profile: 'standard', started_at: 1765195200, finished_at: 1765195260, hosts_tried: 14, icmp: false,
     hosts: [
       { address: '172.30.240.10', alive: true, method: 'tcp-open', ports: [
         { port: 443, proto: 'tcp', service: 'https', product: 'nginx', version: '1.27.3', cpe: 'cpe:2.3:a:f5:nginx:1.27.3:*:*:*:*:*:*:*', tls: true },
@@ -26,7 +26,7 @@ function body(over: Record<string, unknown> = {}) {
 
 describe('scanner results (WIRE.md "Network scanner")', () => {
   it('keeps only hosts and findings inside the job\'s approved ranges, and only valid fields', () => {
-    const r = parseScanResult(body(), KEY, ['172.30.240.0/24']);
+    const r = parseScanResult(body(), JOB_ID, ['172.30.240.0/24']);
     expect(r.hosts.map((h) => h.address)).toEqual(['172.30.240.10']);
     expect(r.hosts[0].ports).toEqual([{ port: 443, proto: 'tcp', service: 'https', product: 'nginx', version: '1.27.3',
       cpe: 'cpe:2.3:a:f5:nginx:1.27.3:*:*:*:*:*:*:*', banner: null, tls: true }]);
@@ -37,10 +37,10 @@ describe('scanner results (WIRE.md "Network scanner")', () => {
   });
 
   it('refuses a body for another job, an unknown status or broken times', () => {
-    expect(() => parseScanResult(body({ job_id: 'nsj-x' }), KEY, ['172.30.240.0/24'])).toThrow(/job_id/);
-    expect(() => parseScanResult(body({ status: 'done' }), KEY, ['172.30.240.0/24'])).toThrow(/status/);
-    expect(() => parseScanResult(body({ finished_at: 1 }), KEY, ['172.30.240.0/24'])).toThrow(/in order/);
-    expect(() => parseScanResult([], KEY, [])).toThrow(/object/);
+    expect(() => parseScanResult(body({ job_id: 'nsj-x' }), JOB_ID, ['172.30.240.0/24'])).toThrow(/job_id/);
+    expect(() => parseScanResult(body({ status: 'done' }), JOB_ID, ['172.30.240.0/24'])).toThrow(/status/);
+    expect(() => parseScanResult(body({ finished_at: 1 }), JOB_ID, ['172.30.240.0/24'])).toThrow(/in order/);
+    expect(() => parseScanResult([], JOB_ID, [])).toThrow(/object/);
   });
 
   it('finding keys are stable per host, check and port; resolution follows the profile', () => {
