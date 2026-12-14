@@ -193,6 +193,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1735990000000-AgentAutoQuarantine', marker: `to_regclass('public.agent_auto_quarantine') IS NOT NULL` },
   { name: '1736000000000-AgentHeartbeatIsolation', marker: col('agent_heartbeat', 'isolation_reported') },
   { name: '1736010000000-AgentWebCategoriesKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_WEB_CATEGORIES') },
+  { name: '1736020000000-AgentDnsFilterCommands', marker: checkMentions('agent_command', 'APPLY_DNS_FILTER') },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

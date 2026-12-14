@@ -16,7 +16,8 @@ export type AgentCommandType =
   | 'TERMINATE_PROCESS' | 'BLOCK_PROCESS' | 'QUARANTINE_FILE' | 'BLOCK_HASH' | 'ISOLATE_ENDPOINT'
   | 'UNBLOCK_PROCESS' | 'RESTORE_FILE' | 'UNBLOCK_HASH' | 'RELEASE_ISOLATION'
   | 'RUN_APPROVED_QUERY' | 'COLLECT_ARTEFACT' | 'SCAN_PATH' | 'INSTALL_PATCHES' | 'REFRESH_POLICY'
-  | 'INSTALL_SOFTWARE' | 'UNINSTALL_SOFTWARE';
+  | 'INSTALL_SOFTWARE' | 'UNINSTALL_SOFTWARE'
+  | 'APPLY_DNS_FILTER' | 'REMOVE_DNS_FILTER';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -86,6 +87,13 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
     params: [p('softwareId', 'catalog_id', true)] },
   UNINSTALL_SOFTWARE: { type: 'UNINSTALL_SOFTWARE', needsApproval: true, reversible: false,
     params: [p('softwareId', 'catalog_id', true)] },
+
+  // Decision 14: point the device's DNS client at the webfilter resolver
+  // and undo it. No parameters (the address is in the signed policy), no
+  // approval: DNS client configuration only, reversible.
+  APPLY_DNS_FILTER: { type: 'APPLY_DNS_FILTER', needsApproval: false, reversible: true, reversedBy: 'REMOVE_DNS_FILTER',
+    params: [] },
+  REMOVE_DNS_FILTER: { type: 'REMOVE_DNS_FILTER', needsApproval: false, reversible: false, params: [] },
 };
 
 /**

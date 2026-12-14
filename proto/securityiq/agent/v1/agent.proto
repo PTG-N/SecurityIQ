@@ -213,6 +213,8 @@ enum CommandType {
   REFRESH_POLICY = 14;
   INSTALL_SOFTWARE = 15;
   UNINSTALL_SOFTWARE = 16;
+  APPLY_DNS_FILTER = 17;   // webfilter: point the OS DNS client at the local filter (decision 14)
+  REMOVE_DNS_FILTER = 18;  // webfilter: undo APPLY_DNS_FILTER
 }
 
 message Command {

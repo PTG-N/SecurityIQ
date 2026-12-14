@@ -165,6 +165,8 @@ var commandSupport = map[command.Type]struct {
 	command.RunApprovedQuery:  {"collect", all},
 	command.CollectArtefact:   {"collect", all},
 	command.RefreshPolicy:     {"agent", all},
+	command.ApplyDNSFilter:    {"webfilter", all},
+	command.RemoveDNSFilter:   {"webfilter", all},
 }
 
 var (
