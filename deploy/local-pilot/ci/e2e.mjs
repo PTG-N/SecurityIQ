@@ -317,12 +317,16 @@ async function consoleOnAgent(admin, dev) {
   if (covHits.length) fail(`coverage map names ${covHits.join(', ')}`);
   const spotlight = (cov.mappings ?? []).find((m) => m.module === 'Falcon Spotlight');
   const ztna = (cov.mappings ?? []).find((m) => m.module === 'Platform Bundle (ZIA + ZPA)');
-  if (spotlight?.status !== 'gap' || !spotlight.decisionPending || ztna?.status !== 'gap' || !ztna.decisionPending) fail('coverage map claims vulnerability or ZTNA coverage');
+  if (spotlight?.status !== 'gap' || !spotlight.decisionPending) fail('coverage map claims vulnerability coverage');
+  // Decision 14, batch Z: ZTNA/SWG is partial (never "covered"), and its shortfall names what the incumbent does that we do not.
+  if (ztna?.status !== 'partial' || ztna.decisionPending || !/no TLS/.test(ztna.shortfall ?? '') || !/PoP/.test(ztna.shortfall ?? '')) {
+    fail(`coverage map ZTNA/SWG entry is not an honest partial: ${JSON.stringify(ztna)}`);
+  }
   const { data: vs } = await call('GET', `${API}/api/v1/vulnerability/summary`, { token: admin });
   if (!/CVE matching is not built yet/.test(vs.notice ?? '')) fail(`vulnerability notice: ${vs.notice}`);
   await call('GET', `${API}/api/v1/vulnerability/exposure?deviceId=${encodeURIComponent(dev)}`, { token: admin });
   await call('GET', `${API}/api/v1/vulnerability/scans`, { token: admin, ok: [404] });
-  prove('Coverage map is incumbent -> SecurityIQ agent with vulnerability scanning and ZTNA/SWG as gaps (decision pending); Vulnerability says "CVE matching is not built yet"; the scan routes are gone (404)');
+  prove('Coverage map is incumbent -> SecurityIQ agent with vulnerability scanning a gap (decision pending) and ZTNA/SWG partial with its gaps named (decision 14); Vulnerability says "CVE matching is not built yet"; the scan routes are gone (404)');
 
   // Evidence upload directory: readiness has no storage problem.
   const { data: ready } = await call('GET', `${ADMIN}/readiness`, { token: admin });
