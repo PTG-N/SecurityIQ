@@ -1,21 +1,20 @@
 /**
- * Next-generation AV / exploit prevention — the honest capability statement.
+ * Endpoint protection: the honest capability statement for the SecurityIQ
+ * agent (decision 13, 14 Dec 2026).
  *
  * ══════════════════════════════════════════════════════════════════════════════
  * WHY THIS FILE EXISTS AT ALL
  *
- * Every other module in this domain adds capability. This one subtracts a
- * claim. SecurityIQ integrates Wazuh, Velociraptor, osquery and ClamAV, and the
- * temptation with that stack is to describe it as "endpoint protection" and let
- * the reader supply the word "next-generation". It is not.
+ * Every other module in this domain adds capability. This one bounds the
+ * claim. The SecurityIQ agent is a user-mode agent (CLAUDE.md rule 5): no
+ * kernel driver, no kext, no blocking eBPF program, and no machine-learning
+ * classifier. CrowdStrike Falcon Prevent's advantage is a model trained on
+ * telemetry from millions of sensors, running in a kernel driver, producing a
+ * verdict BEFORE a process executes. The agent does not do that.
  *
- * CrowdStrike Falcon Prevent's advantage is a model trained on trillions of
- * events across millions of sensors, running IN a kernel driver, producing a
- * verdict BEFORE a process executes. SecurityIQ ships no driver, no kernel
- * module and no ML classifier, and no combination of the tools above produces
- * one. That is an architectural decision, not an oversight, and this file
- * encodes the resulting gap as DATA so it appears in the product rather than
- * only in a document nobody opens during a procurement conversation.
+ * Every score below is for what is BUILT, and the `verification` field says
+ * where it has actually run (docs/agent/STATUS.md). Unit tests are not a VM
+ * run; a sandbox is not a fleet. Change a score only together with STATUS.md.
  * ══════════════════════════════════════════════════════════════════════════════
  */
 
@@ -24,102 +23,120 @@ export type PreventionCoverage = 'covered' | 'partial' | 'native_os_only' | 'gap
 export interface PreventionCapability {
   key: string;
   name: string;
-  /** What SecurityIQ + open source actually does. */
-  openSourceImplementation: string;
+  /** What the SecurityIQ agent actually does. */
+  implementation: string;
   /** What a commercial NGAV does that this does not. Stated plainly. */
   remainingGap: string;
   coverage: PreventionCoverage;
   /** 0-5. Nothing here is 5, and nothing here should ever be set to 5. */
   score: number;
-  tools: string[];
+  /** Agent modules (or OS features) that provide it. */
+  components: string[];
+  /** Where it has run, from docs/agent/STATUS.md. */
+  verification: string;
 }
 
 export const PREVENTION_CAPABILITIES: PreventionCapability[] = [
   {
     key: 'signature_malware_detection',
     name: 'Signature-based malware detection',
-    openSourceImplementation:
-      'ClamAV signature scanning on the endpoint, results collected via Wazuh; YARA rules evaluated '
-      + 'by Wazuh; optional VirusTotal hash lookup. SecurityIQ additionally scans files it holds as evidence.',
+    implementation:
+      'prevent module: SHA-256, SHA-1 and MD5 block and allow lists from signed hash sets; a YARA subset '
+      + '(text and hex strings, bounded jumps, pe/elf/macho/math modules); zip, gzip and tar archives, nested, '
+      + 'with bomb limits; on-access scanning after write, full and quick scheduled scans, SCAN_PATH on demand.',
     remainingGap:
-      'Detects only what a signature or rule already describes. Novel or repacked malware is missed '
-      + 'until a signature exists.',
-    coverage: 'covered', score: 3,
-    tools: ['ClamAV', 'YARA', 'Wazuh'],
+      'Detects only what a published hash set or rule describes. No regular expressions, no rar, 7z, OLE2 or PDF '
+      + 'parsing, no unpacking, and no signer allow-list. Novel or repacked malware is missed until a rule exists.',
+    coverage: 'partial', score: 3,
+    components: ['prevent'],
+    verification: 'Unit tests and benchmarks; the automatic quarantine of a test marker runs end to end in the local pilot CI (Linux).',
   },
   {
     key: 'ml_prevention',
     name: 'Machine-learning pre-execution prevention',
-    openSourceImplementation:
-      'None. There is no open-source equivalent of a cloud-scale malware classifier trained on '
-      + 'sensor telemetry from millions of endpoints.',
+    implementation: 'None. The agent has no machine-learning classifier.',
     remainingGap:
-      'This is the core of what Falcon Prevent sells, and it is the capability SecurityIQ most clearly '
-      + 'does not have. No amount of rule tuning substitutes for a model that generalises to unseen binaries.',
-    coverage: 'gap', score: 1,
-    tools: [],
+      'This is the core of what Falcon Prevent sells. No amount of rule tuning substitutes for a model that '
+      + 'generalises to unseen binaries.',
+    coverage: 'gap', score: 0,
+    components: [],
+    verification: 'Not built.',
   },
   {
     key: 'behavioral_prevention',
     name: 'Behavioural prevention',
-    openSourceImplementation:
-      'Wazuh rules and the SecurityIQ detection engine identify malicious behaviour and can trigger '
-      + 'Active Response within seconds.',
+    implementation:
+      'telemetry streams process, file, network and logon events; prevent raises detections, ransomware canary '
+      + 'trips and mass-modification heuristics; respond can kill, block, quarantine and isolate through the '
+      + 'eight decision gates.',
     remainingGap:
-      'This is detect-then-respond, not prevention. The malicious action has already occurred by the '
-      + 'time the response fires; latency is seconds to minutes, not microseconds, and the loop can be '
-      + 'outrun by anything that completes quickly.',
+      'Detect then respond, not prevention. The malicious action has already happened when the response runs, '
+      + 'and anything that completes quickly outruns the loop.',
     coverage: 'partial', score: 2,
-    tools: ['Wazuh', 'SecurityIQ detection engine'],
+    components: ['telemetry', 'prevent', 'respond'],
+    verification: 'Windows Server 2025 VM for process, file and registry telemetry; Linux in the development sandbox; macOS not run.',
+  },
+  {
+    key: 'execution_blocking',
+    name: 'Execution blocking',
+    implementation:
+      'respond BLOCK_PROCESS and BLOCK_HASH: a block list enforced in user mode, optionally expiring. A blocked '
+      + 'program is stopped as soon as it is seen.',
+    remainingGap:
+      'Not pre-execution: the program starts and is then killed (2.3 s on the Windows VM run). macOS cannot '
+      + 'block before execution without the Endpoint Security entitlement.',
+    coverage: 'partial', score: 2,
+    components: ['respond'],
+    verification: 'Windows Server 2025 VM (block-list enforcement); Linux sandbox; macOS not run.',
   },
   {
     key: 'exploit_mitigation',
     name: 'Exploit mitigation (ROP, heap spray, CFG bypass)',
-    openSourceImplementation:
-      'Provided entirely by native OS controls, which SecurityIQ MONITORS and REPORTS rather than '
-      + 'implements: Windows Exploit Protection and ASR rules, macOS SIP/Gatekeeper/Hardened Runtime, '
-      + 'Linux SELinux/AppArmor and kernel hardening.',
+    implementation:
+      'Provided entirely by native OS controls, which the agent\'s posture rules report where a rule exists, '
+      + 'rather than implement.',
     remainingGap:
-      'SecurityIQ contributes no mitigation of its own. Coverage is exactly what the OS provides and '
-      + 'the estate has configured — nothing is added by this platform.',
+      'The agent contributes no mitigation of its own. Coverage is exactly what the OS provides and the estate '
+      + 'has configured.',
     coverage: 'native_os_only', score: 2,
-    tools: ['Windows Exploit Guard / ASR', 'macOS SIP + Gatekeeper', 'SELinux / AppArmor'],
+    components: ['posture', 'Windows Exploit Protection / ASR', 'macOS SIP + Gatekeeper', 'SELinux / AppArmor'],
+    verification: 'Posture rules: unit tests and the local pilot; not checked on a VM.',
   },
   {
     key: 'kernel_prevention',
     name: 'Kernel-level enforcement',
-    openSourceImplementation:
-      'None, by deliberate architectural choice. SecurityIQ ships no kernel driver and does not intend to.',
+    implementation: 'None, by rule 5: no kernel driver, kext or blocking eBPF program without the architect\'s written approval.',
     remainingGap:
-      'Enforcement happens in userspace and can be stopped by a local administrator. SecurityIQ treats '
-      + 'agent silence as a tamper signal, which is the honest mitigation — not an equivalent one.',
+      'Enforcement runs in user mode and a local administrator can stop the agent. Heartbeat silence is treated '
+      + 'as a tamper signal, which is a mitigation, not an equivalent.',
     coverage: 'gap', score: 1,
-    tools: [],
+    components: [],
+    verification: 'Not built.',
   },
   {
     key: 'ransomware_prevention',
     name: 'Ransomware prevention',
-    openSourceImplementation:
-      'Wazuh FIM detects mass file modification; the detection engine carries a ransomware_behavior '
-      + 'category; Active Response can isolate the endpoint. Windows Controlled Folder Access can be '
-      + 'monitored where the estate enables it.',
+    implementation:
+      'prevent canary files and a mass-modification heuristic over file events; automatic quarantine of high and '
+      + 'critical detections (decision 10); isolation through the gates.',
     remainingGap:
-      'Detection and containment AFTER encryption begins. Files encrypted before the response fires '
-      + 'are lost, and there is no rollback capability. Recovery depends on backups, not on this platform.',
+      'Detection and containment after encryption begins. There is no rollback; recovery depends on backups. '
+      + 'Canaries in protected folders trip only for elevated processes.',
     coverage: 'partial', score: 2,
-    tools: ['Wazuh FIM', 'Wazuh Active Response', 'Windows Controlled Folder Access'],
+    components: ['prevent', 'respond'],
+    verification: 'Unit tests; the Windows canary folder permissions have not run on a VM.',
   },
   {
     key: 'quarantine_enforcement',
-    name: 'Quarantine and execution blocking',
-    openSourceImplementation:
-      'ClamAV quarantine and Wazuh Active Response scripts (firewall-drop, host-deny, custom '
-      + 'quarantine and process-kill commands), all behind SecurityIQ\'s eight decision gates.',
+    name: 'Quarantine and restore',
+    implementation:
+      'respond QUARANTINE_FILE and RESTORE_FILE (protected permissions on the quarantine store), and automatic '
+      + 'quarantine of high and critical prevent detections under policy (decision 10).',
     remainingGap:
-      'Post-detection only, and reversible by a local administrator. There is no pre-execution block '
-      + 'and no fleet-wide hash blocklist enforced below the OS.',
-    coverage: 'partial', score: 2,
-    tools: ['ClamAV', 'Wazuh Active Response'],
+      'After detection only. A local administrator can reverse it.',
+    coverage: 'covered', score: 3,
+    components: ['respond', 'prevent'],
+    verification: 'Windows Server 2025 VM (quarantine permissions); automatic quarantine and restore in the local pilot CI (Linux).',
   },
 ];
 
@@ -147,73 +164,73 @@ export const NATIVE_OS_CONTROLS: NativeOsControl[] = [
   {
     key: 'windows_defender', platform: 'windows', name: 'Microsoft Defender Antivirus',
     whatItPrevents: 'Known and heuristically-identified malware, with cloud-delivered protection.',
-    observedVia: 'Wazuh Windows event channel + osquery services / registry state',
+    observedVia: 'Not checked yet: no baseline posture rule reads Defender state',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'windows_exploit_protection', platform: 'windows', name: 'Windows Exploit Protection',
     whatItPrevents: 'DEP, ASLR, CFG, SEHOP and heap-integrity bypasses at process level.',
-    observedVia: 'Wazuh registry monitoring of the mitigation policy keys',
+    observedVia: 'Not checked yet: no baseline posture rule reads the mitigation policy',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'windows_asr', platform: 'windows', name: 'Attack Surface Reduction rules',
     whatItPrevents: 'Office child processes, obfuscated scripts, credential theft from LSASS, USB execution.',
-    observedVia: 'Wazuh Defender event channel; ASR rule state via registry',
+    observedVia: 'Not checked yet: no baseline posture rule reads ASR rule state',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'windows_controlled_folder', platform: 'windows', name: 'Controlled Folder Access',
     whatItPrevents: 'Unauthorised processes writing to protected user directories — a ransomware control.',
-    observedVia: 'Wazuh Defender event channel',
+    observedVia: 'Not checked yet: no baseline posture rule reads Controlled Folder Access',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'windows_bitlocker', platform: 'windows', name: 'BitLocker',
     whatItPrevents: 'Offline data access on a lost or stolen device.',
-    observedVia: 'SecurityIQ agent posture rules + Wazuh SCA',
+    observedVia: 'SecurityIQ agent posture rule EP-ENC-001-WIN (system drive encrypted)',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'macos_sip', platform: 'darwin', name: 'System Integrity Protection',
     whatItPrevents: 'Modification of system binaries and directories, even by root.',
-    observedVia: 'SecurityIQ agent posture rules (csrutil status)',
+    observedVia: 'SecurityIQ agent posture rule EP-INT-004 (OS integrity protection)',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'macos_gatekeeper', platform: 'darwin', name: 'Gatekeeper + notarisation',
     whatItPrevents: 'Execution of unsigned or un-notarised applications.',
-    observedVia: 'SecurityIQ agent posture rules (spctl)',
+    observedVia: 'Not checked yet: no baseline posture rule reads Gatekeeper state',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'macos_xprotect', platform: 'darwin', name: 'XProtect',
     whatItPrevents: 'Known macOS malware families, via Apple-supplied signatures.',
-    observedVia: 'SecurityIQ agent posture rules (signature version)',
+    observedVia: 'Not checked yet: no baseline posture rule reads the XProtect version',
     securityIqRole: 'monitor',
   },
   {
     key: 'macos_filevault', platform: 'darwin', name: 'FileVault',
     whatItPrevents: 'Offline data access on a lost or stolen device.',
-    observedVia: 'SecurityIQ agent posture rules (fdesetup status)',
+    observedVia: 'SecurityIQ agent posture rule EP-ENC-001 (system drive encrypted)',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'linux_selinux', platform: 'linux', name: 'SELinux / AppArmor',
     whatItPrevents: 'Mandatory access control confining processes regardless of DAC permissions.',
-    observedVia: 'Wazuh SCA + SecurityIQ agent posture rules',
+    observedVia: 'SecurityIQ agent posture rule EP-INT-004 (OS integrity protection)',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'linux_kernel_hardening', platform: 'linux', name: 'Kernel hardening (sysctl)',
     whatItPrevents: 'ptrace scope abuse, kptr leaks, unprivileged BPF and userns escalation paths.',
-    observedVia: 'Wazuh SCA + SecurityIQ agent posture rules',
+    observedVia: 'Not checked yet: no baseline posture rule reads these sysctls',
     securityIqRole: 'monitor_and_recommend',
   },
   {
     key: 'linux_luks', platform: 'linux', name: 'LUKS full-disk encryption',
     whatItPrevents: 'Offline data access on a lost or stolen device.',
-    observedVia: 'SecurityIQ agent posture rules',
+    observedVia: 'SecurityIQ agent posture rule EP-ENC-001 (system drive encrypted)',
     securityIqRole: 'monitor_and_recommend',
   },
 ];
@@ -227,9 +244,19 @@ export interface PreventionAssessment {
   statement: string;
   capabilities: PreventionCapability[];
   nativeOsControls: NativeOsControl[];
+  /** The honest gaps, as footnotes every surface must show. */
+  gaps: string[];
   /** Prominently returned so no consumer has to derive it. */
   disclaimer: string;
 }
+
+/** The gaps every capability surface shows as a footnote. */
+export const HONEST_GAPS: string[] = [
+  'No machine-learning prevention: detection is by published hash sets and rules only.',
+  'No pre-execution blocking on macOS without the Endpoint Security entitlement: blocked programs are killed after they start.',
+  'User mode only: no kernel driver, so a local administrator can stop the agent; silence is reported, not prevented.',
+  'Most modules have run only in unit tests or the development sandbox; one Windows VM run exists and macOS has not run anywhere (docs/agent/STATUS.md).',
+];
 
 /**
  * The assessment, computed rather than asserted.
@@ -246,16 +273,16 @@ export function assessPrevention(): PreventionAssessment {
     score,
     target: 2,
     maximum: 5,
-    label: 'Next-Generation AV / Exploit Prevention',
+    label: 'Prevention (prevent and respond modules)',
     statement:
-      'PARTIAL. SecurityIQ provides signature-based malware detection, behavioural detection with '
-      + 'gated response, and visibility into the native OS protections that supply exploit mitigation. '
-      + 'Machine-learning pre-execution prevention and kernel-level enforcement are NOT provided and '
-      + 'have no open-source equivalent.',
+      'PARTIAL. The SecurityIQ agent detects malware by signed hash sets, a YARA subset and archive scanning, '
+      + 'quarantines high and critical detections automatically, and kills blocked programs after they start. '
+      + 'It has no machine-learning prevention and no kernel-level enforcement.',
     capabilities: PREVENTION_CAPABILITIES,
     nativeOsControls: NATIVE_OS_CONTROLS,
+    gaps: HONEST_GAPS,
     disclaimer:
-      'This is open-source malware prevention. It is NOT equivalent to CrowdStrike Falcon Prevent, '
+      'This is signature and rule based prevention. It is NOT equivalent to CrowdStrike Falcon Prevent, '
       + 'and must not be described as such.',
   };
 }
@@ -264,50 +291,62 @@ export function assessPrevention(): PreventionAssessment {
  * The EDR assessment, for the paired capability indicator.
  *
  * Kept beside the prevention assessment on purpose: the two numbers are very
- * different, and showing either alone misrepresents the platform.
+ * different, and showing either alone misrepresents the agent.
  */
 export interface EdrCapability {
   key: string;
   name: string;
   implementation: string;
   score: number;
-  tools: string[];
+  components: string[];
+  verification: string;
 }
 
 export const EDR_CAPABILITIES: EdrCapability[] = [
   { key: 'endpoint_visibility', name: 'Endpoint visibility',
-    implementation: 'Wazuh syscollector inventory, SecurityIQ identity confidence, osquery live state.',
-    score: 4, tools: ['Wazuh', 'osquery'] },
+    implementation: 'inventory module (services, users, local administrators, listening ports), collect queries (installed software and more), posture reports, heartbeat with module health.',
+    score: 3, components: ['inventory', 'collect', 'posture', 'agent'],
+    verification: 'Inventory: unit tests only. Posture and heartbeat: local pilot CI.' },
   { key: 'process_telemetry', name: 'Process telemetry',
-    implementation: 'Wazuh process collection and alerts, sampled process_event store, osquery live queries.',
-    score: 4, tools: ['Wazuh', 'osquery'] },
+    implementation: 'Windows ETW, Linux netlink process events, macOS polling (sampled).',
+    score: 3, components: ['telemetry'],
+    verification: 'Windows Server 2025 VM; Linux sandbox; macOS not run.' },
   { key: 'file_telemetry', name: 'File telemetry / FIM',
-    implementation: 'Wazuh File Integrity Monitoring, landed as evidence and events.',
-    score: 4, tools: ['Wazuh'] },
+    implementation: 'Windows ETW file events, Linux inotify FIM, macOS kqueue FIM.',
+    score: 3, components: ['telemetry'],
+    verification: 'Windows Server 2025 VM; Linux sandbox; macOS not run.' },
   { key: 'network_telemetry', name: 'Network telemetry',
-    implementation: 'Wazuh ports and connections, osquery sockets, Zscaler web telemetry.',
-    score: 4, tools: ['Wazuh', 'osquery', 'Zscaler'] },
+    implementation: 'Connections and listening sockets on every OS; DNS queries on Windows and Linux (systemd-resolved).',
+    score: 3, components: ['telemetry'],
+    verification: 'Windows listening sockets on the VM; DNS not yet on a VM; macOS has no DNS events.' },
   { key: 'detection', name: 'Threat detection',
-    implementation: 'Wazuh rulesets plus the deterministic SecurityIQ detection engine, both MITRE-tagged.',
-    score: 4, tools: ['Wazuh', 'SecurityIQ detection engine'] },
+    implementation: 'prevent detections (hash sets, YARA subset, archives, canaries) plus the SecurityIQ detection engine.',
+    score: 3, components: ['prevent', 'SecurityIQ detection engine'],
+    verification: 'Unit tests; local pilot CI for the YARA test marker.' },
   { key: 'hunting', name: 'Threat hunting',
-    implementation: 'Historic structured search across events, alerts, vulnerabilities and assets, plus live osquery and Velociraptor VQL.',
-    score: 4, tools: ['SecurityIQ hunting', 'osquery', 'Velociraptor'] },
+    implementation: 'Search over stored agent events, plus RUN_APPROVED_QUERY against the closed query catalogue of the collect module (no SQL).',
+    score: 3, components: ['collect', 'SecurityIQ hunting'],
+    verification: 'Windows Server 2025 VM (queries); local pilot CI (processes query).' },
   { key: 'investigation', name: 'Incident investigation',
-    implementation: 'Cross-vendor unified timeline, process tree, full detection context, related events and evidence.',
-    score: 4, tools: ['SecurityIQ correlation', 'Wazuh', 'Velociraptor'] },
+    implementation: 'Unified timeline and process tree per device; full detection context; collected evidence bundles.',
+    score: 3, components: ['SecurityIQ correlation', 'collect'],
+    verification: 'Local pilot CI (triage bundle uploaded and downloaded).' },
   { key: 'mitre', name: 'MITRE ATT&CK mapping',
-    implementation: 'Wazuh technique tags reused directly; SecurityIQ reference table for tactic and sub-technique rollup.',
-    score: 4, tools: ['Wazuh', 'MITRE ATT&CK'] },
+    implementation: 'Technique tags carried by agent events and engine rules, rolled up with the ATT&CK reference table. Untagged detections are shown as untagged.',
+    score: 2, components: ['MITRE ATT&CK'],
+    verification: 'Only rules that carry a technique tag are mapped.' },
   { key: 'active_response', name: 'Active response',
-    implementation: 'Wazuh Active Response and AWX, behind eight decision gates, an allow-list and hash-chained audit.',
-    score: 4, tools: ['Wazuh', 'AWX'] },
+    implementation: 'respond kill, block, quarantine and their reversals: signed commands bound to one device and to the approving gate evaluation, behind eight decision gates and a hash-chained audit.',
+    score: 4, components: ['respond', 'agent-control'],
+    verification: 'Local pilot CI end to end (Linux); Windows VM for block list and quarantine.' },
   { key: 'isolation', name: 'Endpoint isolation',
-    implementation: 'Wazuh Active Response host-firewall isolation. Reversible by a local administrator.',
-    score: 3, tools: ['Wazuh'] },
+    implementation: 'respond ISOLATE_ENDPOINT / RELEASE_ISOLATION: WFP (netsh fallback) on Windows, nftables on Linux, pf on macOS; the control plane stays reachable; the heartbeat reports isolation.',
+    score: 3, components: ['respond'],
+    verification: 'Linux in the local pilot CI; WFP isolation not yet run on a VM; macOS not run.' },
   { key: 'forensics', name: 'Forensic collection',
-    implementation: 'Velociraptor artefact collection — prefetch, USN journal, autoruns, targeted file acquisition.',
-    score: 4, tools: ['Velociraptor'] },
+    implementation: 'collect COLLECT_ARTEFACT: catalogue-defined evidence bundles, approved through the gates, uploaded and hash-checked.',
+    score: 3, components: ['collect'],
+    verification: 'Local pilot CI (Linux triage bundle); Linux sandbox soak.' },
 ];
 
 export interface EdrAssessment {
@@ -318,6 +357,7 @@ export interface EdrAssessment {
   statement: string;
   capabilities: EdrCapability[];
   limitations: string[];
+  gaps: string[];
 }
 
 export function assessEdr(): EdrAssessment {
@@ -328,18 +368,18 @@ export function assessEdr(): EdrAssessment {
     score,
     target: 4,
     maximum: 5,
-    label: 'EDR — Detection, Investigation and Response',
+    label: 'EDR: telemetry, detection, investigation and response',
     statement:
-      'SecurityIQ integrates open-source endpoint-security technologies to provide substantial EDR, '
-      + 'detection, investigation and response capabilities, while next-generation ML-based prevention '
-      + 'and advanced exploit prevention remain partially covered.',
+      'The SecurityIQ agent provides endpoint telemetry, signature and rule based detection, investigation '
+      + '(approved queries and evidence bundles) and gated response (isolate, kill, block, quarantine and '
+      + 'automatic quarantine). Most of it has not yet run on a real machine of every OS, so it scores below target.',
     capabilities: EDR_CAPABILITIES,
     limitations: [
-      'Process telemetry is sampled, not kernel-streamed, unless Wazuh is fed by Sysmon or auditd. A process that starts and exits between sweeps is invisible.',
-      'Endpoint isolation is enforced by host firewall rules and can be reversed by a local administrator.',
-      'The Wazuh agent can be stopped by a local administrator. SecurityIQ treats agent silence as a tamper signal rather than claiming anti-tamper.',
-      'Wazuh alert ingestion requires the Wazuh indexer. Without it, inventory, FIM, SCA and vulnerabilities still land, but alerts are skipped rather than fabricated.',
-      'Velociraptor and Fleet are optional. Where they are absent, live query and forensic collection report as unavailable rather than degrading silently.',
+      'macOS process telemetry is sampled by polling, not streamed: a process that starts and exits between polls is invisible.',
+      'Isolation uses host firewall rules and can be reversed by a local administrator.',
+      'The agent can be stopped by a local administrator. SecurityIQ reports heartbeat silence as a tamper signal rather than claiming anti-tamper.',
+      'Under CPU or memory pressure the agent sheds optional events (file, network, DNS, registry) first; every shed event is counted in the heartbeat.',
     ],
+    gaps: HONEST_GAPS,
   };
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { PageHeader, Shell } from '@/components/Shell';
@@ -9,7 +9,6 @@ import { Band, Card, Empty, Loading, Stat } from '@/components/ui';
 import { AgentPill } from '@/components/AgentPill';
 
 export default function EndpointManagementPage() {
-  const queryClient = useQueryClient();
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [offset, setOffset] = useState(0);
 
@@ -39,15 +38,6 @@ export default function EndpointManagementPage() {
     retry: false,
   });
 
-  const sync = useMutation({
-    mutationFn: () => api('/api/v1/endpoint-management/sync', { method: 'POST' }),
-    onSuccess: () => {
-      for (const key of ['em-overview', 'em-endpoints', 'em-anomalies']) {
-        queryClient.invalidateQueries({ queryKey: [key] });
-      }
-    },
-  });
-
   if (overview.isLoading) return <Shell><Loading /></Shell>;
 
   if (overview.isError) {
@@ -69,52 +59,26 @@ export default function EndpointManagementPage() {
 
   const s = overview.data.summary;
   const set = (k: string, v: string) => { setOffset(0); setFilters((f) => ({ ...f, [k]: v })); };
-  const canSync = (sync.error as any)?.status !== 403;
 
   return (
     <Shell>
       <PageHeader
         title="Endpoint Management"
-        subtitle="Employees, devices and security agents across the estate. SecurityIQ is the control plane; Wazuh is the endpoint-security engine."
+        subtitle="Employees, devices and their SecurityIQ agents. Agent status comes from enrolment, heartbeats and module health; enrolment, policy and response are in Agent Fleet."
       >
         <div className="flex items-center gap-2">
           <Link href="/endpoint-management/reports"
             className="text-sm px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50">
             Reports
           </Link>
-          <button
-            onClick={() => sync.mutate()}
-            disabled={sync.isPending}
-            className="text-sm px-3 py-1.5 rounded bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-40"
-          >
-            {sync.isPending ? 'Syncing…' : 'Sync agents'}
-          </button>
+          <Link href="/agent-fleet/tokens"
+            className="text-sm px-3 py-1.5 rounded bg-slate-900 text-white hover:bg-slate-700">
+            Enrol devices
+          </Link>
         </div>
       </PageHeader>
 
       <div className="p-8 space-y-6">
-        {overview.data.wazuhNote && (
-          <div className="card border-amber-300 bg-amber-50 px-5 py-3 text-sm text-amber-900">
-            <strong>Wazuh manager unreachable.</strong> {overview.data.wazuhNote}
-          </div>
-        )}
-
-        {sync.isError && (
-          <div className="card border-red-300 bg-red-50 px-5 py-3 text-sm text-red-800">
-            {canSync
-              ? (sync.error as any)?.problem?.detail ?? String((sync.error as any)?.message)
-              : 'Your role does not hold endpoint:agent_manage, so you cannot trigger a sync.'}
-          </div>
-        )}
-
-        {sync.data && (
-          <div className={`card px-5 py-3 text-sm ${sync.data.skipped
-            ? 'border-amber-300 bg-amber-50 text-amber-900'
-            : 'border-emerald-300 bg-emerald-50 text-emerald-900'}`}>
-            {sync.data.detail}
-          </div>
-        )}
-
         {/*
           Employees, devices and managed endpoints are three different
           populations. Showing them as three numbers rather than one is the
@@ -125,41 +89,43 @@ export default function EndpointManagementPage() {
             sub={`${s.activeEmployees} active in the directory`} />
           <Stat label="Total devices" value={s.totalDevices}
             sub="Every device SecurityIQ knows about" />
-          <Stat label="Managed endpoints" value={s.managedEndpoints}
+          <Stat label="With a SecurityIQ agent" value={s.withAgent}
             tone={s.coveragePercent !== null && s.coveragePercent >= 90 ? 'good' : 'warn'}
-            sub={s.coveragePercent === null ? 'No devices recorded' : `${s.coveragePercent}% coverage`} />
-          <Stat label="Unmanaged devices" value={s.unmanagedDevices}
-            tone={s.unmanagedDevices ? 'bad' : 'good'}
-            sub={s.unassessedDevices
-              ? `${s.unassessedDevices} more never assessed`
-              : 'All devices assessed'} />
+            sub={s.coveragePercent === null ? 'No devices recorded' : `${s.coveragePercent}% protected now`} />
+          <Stat label="No agent" value={s.noAgent}
+            tone={s.noAgent ? 'bad' : 'good'}
+            sub="In the inventory, no enrolled agent" />
         </div>
 
         <div className="grid grid-cols-4 gap-4">
-          <Stat label="Healthy agents" value={s.healthyAgents} tone="good" sub="Connected and reporting" />
-          <Stat label="Offline agents" value={s.offlineAgents}
-            tone={s.offlineAgents ? 'bad' : 'good'} sub="No recent heartbeat" />
-          <Stat label="Upgrade required" value={s.upgradeRequired}
-            tone={s.upgradeRequired ? 'warn' : 'good'} sub="Below the minimum version" />
-          <Stat label="High-risk devices" value={s.atRiskDevices}
-            tone={s.atRiskDevices ? 'warn' : 'good'} sub="Weak or unresolved identity" />
+          <Stat label="Healthy agents" value={s.healthy} tone={s.healthy ? 'good' : 'default'}
+            sub={`Heartbeating${s.modulesDegraded ? `; ${s.modulesDegraded} with a module not healthy` : ''}`} />
+          <Stat label="Offline agents" value={s.offline}
+            tone={s.offline ? 'bad' : 'good'}
+            sub={`No heartbeat for ${overview.data.thresholds?.offlineAfterMinutes ?? '?'} min`} />
+          <Stat label="Outdated agents" value={overview.data.thresholds?.minimumVersionConfigured ? s.outdated : '—'}
+            tone={s.outdated ? 'warn' : 'default'}
+            sub={overview.data.thresholds?.minimumVersionConfigured
+              ? `Below ${overview.data.thresholds.minimumAgentVersion}` : 'No minimum version configured'} />
+          <Stat label="Isolated / revoked" value={`${s.isolated} / ${s.revoked}`}
+            tone={s.isolated ? 'warn' : 'default'} sub="Network isolation in force / agent revoked" />
         </div>
 
-        {overview.data.projection?.note && (
+        {overview.data.thresholds?.note && (
           <div className="card border-sky-300 bg-sky-50 px-5 py-3 text-sm text-sky-900">
-            {overview.data.projection.note}
+            {overview.data.thresholds.note}
           </div>
         )}
 
         {anomalies.data && (
           <div className="grid grid-cols-3 gap-4">
             {([
-              ['missingAgents', 'Missing agents'],
+              ['missingAgents', 'No agent'],
               ['offlineAgents', 'Offline agents'],
-              ['neverConnected', 'Never connected'],
+              ['neverReported', 'Never reported'],
               ['outdatedAgents', 'Outdated agents'],
-              ['duplicateAgents', 'Duplicate agents'],
-              ['unassessedDevices', 'Unassessed devices'],
+              ['degradedModules', 'Modules not healthy'],
+              ['duplicateAgents', 'Duplicate enrolments'],
             ] as const).map(([key, label]) => {
               const a = anomalies.data[key];
               if (!a) return null;
@@ -189,7 +155,7 @@ export default function EndpointManagementPage() {
               <label className="text-xs text-slate-500 uppercase tracking-wide">Search</label>
               <input
                 className="w-full mt-1 px-2.5 py-1.5 text-sm border border-slate-300 rounded"
-                placeholder="Hostname, employee, agent id…"
+                placeholder="Hostname, device id, employee…"
                 value={filters.q ?? ''}
                 onChange={(e) => set('q', e.target.value)}
               />
@@ -197,8 +163,8 @@ export default function EndpointManagementPage() {
             {([
               ['department', 'Department', facets.data?.departments ?? []],
               ['platform', 'OS', facets.data?.platforms ?? []],
-              ['managementState', 'Management', facets.data?.managementStates ?? []],
-              ['lifecycle', 'Agent', facets.data?.lifecycleStates ?? []],
+              ['deviceClass', 'Class', facets.data?.deviceClasses ?? []],
+              ['agentStatus', 'Agent status', facets.data?.agentStatuses ?? []],
             ] as [string, string, string[]][]).map(([key, label, options]) => (
               <div key={key}>
                 <label className="text-xs text-slate-500 uppercase tracking-wide">{label}</label>
@@ -221,7 +187,7 @@ export default function EndpointManagementPage() {
                   <thead>
                     <tr>
                       <th>Employee</th><th>Device</th><th>OS</th>
-                      <th>Agent</th><th>Status</th><th>Last seen</th><th>Risk</th>
+                      <th>Agent</th><th>Status</th><th>Last heartbeat</th><th>Risk</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -253,18 +219,18 @@ export default function EndpointManagementPage() {
                           {e.osVersion && <div className="text-slate-400">{e.osVersion}</div>}
                         </td>
                         <td className="text-xs">
-                          {e.wazuhAgentId ? (
+                          {e.agentVersion ? (
                             <>
-                              <span className="mono">#{e.wazuhAgentId}</span>
-                              <div className="text-slate-400">{e.wazuhAgentVersion ?? '—'}</div>
+                              <span className="mono">{e.agentVersion}</span>
+                              {e.modulesNotHealthy > 0 && (
+                                <div className="text-amber-700">{e.modulesNotHealthy} module(s) not healthy</div>
+                              )}
                             </>
                           ) : <span className="text-slate-400">—</span>}
                         </td>
-                        <td><AgentPill state={e.agentLifecycleState} /></td>
+                        <td><AgentPill status={e.agentStatus} /></td>
                         <td className="text-slate-500 text-xs">
-                          {e.wazuhLastKeepalive
-                            ? new Date(e.wazuhLastKeepalive).toLocaleString()
-                            : e.lastSeenAt ? new Date(e.lastSeenAt).toLocaleString() : '—'}
+                          {e.lastHeartbeatAt ? new Date(e.lastHeartbeatAt).toLocaleString() : e.agentVersion ? 'never' : '—'}
                         </td>
                         <td><Band value={e.confidenceBand} scale="identity" /></td>
                       </tr>
@@ -298,15 +264,15 @@ export default function EndpointManagementPage() {
             {overview.data.byDepartment?.length ? (
               <table className="data">
                 <thead>
-                  <tr><th>Department</th><th className="text-right">Devices</th><th className="text-right">Managed</th></tr>
+                  <tr><th>Department</th><th className="text-right">Devices</th><th className="text-right">With agent</th></tr>
                 </thead>
                 <tbody>
                   {overview.data.byDepartment.map((d: any) => (
                     <tr key={d.department}>
                       <td>{d.department}</td>
                       <td className="text-right font-medium">{d.devices}</td>
-                      <td className={`text-right ${Number(d.managed) < Number(d.devices)
-                        ? 'text-amber-600' : 'text-emerald-600'}`}>{d.managed}</td>
+                      <td className={`text-right ${Number(d.with_agent) < Number(d.devices)
+                        ? 'text-amber-600' : 'text-emerald-600'}`}>{d.with_agent}</td>
                     </tr>
                   ))}
                 </tbody>

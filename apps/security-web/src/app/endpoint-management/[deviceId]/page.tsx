@@ -46,25 +46,32 @@ export default function EndpointManagementDetailPage() {
     );
   }
 
-  const { employee, device, management, agents, posture } = data;
+  const { employee, device, management, agent, posture } = data;
+  const modules: any[] = agent?.moduleHealth ?? [];
 
   return (
     <Shell>
       <PageHeader title={device.hostname} subtitle={device.deviceId}>
-        <Link href="/endpoint-management" className="text-sm text-sky-700 hover:underline">
-          ← Endpoint Management
-        </Link>
+        <div className="flex items-center gap-3">
+          {agent && (
+            <Link href={`/agent-fleet/devices/${encodeURIComponent(device.deviceId)}`} className="text-sm text-sky-700 hover:underline">
+              Agent Fleet device →
+            </Link>
+          )}
+          <Link href="/endpoint-management" className="text-sm text-sky-700 hover:underline">
+            ← Endpoint Management
+          </Link>
+        </div>
       </PageHeader>
 
       <div className="p-8 space-y-6">
-        {agents.note && (
+        {!management.protected && (
           <div className="card border-red-300 bg-red-50 px-5 py-3 text-sm text-red-800">
-            <strong>Unprotected.</strong> {agents.note}
+            <strong>Not protected.</strong> {management.reason}
           </div>
         )}
 
         <div className="grid grid-cols-3 gap-6">
-          {/* Employee */}
           <Card title="Employee">
             {employee ? (
               <div className="space-y-3">
@@ -84,7 +91,6 @@ export default function EndpointManagementDetailPage() {
             )}
           </Card>
 
-          {/* Device */}
           <Card title="Device">
             <div className="grid grid-cols-2 gap-3">
               <Field label="Device class" value={device.deviceClass} />
@@ -103,27 +109,22 @@ export default function EndpointManagementDetailPage() {
             </div>
           </Card>
 
-          {/* Management */}
-          <Card title="Management">
+          <Card title="Agent status">
             <div className="space-y-3">
-              <div>
-                <div className="text-xs text-slate-500 uppercase tracking-wide">Agent lifecycle</div>
-                <div className="mt-1 flex items-center gap-2">
-                  <AgentPill state={management.agentLifecycleState} />
-                  {management.protected
-                    ? <span className="text-xs text-emerald-600">protected</span>
-                    : <span className="text-xs text-red-600">not protected</span>}
-                </div>
+              <div className="flex items-center gap-2">
+                <AgentPill status={management.agentStatus} />
+                {management.protected
+                  ? <span className="text-xs text-emerald-600">protected</span>
+                  : <span className="text-xs text-red-600">not protected</span>}
               </div>
-              <Field label="Management state" value={management.managementState} />
-              <Field label="Enrollment" value={management.enrollmentStatus} />
-              <Field label="Offline threshold" value={`${management.offlineAfterMinutes} minutes`} />
+              <p className="text-xs text-slate-600">{management.reason}</p>
+              <Field label="Offline threshold" value={`${management.thresholds.offlineAfterMinutes} minutes without a heartbeat`} />
               <div>
                 <div className="text-xs text-slate-500 uppercase tracking-wide">Minimum agent version</div>
                 <div className="text-sm mt-0.5">
-                  {management.minimumAgentVersion ?? (
+                  {management.thresholds.minimumAgentVersion ?? (
                     <span className="text-amber-700 text-xs">
-                      Not configured — version compliance is unmeasured, not compliant.
+                      Not configured: version compliance is unmeasured, not compliant.
                     </span>
                   )}
                 </div>
@@ -132,52 +133,54 @@ export default function EndpointManagementDetailPage() {
           </Card>
         </div>
 
-        {/* Agents */}
         <div className="grid grid-cols-2 gap-6">
-          <Card title="Wazuh agent">
-            {agents.wazuh ? (
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Agent ID" value={agents.wazuh.agentId} />
-                <Field label="Version" value={agents.wazuh.version} />
-                <Field label="Wazuh status" value={agents.wazuh.status} />
-                <Field label="Last keepalive"
-                  value={agents.wazuh.lastKeepalive
-                    ? new Date(agents.wazuh.lastKeepalive).toLocaleString() : null} />
-                <Field label="Groups" value={agents.wazuh.groups?.join(', ')} />
-                <Field label="Projection synced"
-                  value={agents.wazuh.syncedAt
-                    ? new Date(agents.wazuh.syncedAt).toLocaleString() : null} />
-              </div>
-            ) : <Empty message="No Wazuh agent enrolled on this device." />}
-          </Card>
-
           <Card title="SecurityIQ agent">
-            {agents.securityIq ? (
+            {agent ? (
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Version" value={agents.securityIq.agentVersion} />
-                <Field label="Status" value={agents.securityIq.status} />
-                <Field label="Key backend" value={agents.securityIq.keyBackend} />
-                <Field label="Enrolled"
-                  value={new Date(agents.securityIq.enrolledAt).toLocaleString()} />
-                <Field label="Last heartbeat"
-                  value={agents.securityIq.lastHeartbeatAt
-                    ? new Date(agents.securityIq.lastHeartbeatAt).toLocaleString() : null} />
+                <Field label="Version" value={agent.agentVersion} />
+                <Field label="Record status" value={agent.recordStatus} />
+                <Field label="Device group" value={agent.deviceGroup ?? '(tenant default)'} />
+                <Field label="Key backend" value={agent.keyBackend} />
+                <Field label="Enrolled" value={agent.enrolledAt ? new Date(agent.enrolledAt).toLocaleString() : null} />
+                <Field label="Last heartbeat" value={agent.lastHeartbeatAt ? new Date(agent.lastHeartbeatAt).toLocaleString() : null} />
+                <Field label="Policy applied" value={agent.policyVersionApplied ? `v${agent.policyVersionApplied}` : null} />
+                <Field label="Isolation"
+                  value={agent.isolated ? `isolated${agent.isolationMethod ? ` (${agent.isolationMethod})` : ''}${agent.isolatedSince ? ` since ${new Date(agent.isolatedSince).toLocaleString()}` : ''}` : 'not isolated'} />
+                <Field label="CPU" value={agent.cpuPercent === null ? null : `${Number(agent.cpuPercent).toFixed(2)}%`} />
+                <Field label="Memory" value={agent.rssBytes === null ? null : `${Math.round(Number(agent.rssBytes) / 1048576)} MB`} />
               </div>
             ) : (
-              <Empty
-                message="No SecurityIQ agent enrolled."
-                hint="For the PTG estate Wazuh is the one agent per endpoint; the SecurityIQ agent covers hosts where a Wazuh agent cannot be installed."
-              />
+              <Empty message="No SecurityIQ agent enrolled." hint={data.agentNote} />
             )}
+          </Card>
+
+          <Card title="Module health" action={<span className="text-xs text-slate-500">as last reported</span>}>
+            {modules.length ? (
+              <table className="data">
+                <thead><tr><th>Module</th><th>State</th><th>Detail</th></tr></thead>
+                <tbody>
+                  {modules.map((m: any) => (
+                    <tr key={m.module}>
+                      <td className="mono">{m.module}</td>
+                      <td>
+                        <span className={`pill ${m.state === 'healthy' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : ['disabled', 'unsupported'].includes(m.state) ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'}`}>{m.state}</span>
+                      </td>
+                      <td className="text-xs text-slate-500 break-all">{m.detail || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : <Empty message="No module health reported." hint={agent ? 'Module health arrives with the heartbeat.' : undefined} />}
           </Card>
         </div>
 
-        {/* Other devices for this employee — the one-to-many §3 asks for */}
         {data.otherDevicesForEmployee?.length > 0 && (
           <Card title={`Other devices used by ${employee?.displayName ?? 'this employee'}`}>
             <table className="data">
               <thead>
-                <tr><th>Device</th><th>Class</th><th>Platform</th><th>Management</th><th>Agent</th></tr>
+                <tr><th>Device</th><th>Class</th><th>Platform</th></tr>
               </thead>
               <tbody>
                 {data.otherDevicesForEmployee.map((d: any) => (
@@ -188,8 +191,6 @@ export default function EndpointManagementDetailPage() {
                     </td>
                     <td className="text-slate-600">{d.deviceClass}</td>
                     <td className="text-slate-600">{d.platform}</td>
-                    <td className="text-slate-600">{d.managementState}</td>
-                    <td><AgentPill state={d.agentLifecycleState} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -197,70 +198,78 @@ export default function EndpointManagementDetailPage() {
           </Card>
         )}
 
-        {/* Posture and findings */}
         <div className="grid grid-cols-3 gap-6">
           <Card title="Security posture">
             <div className="space-y-3">
               <div>
                 <div className="text-xs text-slate-500 uppercase tracking-wide">Identity confidence</div>
                 <div className="mt-1 flex items-center gap-2">
-                  <span className="text-2xl font-semibold">{posture.identityConfidence}</span>
+                  <span className="text-2xl font-semibold">{posture.identityConfidence ?? '—'}</span>
                   <Band value={posture.confidenceBand} scale="identity" />
                 </div>
               </div>
               <Field label="Identity state" value={posture.identityState} />
+              <Field label="Posture rules evaluated" value={posture.rulesEvaluated} />
             </div>
           </Card>
 
-          <Card title="Vulnerabilities" action={
-            <span className="text-xs text-slate-500">{data.vulnerabilities.length}</span>
-          }>
-            {data.vulnerabilities.length ? (
+          <Card title="Failing posture rules" action={<span className="text-xs text-slate-500">{posture.failures.length}</span>}>
+            {posture.failures.length ? (
               <table className="data">
-                <thead><tr><th>CVE</th><th>Severity</th><th className="text-right">CVSS</th></tr></thead>
+                <thead><tr><th>Rule</th><th>Severity</th><th>State</th></tr></thead>
                 <tbody>
-                  {data.vulnerabilities.slice(0, 8).map((v: any) => (
-                    <tr key={v.id}>
-                      <td className="mono">{v.cve}</td>
-                      <td><Band value={v.severity} scale="state" /></td>
-                      <td className="text-right">{v.cvss}</td>
+                  {posture.failures.slice(0, 10).map((r: any) => (
+                    <tr key={r.ruleId}>
+                      <td><div className="text-sm">{r.name}</div><div className="mono text-slate-400">{r.ruleId}</div></td>
+                      <td><Band value={r.severity} scale="state" /></td>
+                      <td className="text-xs text-slate-600">{r.state}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             ) : (
               <Empty
-                message="No vulnerabilities recorded."
-                hint={management.protected ? undefined
-                  : 'This device has no reporting agent — read this as absence of visibility, not absence of vulnerabilities.'}
+                message={posture.rulesEvaluated ? 'No failing posture rules.' : 'No posture report yet.'}
+                hint={management.protected ? undefined : 'Without a reporting agent this is absence of visibility, not compliance.'}
               />
             )}
           </Card>
 
-          <Card title="Detections" action={
-            <span className="text-xs text-slate-500">{data.detections.length}</span>
+          <Card title="Detections and responses" action={
+            <span className="text-xs text-slate-500">{data.agentDetections.length + data.detections.length}</span>
           }>
-            {data.detections.length ? (
+            {data.agentDetections.length || data.detections.length ? (
               <table className="data">
-                <thead><tr><th>Detection</th><th>Severity</th></tr></thead>
+                <thead><tr><th>Event</th><th>Severity</th><th>When</th></tr></thead>
                 <tbody>
+                  {data.agentDetections.slice(0, 8).map((d: any) => (
+                    <tr key={d.eventKey}>
+                      <td>
+                        <div className="text-sm">{d.ruleId ?? d.ruleDescription ?? d.eventType}</div>
+                        <div className="text-xs text-slate-400">
+                          {d.eventType === 'response_action' ? `response: ${d.responseStatus ?? '—'}` : 'agent detection'}
+                          {d.filePath ? ` · ${d.filePath}` : ''}
+                        </div>
+                      </td>
+                      <td><Band value={d.severity} scale="state" /></td>
+                      <td className="text-xs text-slate-500">{new Date(d.occurredAt).toLocaleString()}</td>
+                    </tr>
+                  ))}
                   {data.detections.slice(0, 8).map((d: any) => (
                     <tr key={d.id}>
                       <td>
                         <Link href={`/endpoint-security/detections/${encodeURIComponent(d.detectionKey)}`}
-                          className="text-sky-700 hover:underline">{d.name}</Link>
+                          className="text-sm text-sky-700 hover:underline">{d.name}</Link>
+                        <div className="text-xs text-slate-400">detection engine</div>
                       </td>
                       <td><Band value={d.severity} scale="state" /></td>
+                      <td className="text-xs text-slate-500">{new Date(d.detectedAt).toLocaleString()}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             ) : (
-              <Empty
-                message="No detections."
-                hint={management.protected ? undefined
-                  : 'Nothing is watching this device.'}
-              />
+              <Empty message="No detections." hint={management.protected ? undefined : 'Nothing is watching this device.'} />
             )}
           </Card>
         </div>

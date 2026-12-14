@@ -1,5 +1,4 @@
 import { ROLE_CAPABILITIES, allCapabilities, can, capabilitiesFor } from './capabilities';
-import { APPROVED_QUERIES } from '../../modules/endpoint-security/approved-queries';
 
 /**
  * Guards the endpoint-security RBAC additions.
@@ -70,23 +69,6 @@ describe('existing grants are unchanged', () => {
   it('grants no role the wildcard', () => {
     for (const caps of Object.values(ROLE_CAPABILITIES)) {
       expect(caps as string[]).not.toContain('*');
-    }
-  });
-});
-
-describe('every approved query is reachable by some role', () => {
-  it('maps each query capability onto at least one granted role', () => {
-    for (const q of APPROVED_QUERIES) {
-      const holders = Object.values(ROLE_CAPABILITIES)
-        .filter((caps) => (caps as string[]).includes(q.capability));
-      expect(holders.length).toBeGreaterThan(0);
-    }
-  });
-
-  it('uses only capabilities that exist in the catalogue', () => {
-    const all = allCapabilities() as string[];
-    for (const q of APPROVED_QUERIES) {
-      expect(all).toContain(q.capability);
     }
   });
 });

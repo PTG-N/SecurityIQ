@@ -1,0 +1,46 @@
+import { CAPABILITY_MAP, COVERAGE_NOTE, SECURITYIQ_CONTRIBUTION, coverageSummary } from './capability-map';
+
+const OPEN_SOURCE = /wazuh|greenbone|openvas|\bgvm\b|awx|ansible|velociraptor|osquery|clamav|netbird|openziti|headscale|nuclei|squid|suricata|cuckoo/i;
+const find = (module: string) => CAPABILITY_MAP.find((m) => m.module === module)!;
+
+describe('incumbent → SecurityIQ agent coverage map', () => {
+  it('names no open-source tool anywhere', () => {
+    expect(JSON.stringify([CAPABILITY_MAP, SECURITYIQ_CONTRIBUTION, COVERAGE_NOTE])).not.toMatch(OPEN_SOURCE);
+  });
+
+  it('maps every incumbent module to SecurityIQ, with a status and a shortfall', () => {
+    for (const m of CAPABILITY_MAP) {
+      expect(['covered', 'partial', 'gap', 'out_of_scope']).toContain(m.status);
+      expect(m.securityIq.length).toBeGreaterThan(3);
+      expect(m.shortfall.length).toBeGreaterThan(10);
+    }
+    expect(new Set(CAPABILITY_MAP.map((m) => m.incumbent)))
+      .toEqual(new Set(['CrowdStrike Falcon', 'Zscaler', 'ManageEngine Endpoint Central']));
+  });
+
+  it('keeps vulnerability scanning and ZTNA/SWG as gaps with a decision pending', () => {
+    for (const module of ['Falcon Spotlight', 'Platform Bundle (ZIA + ZPA)']) {
+      expect(find(module).status).toBe('gap');
+      expect(find(module).decisionPending).toBe(true);
+    }
+    expect(find('Falcon Spotlight').shortfall).toMatch(/CVE matching is not built yet/);
+  });
+
+  it('does not claim NGAV or EDR coverage beyond partial', () => {
+    expect(find('Falcon Prevent (NGAV)').status).toBe('partial');
+    expect(find('Falcon Prevent (NGAV)').shortfall).toMatch(/machine-learning/);
+    expect(find('Falcon Insight (EDR)').status).toBe('partial');
+  });
+
+  it('only names agent modules that exist', () => {
+    const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent']);
+    for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
+  });
+
+  it('summarises honestly', () => {
+    const s = coverageSummary();
+    expect(s.covered + s.partial + s.gap + s.outOfScope).toBe(s.totalModules);
+    expect(s.decisionPending).toBeGreaterThanOrEqual(2);
+    expect(s.fullyCoveredPct).toBeLessThan(50);
+  });
+});

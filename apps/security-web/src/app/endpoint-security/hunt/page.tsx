@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { ADMIN } from '@/lib/fleet-core';
+import { AGENT_QUERIES, TERMINAL_COMMAND_STATES } from '@/lib/agent-queries';
 import { PageHeader, Shell } from '@/components/Shell';
 import { Card, Empty, Loading } from '@/components/ui';
 
@@ -11,37 +13,29 @@ import { Card, Empty, Loading } from '@/components/ui';
  *
  * Two panes, kept visually distinct because they answer different questions:
  *
- *   HISTORIC  the existing `/api/v1/hunt` search over stored events, alerts,
- *             vulnerabilities and assets. Fast, complete, and as fresh as the
- *             last sync.
- *   LIVE      an approved query put to one endpoint right now. Slower, narrower,
- *             and only possible when the endpoint is awake.
+ *   HISTORIC  the `/api/v1/hunt` search over stored events (including the
+ *             SecurityIQ agent's), alerts, vulnerabilities and assets.
+ *   LIVE      RUN_APPROVED_QUERY to one device's SecurityIQ agent: a signed
+ *             command naming a catalogue query id, issued through Agent Fleet.
  *
  * There is no free-text query box for the live pane, and that is the point:
- * the analyst picks from a catalogue. Nothing typed into this page reaches
- * osquery SQL or Velociraptor VQL.
+ * the analyst picks a catalogue id. Nothing typed into this page reaches the
+ * endpoint as query text (CLAUDE.md rule 1).
  */
 export default function ThreatHuntPage() {
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState<Record<string, string> | null>(null);
 
   const [deviceId, setDeviceId] = useState('');
-  const [queryKey, setQueryKey] = useState('');
-  const [reason, setReason] = useState('');
-  const [params, setParams] = useState<Record<string, string>>({});
+  const [queryId, setQueryId] = useState('');
+  const [commandId, setCommandId] = useState<string | null>(null);
 
   const facets = useQuery({
     queryKey: ['hunt-facets'], queryFn: () => api('/api/v1/hunt/facets'), retry: false,
   });
 
-  const catalogue = useQuery({
-    queryKey: ['query-catalogue'],
-    queryFn: () => api('/api/v1/endpoint-security/queries'),
-    retry: false,
-  });
-
-  const endpoints = useQuery({
-    queryKey: ['endpoints-list'], queryFn: () => api('/api/v1/endpoints'), retry: false,
+  const devices = useQuery({
+    queryKey: ['agent-devices'], queryFn: () => api(`${ADMIN}/devices?limit=500`), retry: false,
   });
 
   const results = useQuery({
@@ -52,14 +46,26 @@ export default function ThreatHuntPage() {
   });
 
   const runLive = useMutation({
-    mutationFn: () => api('/api/v1/endpoint-security/live-query', {
+    mutationFn: () => api(`${ADMIN}/devices/${encodeURIComponent(deviceId)}/commands`, {
       method: 'POST',
-      body: JSON.stringify({ deviceId, queryKey, parameters: params, reason }),
+      body: JSON.stringify({ type: 'RUN_APPROVED_QUERY', params: { queryId } }),
     }),
+    onSuccess: (c: any) => setCommandId(c?.id ?? null),
   });
 
-  const selected = catalogue.data?.items?.find((q: any) => q.key === queryKey);
-  const backends = catalogue.data?.backends ?? {};
+  // Poll the device's commands until this one finishes.
+  const command = useQuery({
+    queryKey: ['hunt-command', deviceId, commandId],
+    queryFn: async () => {
+      const r: any = await api(`${ADMIN}/devices/${encodeURIComponent(deviceId)}/commands?limit=100`);
+      return (r.items ?? []).find((c: any) => c.id === commandId) ?? null;
+    },
+    enabled: !!commandId && !!deviceId,
+    refetchInterval: (q) => (q.state.data && TERMINAL_COMMAND_STATES.includes(q.state.data.status) ? false : 3000),
+    retry: false,
+  });
+
+  const selected = AGENT_QUERIES.find((q) => q.id === queryId);
 
   const set = (k: string, v: string) =>
     setFilters((f) => ({ ...f, [k]: v }));
@@ -167,37 +173,32 @@ export default function ThreatHuntPage() {
         {/* ── Live ─────────────────────────────────────────────────────────── */}
         <Card
           title="Live endpoint query"
-          action={
-            <span className="text-xs text-slate-500">
-              osquery {backends.osquery ? '✓' : '✗'} · Velociraptor {backends.velociraptor ? '✓' : '✗'}
-            </span>
-          }
+          action={<span className="text-xs text-slate-500">SecurityIQ agent · collect module</span>}
         >
-          {catalogue.isError ? (
+          {devices.isError ? (
             <Empty
-              message="You do not hold a capability that permits live endpoint queries."
-              hint="endpoint:live_query is required. This is a permission boundary."
+              message="You cannot list agent devices."
+              hint="Live queries need endpoint:read to list devices and agent_command:issue to run one. This is a permission boundary."
             />
           ) : (
             <>
               <p className="text-sm text-slate-600 mb-4">
-                Queries are a closed catalogue. You choose a question; you do not write one. Every
-                run is recorded with who asked, what was asked and why — before the endpoint is
-                contacted.
+                Queries are a closed catalogue in the agent. You choose a question; you do not write one. The
+                command is signed, bound to the device, expires within 15 minutes and is recorded in the audit trail.
               </p>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs text-slate-500 uppercase tracking-wide">Endpoint</label>
+                  <label className="text-xs text-slate-500 uppercase tracking-wide">Device</label>
                   <select
                     className="w-full mt-1 px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white"
                     value={deviceId}
-                    onChange={(e) => setDeviceId(e.target.value)}
+                    onChange={(e) => { setDeviceId(e.target.value); setCommandId(null); }}
                   >
                     <option value="">Select…</option>
-                    {(endpoints.data?.items ?? []).map((e: any) => (
-                      <option key={e.deviceId} value={e.deviceId}>
-                        {e.hostname} ({e.platform})
+                    {(devices.data?.items ?? []).filter((d: any) => d.status !== 'revoked').map((d: any) => (
+                      <option key={d.device_id} value={d.device_id}>
+                        {d.hostname} ({d.platform}){(d.states ?? []).includes('online') ? '' : ' — not online'}
                       </option>
                     ))}
                   </select>
@@ -207,64 +208,30 @@ export default function ThreatHuntPage() {
                   <label className="text-xs text-slate-500 uppercase tracking-wide">Question</label>
                   <select
                     className="w-full mt-1 px-2.5 py-1.5 text-sm border border-slate-300 rounded bg-white"
-                    value={queryKey}
-                    onChange={(e) => { setQueryKey(e.target.value); setParams({}); }}
+                    value={queryId}
+                    onChange={(e) => { setQueryId(e.target.value); setCommandId(null); }}
                   >
                     <option value="">Select…</option>
-                    {(catalogue.data?.items ?? []).map((q: any) => (
-                      <option key={q.key} value={q.key}>
-                        {q.title} — {q.backend}
-                      </option>
-                    ))}
+                    {AGENT_QUERIES.map((q) => <option key={q.id} value={q.id}>{q.id}</option>)}
                   </select>
-                </div>
-
-                <div>
-                  <label className="text-xs text-slate-500 uppercase tracking-wide">Reason</label>
-                  <input
-                    className="w-full mt-1 px-2.5 py-1.5 text-sm border border-slate-300 rounded"
-                    placeholder="Why are you asking?"
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                  />
                 </div>
               </div>
 
               {selected && (
-                <div className="mt-4 bg-slate-50 border border-slate-200 rounded px-4 py-3">
-                  <div className="text-sm text-slate-700">{selected.description}</div>
-                  <div className="text-xs text-slate-500 mt-1">{selected.rationale}</div>
-                  <div className="text-xs text-slate-400 mt-1">
-                    Backend: {selected.backend} · requires {selected.capability} · platforms{' '}
-                    {selected.platforms.join(', ')}
-                  </div>
-
-                  {selected.parameters?.length > 0 && (
-                    <div className="grid grid-cols-3 gap-3 mt-3">
-                      {selected.parameters.map((p: any) => (
-                        <div key={p.name}>
-                          <label className="text-xs text-slate-500 uppercase tracking-wide">
-                            {p.name}{p.required ? ' *' : ''}
-                          </label>
-                          <input
-                            className="w-full mt-1 px-2.5 py-1.5 text-sm border border-slate-300 rounded"
-                            placeholder={p.description}
-                            value={params[p.name] ?? ''}
-                            onChange={(e) => setParams((v) => ({ ...v, [p.name]: e.target.value }))}
-                          />
-                        </div>
-                      ))}
-                    </div>
+                <div className="mt-4 bg-slate-50 border border-slate-200 rounded px-4 py-3 text-sm text-slate-700">
+                  {selected.description}
+                  {selected.scheduledByDefault && (
+                    <div className="text-xs text-slate-400 mt-1">Also runs on a schedule (every {selected.scheduledByDefault}) unless the query catalogue says otherwise.</div>
                   )}
                 </div>
               )}
 
               <button
                 onClick={() => runLive.mutate()}
-                disabled={!deviceId || !queryKey || runLive.isPending}
+                disabled={!deviceId || !queryId || runLive.isPending}
                 className="mt-4 text-sm px-3 py-1.5 rounded bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-40"
               >
-                {runLive.isPending ? 'Asking the endpoint…' : 'Run query'}
+                {runLive.isPending ? 'Sending…' : 'Run query'}
               </button>
 
               {runLive.isError && (
@@ -273,7 +240,7 @@ export default function ThreatHuntPage() {
                 </div>
               )}
 
-              {runLive.data && <LiveResult run={runLive.data} />}
+              {commandId && <LiveResult command={command.data} queryId={queryId} />}
             </>
           )}
         </Card>
@@ -289,48 +256,41 @@ export default function ThreatHuntPage() {
  * "partial" and "zero rows" mean completely different things to an
  * investigation and must never look the same on screen.
  */
-function LiveResult({ run }: { run: any }) {
-  const tone =
-    run.status === 'completed' ? 'border-slate-200 bg-white'
-    : run.status === 'partial' ? 'border-amber-300 bg-amber-50'
-    : run.status === 'running' ? 'border-sky-300 bg-sky-50'
-    : 'border-slate-300 bg-slate-50';
+function LiveResult({ command, queryId }: { command: any; queryId: string }) {
+  if (!command) return <div className="mt-4 text-sm text-slate-500">Command queued; waiting for the device…</div>;
+  const rows: any[] = command.result?.output?.rows ?? [];
+  const done = TERMINAL_COMMAND_STATES.includes(command.status);
+  const tone = command.status === 'succeeded' ? 'border-slate-200 bg-white'
+    : done ? 'border-amber-300 bg-amber-50' : 'border-sky-300 bg-sky-50';
+  const cols = rows.length ? Object.keys(rows[0]).filter((k) => !k.startsWith('_')) : [];
 
   return (
     <div className={`mt-4 card ${tone} px-4 py-3`}>
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium">{run.queryTitle}</div>
+        <div className="text-sm font-medium mono">{queryId}</div>
         <div className="text-xs text-slate-500">
-          {run.backend} · {run.status}
-          {run.rowCount !== null && run.rowCount !== undefined ? ` · ${run.rowCount} row(s)` : ''}
+          {command.status}{done && command.status === 'succeeded' ? ` · ${rows.length} row(s)` : ''}
         </div>
       </div>
 
-      {run.error && (
-        <p className="text-sm text-slate-700 mt-2">{run.error}</p>
-      )}
+      {command.result?.detail && <p className="text-sm text-slate-700 mt-2">{command.result.detail}</p>}
 
-      {run.status === 'running' && (
+      {!done && (
         <p className="text-sm text-slate-700 mt-2">
-          Collection scheduled. Velociraptor answers asynchronously — this is a request, not yet a
-          result. Refresh the run to collect it.
+          The device picks the command up at its next session poll. This is a request, not yet a result.
         </p>
       )}
 
-      {run.status === 'completed' && run.rows?.length > 0 && (
+      {command.status === 'succeeded' && rows.length > 0 && (
         <div className="mt-3 max-h-80 overflow-auto">
           <table className="data">
-            <thead>
-              <tr>{Object.keys(run.rows[0]).filter((k) => !k.startsWith('_')).map((k) => (
-                <th key={k}>{k}</th>
-              ))}</tr>
-            </thead>
+            <thead><tr>{cols.map((k) => <th key={k}>{k}</th>)}</tr></thead>
             <tbody>
-              {run.rows.map((row: any, i: number) => (
+              {rows.map((row: any, i: number) => (
                 <tr key={i}>
-                  {Object.keys(run.rows[0]).filter((k) => !k.startsWith('_')).map((k) => (
+                  {cols.map((k) => (
                     <td key={k} className="text-xs break-all">
-                      {row[k] === null || row[k] === '' ? <span className="text-slate-300">—</span>
+                      {row[k] === null || row[k] === '' || row[k] === undefined ? <span className="text-slate-300">—</span>
                         : String(row[k]).slice(0, 120)}
                     </td>
                   ))}
@@ -341,10 +301,9 @@ function LiveResult({ run }: { run: any }) {
         </div>
       )}
 
-      {run.status === 'completed' && run.rowCount === 0 && (
+      {command.status === 'succeeded' && rows.length === 0 && (
         <p className="text-sm text-slate-600 mt-2">
-          The endpoint answered and returned no rows. This is a real negative result, not a failure
-          to reach the machine.
+          The device answered and returned no rows. This is a real negative result, not a failure to reach the machine.
         </p>
       )}
     </div>

@@ -23,7 +23,7 @@ export default function EndpointsPage() {
           {isLoading ? <Loading /> : !data?.items?.length ? (
             <Empty
               message="No endpoints have reported yet."
-              hint="Run `npm run agent:run` to enrol this machine, or configure WAZUH_API_URL to pull the existing estate."
+              hint="Enrol a SecurityIQ agent with a token from Agent Fleet. Its first posture report creates the endpoint."
             />
           ) : (
             <table className="data">
