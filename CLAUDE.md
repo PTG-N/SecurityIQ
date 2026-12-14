@@ -2,9 +2,9 @@
 
 We are building an in-house endpoint agent that replaces the open-source agents
 (Wazuh agent, osquery/Fleet, Velociraptor client, ClamAV, NetBird/OpenZiti
-clients, AWX patch playbooks) on Quest Global internal assets. The rest of the
-SecurityIQ product (console, scoring, AI, ontology) is **out of scope**: do not
-change it unless a lane below says so.
+clients, AWX patch playbooks) on Quest Global internal assets. Since decision 13 (14 Dec 2026) the console and the product modules are in
+scope where they still depend on the open-source tools; scoring, AI-agent
+governance and the ontology keep their logic and only change their data source.
 
 Several Claude sessions work in parallel, one per lane. Lanes stay out of each
 other's folders and talk only through the shared contracts.
@@ -42,7 +42,8 @@ A lane that needs a contract change writes the proposal in
 | linux | `lane/linux` | `internal/modules/telemetry/*_linux.go`, `internal/modules/respond/*_linux.go`, `internal/sensors/ebpf/` | `telemetry`, `respond` |
 | macos | `lane/macos` | `internal/modules/telemetry/*_darwin.go`, `internal/modules/respond/*_darwin.go`, `internal/sensors/esf/` | `telemetry`, `respond` |
 | control-plane | `lane/control-plane` | `services/security-api/src/modules/agent-control/`, new migrations, `dispatcher.service.ts` (`edr_delegate` and `agent_operation` branches only), the four agent-operation entries in `modules/response/action-catalogue.ts` (approved 9 Dec 2026), the body limits in `main.ts` and the v1 agent-report flag in `modules/ingest` (decision 12, 11 Dec 2026) | — |
-| console | `lane/console` | `apps/security-web/src/app/agent-fleet/`, `apps/security-web/src/components/fleet/`, `apps/security-web/src/lib/fleet*.ts`, one nav entry in the existing shell (decision 12) | — |
+| console | `lane/console` | all of `apps/security-web/` (decision 13, 14 Dec 2026: the whole console runs on the SecurityIQ agent only) | — |
+| product | `lane/product` | `services/security-api/src/modules/` other than `agent-control/`, for removing open-source connectors and reading agent data instead (decision 13); additive migrations only; decision gates unchanged | — |
 | patch | `lane/patch` | `internal/modules/patch/`, `internal/modules/software/` | `patch`, `software` |
 | prevent | `lane/prevent` | `internal/modules/prevent/`, `internal/modules/inventory/`, `agent/securityiq-agent/rules/` | `prevent`, `inventory` |
 | collect | `lane/collect` | `internal/modules/collect/`, `agent/securityiq-agent/catalogues/` | `collect` |
