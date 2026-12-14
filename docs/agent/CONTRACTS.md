@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.1.0 · proto `securityiq.agent.v1`
+Version: event schema 2.2.0 · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -98,6 +98,8 @@ use is one chunk whatever the size.
 | `patch_status` | — | patch |
 | `policy_drift` | — | posture, software |
 | `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory, collect (scheduled query diffs, `raw_event.source: "collect"`) |
+| `access_connection` | `network` (the target: `domain` or `destination_ip`, `destination_port`, `protocol: tcp`) | access, accessgw (one per connection; `response_status` `allowed` \| `blocked`; `raw_event.decision`, `reason`, `app_id`, `gateway_id`, `rule_id`, `bytes_up`, `bytes_down`, `duration_ms`; the gateway adds `decided_by: "gateway"` and `client_device_id`) |
+| `web_block` | `network` (`domain` the blocked name, `protocol` `dns` \| `tls`) | webfilter (`response_status` `blocked`; `raw_event.method` `dns` \| `sni` \| `connect`, `reason` `block_list` \| `category` \| `cname`, `category`, `qtype`; at most one per name and reason per minute) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,

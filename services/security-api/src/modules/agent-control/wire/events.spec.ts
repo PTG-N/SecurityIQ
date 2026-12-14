@@ -44,6 +44,8 @@ describe('validateEvent mirrors events.Event.Validate', () => {
     [{ process: undefined }, /requires process/],
     [{ event_type: 'file_create', file: { file_hash: 'ab'.repeat(32) } }, /file\.file_path/],
     [{ event_type: 'dns_query' }, /requires network/],
+    [{ event_type: 'access_connection', process: undefined }, /access_connection requires network/],
+    [{ event_type: 'web_block', process: undefined }, /web_block requires network/],
     [{ event_type: 'registry_set', registry: {} }, /registry\.registry_key/],
     [{ event_type: 'response_action' }, /command_id/],
     [{ rule: { mitre_technique: 'T59' } }, /mitre_technique/],
@@ -51,6 +53,16 @@ describe('validateEvent mirrors events.Event.Validate', () => {
     [{ response_status: 'nuked' }, /response_status/],
   ])('rejects %j', (patch, re) => {
     expect(validateEvent({ ...base, ...(patch as object) }, DEV).join('; ')).toMatch(re as RegExp);
+  });
+});
+
+describe('access_connection and web_block (decision 14)', () => {
+  it('are accepted with a network payload', () => {
+    expect(validateEvent({ ...base, process: undefined, event_type: 'access_connection', module: 'access',
+      response_status: 'blocked', network: { protocol: 'tcp', domain: 'wiki.corp.test', destination_port: 443 },
+      raw_event: { decision: 'deny', reason: 'device_isolated' } }, DEV)).toEqual([]);
+    expect(validateEvent({ ...base, process: undefined, event_type: 'web_block', module: 'webfilter',
+      response_status: 'blocked', network: { protocol: 'dns', domain: 'casino.example' } }, DEV)).toEqual([]);
   });
 });
 

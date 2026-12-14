@@ -42,7 +42,9 @@ func TestValidateRejects(t *testing.T) {
 		"automatic, bare prefix": func(e *Event) {
 			e.Type, e.Automatic, e.CommandID = ResponseAction, true, AutoCommandPrefix
 		},
-		"auto id without automatic": func(e *Event) { e.Type, e.CommandID = ResponseAction, "auto-q1" },
+		"auto id without automatic":     func(e *Event) { e.Type, e.CommandID = ResponseAction, "auto-q1" },
+		"access_connection, no network": func(e *Event) { e.Type = AccessConnection },
+		"web_block, no network":         func(e *Event) { e.Type = WebBlock },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -110,5 +112,17 @@ func TestIDsAreSortableAndUnique(t *testing.T) {
 	}
 	if NewID(time.Unix(1, 0)) == a {
 		t.Fatal("ids collide for the same instant")
+	}
+}
+
+// Decision 14: the private-access and web-filter types need a network payload.
+func TestAccessAndWebBlockTypes(t *testing.T) {
+	for _, typ := range []Type{AccessConnection, WebBlock} {
+		e := valid()
+		e.Type, e.Process = typ, nil
+		e.Network = &Network{Protocol: "tcp", Domain: "wiki.corp.test", DstPort: 443}
+		if err := e.Validate(); err != nil {
+			t.Errorf("%s: %v", typ, err)
+		}
 	}
 }
