@@ -37,6 +37,7 @@ import (
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/patch/runner"
 	"github.com/securityiq/agent/internal/modules/prevent"
 )
 
@@ -108,6 +109,12 @@ type Policy struct {
 	Jitter     Duration             `json:"jitter,omitempty"`
 	Tables     map[string]TableSpec `json:"tables,omitempty"`
 	MaxChanges int                  `json:"max_changes,omitempty"`
+	// SoftwareSnapshot sends the full software inventory for CVE matching
+	// (decision 14); absent means true.
+	SoftwareSnapshot *bool `json:"software_snapshot,omitempty"`
+	// SnapshotInterval resends an unchanged software snapshot after this
+	// long (default 24h, at least 1h).
+	SnapshotInterval Duration `json:"snapshot_interval,omitempty"`
 }
 
 const (
@@ -115,8 +122,10 @@ const (
 	defaultJitter     = 10 * time.Minute
 	floorInterval     = 15 * time.Minute
 	defaultMaxChanges = 500
-	ceilMaxChanges    = 5000
-	maxTables         = 64
+	// firstSnapshotJitter spreads the first software snapshot after start.
+	firstSnapshotJitter = 2 * time.Minute
+	ceilMaxChanges      = 5000
+	maxTables           = 64
 )
 
 // ParsePolicy validates a policy section; empty means defaults.
@@ -148,6 +157,12 @@ func ParsePolicy(section json.RawMessage) (*Policy, error) {
 	if p.MaxChanges < 0 || p.MaxChanges > ceilMaxChanges {
 		return nil, fmt.Errorf("inventory policy: max_changes must be 1..%d", ceilMaxChanges)
 	}
+	if p.SnapshotInterval == 0 {
+		p.SnapshotInterval = Duration(defaultSnapshotInterval)
+	}
+	if time.Duration(p.SnapshotInterval) < floorSnapshotInterval {
+		return nil, fmt.Errorf("inventory policy: snapshot_interval must be at least %s", floorSnapshotInterval)
+	}
 	if p.Tables == nil {
 		p.Tables = DefaultTables
 	}
@@ -163,6 +178,8 @@ func ParsePolicy(section json.RawMessage) (*Policy, error) {
 }
 
 func (p *Policy) enabled() bool { return p.Enabled == nil || *p.Enabled }
+
+func (p *Policy) snapshotEnabled() bool { return p.SoftwareSnapshot == nil || *p.SoftwareSnapshot }
 
 // ---- diffing -------------------------------------------------------------------
 
@@ -387,16 +404,28 @@ type Module struct {
 	canaryFolders func() []string
 	// budgetRetry is how long to wait when the governor refuses a sweep.
 	budgetRetry time.Duration
+	// software collects the full software inventory (nil: no snapshots).
+	software SoftwareFunc
+	// runner starts the fixed rpm / PowerShell invocations.
+	runner runner.Runner
+	// snapshotJitter spreads the first software snapshot after start.
+	snapshotJitter time.Duration
 }
 
-// New returns the module using collect.Sweep.
-func New() *Module { return NewWithSweep(collect.Sweep) }
+// New returns the module using collect.Sweep and the platform's software
+// inventory collector.
+func New() *Module {
+	m := NewWithSweep(collect.Sweep)
+	m.software = platformSoftware
+	m.runner = runner.Exec{}
+	return m
+}
 
 // NewWithSweep returns the module with a custom sweep (for tests).
 func NewWithSweep(f SweepFunc) *Module {
 	p, _ := ParsePolicy(nil)
 	return &Module{pol: p, sweep: f, now: time.Now, reload: make(chan struct{}, 1),
-		firstDelay: 30 * time.Second, budgetRetry: time.Minute, canaryFolders: prevent.AgentCanaryFolders,
+		firstDelay: 30 * time.Second, budgetRetry: time.Minute, snapshotJitter: firstSnapshotJitter, canaryFolders: prevent.AgentCanaryFolders,
 		health: module.Health{State: module.Degraded, Detail: "no sweep yet", Since: time.Now().UTC()}}
 }
 
@@ -499,14 +528,49 @@ func jitter(d time.Duration) time.Duration {
 
 func (m *Module) loop(ctx context.Context) {
 	defer m.wg.Done()
-	timer := time.NewTimer(m.firstDelay + jitter(time.Duration(m.policy().Jitter)))
+	wait := m.firstDelay + jitter(time.Duration(m.policy().Jitter))
+	firstAt := time.Now().Add(wait)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	// The first software snapshot does not wait for the first sweep's
+	// jitter: a new device appears in the vulnerability view within a few
+	// minutes. After a restart it is sent only if the inventory changed or
+	// snapshot_interval has passed (the state is kept in StateDir).
+	snapTimer := time.NewTimer(m.firstDelay + jitter(m.snapshotJitter))
+	defer snapTimer.Stop()
+	snapC := snapTimer.C
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-m.reload:
-			// Interval changes apply from the next sweep; nothing to reset.
+			// Interval changes apply from the next sweep. Before the first
+			// sweep, a policy with a shorter jitter brings it forward (the
+			// policy usually arrives after Start, with the default jitter).
+			m.mu.Lock()
+			first := m.sweeps == 0
+			m.mu.Unlock()
+			if d := m.firstDelay + jitter(time.Duration(m.policy().Jitter)); first && time.Now().Add(d).Before(firstAt) {
+				timer.Reset(d)
+				firstAt = time.Now().Add(d)
+			}
+		case <-snapC:
+			p := m.policy()
+			if !p.enabled() || !p.snapshotEnabled() {
+				snapC = nil
+				continue
+			}
+			if !m.rt.Budget().Allow() {
+				snapTimer.Reset(m.budgetRetry)
+				continue
+			}
+			snapC = nil
+			m.running.Lock()
+			if _, err := m.snapshotSoftware(ctx, p); err != nil {
+				m.rt.Logger().Printf("inventory: %v", err)
+				m.setHealth(module.Degraded, err.Error())
+			}
+			m.running.Unlock()
 		case <-timer.C:
 			p := m.policy()
 			next := time.Duration(p.Interval) + jitter(time.Duration(p.Jitter))
@@ -626,13 +690,21 @@ func (m *Module) SweepOnce(ctx context.Context) error {
 	m.mu.Lock()
 	m.sweeps++
 	m.mu.Unlock()
-	if len(failed) > 0 {
+	softDetail, softErr := m.snapshotSoftware(ctx, p)
+	switch {
+	case len(failed) > 0:
 		sort.Strings(failed)
 		m.setHealth(module.Degraded, "tables failed: "+strings.Join(failed, ", "))
-	} else {
-		m.setHealth(module.Healthy, fmt.Sprintf("last sweep %s, %d changes", snap.CollectedAt.UTC().Format(time.RFC3339), len(changes)))
+	case softErr != nil:
+		m.setHealth(module.Degraded, softErr.Error())
+	default:
+		detail := fmt.Sprintf("last sweep %s, %d changes", snap.CollectedAt.UTC().Format(time.RFC3339), len(changes))
+		if softDetail != "" {
+			detail += "; " + softDetail
+		}
+		m.setHealth(module.Healthy, detail)
 	}
-	return nil
+	return softErr
 }
 
 func rowRaw(r Row) map[string]interface{} {
