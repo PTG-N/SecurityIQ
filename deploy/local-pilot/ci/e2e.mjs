@@ -9,7 +9,8 @@
 //   still reach the proxy, nothing else) -> RELEASE_ISOLATION (reversal with
 //   a reason) -> automatic quarantine of the harmless SIQ_Test_Marker file and
 //   RESTORE -> COLLECT_ARTEFACT triage (approved) uploaded and downloaded ->
-//   console pages -> revoke.
+//   console pages -> revoke. After enrolment it also proves decision 13: the
+//   console's pages read the agent only (consoleOnAgent, consolePagesClean).
 //
 // Node 22, no dependencies. Writes a summary to $GITHUB_STEP_SUMMARY.
 import { spawnSync } from 'node:child_process';
@@ -117,6 +118,97 @@ async function responseAction(admin, approver, dev, actionType, parameters) {
   return { key: a.actionKey, commandId: ex.dispatch.reference };
 }
 
+const OPEN_SOURCE_TEXT = [/wazuh/i, /greenbone/i, /\bAWX\b/, /velociraptor/i, /osquery/i, /clamav/i, /netbird/i, /openziti/i];
+const openSourceHits = (text) => OPEN_SOURCE_TEXT.filter((re) => re.test(text)).map(String);
+
+/**
+ * Decision 13 (the console runs on the SecurityIQ agent only), proven against
+ * the real enrolled agent: Endpoint Management reports it healthy (not "no
+ * agent"), Endpoint Security counts it, the open-source connector routes are
+ * gone, the coverage map and vulnerability page are honest, and the evidence
+ * upload directory passes the readiness check.
+ */
+async function consoleOnAgent(admin, dev) {
+  const EM = `${API}/api/v1/endpoint-management`;
+  const row = await until('Endpoint Management to report the agent healthy', 120, async () => {
+    const { data } = await call('GET', `${EM}/endpoints?q=${encodeURIComponent(dev)}&limit=50`, { token: admin });
+    const r = (data.items ?? []).find((x) => x.deviceId === dev);
+    return r && r.agentStatus === 'healthy' ? r : null;
+  });
+  if (!row.agentVersion || row.protected !== true) fail(`endpoint row: ${JSON.stringify(row)}`);
+  const { data: detail } = await call('GET', `${EM}/endpoints/${encodeURIComponent(dev)}`, { token: admin });
+  if (detail.management?.agentStatus !== 'healthy' || !detail.agent || !(detail.agent.moduleHealth ?? []).length) {
+    fail(`endpoint detail: ${JSON.stringify({ management: detail.management, agent: detail.agent })}`);
+  }
+  const { data: emo } = await call('GET', `${EM}/overview`, { token: admin });
+  if (!(emo.summary?.healthy >= 1) || !(emo.summary?.withAgent >= 1)) fail(`EM overview: ${JSON.stringify(emo.summary)}`);
+  const { data: anomalies } = await call('GET', `${EM}/anomalies`, { token: admin });
+  if ((anomalies.missingAgents?.items ?? []).some((x) => x.deviceId === dev)) fail('the device with our agent is listed as missing an agent');
+  for (const route of ['sync']) await call('POST', `${EM}/${route}`, { token: admin, ok: [404] });
+  writeFileSync(join(OUT, 'endpoint-management.json'), JSON.stringify({ row, overview: emo.summary, management: detail.management }, null, 2));
+  prove(`Endpoint Management reports ${dev} as agent status "healthy" (version ${row.agentVersion}, ${detail.agent.moduleHealth.length} modules reporting); overview healthy ${emo.summary.healthy}; not in "missing agents"; the Sync agents route is gone (404)`);
+
+  // Overview: no open-source connectors any more; fleet health instead.
+  for (const path of ['/api/v1/integrations/health', '/api/v1/integrations/dashboards', '/api/v1/integrations']) {
+    await call('GET', `${API}${path}`, { token: admin, ok: [404] });
+  }
+  const { data: fo } = await call('GET', `${ADMIN}/fleet/overview`, { token: admin });
+  if (!(fo.states?.online >= 1) || !(fo.modules ?? []).length) fail(`fleet overview: ${JSON.stringify(fo)}`);
+  prove(`Overview: the integrations (open-source connector) routes answer 404; agent fleet health has ${fo.states.online} online device(s) and ${fo.modules.length} modules`);
+
+  // Endpoint Security counts reflect the device, from heartbeats.
+  const { data: es } = await call('GET', `${API}/api/v1/endpoint-security/overview`, { token: admin });
+  const sum = es.summary ?? {};
+  if (!(sum.totalEndpoints >= 1) || !(sum.healthy >= 1) || typeof sum.disconnected !== 'number') fail(`endpoint security summary: ${JSON.stringify(sum)}`);
+  const esHits = openSourceHits(JSON.stringify(es));
+  if (esHits.length) fail(`endpoint security overview names ${esHits.join(', ')}`);
+  if (!(es.capability?.edr?.gaps ?? []).some((g) => /machine-learning/.test(g))) fail('capability footnotes missing');
+  writeFileSync(join(OUT, 'endpoint-security.json'), JSON.stringify(sum, null, 2));
+  prove(`Endpoint Security counts the device: total ${sum.totalEndpoints}, healthy ${sum.healthy}, disconnected ${sum.disconnected} (from heartbeats); no open-source text; honest capability footnotes`);
+
+  // Coverage map and vulnerability page.
+  const { data: cov } = await call('GET', `${API}/api/v1/coverage`, { token: admin });
+  const covHits = openSourceHits(JSON.stringify(cov));
+  if (covHits.length) fail(`coverage map names ${covHits.join(', ')}`);
+  const spotlight = (cov.mappings ?? []).find((m) => m.module === 'Falcon Spotlight');
+  const ztna = (cov.mappings ?? []).find((m) => m.module === 'Platform Bundle (ZIA + ZPA)');
+  if (spotlight?.status !== 'gap' || !spotlight.decisionPending || ztna?.status !== 'gap' || !ztna.decisionPending) fail('coverage map claims vulnerability or ZTNA coverage');
+  const { data: vs } = await call('GET', `${API}/api/v1/vulnerability/summary`, { token: admin });
+  if (!/CVE matching is not built yet/.test(vs.notice ?? '')) fail(`vulnerability notice: ${vs.notice}`);
+  await call('GET', `${API}/api/v1/vulnerability/exposure?deviceId=${encodeURIComponent(dev)}`, { token: admin });
+  await call('GET', `${API}/api/v1/vulnerability/scans`, { token: admin, ok: [404] });
+  prove('Coverage map is incumbent -> SecurityIQ agent with vulnerability scanning and ZTNA/SWG as gaps (decision pending); Vulnerability says "CVE matching is not built yet"; the scan routes are gone (404)');
+
+  // Evidence upload directory: readiness has no storage problem.
+  const { data: ready } = await call('GET', `${ADMIN}/readiness`, { token: admin });
+  const storage = (ready.problems ?? []).filter((p) => p.check === 'storage_reachable');
+  writeFileSync(join(OUT, 'readiness.json'), JSON.stringify(ready, null, 2));
+  if (storage.length) fail(`readiness storage problems: ${JSON.stringify(storage)}`);
+  prove('readiness: AGENT_ARTIFACT_DIR and AGENT_ARTEFACT_UPLOAD_DIR are readable and writable (no storage_reachable problem)');
+}
+
+/** The rewritten console pages and every script they load contain no open-source tool name. */
+async function consolePagesClean(dev) {
+  const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance'];
+  const scripts = new Set();
+  const bad = [];
+  for (const path of pages) {
+    const res = await fetch(`${WEB}${path}`);
+    const html = await res.text();
+    if (res.status !== 200) fail(`console ${path}: HTTP ${res.status}`);
+    for (const h of openSourceHits(html)) bad.push(`${path}: ${h}`);
+    for (const m of html.matchAll(/<script[^>]+src="([^"]+)"/g)) scripts.add(m[1]);
+  }
+  for (const src of scripts) {
+    const res = await fetch(new URL(src, WEB));
+    const js = await res.text();
+    for (const h of openSourceHits(js)) bad.push(`${src}: ${h}`);
+  }
+  if (bad.length) fail(`console text names open-source tools: ${bad.join('; ')}`);
+  prove(`console pages ${pages.length} and their ${scripts.size} scripts fetched over HTTP: no Wazuh, Greenbone, AWX, Velociraptor, osquery, ClamAV, NetBird or OpenZiti text`);
+}
+
 async function main() {
   mkdirSync(OUT, { recursive: true });
   const admin = await login('pilot-admin@securityiq.dev');
@@ -143,6 +235,9 @@ async function main() {
     return e && Number(e.identityConfidence) > 0 ? e : null;
   });
   log(`identity confidence ${ep.identityConfidence} (${ep.confidenceBand})`);
+
+  // 1b. Decision 13: every console page reads the SecurityIQ agent only.
+  await consoleOnAgent(admin, dev);
 
   // 2. RUN_APPROVED_QUERY (no approval needed: agent_command:issue).
   {
@@ -259,6 +354,9 @@ async function main() {
     prove(`COLLECT_ARTEFACT triage ${col.key}: approved, uploaded (${art.size} bytes) and downloaded, sha256 ${sha.slice(0, 16)}... matches; `
       + `format ${bundle.format ?? '?'}`);
   }
+
+  // 7a. The rewritten pages, over HTTP, name no open-source tool.
+  await consolePagesClean(dev);
 
   // 7. Console pages over HTTP.
   for (const [path, text] of [['/agent-fleet', 'Agent Fleet'], [`/agent-fleet/devices/${dev}`, 'Agent Fleet · Device'], ['/login', 'pilot-admin@securityiq.dev']]) {
