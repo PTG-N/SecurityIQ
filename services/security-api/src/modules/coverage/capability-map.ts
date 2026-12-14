@@ -94,10 +94,12 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
   {
     domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Spotlight',
     monitoringFunction: 'Vulnerability management',
-    securityIq: 'The agent reports installed software (collect) and missing OS updates (patch). There is no scanner and no CVE matching.',
-    agentModules: ['collect', 'patch'], status: 'gap', decisionPending: true,
-    shortfall: 'CVE matching is not built yet — decision pending on the vulnerability approach. Missing OS updates are visible; '
-      + 'vulnerabilities in third-party software are not.',
+    securityIq: 'Network scanner (decision 14): SecurityIQ scanner nodes probe approved internal ranges with signed, approved jobs '
+      + '(host discovery, TCP ports, service fingerprints with CPEs, TLS, HTTP and weak-configuration checks) and file exposure and '
+      + 'misconfiguration findings by host, validated closed by rescan. The agent reports installed software (collect) and missing OS updates (patch).',
+    agentModules: ['collect', 'patch'], status: 'partial', decisionPending: false,
+    shortfall: 'CVE matching is not built yet: installed software and fingerprinted service versions are not yet matched against '
+      + 'CVE data (decision 14 1a, in progress). The scanner has run in CI only, not yet on the internal network.',
     dimension: 'D5',
   },
   {
@@ -231,8 +233,8 @@ export const SECURITYIQ_CONTRIBUTION = [
 
 export const COVERAGE_NOTE =
   'Each incumbent module against the SecurityIQ agent module that replaces it. Endpoint security is partly covered and '
-  + 'mostly not yet run on real machines (docs/agent/STATUS.md). Vulnerability scanning and ZTNA/SWG are gaps with a '
-  + 'decision pending; nothing here claims coverage that is not built.';
+  + 'mostly not yet run on real machines (docs/agent/STATUS.md). Vulnerability management is partial (network scanner built, '
+  + 'CVE matching in progress); ZTNA/SWG is a gap. Nothing here claims coverage that is not built.';
 
 export function coverageSummary() {
   const by = (status: CoverageStatus) => CAPABILITY_MAP.filter((c) => c.status === status).length;

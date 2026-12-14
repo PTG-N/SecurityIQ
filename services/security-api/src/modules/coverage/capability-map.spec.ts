@@ -18,11 +18,15 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
       .toEqual(new Set(['CrowdStrike Falcon', 'Zscaler', 'ManageEngine Endpoint Central']));
   });
 
-  it('keeps vulnerability scanning and ZTNA/SWG as gaps with a decision pending', () => {
-    for (const module of ['Falcon Spotlight', 'Platform Bundle (ZIA + ZPA)']) {
-      expect(find(module).status).toBe('gap');
-      expect(find(module).decisionPending).toBe(true);
-    }
+  it('keeps ZTNA/SWG a gap with a decision pending', () => {
+    expect(find('Platform Bundle (ZIA + ZPA)').status).toBe('gap');
+    expect(find('Platform Bundle (ZIA + ZPA)').decisionPending).toBe(true);
+  });
+
+  it('vulnerability management is partial: the network scanner is built, CVE matching is not (decision 14)', () => {
+    expect(find('Falcon Spotlight').status).toBe('partial');
+    expect(find('Falcon Spotlight').decisionPending).toBe(false);
+    expect(find('Falcon Spotlight').securityIq).toMatch(/Network scanner/);
     expect(find('Falcon Spotlight').shortfall).toMatch(/CVE matching is not built yet/);
   });
 
@@ -40,7 +44,7 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
   it('summarises honestly', () => {
     const s = coverageSummary();
     expect(s.covered + s.partial + s.gap + s.outOfScope).toBe(s.totalModules);
-    expect(s.decisionPending).toBeGreaterThanOrEqual(2);
+    expect(s.decisionPending).toBeGreaterThanOrEqual(1);
     expect(s.fullyCoveredPct).toBeLessThan(50);
   });
 });
