@@ -187,7 +187,9 @@ the module leaves that key alone and reports it in health).
   everything").
 - **Break glass, online:** console *Device Control → device → Break glass*
   (config:write, reason required, audited) issues `REMOVE_DEVICE_CONTROL`; no
-  approval is needed, because it only removes restrictions.
+  approval is needed, because it only removes restrictions. The reconcile
+  sweep does **not** undo it: the same section is applied again only by a new
+  publish or the console's *Re-apply* for that device.
 - **Break glass, offline:** a local administrator stops the agent service,
   deletes `<state>/modules/devicecontrol/applied.json`, and undoes the OS
   settings with the OS's own tools (Windows: delete the values listed in
