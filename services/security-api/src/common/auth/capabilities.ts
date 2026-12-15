@@ -99,7 +99,14 @@ export type Capability =
    */
   | 'agent_command:issue'
   /** Publish a new signed agent policy version for the tenant's fleet. */
-  | 'agent_policy:publish';
+  | 'agent_policy:publish'
+  /**
+   * Request a network scan or a recurring scan schedule (decision 14, the
+   * in-house network scanner). Requesting is not running: every ad-hoc job
+   * and every schedule is approved by another person with
+   * `response:approve` before anything reaches a scanner.
+   */
+  | 'scan:execute';
 
 export const ROLE_LABELS: Record<string, string> = {
   SOC_ANALYST: 'SOC Analyst',
@@ -136,6 +143,8 @@ export const ROLE_CAPABILITIES: Record<string, Capability[]> = {
     'endpoint:agent_manage',
     // In-house agent: low-risk operational commands and fleet policy.
     'agent_command:issue', 'agent_policy:publish',
+    // Network scans (decision 14): request only; approval is response:approve.
+    'scan:execute',
   ],
   IDENTITY_TEAM: [
     'endpoint:read', 'behavior:read', 'agent:read', 'risk:read', 'case:read',

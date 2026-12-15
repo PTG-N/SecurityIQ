@@ -23,10 +23,12 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     expect(find('Platform Bundle (ZIA + ZPA)').decisionPending).toBe(true);
   });
 
-  it('marks CVE matching built but vulnerability management only partial (no network scanner yet)', () => {
-    expect(find('Falcon Spotlight')).toMatchObject({ status: 'partial', decisionPending: false });
+  it('marks vulnerability management covered by CVE matching plus the network scanner, with the honest gaps', () => {
+    expect(find('Falcon Spotlight')).toMatchObject({ status: 'covered', decisionPending: false });
     expect(find('Falcon Spotlight').securityIq).toMatch(/CVE matching/);
-    expect(find('Falcon Spotlight').shortfall).toMatch(/No network scanner yet/);
+    expect(find('Falcon Spotlight').securityIq).toMatch(/Network scanner/);
+    expect(find('Falcon Spotlight').shortfall).toMatch(/TCP only/);
+    expect(find('Falcon Spotlight').shortfall).toMatch(/not .*run on real fleet machines/);
   });
 
   it('does not claim NGAV or EDR coverage beyond partial', () => {
