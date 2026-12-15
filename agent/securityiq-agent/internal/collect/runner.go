@@ -17,6 +17,22 @@ const SchemaVersion = "1.0.0"
 // Sweep runs every platform collector and returns a complete snapshot.
 // A failing collector degrades one table; it never aborts the sweep.
 func Sweep(deviceID string) *Snapshot {
+	return sweep(deviceID, nil)
+}
+
+// SweepTables collects only the named tables (a table this platform does not
+// collect is absent from the snapshot, which the rule engine reads as not
+// applicable). The config module uses it to re-run one posture check after a
+// change without a full sweep (docs/agent/CONFIG-ENFORCEMENT.md 4.1).
+func SweepTables(deviceID string, names ...string) *Snapshot {
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	return sweep(deviceID, want)
+}
+
+func sweep(deviceID string, only map[string]bool) *Snapshot {
 	host, _ := os.Hostname()
 	snap := &Snapshot{
 		DeviceID:    deviceID,
@@ -29,6 +45,9 @@ func Sweep(deviceID string) *Snapshot {
 	}
 
 	for _, c := range platformCollectors() {
+		if only != nil && !only[c.Name()] {
+			continue
+		}
 		start := time.Now()
 		rows, err := c.Collect()
 		tbl := &Table{
