@@ -38,6 +38,8 @@ import { AgentKeyResignService } from './agent-key-resign.service';
 import { DeviceCaService } from './keys/device-ca.service';
 import { AccessAdminController, AccessGatewayController } from './access/access.controller';
 import { AccessService } from './access/access.service';
+import { ConfigAdminController } from './config/config.controller';
+import { ConfigEnforcementService } from './config/config.service';
 
 /**
  * The in-house endpoint agent's control plane (docs/agent/WIRE.md).
@@ -59,7 +61,9 @@ import { AccessService } from './access/access.service';
     DataSecurityModule,
   ],
   // Access*: private access and web filtering (decision 14, access/).
-  controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController],
+  controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController,
+    // Configuration enforcement (decision 14, batch F3, config/).
+    ConfigAdminController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -85,6 +89,7 @@ import { AccessService } from './access/access.service';
     SerialisedAuditService,
     { provide: AuditService, useExisting: SerialisedAuditService },
     AccessService,
+    ConfigEnforcementService,
     AgentArtefactUploadService,
     AgentArtifactReleaseService,
     AgentAuditService,

@@ -51,6 +51,7 @@ import { AgentArtifactReleaseService } from './agent-artifact-release.service';
 import { Readable } from 'stream';
 import { AgentControlModule } from './agent-control.module';
 import { AgentEnrolmentService } from './agent-enrolment.service';
+import { ConfigEnforcementService } from './config/config.service';
 import { AgentPolicyService } from './agent-policy.service';
 import { bindTenant } from './agent-tenancy';
 import { artifactSigningBytes, commandSigningBytes, policySigningBytes } from './wire/canonical';
@@ -549,6 +550,88 @@ describeDb('agent-control e2e (Postgres)', () => {
     const settled = await inTenant((m) => m.findOne(entities.ResponseAction, { where: { id: actionId, tenantId } }));
     expect(settled.status).toBe('completed');
     expect(settled.outcome).toMatchObject({ agentCommandId: cmd.id, agentStatus: 'succeeded' });
+  });
+
+  it('configuration enforcement (batch F3): baseline → assignment → APPLY_CONFIG_BASELINE → post-checked result → compliant; high impact needs approval; revert', async () => {
+    const cfg = app.get(ConfigEnforcementService);
+    const commands = app.get(AgentCommandService);
+    const at = new Date().toISOString();
+    const send = (body: object) => post('session', body, { fingerprint: '' }).expect(200);
+    const heartbeat = { sent_at: at, modules: [{ module: 'config', state: 'HEALTH_STATE_HEALTHY', since: at }],
+      spool_depth: 0, events_dropped: 0, cpu_percent: 0.2, rss_bytes: 20_000_000, isolated: false, clock_skew_ms: 0 };
+    await asOwner(`UPDATE device_agent SET device_group = 'cfg-e2e' WHERE tenant_id = $1 AND device_id = $2`, [tenantId, deviceId]);
+
+    const saved = await inTenant((m) => cfg.saveBaseline(m, tenantId, 'e2e-admin', { baseline_key: 'e2e-base', name: 'E2E',
+      items: [{ id: 'linux.sysctl.send_redirects', mode: 'enforce_continuous' }, { id: 'win.smb1.disabled', mode: 'enforce_once' }] }));
+    expect(saved).toMatchObject({ baseline_key: 'e2e-base', version: 1, changed: true });
+    const unchanged = await inTenant((m) => cfg.saveBaseline(m, tenantId, 'e2e-admin', { baseline_key: 'e2e-base', name: 'E2E',
+      items: [{ id: 'win.smb1.disabled', mode: 'enforce_once' }, { id: 'linux.sysctl.send_redirects', mode: 'enforce_continuous' }] }));
+    expect(unchanged).toMatchObject({ version: 1, changed: false });
+
+    const assigned = await inTenant((m) => cfg.assign(m, tenantId, 'e2e-admin', { device_group: 'cfg-e2e', baseline_key: 'e2e-base' }));
+    expect(assigned.approval).toBe('not_required');
+    const issued = assigned.dispatched.find((d: any) => d.device_id === deviceId);
+    expect(issued).toMatchObject({ plan: 'issue' });
+    expect(issued.command_id).toBeTruthy();
+    // Open command: a second reconcile sends nothing.
+    const again = await inTenant((m) => cfg.reconcileGroup(m, tenantId, 'cfg-e2e', 'e2e-admin'));
+    expect(again.find((d) => d.device_id === deviceId)).toMatchObject({ plan: 'none' });
+    // The requester cannot approve their own assignment.
+    await expect(inTenant((m) => cfg.approveAssignment(m, tenantId, 'e2e-admin', 'cfg-e2e'))).rejects.toMatchObject({ status: 403 });
+    // Neither config command can be issued through the generic operator route.
+    await expect(inTenant((m) => commands.issueOperatorCommand(m, { tenantId, deviceId, type: 'APPLY_CONFIG_BASELINE', actor: 'e2e',
+      params: { items: 'linux.sysctl.send_redirects=enforce_once' } }))).rejects.toMatchObject({ status: 400 });
+
+    const polled = await send({ heartbeat, command_results: [], update_status: [] });
+    const cmd = polled.body.messages.map((m: any) => m.command).find((c: any) => c?.id === issued.command_id);
+    expect(cmd).toMatchObject({ type: 'APPLY_CONFIG_BASELINE', approval_ref: '',
+      params: { items: 'linux.sysctl.send_redirects=enforce_continuous', baselineId: 'e2e-base', baselineVersion: '1' } });
+    expect(verifyEd25519(commandKey, commandSigningBytes({
+      id: cmd.id, type: cmd.type, device_id: cmd.device_id, approval_ref: cmd.approval_ref,
+      issued_at: new Date(cmd.issued_at), expires_at: new Date(cmd.expires_at), params: cmd.params,
+    }), Buffer.from(cmd.signature, 'base64'))).toBe(true);
+    await send({ heartbeat, update_status: [], command_results: [
+      { command_id: cmd.id, type: cmd.type, status: 'COMMAND_STATUS_SUCCEEDED', detail: '1 applied', module: 'config', finished_at: new Date().toISOString() }] });
+
+    // Until the agent reports its post-check, the item is pending, not compliant.
+    let view = await inTenant((m) => cfg.device(m, tenantId, deviceId));
+    expect(view.items.map((i: any) => [i.id, i.status])).toEqual([['linux.sysctl.send_redirects', 'pending']]);
+    const event = (type: string, raw: object) => ({ event_key: `e2e-${randomUUID()}`, event_type: type, severity: 'info',
+      occurred_at: new Date().toISOString(), device_id: deviceId, module: 'config', rule: { rule_id: 'EP-CFG-L-SYSCTL-SR' }, raw_event: raw });
+    const ack = await post('events', { device_id: deviceId, schema_version: '2.4.0', agent_version: '1.0.0', events: [
+      event('config_change', { remediation_id: 'linux.sysctl.send_redirects', mode: 'enforce_continuous', outcome: 'applied', post_check: 'pass', command_id: cmd.id, trigger: 'command' }),
+    ] }, { fingerprint: '' }).expect(200);
+    expect(ack.body).toMatchObject({ accepted: 1, rejected: 0 });
+    view = await inTenant((m) => cfg.device(m, tenantId, deviceId));
+    expect(view).toMatchObject({ compliance_percent: 100, plan: { action: 'none' } });
+    expect(view.items[0]).toMatchObject({ status: 'compliant', check_id: 'EP-CFG-L-SYSCTL-SR' });
+    // A drift the agent could not re-apply makes it drifted (and the reconcile re-dispatches after 15 min).
+    await new Promise((r) => setTimeout(r, 20));
+    await post('events', { device_id: deviceId, schema_version: '2.4.0', agent_version: '1.0.0', events: [
+      event('config_drift', { remediation_id: 'linux.sysctl.send_redirects', mode: 'enforce_continuous', reapplied: false, reason: 'rate_limited' }),
+    ] }, { fingerprint: '' }).expect(200);
+    view = await inTenant((m) => cfg.device(m, tenantId, deviceId));
+    expect(view.items[0].status).toBe('drifted');
+    const drift = await inTenant((m) => cfg.events(m, tenantId, 'drift', deviceId));
+    expect(drift[0]).toMatchObject({ event_type: 'config_drift', rule_id: 'EP-CFG-L-SYSCTL-SR' });
+
+    // A high-impact item: never dispatched directly; the plan asks for an approved response action.
+    await inTenant((m) => cfg.saveBaseline(m, tenantId, 'e2e-admin', { baseline_key: 'e2e-base', name: 'E2E',
+      items: [{ id: 'linux.sysctl.send_redirects', mode: 'enforce_continuous' }, { id: 'linux.sshd.password_auth', mode: 'enforce_once' }] }));
+    view = await inTenant((m) => cfg.device(m, tenantId, deviceId));
+    expect(view.plan).toMatchObject({ action: 'needs_approval' });
+    expect(view.approval_request).toMatchObject({ actionType: 'APPLY_CONFIG_BASELINE', targetId: deviceId,
+      parameters: { items: 'linux.sshd.password_auth=enforce_once;linux.sysctl.send_redirects=enforce_continuous', baselineVersion: '2' } });
+    await expect(inTenant((m) => commands.issue(m, { tenantId, deviceId, type: 'APPLY_CONFIG_BASELINE', actor: 'e2e',
+      params: view.approval_request!.parameters }))).rejects.toThrow(/approval reference/);
+
+    // Revert: a reason is required; REVERT_CONFIG is queued and audited.
+    await expect(inTenant((m) => cfg.revert(m, tenantId, 'e2e-admin', deviceId, { reason: '' }))).rejects.toMatchObject({ status: 400 });
+    const rv = await inTenant((m) => cfg.revert(m, tenantId, 'e2e-admin', deviceId, { reason: 'e2e: restore', remediation_ids: ['linux.sysctl.send_redirects'] }));
+    const [row] = await inTenant((m) => m.query(`SELECT type, params, status FROM agent_command WHERE id = $1`, [rv.command_id]));
+    expect(row).toMatchObject({ type: 'REVERT_CONFIG', params: { remediationIds: 'linux.sysctl.send_redirects' }, status: 'queued' });
+    const audited = await inTenant((m) => m.query(`SELECT action FROM audit_log WHERE tenant_id = $1 AND action LIKE 'config.%' ORDER BY occurred_at`, [tenantId]));
+    expect(audited.map((a: any) => a.action)).toEqual(expect.arrayContaining(['config.baseline_saved', 'config.assignment_saved', 'config.revert_issued']));
   });
 
   it('console (decision 12) and automatic quarantine (decision 10): fleet routes over HTTP, RESTORE_FILE to the agent and back', async () => {

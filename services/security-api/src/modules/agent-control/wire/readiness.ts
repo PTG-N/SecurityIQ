@@ -200,6 +200,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736030000000-AccessZtna', marker: `to_regclass('public.access_gateway') IS NOT NULL AND to_regclass('public.access_rule') IS NOT NULL` },
   // Decision 14, batch F3: configuration enforcement.
   { name: '1736062000000-AgentConfigCommands', marker: checkMentions('agent_command', 'APPLY_CONFIG_BASELINE') },
+  { name: '1736063000000-ConfigEnforcement', marker: `to_regclass('public.config_baseline') IS NOT NULL AND to_regclass('public.config_assignment') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

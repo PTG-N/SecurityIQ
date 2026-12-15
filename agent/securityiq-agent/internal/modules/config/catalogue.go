@@ -52,7 +52,7 @@ var sysctlChecks = map[string]string{
 
 // catalogue is documented in docs/agent/CONTRACTS.md ("Configuration
 // remediation catalogue") and CONFIG-ENFORCEMENT.md section 2. One line per
-// entry: the server spec greps `ID: "..." ... Impact: High`.
+// entry: the server spec greps the ID and Impact fields of each line.
 var catalogue = func() map[string]Remediation {
 	list := []Remediation{
 		// Windows
