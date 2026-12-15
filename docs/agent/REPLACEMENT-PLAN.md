@@ -9,7 +9,7 @@ verification is tracked in STATUS.md.
 | Falcon Prevent (NGAV) | Malware prevention | prevent: signatures, YARA subset, archives, hash sets, auto-quarantine | Built. No ML model; no pre-execution block on macOS without ES |
 | Falcon Discover | Asset and app inventory | inventory, collect queries | Built |
 | Falcon Spotlight | Vulnerability management | CVE matching + network scanner | Built: CVE matching (batch V1: agent inventory vs OSV, NVD, MSRC, KEV) and network scanner (batch V2, docs/agent/SCANNER.md) |
-| Falcon Firewall Mgmt | Host firewall policy | — | Planned (batch F) |
+| Falcon Firewall Mgmt | Host firewall policy | `firewall` module: rule groups, default inbound action, audit mode, automatic rollback, drift and blocked-connection events; Host Firewall console with two-person rollouts (`HOST-FIREWALL.md`) | Built on `lane/hostfw` (batch F2). Proven on Linux in the local pilot; WFP on a disposable CI runner only; macOS pf not run. IP/CIDR rules only; program rules Windows only |
 | Falcon Device Control | USB and removable media | — | Planned (batch F) |
 | Falcon OverWatch | Managed threat hunting | — | People, not software: SOC staffing |
 | Zscaler ZPA | Zero-trust app access | `access` module + `accessgw` gateway, signed per-connection policy (`ZTNA-SWG-DESIGN.md`) | Built on `lane/ztna` (batch Z): direct mode; relay (no inbound port) is phase 2. TCP and proxy-aware clients only; no VM run |

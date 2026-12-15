@@ -26,7 +26,9 @@ export type CoverageStatus =
 export type AgentModule =
   | 'telemetry' | 'prevent' | 'respond' | 'inventory' | 'patch' | 'software' | 'collect' | 'posture' | 'agent'
   // Decision 14 (batch Z): private access and web filtering.
-  | 'access' | 'webfilter';
+  | 'access' | 'webfilter'
+  // Decision 14 (batch F2): managed host firewall.
+  | 'firewall';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -111,9 +113,18 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
   {
     domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Firewall Management',
     monitoringFunction: 'Centralised host firewall policy',
-    securityIq: 'posture reports whether the host firewall is enabled (EP-FW-002). respond uses the firewall only to isolate a device.',
-    agentModules: ['posture'], status: 'gap', decisionPending: false,
-    shortfall: 'No firewall rule management: the agent cannot push or audit firewall rules.',
+    securityIq: 'Decision 14, batch F2 (docs/agent/HOST-FIREWALL.md). firewall module: ordered rule groups and rules (direction, '
+      + 'action, protocol, ports, remote address ranges, program on Windows, network profile on Windows) and a default inbound '
+      + 'action, enforced only by a signed command in objects SecurityIQ owns (Windows filtering platform sublayer, an nftables '
+      + 'table, a pf anchor); audit mode; automatic rollback when the device loses the control plane after a change; the control-'
+      + 'plane connection is always kept open and policies that would block it are refused; drift and blocked-connection events. '
+      + 'Console: Host Firewall, with two-person approval for rollouts to more than one device. posture still reports whether the '
+      + 'OS firewall is enabled (EP-FW-002).',
+    agentModules: ['firewall', 'posture'], status: 'partial', decisionPending: false,
+    shortfall: 'Rules by IP address and CIDR only, no FQDN rules; program rules on Windows only, publisher rules not enforced; '
+      + 'network profiles on Windows only. Blocked-connection events from the kernel on Linux only (Windows and macOS report '
+      + 'would-be blocks in audit mode only). Windows drift detection sees removed filters, not filters added to our sublayer. '
+      + 'Proven end to end on Linux in the local pilot; Windows filters only on a disposable CI runner, macOS pf not run at all.',
     dimension: 'D1',
   },
   {

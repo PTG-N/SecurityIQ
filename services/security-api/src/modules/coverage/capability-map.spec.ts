@@ -37,6 +37,13 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     expect(find('Browser Isolation').status).toBe('gap');
   });
 
+  it('claims host firewall management only as partial, naming the gaps (decision 14, batch F2)', () => {
+    const f = find('Falcon Firewall Management');
+    expect(f).toMatchObject({ status: 'partial', decisionPending: false });
+    expect(f.agentModules).toContain('firewall');
+    for (const gap of [/no FQDN rules/, /publisher rules not enforced/, /Linux only/, /macOS pf not run/]) expect(f.shortfall).toMatch(gap);
+  });
+
   it('does not claim NGAV or EDR coverage beyond partial', () => {
     expect(find('Falcon Prevent (NGAV)').status).toBe('partial');
     expect(find('Falcon Prevent (NGAV)').shortfall).toMatch(/machine-learning/);
@@ -45,7 +52,7 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
 
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter']);
+      'access', 'webfilter', 'firewall']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 
