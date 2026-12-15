@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.5.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`) · proto `securityiq.agent.v1`
+Version: event schema 2.6.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -21,6 +21,7 @@ code wins and this file is the bug.
 | `webfilter` | ztna | Web filtering (ZIA replacement, decision 14): loopback DNS resolver with block and allow lists, signed categories, safe search and CNAME-cloaking checks; optional SNI-checking CONNECT proxy; no TLS interception | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` |
 | `devicecontrol` | devctl | Device control (Falcon Device Control and Device Control Plus replacement, decision 14 batch F1): USB and removable-media inventory and events; per-class allow / audit / read-only / block with allow lists, encrypted models and expiring exceptions, enforced only by command, in user mode (`DEVICE-CONTROL.md`) | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` |
 | `config` | cfgenf | Configuration enforcement (decision 14, batch F3; `CONFIG-ENFORCEMENT.md`): applies, verifies (by re-running the posture check) and reverts items of the fixed remediation catalogue below; re-applies `enforce_continuous` items on drift, rate-limited; records the previous value before every change | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` |
+| `firewall` | hostfw | Managed host firewall (Falcon Firewall Management and ManageEngine firewall policy replacement, decision 14): ordered rules and rule groups from the `firewall` section, enforced only by command in SecurityIQ-owned objects (WFP provider and sublayer, nft table `inet securityiq_firewall`, pf anchor `com.apple/010.com.securityiq.firewall`); automatic rollback, audit mode, drift and blocked-connection events (`HOST-FIREWALL.md`) | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -118,6 +119,8 @@ use is one chunk whatever the size.
 | `web_block` | `network` (`domain` the blocked name, `protocol` `dns` \| `tls`) | webfilter (`response_status` `blocked`; `raw_event.method` `dns` \| `sni` \| `connect`, `reason` `block_list` \| `category` \| `cname`, `category`, `qtype`; at most one per name and reason per minute) |
 | `config_change` | `rule.rule_id` (the posture check the remediation fixes) | config (one per baseline item applied, verified or reverted: `raw_event.remediation_id`, `mode`, `outcome` `applied` \| `compliant` \| `audit_pass` \| `audit_fail` \| `failed` \| `not_applicable` \| `unsupported` \| `reverted` \| `nothing_to_revert`, `post_check` `pass` \| `fail` \| `error` \| `not_applicable`, `rolled_back`, `reason`, `command_id`, `trigger` `command` \| `drift`; `response_status` `allowed` or `failed`) |
 | `config_drift` | `rule.rule_id` | config (a baseline item whose check stopped passing: `raw_event.remediation_id`, `mode`, `reapplied` true \| false, `outcome` of the re-apply, `reason` `enforce_once` \| `audit` \| `rate_limited` \| `unsafe` \| `failed`; severity of the check) |
+| `firewall_block` | `network` (`direction`, `protocol`, remote and local address and port) | firewall (`response_status` `blocked`, or `detected` for a would-be block in audit mode; `rule.rule_id` the matching rule or `default_inbound`; `raw_event.mode` `enforce` \| `audit`, `source` `nflog` \| `simulated`; at most one per rule, direction, remote address and local port per minute, and `log_rate_per_second`) |
+| `firewall_status` | — (`raw_event.state` `applied` \| `removed` \| `rolled_back` \| `drift` \| `refused` \| `failed`, `policy_sha256`, `mode`, `method`, `rules_total`, `rules_applied`, `rules_skipped`, `default_inbound`, `command_id`, `reason`, `drift`, `guard_until`; severity `high` for `drift`, `rolled_back` and `failed`) | firewall (on every change and hourly while applied; HOST-FIREWALL.md section 7) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
@@ -203,7 +206,10 @@ pressure, and has its own rate limits.
 - Response actions and reversals need `approval_ref` (the decision-gate
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
-  `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION` and `REVERT_CONFIG` do not.
+  `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
+  `APPLY_FIREWALL_POLICY` and `REMOVE_FIREWALL_POLICY` do not (the control
+  plane requires a second person for a firewall rollout to more than one
+  device, and issues the two firewall commands only from a rollout).
   `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
   person, approved by another, single use).
 - Device control (decision 14 F1): `APPLY_DEVICE_CONTROL.policySha256` is the
@@ -225,6 +231,9 @@ pressure, and has its own rate limits.
   `audit` \| `enforce_once` \| `enforce_continuous`, ≤ 8 parameters per item
   named `[a-z][a-z0-9_]{0,31}` with values of 1–9 decimal digits. The
   server mirror is `parseConfigItems` in `wire/catalogue.ts`.
+- `APPLY_FIREWALL_POLICY.policySha256` (kind `sha256`) is the SHA-256 of the
+  exact `firewall` section bytes the command may enforce; the module
+  refuses any other candidate (`HOST-FIREWALL.md` section 3).
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
@@ -285,6 +294,7 @@ and fails if a key is missing from the table of its section below.
 | `webfilter` | ztna lane | ignored | `ztna-contracts.md` |
 | `devicecontrol` | devctl lane | **refused** | `devctl-contracts.md` |
 | `config` | cfgenf lane | ignored | `cfgenf-contracts.md` |
+| `firewall` | hostfw lane | **refused** | `hostfw-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -729,6 +739,64 @@ enforce mode without `approval_ref`.
 | `mac.auto_updates` | EP-CFG-M-AUTOUPD | darwin | low | — | `com.apple.SoftwareUpdate` `AutomaticCheckEnabled`, `AutomaticDownload`, `CriticalUpdateInstall` = true |
 | `mac.screen_lock` | EP-LOCK-006 | darwin | low | — | Report only (`audit`): needs a configuration profile |
 
+### `firewall`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | `false` (or no section): `APPLY_FIREWALL_POLICY` fails; the rule set in force, if any, stays until `REMOVE_FIREWALL_POLICY` |
+| `mode` | `audit` | `enforce` or `audit`. Audit blocks nothing and reports would-be blocks (`firewall_block`, `response_status: detected`) |
+| `default_inbound` | `allow` | `allow` or `block`: inbound traffic no rule matched. Outbound default is always allow |
+| `rollback_window` | `5m` | 1m–60m. After every apply the module probes the control plane (TCP) every 10 s and rolls back if it is unreachable for `unreachable_grace`, or never reached, within the window |
+| `unreachable_grace` | `90s` | 30s–10m and shorter than `rollback_window` |
+| `log_blocked` | `true` | Emit `firewall_block` events (Linux: NFLOG group 7713; Windows and macOS: simulated in audit mode only) |
+| `log_rate_per_second` | 5 | 1–100: kernel log limit per rule (Linux) and event cap per second |
+| `groups` | `[]` | ≤ 64 named rule groups, evaluated in order before `rules` |
+| `groups.id` | — | `[a-z0-9][a-z0-9._-]{0,63}`, unique |
+| `groups.name` | `""` | ≤ 128 printable characters |
+| `groups.enabled` | `true` | `false` keeps the group but enforces none of its rules |
+| `groups.rules` | `[]` | The group's ordered rules (keys as `rules` below) |
+| `groups.rules.id` | — | Required. `[a-z0-9][a-z0-9._-]{0,63}`, unique across the document (groups included); `default_inbound` is reserved |
+| `groups.rules.name` | `""` | ≤ 128 printable characters |
+| `groups.rules.enabled` | `true` | `false` keeps the rule in the document but does not enforce it |
+| `groups.rules.direction` | — | Required. `inbound` or `outbound` |
+| `groups.rules.action` | — | Required. `allow` or `block` |
+| `groups.rules.protocol` | `any` | `any`, `tcp`, `udp`, `icmp` (IPv4) or `icmpv6` |
+| `groups.rules.local_ports` | any | ≤ 32 entries: a number or `"a-b"` (1–65535); needs `tcp` or `udp` |
+| `groups.rules.remote_ports` | any | Same |
+| `groups.rules.remote_addresses` | any | ≤ 256 IPv4/IPv6 addresses or CIDR blocks; no zones, no `/0` (leave empty for any), no names |
+| `groups.rules.application` | none | Narrows the rule to one program; needs `path` or `publisher` |
+| `groups.rules.application.path` | — | Absolute local path (`pathsafe.LocalAbs`), ≤ 1024 characters. Windows only (WFP `ALE_APP_ID`; a missing executable skips the rule); skipped on Linux and macOS |
+| `groups.rules.application.publisher` | — | Signer CN, ≤ 256 printable characters, no outer spaces. Validated, **not enforced** in this version: the rule is skipped and reported |
+| `groups.rules.profiles` | all three | `domain`, `private`, `public` (Windows `CURRENT_PROFILE_ID`). Linux and macOS: a profile-limited `block` applies on every network, a profile-limited `allow` is skipped |
+| `rules` | `[]` | Ordered rules after every group. At most 512 rules in the document in total |
+| `rules.id` | — | Required. `[a-z0-9][a-z0-9._-]{0,63}`, unique across the document (groups included); `default_inbound` is reserved |
+| `rules.name` | `""` | ≤ 128 printable characters |
+| `rules.enabled` | `true` | `false` keeps the rule in the document but does not enforce it |
+| `rules.direction` | — | Required. `inbound` or `outbound` |
+| `rules.action` | — | Required. `allow` or `block` |
+| `rules.protocol` | `any` | `any`, `tcp`, `udp`, `icmp` (IPv4) or `icmpv6` |
+| `rules.local_ports` | any | ≤ 32 entries: a number or `"a-b"` (1–65535); needs `tcp` or `udp` |
+| `rules.remote_ports` | any | Same |
+| `rules.remote_addresses` | any | ≤ 256 IPv4/IPv6 addresses or CIDR blocks; no zones, no `/0` (leave empty for any), no names |
+| `rules.application` | none | Narrows the rule to one program; needs `path` or `publisher` |
+| `rules.application.path` | — | Absolute local path (`pathsafe.LocalAbs`), ≤ 1024 characters. Windows only (WFP `ALE_APP_ID`; a missing executable skips the rule); skipped on Linux and macOS |
+| `rules.application.publisher` | — | Signer CN, ≤ 256 printable characters, no outer spaces. Validated, **not enforced** in this version: the rule is skipped and reported |
+| `rules.profiles` | all three | `domain`, `private`, `public` (Windows `CURRENT_PROFILE_ID`). Linux and macOS: a profile-limited `block` applies on every network, a profile-limited `allow` is skipped |
+
+First match wins. Every OS gets fixed core permits in front of the managed
+rules: loopback, replies to permitted connections (stateful), DHCP and
+DHCPv6 client traffic, ICMPv6 neighbour discovery, and outbound TCP to the
+control-plane endpoints (`module.ControlPlaneEndpoints`). A policy with a
+rule that could block the control-plane connection is refused, naming the
+rule and the endpoint; so is any apply when the endpoints cannot be
+resolved. The section only becomes the candidate: the device changes only
+through `APPLY_FIREWALL_POLICY` (for this section's SHA-256),
+`REMOVE_FIREWALL_POLICY`, the start-up re-apply of the record a command
+applied, and the automatic rollback. Drift (the table, anchor or filters
+removed or edited) is reported every 60 s as `firewall_status` `drift` and
+never repaired without a command. Mechanisms, isolation precedence and
+limits: `HOST-FIREWALL.md`.
+
 ## Command support by OS
 
 Each command has exactly one owning module on every OS (`Handles()` does
@@ -753,6 +821,7 @@ statically.
 | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` | webfilter | yes (NRPT registry rule) | yes (systemd-resolved drop-in; `failed` without systemd-resolved) | yes (`networksetup` per network service) |
 | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` | devicecontrol | yes (device-installation and removable-storage policies, device node disable) | yes (USB sysfs `authorized`, `BLKROSET`, read-only remount) | yes, monitoring plus eject or read-only remount of a mounted disk **after** mount; other classes cannot be blocked (no Endpoint Security extension) |
 | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` | config | yes (registry, netsh, NetUserModalsSet, AuditSetSystemPolicy) | yes (files under /etc, /proc/sys, systemctl) | yes (socketfilterfw, spctl, defaults) |
+| `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` | firewall | yes (WFP provider and sublayer; not run on a VM) | yes (nftables table) | yes (pf anchor; not run on a Mac) |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

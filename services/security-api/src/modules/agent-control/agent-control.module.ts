@@ -42,6 +42,8 @@ import { ConfigAdminController } from './config/config.controller';
 import { ConfigEnforcementService } from './config/config.service';
 import { DeviceControlController } from './device-control/device-control.controller';
 import { DeviceControlService } from './device-control/device-control.service';
+import { FirewallAdminController } from './firewall/firewall.controller';
+import { FirewallService } from './firewall/firewall.service';
 
 /**
  * The in-house endpoint agent's control plane (docs/agent/WIRE.md).
@@ -63,9 +65,9 @@ import { DeviceControlService } from './device-control/device-control.service';
     DataSecurityModule,
   ],
   // Access*: private access and web filtering (decision 14, access/).
-  // DeviceControl*: device control (decision 14 F1, device-control/).
+  // DeviceControl*: device control (decision 14 F1, device-control/); FirewallAdminController: host firewall (batch F2, firewall/).
   controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController,
-    DeviceControlController,
+    DeviceControlController, FirewallAdminController,
     // Configuration enforcement (decision 14, batch F3, config/).
     ConfigAdminController],
   providers: [
@@ -115,6 +117,7 @@ import { DeviceControlService } from './device-control/device-control.service';
     AgentWakeupService,
     CommandKeyService,
     DeviceCaService,
+    FirewallService,
   ],
   // AgentCommandService for the dispatcher. The rest for the network-scan
   // module (decision 14): its scanner routes are agent-control routes

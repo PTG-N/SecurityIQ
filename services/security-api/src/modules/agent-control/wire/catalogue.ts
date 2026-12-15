@@ -19,7 +19,8 @@ export type AgentCommandType =
   | 'INSTALL_SOFTWARE' | 'UNINSTALL_SOFTWARE'
   | 'APPLY_DNS_FILTER' | 'REMOVE_DNS_FILTER'
   | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION'
-  | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG';
+  | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG'
+  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -122,7 +123,18 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
     params: [p('items', 'config_items', true), p('baselineId', 'catalog_id', false), p('baselineVersion', 'catalog_id', false)] },
   REVERT_CONFIG: { type: 'REVERT_CONFIG', needsApproval: false, reversible: false,
     params: [p('remediationIds', 'catalog_id_list', false)] },
+
+  // Decision 14, batch F2 (docs/agent/HOST-FIREWALL.md): enforce the signed
+  // `firewall` section whose SHA-256 is policySha256, and remove it. No
+  // approval at the agent; the firewall rollout requires a second person
+  // for more than one device, and the generic command route refuses both.
+  APPLY_FIREWALL_POLICY: { type: 'APPLY_FIREWALL_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_FIREWALL_POLICY',
+    params: [p('policySha256', 'sha256', true)] },
+  REMOVE_FIREWALL_POLICY: { type: 'REMOVE_FIREWALL_POLICY', needsApproval: false, reversible: false, params: [] },
 };
+
+/** Issued only by a firewall rollout (firewall.service.ts), never on the generic command route. */
+export const ROLLOUT_ONLY_COMMANDS: AgentCommandType[] = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
 
 /**
  * Remediations of the agent's config module that change something which can

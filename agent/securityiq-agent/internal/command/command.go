@@ -77,6 +77,12 @@ const (
 	// batch F3; docs/agent/CONFIG-ENFORCEMENT.md).
 	ApplyConfigBaseline Type = "APPLY_CONFIG_BASELINE"
 	RevertConfig        Type = "REVERT_CONFIG"
+
+	// Enforce the managed host-firewall rule set from the signed `firewall`
+	// policy section whose SHA-256 the command names, and remove it
+	// (decision 14, batch F2; rule 7: firewall changes only in a command).
+	ApplyFirewallPolicy  Type = "APPLY_FIREWALL_POLICY"
+	RemoveFirewallPolicy Type = "REMOVE_FIREWALL_POLICY"
 )
 
 // ParamKind constrains a parameter value.
@@ -183,6 +189,16 @@ var catalogue = map[Type]Spec{
 		Params: []Param{{"items", KindConfigItems, true}, {"baselineId", KindCatalogID, false}, {"baselineVersion", KindCatalogID, false}}},
 	// remediationIds empty: every change the agent recorded.
 	RevertConfig: {Type: RevertConfig, Params: []Param{{"remediationIds", KindIDList, false}}},
+
+	// policySha256 binds the command to one exact `firewall` section: the
+	// module applies its verified candidate only if the section's SHA-256
+	// equals it, so a command never enforces a document the server did not
+	// mean. The rules themselves come from signed policy, never from the
+	// command. No decision-gate approval at the agent: the control plane
+	// requires a second person for rollouts to more than one device
+	// (docs/agent/HOST-FIREWALL.md section 8).
+	ApplyFirewallPolicy:  {Type: ApplyFirewallPolicy, Reversible: true, ReversedBy: RemoveFirewallPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
+	RemoveFirewallPolicy: {Type: RemoveFirewallPolicy},
 }
 
 // Lookup returns the spec for t.

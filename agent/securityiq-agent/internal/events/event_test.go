@@ -55,6 +55,7 @@ func TestValidateRejects(t *testing.T) {
 		"device, upper-case product":    func(e *Event) { e.Type, e.Device = DeviceConnect, &Device{ProductID: "55AB", Class: "hid", Bus: "usb"} },
 		"device, unknown class":         func(e *Event) { e.Type, e.Device = DeviceBlocked, &Device{Class: "usb_stick", Bus: "usb"} },
 		"device, unknown bus":           func(e *Event) { e.Type, e.Device = DeviceBlocked, &Device{Class: "mass_storage", Bus: "firewire"} },
+		"firewall_block, no network":    func(e *Event) { e.Type = FirewallBlock },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -137,6 +138,22 @@ func TestAccessAndWebBlockTypes(t *testing.T) {
 	}
 }
 
+// Batch F2: firewall_block needs a network payload; firewall_status does not.
+func TestFirewallTypes(t *testing.T) {
+	e := valid()
+	e.Type, e.Process = FirewallBlock, nil
+	e.Network = &Network{Protocol: "tcp", Direction: "inbound", SrcIP: "10.0.0.9", DstPort: 445}
+	if err := e.Validate(); err != nil {
+		t.Errorf("firewall_block: %v", err)
+	}
+	s := valid()
+	s.Type, s.Process = FirewallStatus, nil
+	s.Raw = map[string]interface{}{"state": "applied"}
+	if err := s.Validate(); err != nil {
+		t.Errorf("firewall_status: %v", err)
+	}
+}
+
 // Decision 14 batch F1: device control events carry a validated device.
 func TestDeviceTypes(t *testing.T) {
 	d := &Device{VendorID: "0781", ProductID: "5581", Serial: "4C530001", Class: "mass_storage", Bus: "usb", Name: "Ultra"}
@@ -155,14 +172,13 @@ func TestDeviceTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.5.0: config_change
-// and config_drift, after 2.4.0's device payload and device_disconnect and
-// 2.3.0's access_connection and web_block).
+// The schema version is the one CONTRACTS.md states (2.6.0: firewall_block
+// and firewall_status, after 2.5.0's config_change and config_drift).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.5.0" {
+	if SchemaVersion != "2.6.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
-	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift} {
+	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift, FirewallBlock, FirewallStatus} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}

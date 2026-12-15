@@ -1,0 +1,29 @@
+/**
+ * Values of a closed-set CHECK as pg_get_constraintdef prints it:
+ * `CHECK ((type = ANY (ARRAY['A'::text, ...])))` or `CHECK (type IN ('A', ...))`.
+ * Used by migrations that widen a constraint other lanes widen too, so they
+ * add to its CURRENT values instead of replacing them with a fixed list.
+ * (Kept out of the migration file: TypeORM treats every export of a
+ * migration file as a migration class.) Dependency-free.
+ */
+export function checkValues(def: string): string[] {
+  return [...def.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]);
+}
+
+/** The command types migration 1736064000000 adds (host firewall, batch F2). */
+export const FIREWALL_COMMAND_TYPES = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
+
+/**
+ * Every agent command type known when migration 1736064000000 was written
+ * (after device control, batch F1, and configuration enforcement, batch F3): the migration's CHECK holds all of
+ * these plus whatever the constraint already allowed (a lane merged later).
+ */
+export const ALL_AGENT_COMMAND_TYPES = [
+  'TERMINATE_PROCESS', 'BLOCK_PROCESS', 'QUARANTINE_FILE', 'BLOCK_HASH', 'ISOLATE_ENDPOINT',
+  'UNBLOCK_PROCESS', 'RESTORE_FILE', 'UNBLOCK_HASH', 'RELEASE_ISOLATION',
+  'RUN_APPROVED_QUERY', 'COLLECT_ARTEFACT', 'SCAN_PATH', 'INSTALL_PATCHES', 'REFRESH_POLICY',
+  'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE', 'APPLY_DNS_FILTER', 'REMOVE_DNS_FILTER',
+  'APPLY_DEVICE_CONTROL', 'REMOVE_DEVICE_CONTROL', 'ALLOW_DEVICE_TEMPORARILY', 'REVOKE_DEVICE_EXCEPTION',
+  'APPLY_CONFIG_BASELINE', 'REVERT_CONFIG',
+  ...FIREWALL_COMMAND_TYPES,
+];

@@ -221,6 +221,8 @@ enum CommandType {
   REVOKE_DEVICE_EXCEPTION = 22;   // devicecontrol: end that allow early
   APPLY_CONFIG_BASELINE = 23;  // config: enforce baseline items from the fixed remediation catalogue (batch F3)
   REVERT_CONFIG = 24;          // config: restore the values recorded before APPLY_CONFIG_BASELINE changed them
+  APPLY_FIREWALL_POLICY = 25;   // firewall: enforce the signed `firewall` section with params.policySha256 (decision 14, batch F2)
+  REMOVE_FIREWALL_POLICY = 26;  // firewall: remove the managed rule set
 }
 
 message Command {
