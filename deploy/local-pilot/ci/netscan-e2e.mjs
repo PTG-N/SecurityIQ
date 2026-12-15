@@ -130,6 +130,20 @@ async function main() {
   if (!/outside/.test(JSON.stringify(out.data))) fail(`out-of-range refusal did not say why: ${JSON.stringify(out.data)}`);
   prove(`a job for ${OUTSIDE} (outside every approved range) is refused: ${out.data.detail}`);
 
+  // 3b. CPE -> CVE: the offline NVD fixture (one synthetic CVE for redis 7.x)
+  // is imported into the agent CVE matching's feed tables, which the
+  // scanner's results are matched against.
+  const CVE = `${API}/api/v1/vulnerability/cve`;
+  const feeds0 = (await call('GET', `${CVE}/feeds`, { token: admin })).data;
+  if (!feeds0.bundles.some((b) => b.name === 'netscan-fixture')) fail(`bundle netscan-fixture not offered: ${JSON.stringify(feeds0.bundles)}`);
+  await call('POST', `${CVE}/feeds/import`, { token: admin, json: { bundle: 'netscan-fixture' }, ok: [202] });
+  await until('the NVD fixture import', 120, async () => {
+    const { data } = await call('GET', `${CVE}/feeds`, { token: admin });
+    const nvd = data.feeds.find((f) => f.feed === 'nvd');
+    return nvd?.last_success && /netscan-fixture/.test(nvd.last_success.source) ? nvd : null;
+  });
+  prove('offline NVD fixture (synthetic CVE-2026-990001, redis 7.0.0 to 99) imported into the CVE-matching feed tables');
+
   // 4. Start scan -> approval by another person.
   const { data: job } = await call('POST', `${NS}/jobs`, { token: admin, json: {
     scanner_id: scanner.device_id, targets: [TLS_T, REDIS_T], profile: 'standard', top_ports: 100,
@@ -156,6 +170,12 @@ async function main() {
   const missing = expect.filter(([h, p, c]) => !has(f, h, p, c));
   if (missing.length) fail(`expected findings missing: ${JSON.stringify(missing)}; got ${JSON.stringify(f.map((x) => [x.host_address, x.port, x.detection_method]))}`);
   prove(`expected findings present: ${expect.map(([h, p, c]) => `${c} on ${h}:${p}`).join(', ')}`);
+  const cve = f.find((x) => x.host_address === REDIS_T && x.port === 6379 && x.cve === 'CVE-2026-990001');
+  if (!cve || cve.finding_type !== 'vulnerability' || cve.severity !== 'critical' || !/^cpe:2\.3:a:redis:redis:7\./.test(cve.cpe ?? '')) {
+    fail(`CPE -> CVE finding missing: ${JSON.stringify(f.filter((x) => x.host_address === REDIS_T))}`);
+  }
+  if (j.result_summary?.cve_matching !== 'matched') fail(`job summary: ${JSON.stringify(j.result_summary)}`);
+  prove(`banner CPE ${cve.cpe} matched to ${cve.cve} (${cve.severity}) through the CVE-matching feed tables`);
   const hostRows = done.hosts.map((h) => h.address).sort();
   if (!hostRows.includes(TLS_T) || !hostRows.includes(REDIS_T)) fail(`hosts seen: ${hostRows}`);
   const tlsPorts = done.hosts.find((h) => h.address === TLS_T).ports;

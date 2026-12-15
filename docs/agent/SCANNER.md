@@ -160,11 +160,18 @@ A later **completed** scan of a host closes (`resolved`, with `validated_at`
 and `validation_report_id`) the earlier findings it no longer sees, limited
 to what its profile checks. A finding seen again is reopened.
 
-CPE to CVE: the server calls an optional `NETSCAN_CVE_MATCHER` provider
-(`matchCpe(manager, tenantId, cpe)`). When the CVE-matching work provides
-it, each match becomes a `vulnerability` finding with the CVE, its CVSS and
-the CPE. Until then the job summary says `cve_matching: unavailable`, and
-the CPEs are kept on the ports and findings so they can be matched later.
+CPE to CVE: each port's CPE is matched against the feed tables of the
+agent CVE matching (vuln-intel: `vuln_cpe_match`, `vuln_cve`, `vuln_kev`,
+filled from NVD by the scheduled import or an offline bundle), through
+`network-scan/cpe-cve-matcher.ts` (the `NETSCAN_CVE_MATCHER` provider). The
+rules are the agent's own conservative ones: vendor and product must be
+identical, the version and every bound must compare as dotted numbers, and
+"every version" criteria are not used. Each match becomes a
+`vulnerability` finding (`finding_type` vulnerability) with the CVE, its
+CVSS (or medium when NVD has no score, said in the description), the KEV
+flag and the CPE. Medium confidence: a banner can hide a backported fix.
+The job summary says `cve_matching: matched`. Without NVD data imported,
+no CVEs are reported.
 
 ## Deployment and network placement
 
@@ -215,9 +222,10 @@ the CPEs are kept on the ports and findings so they can be matched later.
 
 ## Known limits
 
-- **CVE matching.** CVE matching from fingerprinted versions depends on the
-  shared matcher (decision 14, 1a). Without it, version-based CVEs are not
-  reported.
+- **CVE matching.** Version-based CVEs need NVD data imported (online or
+  offline bundle). Banner versions do not show distribution backports, so a
+  patched Debian or RHEL service can be reported as affected (medium
+  confidence).
 - **TLS coverage.**
   - SSLv3 and SSLv2 cannot be detected: the Go TLS stack does not speak
     them.

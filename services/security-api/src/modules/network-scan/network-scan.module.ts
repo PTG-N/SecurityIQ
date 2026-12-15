@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { NetworkScanAgentController } from './network-scan-agent.controller';
-import { NetworkScanAgentService } from './network-scan-agent.service';
+import { NETSCAN_CVE_MATCHER, NetworkScanAgentService } from './network-scan-agent.service';
+import { VulnIntelCpeMatcher } from './cpe-cve-matcher';
 import { NetworkScanController } from './network-scan.controller';
 import { NetworkScanService } from './network-scan.service';
 
@@ -11,7 +12,8 @@ import { NetworkScanService } from './network-scan.service';
  */
 @Module({
   controllers: [NetworkScanController, NetworkScanAgentController],
-  providers: [NetworkScanService, NetworkScanAgentService],
+  // CPE -> CVE through the agent CVE matching's feed tables (vuln-intel).
+  providers: [NetworkScanService, NetworkScanAgentService, { provide: NETSCAN_CVE_MATCHER, useClass: VulnIntelCpeMatcher }],
   exports: [NetworkScanService],
 })
 export class NetworkScanModule {}

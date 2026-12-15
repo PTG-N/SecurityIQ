@@ -81,6 +81,12 @@ jobs:
       - name: scripts/local-pilot.sh up
         run: scripts/local-pilot.sh up 2>&1 | tee up.log; test "${PIPESTATUS[0]}" -eq 0
 
+      - name: offline NVD fixture for CPE -> CVE matching
+        run: |
+          sudo mkdir -p deploy/local-pilot/.state/vuln-bundles
+          sudo cp -r services/security-api/src/modules/network-scan/fixtures/ci-bundle deploy/local-pilot/.state/vuln-bundles/netscan-fixture
+          sudo chmod -R a+rX deploy/local-pilot/.state/vuln-bundles
+
       - name: network scan end to end (deploy/local-pilot/ci/netscan-e2e.mjs)
         run: |
           SIQ_CA="$PWD/deploy/local-pilot/.state/agent/ca.pem" \
