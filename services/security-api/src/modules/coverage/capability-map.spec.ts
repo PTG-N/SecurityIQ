@@ -37,6 +37,14 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     expect(find('Browser Isolation').status).toBe('gap');
   });
 
+  it('claims configuration management only as partial, with the catalogue and run limits named (batch F3)', () => {
+    const c = find('Configuration Management');
+    expect(c).toMatchObject({ status: 'partial', decisionPending: false, incumbent: 'ManageEngine Endpoint Central' });
+    expect(c.agentModules).toEqual(['config', 'posture']);
+    for (const gap of [/fixed catalogue of 30/, /Group Policy and MDM/, /report-only/, /CI Windows Server VM only/, /not as root/]) expect(c.shortfall).toMatch(gap);
+    expect(find('Endpoint Central (Endpoints)').shortfall).not.toMatch(/No configuration management/);
+  });
+
   it('does not claim NGAV or EDR coverage beyond partial', () => {
     expect(find('Falcon Prevent (NGAV)').status).toBe('partial');
     expect(find('Falcon Prevent (NGAV)').shortfall).toMatch(/machine-learning/);
@@ -45,7 +53,7 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
 
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter']);
+      'access', 'webfilter', 'config']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

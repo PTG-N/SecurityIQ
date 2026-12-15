@@ -19,5 +19,5 @@ verification is tracked in STATUS.md.
 | ManageEngine Endpoint Central | Patch | patch | Built |
 | ManageEngine Endpoint Central | Software deployment | software | Built |
 | ManageEngine Endpoint Central | Inventory | inventory | Built |
-| ManageEngine Endpoint Central | Configuration and compliance | posture rules | Built (read-only checks); enforcement planned (batch F) |
+| ManageEngine Endpoint Central | Configuration and compliance | posture rules + `config` module (`CONFIG-ENFORCEMENT.md`) | Built on `lane/cfgenf` (batch F3): enforcement of a fixed catalogue of 30 settings with verify, drift re-apply and revert; GPO/MDM still win; Windows run on a CI VM only, macOS not as root on a Mac, no fleet laptop yet |
 | ManageEngine Endpoint Central | Remote control and assistance | — | Planned (batch D) |
