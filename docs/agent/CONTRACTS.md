@@ -22,6 +22,7 @@ code wins and this file is the bug.
 | `devicecontrol` | devctl | Device control (Falcon Device Control and Device Control Plus replacement, decision 14 batch F1): USB and removable-media inventory and events; per-class allow / audit / read-only / block with allow lists, encrypted models and expiring exceptions, enforced only by command, in user mode (`DEVICE-CONTROL.md`) | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` |
 | `config` | cfgenf | Configuration enforcement (decision 14, batch F3; `CONFIG-ENFORCEMENT.md`): applies, verifies (by re-running the posture check) and reverts items of the fixed remediation catalogue below; re-applies `enforce_continuous` items on drift, rate-limited; records the previous value before every change | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` |
 | `firewall` | hostfw | Managed host firewall (Falcon Firewall Management and ManageEngine firewall policy replacement, decision 14): ordered rules and rule groups from the `firewall` section, enforced only by command in SecurityIQ-owned objects (WFP provider and sublayer, nft table `inet securityiq_firewall`, pf anchor `com.apple/010.com.securityiq.firewall`); automatic rollback, audit mode, drift and blocked-connection events (`HOST-FIREWALL.md`) | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` |
+| `experience` | dem | Digital experience monitoring (ZDX and Endpoint Central performance replacement, decision 14 batch D1; `EXPERIENCE.md`): device-health and network aggregates and synthetic https probes to policy-listed targets; read-only, runs no program | — |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -297,6 +298,7 @@ and fails if a key is missing from the table of its section below.
 | `devicecontrol` | devctl lane | **refused** | `devctl-contracts.md` |
 | `config` | cfgenf lane | ignored | `cfgenf-contracts.md` |
 | `firewall` | hostfw lane | **refused** | `hostfw-contracts.md` |
+| `experience` | dem lane | **refused** | `dem-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -798,6 +800,40 @@ applied, and the automatic rollback. Drift (the table, anchor or filters
 removed or edited) is reported every 60 s as `firewall_status` `drift` and
 never repaired without a command. Mechanisms, isolation precedence and
 limits: `HOST-FIREWALL.md`.
+
+### `experience`
+
+Read-only: the section only says what to measure and which targets to
+probe; nothing in it is executed (`EXPERIENCE.md` sections 2 and 3). A
+missing section means disabled: nothing is collected.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | `false` (or no section): no sampling, no probes, health `disabled` |
+| `sample_interval` | `60s` | 15s–5m: how often counters are read |
+| `report_interval` | `5m` | 1m–60m and ≥ `sample_interval`: one `experience_sample` per interval |
+| `probe_interval` | `5m` | 1m–60m: one probe round and one `experience_probe` |
+| `probe_timeout` | `10s` | 1s–30s for each target's whole request |
+| `collect_network` | `true` | Gateway RTT and loss (ICMP echo), DNS time (one query to the first configured server), Wi-Fi signal and link rate |
+| `collect_crashes` | `true` | Crash and hang counts per application name (no paths, no report contents) |
+| `collect_boot` | `true` | Boot and logon durations, once per boot |
+| `access_proxy` | `127.0.0.1:3128` | Loopback `host:port` (`127.0.0.1`, `::1`) of the access module's HTTP proxy; anything else refuses the section |
+| `ca_certificates_pem` | `""` | Extra trust anchors for targets: PEM, 1–16 CA certificates, ≤ 64 KiB; added to the system roots. Verification cannot be turned off |
+| `targets` | `[]` | ≤ 32 probe targets |
+| `targets.id` | — | Required. `[a-z0-9][a-z0-9._-]{0,63}`, unique |
+| `targets.name` | `""` | ≤ 128 printable characters |
+| `targets.url` | — | Required. `https://` with a host, no user information, no fragment, ≤ 2048 characters |
+| `targets.method` | `GET` | `GET` or `HEAD` |
+| `targets.via_access` | `false` | Send the request through `access_proxy` (`CONNECT`, TLS still end to end): the path through the access gateway |
+| `targets.expect_status` | `[]` | ≤ 16 codes 100–599; empty means 200–399 is ok |
+| `targets.slow_ms` | 1000 | 50–60000: a time to first byte above it is `slow` |
+| `targets.max_body_bytes` | 65536 | 0–1048576 bytes read, then the connection is closed |
+
+Probes never use the environment's proxy settings, send a fixed
+`User-Agent`, no cookies, credentials, custom headers or body, follow
+redirects only to `https` on the same host and port (at most 3), and are
+skipped while `Budget().Allow()` is false. A section whose targets differ
+from the previous one runs a probe round at once.
 
 ## Command support by OS
 
