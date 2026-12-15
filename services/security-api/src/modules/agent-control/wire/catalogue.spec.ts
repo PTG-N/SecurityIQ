@@ -6,7 +6,7 @@ import {
   ROLLOUT_ONLY_COMMANDS, toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
-import { FIREWALL_COMMAND_TYPES, checkValues } from '../../../migrations/1736052000000-AgentFirewallCommands';
+import { FIREWALL_COMMAND_TYPES, checkValues } from './check-values';
 
 function repoFile(rel: string): string | null {
   let dir = __dirname;

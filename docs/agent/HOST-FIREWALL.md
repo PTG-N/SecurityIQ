@@ -315,10 +315,13 @@ the agent's connection through, which is what a firewall change can break.
   exact section text and its SHA-256 and the number of target devices.
   - One device: issued at once by the requester (`config:write`).
   - More than one device: `pending_approval`; a **different person** with
-    `response:approve` approves it (`CHECK approved_by <> requested_by`).
-    Approval runs the existing decision gates (`evaluateDecisionGates`,
-    blast radius `fleet`, reversible) and stores their results; any failed
-    gate refuses the approval.
+    `response:approve` approves it. The database enforces it too:
+    `CHECK (approved_by <> requested_by)` and `CHECK (status <> 'dispatched'
+    OR target_devices <= 1 OR approved_by IS NOT NULL)`. This is the same
+    separation-of-duties approval network scan jobs use. The eight
+    incident-response decision gates (`evaluateDecisionGates`) are **not**
+    run: their evidence and fleet blast-radius gates are built for
+    containment actions and would refuse every configuration rollout.
   - On approval the server publishes the next agent policy version for the
     group with the `firewall` section (other sections kept), then issues
     `APPLY_FIREWALL_POLICY {policySha256}` to each active device of the

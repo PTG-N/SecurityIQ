@@ -199,6 +199,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736020000000-AgentDnsFilterCommands', marker: checkMentions('agent_command', 'APPLY_DNS_FILTER') },
   { name: '1736030000000-AccessZtna', marker: `to_regclass('public.access_gateway') IS NOT NULL AND to_regclass('public.access_rule') IS NOT NULL` },
   { name: '1736052000000-AgentFirewallCommands', marker: checkMentions('agent_command', 'APPLY_FIREWALL_POLICY') },
+  { name: '1736054000000-HostFirewall', marker: `to_regclass('public.firewall_policy') IS NOT NULL AND to_regclass('public.firewall_rollout') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

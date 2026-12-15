@@ -1,15 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-
-/** The two command types this migration adds to the closed catalogue. */
-export const FIREWALL_COMMAND_TYPES = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
-
-/**
- * Parse the value list of `CHECK ((type = ANY (ARRAY['A'::text, ...])))` or
- * `CHECK (type IN ('A', ...))` as pg_get_constraintdef prints it.
- */
-export function checkValues(def: string): string[] {
-  return [...def.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]);
-}
+import { FIREWALL_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
 
 /**
  * Decision 14 (batch F2, docs/agent/HOST-FIREWALL.md):

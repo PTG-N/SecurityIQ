@@ -38,6 +38,8 @@ import { AgentKeyResignService } from './agent-key-resign.service';
 import { DeviceCaService } from './keys/device-ca.service';
 import { AccessAdminController, AccessGatewayController } from './access/access.controller';
 import { AccessService } from './access/access.service';
+import { FirewallAdminController } from './firewall/firewall.controller';
+import { FirewallService } from './firewall/firewall.service';
 
 /**
  * The in-house endpoint agent's control plane (docs/agent/WIRE.md).
@@ -59,7 +61,9 @@ import { AccessService } from './access/access.service';
     DataSecurityModule,
   ],
   // Access*: private access and web filtering (decision 14, access/).
-  controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController],
+  // FirewallAdminController: host firewall management (decision 14, batch F2, firewall/).
+  controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController,
+    FirewallAdminController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -105,6 +109,7 @@ import { AccessService } from './access/access.service';
     AgentWakeupService,
     CommandKeyService,
     DeviceCaService,
+    FirewallService,
   ],
   // AgentCommandService for the dispatcher. The rest for the network-scan
   // module (decision 14): its scanner routes are agent-control routes

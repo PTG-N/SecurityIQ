@@ -23,6 +23,7 @@ import { AgentKeyRotationService } from './agent-key-rotation.service';
 import { AgentFleetService } from './agent-fleet.service';
 import { DEVICE_KEY_STATE_SQL } from './wire/key-rotation-sql';
 import { TARGETED_DEVICES_SQL } from './wire/policy-target';
+import { ROLLOUT_ONLY_COMMANDS } from './wire/catalogue';
 import { DEVICE_ISOLATION_SQL, isolationView } from './wire/isolation';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
@@ -231,6 +232,11 @@ export class AgentControlAdminController {
     @CurrentUser() p: Principal, @Param('deviceId') deviceId: string,
     @Body() body: { type?: string; params?: Record<string, unknown>; lifetime_seconds?: number },
   ) {
+    // Host firewall commands are issued only by a firewall rollout, which
+    // requires a second person for more than one device (batch F2).
+    if ((ROLLOUT_ONLY_COMMANDS as string[]).includes(String(body?.type ?? ''))) {
+      throw new BadRequestException(`${String(body?.type)} is issued only by a Host Firewall rollout (POST firewall/rollouts).`);
+    }
     const command = await this.commands.issueOperatorCommand(this.ctx.manager, {
       tenantId: p.tenantId, deviceId, type: String(body?.type ?? ''), params: body?.params ?? {},
       lifetimeSeconds: body?.lifetime_seconds, actor: p.userId,
