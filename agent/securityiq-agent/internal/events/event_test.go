@@ -49,6 +49,12 @@ func TestValidateRejects(t *testing.T) {
 		"web_block, no network":         func(e *Event) { e.Type = WebBlock },
 		"config_change, no rule":        func(e *Event) { e.Type, e.Rule = ConfigChange, nil },
 		"config_drift, empty rule id":   func(e *Event) { e.Type, e.Rule = ConfigDrift, &Rule{} },
+		"device_blocked, no device":     func(e *Event) { e.Type = DeviceBlocked },
+		"device_disconnect, no device":  func(e *Event) { e.Type = DeviceDisconnect },
+		"device, bad vendor":            func(e *Event) { e.Type, e.Device = DeviceConnect, &Device{VendorID: "0781X", Class: "hid", Bus: "usb"} },
+		"device, upper-case product":    func(e *Event) { e.Type, e.Device = DeviceConnect, &Device{ProductID: "55AB", Class: "hid", Bus: "usb"} },
+		"device, unknown class":         func(e *Event) { e.Type, e.Device = DeviceBlocked, &Device{Class: "usb_stick", Bus: "usb"} },
+		"device, unknown bus":           func(e *Event) { e.Type, e.Device = DeviceBlocked, &Device{Class: "mass_storage", Bus: "firewire"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -131,14 +137,32 @@ func TestAccessAndWebBlockTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.4.0: config_change
-// and config_drift, after 2.3.0's access_connection and web_block and
-// 2.2.0's inventory_snapshot).
+// Decision 14 batch F1: device control events carry a validated device.
+func TestDeviceTypes(t *testing.T) {
+	d := &Device{VendorID: "0781", ProductID: "5581", Serial: "4C530001", Class: "mass_storage", Bus: "usb", Name: "Ultra"}
+	for _, typ := range []Type{DeviceConnect, DeviceBlocked, DeviceDisconnect} {
+		e := valid()
+		e.Type, e.Process, e.Device = typ, nil, d
+		if err := e.Validate(); err != nil {
+			t.Errorf("%s: %v", typ, err)
+		}
+	}
+	// A macOS mount event from telemetry has no device payload: still valid.
+	e := valid()
+	e.Type, e.Device = DeviceConnect, nil
+	if err := e.Validate(); err != nil {
+		t.Errorf("device_connect without device: %v", err)
+	}
+}
+
+// The schema version is the one CONTRACTS.md states (2.5.0: config_change
+// and config_drift, after 2.4.0's device payload and device_disconnect and
+// 2.3.0's access_connection and web_block).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.4.0" {
+	if SchemaVersion != "2.5.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
-	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, ConfigChange, ConfigDrift} {
+	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}

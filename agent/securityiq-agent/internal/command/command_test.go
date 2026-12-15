@@ -119,6 +119,7 @@ func TestParamKinds(t *testing.T) {
 		KindCatalogID: {"proc-open-sockets", "kb5031234"},
 		KindIDList:    {"kb1,kb2"},
 		KindUnixTime:  {"1765195200"},
+		KindUSBDevice: {"0781:5581", "0781:5581:4C530001", "0951:1666:AA.b-c_9"},
 		KindConfigItems: {"linux.sysctl.send_redirects=enforce_continuous",
 			"win.screen_lock.timeout=enforce_once,seconds:600;win.bitlocker.status=audit",
 			"win.account_policy.lockout=enforce_once,threshold:10,duration_minutes:15,window_minutes:15"},
@@ -130,6 +131,7 @@ func TestParamKinds(t *testing.T) {
 		KindCatalogID: {"select * from processes", ""},
 		KindIDList:    {"kb1,;rm -rf /"},
 		KindUnixTime:  {"1765195200000", "-1", "soon"},
+		KindUSBDevice: {"0781", "0781:5581:", "0781:55AB", "781:5581", "0781:5581:a b", "0781:5581:x;rm", "0781:5581:" + strings.Repeat("a", 65)},
 		KindConfigItems: {"", "x=enforce", "Upper=audit", "a=audit;a=audit", "a=audit,seconds:-1", "a=audit,seconds:1e3",
 			"a=audit,path:/etc/shadow", `a=audit,x:1;rm -rf /`, "a=audit,s:1,s:2", "a=audit,Name:1", "a=audit;",
 			"a=audit,cmd:1234567890", strings.Repeat("a=audit;", 70) + "b=audit"},
@@ -186,7 +188,8 @@ func TestNoGenericExecution(t *testing.T) {
 			s, _ := Lookup(typ)
 			for _, p := range s.Params {
 				if p.Kind != KindPID && p.Kind != KindName && p.Kind != KindLocalPath && p.Kind != KindSHA256 &&
-					p.Kind != KindCatalogID && p.Kind != KindIDList && p.Kind != KindUnixTime && p.Kind != KindConfigItems {
+					p.Kind != KindCatalogID && p.Kind != KindIDList && p.Kind != KindUnixTime && p.Kind != KindConfigItems &&
+					p.Kind != KindUSBDevice {
 					t.Errorf("%s.%s has kind %q; only the closed kinds are allowed", typ, p.Name, p.Kind)
 				}
 			}
@@ -229,6 +232,31 @@ func TestVerifierRejectsNetworkAndDevicePaths(t *testing.T) {
 				t.Errorf("%s %s: got %v, want rejection", typ, p, err)
 			}
 		}
+	}
+}
+
+// Device control (decision 14 batch F1): the exception needs approval and
+// both its parameters; APPLY carries only the section hash; break glass and
+// revoke need no approval.
+func TestDeviceControlSpecs(t *testing.T) {
+	a, _ := Lookup(AllowDeviceTemporarily)
+	if !a.NeedsApproval || !a.Reversible || a.ReversedBy != RevokeDeviceException || len(a.Params) != 2 || !a.Params[0].Required || !a.Params[1].Required {
+		t.Fatalf("ALLOW_DEVICE_TEMPORARILY spec: %+v", a)
+	}
+	ap, _ := Lookup(ApplyDeviceControl)
+	if ap.NeedsApproval || ap.ReversedBy != RemoveDeviceControl || len(ap.Params) != 1 || ap.Params[0].Kind != KindSHA256 {
+		t.Fatalf("APPLY_DEVICE_CONTROL spec: %+v", ap)
+	}
+	for _, typ := range []Type{RemoveDeviceControl, RevokeDeviceException} {
+		if s, _ := Lookup(typ); s.NeedsApproval {
+			t.Errorf("%s needs no approval", typ)
+		}
+	}
+	if err := checkParams(a, map[string]string{"device": "0781:5581", "expiresAt": "1765195200", "path": "/x"}); err == nil {
+		t.Error("undeclared parameter accepted")
+	}
+	if err := checkParams(a, map[string]string{"device": "0781:5581"}); err == nil {
+		t.Error("missing expiresAt accepted")
 	}
 }
 

@@ -24,6 +24,8 @@ import { approvalParamsMatch } from './wire/approval-binding';
 import { AUTO_QUARANTINE_ITEM_SQL, OPEN_OR_DONE_RESTORE_SQL } from './wire/auto-quarantine';
 import { NEWER_SAME_COMMAND_SQL, OPEN_OR_DONE_REVERSAL_SQL, REVERSAL_TYPES, SUPERSEDED_BY_KEY, planReversal } from './wire/reversal';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
+import { TARGET_POLICY_SQL } from './wire/policy-target';
+import { checkExceptionExpiry, maxExceptionHours } from './device-control/device-control-wire';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, commandNeedsApproval, AGENT_RESPONSE_ACTIONS, AgentCommandType, GATED_OPERATION_MODULE,
   MAX_COMMAND_LIFETIME_SECONDS,
@@ -204,6 +206,16 @@ export class AgentCommandService {
     const osErrors = validateAgentParams(type, params, agent.platform);
     if (osErrors.length) throw new CommandRefusedError(`Invalid parameters for ${type} on ${agent.platform}: ${osErrors.join('; ')}.`);
 
+    if (type === 'ALLOW_DEVICE_TEMPORARILY') {
+      // Decision 14 F1: within the device's own policy (max_exception_hours)
+      // and the agent's 7-day cap, and not already expired.
+      const [target] = (await manager.query(TARGET_POLICY_SQL, [tenantId, agent.deviceGroup ?? null])) ?? [];
+      const sections = target ? (typeof target.sections === 'string' ? JSON.parse(target.sections) : target.sections) : null;
+      let dc: any = null;
+      try { dc = typeof sections?.devicecontrol === 'string' ? JSON.parse(sections.devicecontrol) : null; } catch { dc = null; }
+      const why = checkExceptionExpiry(params.expiresAt, Date.now(), maxExceptionHours(dc));
+      if (why) throw new CommandRefusedError(`ALLOW_DEVICE_TEMPORARILY refused: ${why}.`);
+    }
     if ((type === 'INSTALL_SOFTWARE' || type === 'UNINSTALL_SOFTWARE') && this.catalog
       && !(await this.catalog.publishedFor(manager, tenantId, params.softwareId, agent.platform))) {
       // SR-08: only packages THIS tenant published (the store is shared).

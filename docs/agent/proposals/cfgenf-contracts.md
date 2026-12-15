@@ -4,7 +4,7 @@ Decision 14 authorises this batch to apply its own contract changes, each in
 its own commit with the proto change, docs and tests. Design:
 `docs/agent/CONFIG-ENFORCEMENT.md`.
 
-1. **Event types `config_change` and `config_drift`** (schema 2.4.0). Both
+1. **Event types `config_change` and `config_drift`** (schema 2.5.0, after device control's 2.4.0). Both
    require `rule.rule_id`, the posture check the remediation fixes. Both are
    essential (never shed). `raw_event` carries `remediation_id`, `mode`,
    `outcome` and `post_check`, and for drift also `reapplied` and `reason`.

@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.4.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added `config_change` and `config_drift`) · proto `securityiq.agent.v1`
+Version: event schema 2.5.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -19,6 +19,7 @@ code wins and this file is the bug.
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
 | `access` | ztna | Private access (ZPA replacement, decision 14): loopback HTTP/CONNECT proxy with PAC, SOCKS5 and per-app forwards; each connection is one HTTP/2 stream to an access gateway over mTLS (`ZTNA-SWG-DESIGN.md`) | — |
 | `webfilter` | ztna | Web filtering (ZIA replacement, decision 14): loopback DNS resolver with block and allow lists, signed categories, safe search and CNAME-cloaking checks; optional SNI-checking CONNECT proxy; no TLS interception | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` |
+| `devicecontrol` | devctl | Device control (Falcon Device Control and Device Control Plus replacement, decision 14 batch F1): USB and removable-media inventory and events; per-class allow / audit / read-only / block with allow lists, encrypted models and expiring exceptions, enforced only by command, in user mode (`DEVICE-CONTROL.md`) | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` |
 | `config` | cfgenf | Configuration enforcement (decision 14, batch F3; `CONFIG-ENFORCEMENT.md`): applies, verifies (by re-running the posture check) and reverts items of the fixed remediation catalogue below; re-applies `enforce_continuous` items on drift, rate-limited; records the previous value before every change | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
@@ -103,7 +104,9 @@ use is one chunk whatever the size.
 | `network_connect`, `network_listen`, `dns_query` | `network` | telemetry |
 | `registry_set`, `registry_delete` | `registry.registry_key` | telemetry (Windows) |
 | `logon`, `logoff` | — (`raw_event.outcome` = `success` \| `failure` by convention; a failed logon is `logon` with `failure`, severity low) | telemetry |
-| `device_connect`, `device_blocked` | — | policy / device control |
+| `device_connect` | — (`device` validated when present; telemetry's macOS mount events carry none) | devicecontrol (one per device seen; `response_status` `allowed` \| `blocked` \| `detected`; `raw_event.action`, `reason`, `match`), telemetry (macOS mounts) |
+| `device_blocked` | `device` | devicecontrol (`response_status` `blocked` (also for `read_only`), `detected` in audit mode, `failed` with `raw_event.error`; `raw_event.action` `block` \| `read_only`, `reason`, `mechanism`, `notification`) |
+| `device_disconnect` | `device` | devicecontrol |
 | `detection` | `rule` recommended | telemetry, prevent |
 | `scan_result` | `file` recommended | prevent |
 | `response_action` | `command_id` (automatic actions: `automatic: true` and `command_id` `auto-<id>`, see below) | respond |
@@ -121,6 +124,13 @@ The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
 `--password …` and similar) in `process.command_line` and in `raw_event`
 fields named like a command line, before validation. Posture snapshots are
 redacted the same way.
+
+The `device` payload (schema 2.4.0): `vendor_id` and `product_id` four
+lowercase hex digits when known, `serial`, `device_class` (one of
+`mass_storage`, `mtp`, `cd_dvd`, `bluetooth`, `printer`, `audio`, `video`,
+`smart_card`, `network`, `hid`, `hub`, `other`), `bus` (`usb`, `bluetooth`,
+`thunderbolt`, `pci`, `sata`, `scsi`, `other`), `name`, `instance_id`,
+`mount_point`. The server keeps it in `metadata.agent.device`.
 
 Every event needs `event_key` (use `events.NewID`), `event_type`, `severity`,
 `occurred_at`, `device_id` and `module`. Hashes are lowercase hex SHA-256.
@@ -192,7 +202,18 @@ pressure, and has its own rate limits.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
-  `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` and `REVERT_CONFIG` do not.
+  `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
+  `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION` and `REVERT_CONFIG` do not.
+  `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
+  person, approved by another, single use).
+- Device control (decision 14 F1): `APPLY_DEVICE_CONTROL.policySha256` is the
+  SHA-256 of the exact signed `devicecontrol` section bytes to enforce; the
+  module answers `accepted` until that section arrives (at most 30 minutes)
+  and fails at once if it refused that section. `device` (kind
+  `usb_device_id`) is `vvvv:pppp` or `vvvv:pppp:serial` (lowercase hex ids,
+  serial `[A-Za-z0-9._-]{1,64}`). `ALLOW_DEVICE_TEMPORARILY.expiresAt` must
+  be in the future and at most 7 days ahead; the agent lifts the exception
+  at that time by its own clock, online or offline.
   `APPLY_CONFIG_BASELINE` needs it only when it enforces a high-impact
   remediation ("Configuration remediation catalogue"): the Verifier accepts
   it either way, the config module refuses such an item without one, and
@@ -262,6 +283,7 @@ and fails if a key is missing from the table of its section below.
 | `collect` | collect lane | **refused** | `collect-policy-and-catalogue.md` |
 | `access` | ztna lane | ignored | `ztna-contracts.md` |
 | `webfilter` | ztna lane | ignored | `ztna-contracts.md` |
+| `devicecontrol` | devctl lane | **refused** | `devctl-contracts.md` |
 | `config` | cfgenf lane | ignored | `cfgenf-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
@@ -615,6 +637,34 @@ isolated). The category list is re-read every 5 minutes; one that fails
 to verify or parse is refused, the previous stays (health `degraded`).
 `web_block` at most once per name, method and reason per minute.
 
+### `devicecontrol`
+
+Policy alone never changes the device: `APPLY_DEVICE_CONTROL` names the
+SHA-256 of the exact section bytes to enforce (`DEVICE-CONTROL.md` section
+3). The control plane composes the base policy and the device group's
+override before signing. A missing section means monitoring only.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `true` | `false`: no inventory or events; an applied disabled section enforces nothing |
+| `mode` | `enforce` | `enforce` or `audit` (evaluate and report would-be blocks as `device_blocked` `detected`; change nothing) |
+| `default_action` | `allow` | `allow`, `audit` or `block` for the removable data classes (`mass_storage`, `mtp`, `cd_dvd`, `bluetooth`, `other`) without a `classes` entry. `read_only` is refused here |
+| `classes` | `{}` | Class → `allow`, `audit`, `read_only` (only `mass_storage`, `cd_dvd`) or `block`. `printer`, `audio`, `video`, `smart_card`, `network` follow only this map. `hid` and `hub` may only be `allow` or `audit`: anything else refuses the section |
+| `allow_list` | `[]` | ≤ 2000 entries; always allowed (full access) |
+| `allow_list.id` | — | `vvvv:pppp` or `vvvv:pppp:serial` (lowercase hex ids, serial `[A-Za-z0-9._-]{1,64}`); the serial form wins |
+| `allow_list.note` | — | ≤ 200 characters |
+| `encrypted_models` | `[]` | ≤ 2000 approved hardware-encrypted `mass_storage` models, always allowed |
+| `encrypted_models.id` | — | `vvvv:pppp` |
+| `encrypted_models.name` | — | ≤ 200 characters |
+| `notify_text` | `""` | ≤ 500 characters. Windows shows it in its "installation prevented" dialog (`DeniedPolicy`); Linux and macOS put it in the event only |
+| `max_exception_hours` | 24 | 1–168: the longest `ALLOW_DEVICE_TEMPORARILY` the applied policy accepts (the agent's hard cap is 7 days) |
+| `poll_interval_seconds` | 2 | 1–60; five times slower while over the resource budget, never off |
+| `linux_strict` | `false` | Linux: `authorized_default = 0` on the root hubs while enforcing, so a new device is held until evaluated (HID and hubs authorised at once). Restored to 1 when the agent stops. Off by default: a crashed agent leaves new USB devices unauthorised until it restarts |
+
+Precedence per device: protected (any HID or hub function the backend
+cannot separate, the system disk, a Bluetooth adapter on Linux and macOS)
+→ unexpired exception → `allow_list` → `encrypted_models` → `classes` /
+`default_action`.
 
 ### `config`
 
@@ -701,6 +751,7 @@ statically.
 | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` | collect | yes | yes | yes |
 | `REFRESH_POLICY` | agent | yes | yes | yes |
 | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` | webfilter | yes (NRPT registry rule) | yes (systemd-resolved drop-in; `failed` without systemd-resolved) | yes (`networksetup` per network service) |
+| `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` | devicecontrol | yes (device-installation and removable-storage policies, device node disable) | yes (USB sysfs `authorized`, `BLKROSET`, read-only remount) | yes, monitoring plus eject or read-only remount of a mounted disk **after** mount; other classes cannot be blocked (no Endpoint Security extension) |
 | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` | config | yes (registry, netsh, NetUserModalsSet, AuditSetSystemPolicy) | yes (files under /etc, /proc/sys, systemctl) | yes (socketfilterfw, spctl, defaults) |
 
 Within a supported command some catalogue ids are platform specific (for

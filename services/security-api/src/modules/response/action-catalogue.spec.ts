@@ -25,6 +25,8 @@ describe('the catalogue is a closed set', () => {
       'COLLECT_ARTEFACT', 'INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE',
       // Configuration enforcement (decision 14, batch F3)
       'APPLY_CONFIG_BASELINE',
+      // Device control (decision 14 F1)
+      'ALLOW_DEVICE_TEMPORARILY',
     ].sort());
   });
 
@@ -154,7 +156,7 @@ describe('agent operations (software, patches, artefact collection)', () => {
   const OPS = ['INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE', 'INSTALL_PATCHES', 'COLLECT_ARTEFACT'] as const;
 
   it('are exactly the agent_operation actions, device-scoped, irreversible, response:execute, one-click at most', () => {
-    const ops = Object.values(ACTION_CATALOGUE).filter((a) => a.mode === 'agent_operation').map((a) => a.type).sort();
+    const ops = Object.values(ACTION_CATALOGUE).filter((a) => a.mode === 'agent_operation' && a.type !== 'ALLOW_DEVICE_TEMPORARILY').map((a) => a.type).sort();
     // Batch F3 adds APPLY_CONFIG_BASELINE (reversible through REVERT_CONFIG; checked below).
     expect(ops).toEqual([...OPS, 'APPLY_CONFIG_BASELINE'].sort());
     expect(ACTION_CATALOGUE.APPLY_CONFIG_BASELINE).toMatchObject({
@@ -210,5 +212,29 @@ describe('agent operations (software, patches, artefact collection)', () => {
       expect(validateAction(t, params, 'pre_authorized').valid).toBe(false);
       expect(validateAction(t, params, 'automatic_low_impact').errors[0]).toMatch(/ceiling is 'one_click_approve'/);
     }
+  });
+});
+
+describe('ALLOW_DEVICE_TEMPORARILY (device control, decision 14 F1)', () => {
+  it('is a device-scoped, reversible agent operation that needs one-click approval at most', () => {
+    expect(ACTION_CATALOGUE.ALLOW_DEVICE_TEMPORARILY).toMatchObject({
+      mode: 'agent_operation', capability: 'response:execute', blastRadius: 'device', maxAutomationLevel: 'one_click_approve', reversible: true,
+    });
+    expect(ACTION_CATALOGUE.ALLOW_DEVICE_TEMPORARILY.parameters.map((p) => [p.name, p.type, p.required]))
+      .toEqual([['device', 'usb_device_id', true], ['expiresAt', 'unix_time', true]]);
+  });
+  it.each([
+    [{ device: '0781:5581:4C530001', expiresAt: '1765195200' }, true],
+    [{ device: '0781:5581', expiresAt: '1765195200' }, true],
+    [{ device: '0781:55AB', expiresAt: '1765195200' }, false],
+    [{ device: '0781:5581', expiresAt: '1765195200000' }, false],
+    [{ device: '0781:5581', expiresAt: 1765195200 }, false],
+    [{ device: '0781:5581' }, false],
+    [{ device: '0781:5581', expiresAt: '1765195200', host: 'x' }, false],
+  ])('%j -> %s', (params, ok) => {
+    expect(validateAction('ALLOW_DEVICE_TEMPORARILY', params as any).valid).toBe(ok);
+  });
+  it('may never be pre-authorised', () => {
+    expect(validateAction('ALLOW_DEVICE_TEMPORARILY', { device: '0781:5581', expiresAt: '1765195200' }, 'pre_authorized').valid).toBe(false);
   });
 });

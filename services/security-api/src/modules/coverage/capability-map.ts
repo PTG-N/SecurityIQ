@@ -27,6 +27,9 @@ export type AgentModule =
   | 'telemetry' | 'prevent' | 'respond' | 'inventory' | 'patch' | 'software' | 'collect' | 'posture' | 'agent'
   // Decision 14 (batch Z): private access and web filtering.
   | 'access' | 'webfilter'
+  // Decision 14 (batch F1): device control.
+  | 'devicecontrol'
+
   // Decision 14 (batch F3): configuration enforcement.
   | 'config';
 
@@ -121,11 +124,22 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
   {
     domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Device Control',
     monitoringFunction: 'USB and removable media control',
-    securityIq: 'None. The event schema has device_connect and device_blocked types, but no agent module enforces device control.',
-    agentModules: [], status: 'gap', decisionPending: false,
-    shortfall: 'No USB control on any OS. Native OS policy (Group Policy, MDM) remains the only control.',
+    securityIq: 'Decision 14, batch F1 (docs/agent/DEVICE-CONTROL.md): devicecontrol module. Inventory and connect, block and '
+      + 'disconnect events (vendor, product, serial, class, user) for USB storage, phones and cameras, CD/DVD, Bluetooth file '
+      + 'transfer and other USB classes; per-class allow, audit, read-only or block with allow lists, approved encrypted models, '
+      + 'per-group overrides and a user message; two-person, single-use, expiring exceptions removed by the device itself, even '
+      + 'offline. Enforced only by a signed command naming the exact policy section. Windows: device-installation and '
+      + 'removable-storage policies and device-node disable; Linux: USB authorization per interface and read-only block devices. '
+      + 'Keyboards, mice, hubs and the system disk are never blocked; break glass per device. Console: Device Control.',
+    agentModules: ['devicecontrol'], status: 'partial', decisionPending: false,
+    shortfall: 'User mode only, no kernel filter: macOS has no pre-mount block (a blocked disk is ejected after it mounts, other '
+      + 'classes are monitored only) because that needs an Endpoint Security system extension; on Linux a device plugged in while '
+      + 'the agent is stopped is not blocked until it starts (unless strict mode is on). Windows read-only is class-wide. Bluetooth '
+      + 'control covers file transfer only (Windows); no file content inspection or shadow copies. Unit tests and the local pilot '
+      + 'with a simulated device only; not run on real machines with real USB devices.',
     dimension: 'D2',
   },
+
 
   // ── Zscaler: network and web security ──────────────────────────────────────
   {
@@ -199,6 +213,16 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     shortfall: 'No server provisioning; configuration enforcement only for the fixed catalogue (sshd, sysctl, auditd, automatic updates). '
       + 'apt checked read-only in the sandbox; dnf in fixture tests only.',
     dimension: 'D5',
+  },
+  {
+    domain: 'patch_asset_management', incumbent: 'ManageEngine Endpoint Central', module: 'Device Control Plus',
+    monitoringFunction: 'Peripheral and USB device control, temporary access, device audit',
+    securityIq: 'The devicecontrol module (as for Falcon Device Control): device inventory and audit trail, per-class and per-device '
+      + 'policy per device group, and temporary access through the two-person response approval, expiring on the device.',
+    agentModules: ['devicecontrol'], status: 'partial', decisionPending: false,
+    shortfall: 'Same limits as Falcon Device Control above (no macOS pre-mount block, user mode only, no file shadowing). No '
+      + 'end-user self-service request portal: exceptions are requested by an operator in the console. Not run on real machines.',
+    dimension: 'D2',
   },
   {
     // Decision 14, batch F3 (docs/agent/CONFIG-ENFORCEMENT.md).

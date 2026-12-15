@@ -7,6 +7,7 @@ import { policySigningBytes } from './wire/canonical';
 import { verifyCommandSignature } from './wire/sigkey';
 import { checkPolicySectionPaths } from './wire/policy-paths';
 import { checkAutoQuarantinePolicy } from './wire/auto-quarantine';
+import { validateDeviceControlPolicy } from './device-control/device-control-wire';
 import { LIST_POLICIES_SQL, PolicyGroupError, TARGET_POLICY_SQL, parsePolicyGroup } from './wire/policy-target';
 
 /** Policy as sent: section bytes and signature base64 (proto JSON `bytes`). */
@@ -24,6 +25,8 @@ export interface WirePolicy {
 export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'inventory', 'patch', 'software', 'collect', 'agent',
   // Decision 14 (batch Z): private access and web filtering.
   'access', 'webfilter',
+  // Decision 14 (batch F1): device control.
+  'devicecontrol',
   // Decision 14 (batch F3): configuration enforcement settings (the baseline itself is a command).
   'config'];
 const MAX_POLICY_BYTES = 256 * 1024;
@@ -103,6 +106,12 @@ export class AgentPolicyService {
       if (pathErrors.length) throw new BadRequestException(`Section '${name}': ${pathErrors.slice(0, 10).join('; ')}.`);
       // Decision 10: automatic quarantine is a device change without a
       // command, so its keys are checked before the policy is signed.
+      // Decision 14 F1: a device control section is checked like the agent
+      // checks it, so nothing it would refuse is signed.
+      if (name === 'devicecontrol') {
+        const dcErrors = validateDeviceControlPolicy(parsed);
+        if (dcErrors.length) throw new BadRequestException(`Section 'devicecontrol': ${dcErrors.slice(0, 10).join('; ')}.`);
+      }
       if (name === 'prevent') {
         const aqErrors = checkAutoQuarantinePolicy(parsed);
         if (aqErrors.length) throw new BadRequestException(`Section 'prevent': ${aqErrors.slice(0, 10).join('; ')}.`);

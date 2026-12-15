@@ -40,6 +40,8 @@ import { AccessAdminController, AccessGatewayController } from './access/access.
 import { AccessService } from './access/access.service';
 import { ConfigAdminController } from './config/config.controller';
 import { ConfigEnforcementService } from './config/config.service';
+import { DeviceControlController } from './device-control/device-control.controller';
+import { DeviceControlService } from './device-control/device-control.service';
 
 /**
  * The in-house endpoint agent's control plane (docs/agent/WIRE.md).
@@ -61,7 +63,9 @@ import { ConfigEnforcementService } from './config/config.service';
     DataSecurityModule,
   ],
   // Access*: private access and web filtering (decision 14, access/).
+  // DeviceControl*: device control (decision 14 F1, device-control/).
   controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController,
+    DeviceControlController,
     // Configuration enforcement (decision 14, batch F3, config/).
     ConfigAdminController],
   providers: [
@@ -89,6 +93,7 @@ import { ConfigEnforcementService } from './config/config.service';
     SerialisedAuditService,
     { provide: AuditService, useExisting: SerialisedAuditService },
     AccessService,
+    DeviceControlService,
     ConfigEnforcementService,
     AgentArtefactUploadService,
     AgentArtifactReleaseService,

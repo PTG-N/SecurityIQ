@@ -624,6 +624,30 @@ describeDb('agent-control e2e (Postgres)', () => {
       parameters: { items: 'linux.sshd.password_auth=enforce_once;linux.sysctl.send_redirects=enforce_continuous', baselineVersion: '2' } });
     await expect(inTenant((m) => commands.issue(m, { tenantId, deviceId, type: 'APPLY_CONFIG_BASELINE', actor: 'e2e',
       params: view.approval_request!.parameters }))).rejects.toThrow(/approval reference/);
+    // Through the two-person route: an approved APPLY_CONFIG_BASELINE response action with exactly
+    // those items, its gate evaluation, the dispatcher's agent_operation branch → a command bound to it.
+    await send({ hello: { device_id: deviceId, agent_version: '1.0.0', event_schema_version: '2.5.0', policy_version: '0',
+      modules: ['config'], supported_commands: ['APPLY_CONFIG_BASELINE', 'REVERT_CONFIG'] }, heartbeat, command_results: [], update_status: [] });
+    const actionId = randomUUID();
+    const gateId = await inTenant(async (m) => {
+      await m.query(
+        `INSERT INTO response_action (id, tenant_id, action_key, action_type, target_type, target_id, mode, automation_level, reversible, status, requested_by, approved_by, parameters)
+         VALUES ($1, $2, $3, 'APPLY_CONFIG_BASELINE', 'endpoint', $4, 'agent_operation', 'one_click_approve', true, 'approved', 'e2e-admin', '{e2e-approver}', $5::jsonb)`,
+        [actionId, tenantId, `RESP-CFG-${actionId.slice(0, 6)}`, deviceId, JSON.stringify(view.approval_request!.parameters)]);
+      const rows = await m.query(
+        `INSERT INTO decision_gate_evaluation (tenant_id, response_action_id, gate, passed, detail)
+         SELECT $1, $2, g, true, 'e2e' FROM unnest(ARRAY['identity_confidence','reversibility','owner_review']) AS g RETURNING id, gate`,
+        [tenantId, actionId]);
+      return rows.find((r: any) => r.gate === 'owner_review').id;
+    });
+    const dispatcher = new DispatcherService({ get: () => undefined } as any, app.get(ConfigService), ds, undefined, commands);
+    const viaGate = await inTenant(async (m) => {
+      const action = await m.findOne(entities.ResponseAction, { where: { id: actionId, tenantId } });
+      return dispatcher.dispatch(action, { approvalRef: gateId, manager: m });
+    });
+    expect(viaGate).toMatchObject({ dispatched: true, target: 'securityiq-agent' });
+    const [gated] = await inTenant((m) => m.query(`SELECT type, approval_ref, params FROM agent_command WHERE id = $1`, [viaGate.reference]));
+    expect(gated).toMatchObject({ type: 'APPLY_CONFIG_BASELINE', approval_ref: gateId, params: view.approval_request!.parameters });
 
     // Revert: a reason is required; REVERT_CONFIG is queued and audited.
     await expect(inTenant((m) => cfg.revert(m, tenantId, 'e2e-admin', deviceId, { reason: '' }))).rejects.toMatchObject({ status: 400 });

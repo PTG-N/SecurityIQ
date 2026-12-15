@@ -64,6 +64,14 @@ const (
 	ApplyDNSFilter  Type = "APPLY_DNS_FILTER"
 	RemoveDNSFilter Type = "REMOVE_DNS_FILTER"
 
+	// Device control (decision 14 batch F1, docs/agent/DEVICE-CONTROL.md):
+	// enforce the signed devicecontrol section whose SHA-256 the command
+	// names, undo all enforcement (break glass), and a time-limited,
+	// two-person-approved allow for one device, and its early end.
+	ApplyDeviceControl     Type = "APPLY_DEVICE_CONTROL"
+	RemoveDeviceControl    Type = "REMOVE_DEVICE_CONTROL"
+	AllowDeviceTemporarily Type = "ALLOW_DEVICE_TEMPORARILY"
+	RevokeDeviceException  Type = "REVOKE_DEVICE_EXCEPTION"
 	// Enforce a configuration baseline from the fixed remediation catalogue
 	// of the config module, and restore what was there before (decision 14,
 	// batch F3; docs/agent/CONFIG-ENFORCEMENT.md).
@@ -87,6 +95,10 @@ const (
 	KindIDList    ParamKind = "catalog_id_list"
 	// KindUnixTime is a Unix timestamp in seconds (e.g. a block's expiry).
 	KindUnixTime ParamKind = "unix_time"
+	// KindUSBDevice is "vvvv:pppp" or "vvvv:pppp:serial": USB vendor and
+	// product id (lowercase hex) and an optional serial of
+	// [A-Za-z0-9._-]{1,64}.
+	KindUSBDevice ParamKind = "usb_device_id"
 	// KindConfigItems is a list of configuration baseline items:
 	// `id=mode[,name:value]*` joined by ';' (CONFIG-ENFORCEMENT.md section 4).
 	// Only the syntax is checked here: ids are catalogue ids resolved by the
@@ -147,6 +159,20 @@ var catalogue = map[Type]Spec{
 	ApplyDNSFilter:  {Type: ApplyDNSFilter, Reversible: true, ReversedBy: RemoveDNSFilter},
 	RemoveDNSFilter: {Type: RemoveDNSFilter},
 
+	// policySha256 is the SHA-256 of the exact signed devicecontrol section
+	// to enforce; the rules come from that section, never from the command.
+	// No approval: the policy edit is the audited config:write change, and
+	// rule 7 needs a command (DEVICE-CONTROL.md section 3).
+	ApplyDeviceControl: {Type: ApplyDeviceControl, Reversible: true, ReversedBy: RemoveDeviceControl,
+		Params: []Param{{"policySha256", KindSHA256, true}}},
+	// Break glass: removes restrictions only, so no approval.
+	RemoveDeviceControl: {Type: RemoveDeviceControl},
+	// A temporary exception: requested by one person, approved by another
+	// (gated agent operation), single use, lifted by the agent at expiresAt.
+	AllowDeviceTemporarily: {Type: AllowDeviceTemporarily, NeedsApproval: true, Reversible: true, ReversedBy: RevokeDeviceException,
+		Params: []Param{{"device", KindUSBDevice, true}, {"expiresAt", KindUnixTime, true}}},
+	// Ending an exception early only tightens, so no approval.
+	RevokeDeviceException: {Type: RevokeDeviceException, Params: []Param{{"device", KindUSBDevice, true}}},
 	// The device's whole baseline. Not NeedsApproval for the type: low-impact
 	// items need none. High-impact items need approval_ref (a passed
 	// decision-gate evaluation of exactly these params); the config module
@@ -330,6 +356,7 @@ var (
 	sha256Re    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	catalogIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 	procNameRe  = regexp.MustCompile(`^[^/\\:*?"<>|\x00-\x1f]{1,255}$`)
+	usbDeviceRe = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{4}(:[A-Za-z0-9._-]{1,64})?$`)
 )
 
 func checkParams(spec Spec, params map[string]string) error {
@@ -389,6 +416,10 @@ func checkKind(k ParamKind, v string) error {
 		// 2001-09-09 .. 2286-11-20: rejects milliseconds and nonsense.
 		if err != nil || n < 1_000_000_000 || n > 9_999_999_999 {
 			return errors.New("must be a Unix time in seconds")
+		}
+	case KindUSBDevice:
+		if !usbDeviceRe.MatchString(v) {
+			return errors.New("must be vvvv:pppp or vvvv:pppp:serial")
 		}
 	case KindConfigItems:
 		if err := checkConfigItems(v); err != nil {

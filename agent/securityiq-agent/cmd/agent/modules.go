@@ -5,6 +5,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
+	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/prevent"
@@ -22,15 +23,16 @@ import (
 // at start-up instead of failing the agent.
 func laneModules() []module.Module {
 	return []module.Module{
-		telemetry.New(), // windows + linux lanes
-		respond.New(),   // windows + linux lanes
-		prevent.New(),   // prevent lane
-		inventory.New(), // prevent lane
-		patch.New(),     // patch lane
-		software.New(),  // patch lane
-		collect.New(),   // collect lane
-		access.New(),    // ztna lane (decision 14)
-		webfilter.New(), // ztna lane (decision 14)
-		cfgmod.New(),    // cfgenf lane (decision 14, batch F3); serve.go wires its rule bundle and posture trigger
+		telemetry.New(),     // windows + linux lanes
+		respond.New(),       // windows + linux lanes
+		prevent.New(),       // prevent lane
+		inventory.New(),     // prevent lane
+		patch.New(),         // patch lane
+		software.New(),      // patch lane
+		collect.New(),       // collect lane
+		access.New(),        // ztna lane (decision 14)
+		webfilter.New(),     // ztna lane (decision 14)
+		devicecontrol.New(), // devctl lane (decision 14, batch F1)
+		cfgmod.New(),        // cfgenf lane (decision 14, batch F3); serve.go wires its rule bundle and posture trigger
 	}
 }

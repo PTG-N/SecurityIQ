@@ -1,6 +1,6 @@
 # Replacement plan: incumbent function → SecurityIQ
 
-Status at 14 Dec 2026. "Built" means merged and CI-green; real-machine
+Status at 15 Dec 2026. "Built" means merged and CI-green; real-machine
 verification is tracked in STATUS.md.
 
 | Incumbent | Function | SecurityIQ | Status |
@@ -10,7 +10,7 @@ verification is tracked in STATUS.md.
 | Falcon Discover | Asset and app inventory | inventory, collect queries | Built |
 | Falcon Spotlight | Vulnerability management | CVE matching + network scanner | Built: CVE matching (batch V1: agent inventory vs OSV, NVD, MSRC, KEV) and network scanner (batch V2, docs/agent/SCANNER.md) |
 | Falcon Firewall Mgmt | Host firewall policy | — | Planned (batch F) |
-| Falcon Device Control | USB and removable media | — | Planned (batch F) |
+| Falcon Device Control | USB and removable media | `devicecontrol` module: inventory and events, per-class allow / audit / read-only / block, allow lists and encrypted models, per-group overrides, two-person expiring exceptions, enforced only by signed `APPLY_DEVICE_CONTROL` (`DEVICE-CONTROL.md`) | Built on `lane/devctl` (batch F1). Windows and Linux enforce in user mode; **macOS: monitoring plus eject after mount, no pre-mount block** (needs an Endpoint Security system extension). Local pilot with a simulated device only; no VM run |
 | Falcon OverWatch | Managed threat hunting | — | People, not software: SOC staffing |
 | Zscaler ZPA | Zero-trust app access | `access` module + `accessgw` gateway, signed per-connection policy (`ZTNA-SWG-DESIGN.md`) | Built on `lane/ztna` (batch Z): direct mode; relay (no inbound port) is phase 2. TCP and proxy-aware clients only; no VM run |
 | Zscaler ZIA | Web filtering / SWG | `webfilter` module: DNS filter, signed categories, safe search, optional SNI check | Built on `lane/ztna` (batch Z). No TLS inspection, DLP or CASB; no VM run |
@@ -21,3 +21,4 @@ verification is tracked in STATUS.md.
 | ManageEngine Endpoint Central | Inventory | inventory | Built |
 | ManageEngine Endpoint Central | Configuration and compliance | posture rules + `config` module (`CONFIG-ENFORCEMENT.md`) | Built on `lane/cfgenf` (batch F3): enforcement of a fixed catalogue of 30 settings with verify, drift re-apply and revert; GPO/MDM still win; Windows run on a CI VM only, macOS not as root on a Mac, no fleet laptop yet |
 | ManageEngine Endpoint Central | Remote control and assistance | — | Planned (batch D) |
+| ManageEngine Device Control Plus | Peripheral and USB control | `devicecontrol` (as Falcon Device Control) | Built on `lane/devctl` (batch F1), same limits; no end-user self-service request portal |

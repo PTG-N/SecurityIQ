@@ -157,8 +157,8 @@ Each baseline item has one mode:
   the agent made).
 
 Both are signed, device-bound, expire within 15 minutes and are executed at
-most once, like every command. The two numbers leave 19–22 for the parallel
-device-control and host-firewall batches.
+most once, like every command. Proto values 19–22 belong to device control
+(batch F1).
 
 `config_items` syntax:
 
@@ -263,10 +263,15 @@ each change:
   state against actual state is computed from the latest event per device
   and remediation, and from `agent_command` rows.
 
-The migration `1736062000000-AgentConfigCommands` widens the
-`agent_command` type CHECK. It **adds** its two types to whatever list the
-constraint holds when it runs, rather than writing a fixed list, so it
-cannot drop types added by a parallel batch.
+The migration `1736062000000-AgentConfigCommands` runs after device
+control's `1736040000000`. It widens two type CHECKs:
+
+- `agent_command`, with `APPLY_CONFIG_BASELINE` and `REVERT_CONFIG`;
+- `response_action`, with `APPLY_CONFIG_BASELINE`.
+
+Each new constraint lists every known type explicitly. It also keeps any
+other value the constraint holds when the migration runs, so a type added
+by a parallel batch is never dropped.
 
 ### 6.2 Two-person approval
 

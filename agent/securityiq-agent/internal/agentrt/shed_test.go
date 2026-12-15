@@ -31,7 +31,7 @@ func TestOptionalTypesAreTheHighVolumeOnes(t *testing.T) {
 	}
 	for _, typ := range []events.Type{events.ProcessStart, events.ProcessExit, events.FIMChange, events.Logon, events.Logoff,
 		events.Detection, events.ResponseAction, events.ScanResult, events.PatchStatus, events.PolicyDrift,
-		events.InventoryChange, events.AgentHealth, events.AgentTamper, events.DeviceConnect, events.DeviceBlocked} {
+		events.InventoryChange, events.AgentHealth, events.AgentTamper, events.DeviceConnect, events.DeviceBlocked, events.DeviceDisconnect} {
 		if Optional(typ) {
 			t.Errorf("%s must be essential", typ)
 		}
