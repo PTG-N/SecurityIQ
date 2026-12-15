@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,14 +47,24 @@ func newResolver(report func(outcome)) *resolver {
 }
 
 func (r *resolver) start(addr string) error {
-	pc, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		return err
-	}
-	// The same port for TCP (port 0 in tests: take the UDP one).
-	tl, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
+	var pc net.PacketConn
+	var tl net.Listener
+	var err error
+	// The same port for UDP and TCP. With port 0 (tests) the UDP port is
+	// chosen first and its TCP twin may be taken: try another.
+	for attempt := 0; attempt < 20; attempt++ {
+		if pc, err = net.ListenPacket("udp", addr); err != nil {
+			return err
+		}
+		if tl, err = net.Listen("tcp", pc.LocalAddr().String()); err == nil {
+			break
+		}
 		pc.Close()
+		if !strings.HasSuffix(addr, ":0") {
+			return err
+		}
+	}
+	if err != nil {
 		return err
 	}
 	r.mu.Lock()
