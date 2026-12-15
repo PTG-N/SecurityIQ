@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostFirewall } from './hostfw-e2e.mjs';
+import { remoteAssistance } from './assist-e2e.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
 const WEB = process.env.SIQ_WEB || 'http://127.0.0.1:3100';
@@ -645,6 +646,10 @@ async function main() {
 
   // 2b. Private access and web filtering (decision 14).
   await accessAndWebFilter(admin, dev);
+
+  // 2b2. View-only remote assistance through the gateway's relay (decision 14,
+  // batch D2): deploy/local-pilot/ci/assist-e2e.mjs.
+  await remoteAssistance({ call, until, prove, log, fail, sleep, commands, device, admin, approver, dev, API, OUT });
 
   // 2c. Device control with a simulated USB device (decision 14, batch F1).
   await deviceControl(admin, approver, dev);

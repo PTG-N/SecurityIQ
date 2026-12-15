@@ -46,6 +46,9 @@ jobs:
       # Device control (decision 14 F1): the CI agent reads simulated USB
       # devices from here (devctlfixture build tag; release builds cannot).
       SIQ_DEVCTL_DIR: /tmp/siq-devctl
+      # Remote assistance (decision 14 D2): the CI agent's fake desktop
+      # (assistfixture build tag; release builds cannot).
+      SIQ_ASSIST_DIR: /tmp/siq-assist
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -117,12 +120,12 @@ jobs:
           sudo chmod -R a+rX deploy/local-pilot/.state/vuln-bundles
           ls -lR deploy/local-pilot/.state/vuln-bundles
 
-      - name: build the CI agent with the device-control fixture (no real USB device)
+      - name: build the CI agent with the device-control and remote-assistance fixtures (no real USB device, no desktop)
         working-directory: agent/securityiq-agent
         run: |
           set -eu
-          mkdir -p "$RUNNER_TEMP/devctl-agent"
-          CGO_ENABLED=0 go build -tags devctlfixture -trimpath \
+          mkdir -p "$RUNNER_TEMP/devctl-agent" "$SIQ_ASSIST_DIR"
+          CGO_ENABLED=0 go build -tags devctlfixture,assistfixture -trimpath \
             -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=local-pilot-devctl" \
             -o "$RUNNER_TEMP/devctl-agent/securityiq-agent-linux-amd64" ./cmd/agent
           mkdir -p "$SIQ_DEVCTL_DIR"
@@ -136,7 +139,7 @@ jobs:
           token="$(cat deploy/local-pilot/.state/enrolment-token.txt)"
           # The kit's agent built with the devctlfixture tag (previous step);
           # everything else is the same binary the pilot hands out.
-          sudo nohup ip netns exec "$SIQ_NETNS" env SECURITYIQ_ENROLMENT_SECRET="$token" SECURITYIQ_DEVCTL_FIXTURE="$SIQ_DEVCTL_DIR" \
+          sudo nohup ip netns exec "$SIQ_NETNS" env SECURITYIQ_ENROLMENT_SECRET="$token" SECURITYIQ_DEVCTL_FIXTURE="$SIQ_DEVCTL_DIR" SECURITYIQ_ASSIST_FIXTURE="$SIQ_ASSIST_DIR" \
             "$RUNNER_TEMP/devctl-agent/securityiq-agent-linux-amd64" serve --server "$SIQ_PROXY_URL" \
             --ca "$PWD/$kit/ca.pem" --rules "$PWD/$kit/rules/baseline.json" --state /var/tmp/siq-agent-state \
             > agent.log 2>&1 &
@@ -210,6 +213,17 @@ jobs:
               `### Device control (simulated USB device)\n\n- APPLY: ${d.apply.detail}\n- exception ${d.exception.action_key} on ${d.exception.device} until ${d.exception.expires_at}, expired and re-blocked; break glass removed every block\n`);
           '
 
+      - name: decision 14 D2 - remote assistance, view only (fake desktop)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const a = JSON.parse(fs.readFileSync(`${process.env.SIQ_OUT}/assist.json`, "utf8"));
+            console.log(JSON.stringify(a, null, 2));
+            if (a.declined.status !== "declined" || a.replay.status !== "rejected" || a.accepted.session.end_reason !== "user_stop") process.exit(1);
+            if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              `### Remote assistance (view only, fake desktop)\n\n- declined: nothing captured; replayed START: ${a.replay.detail}\n- accepted: ${a.accepted.session.frames} frames to the viewer, Stop ended it; audit: ${a.audit.actions.length} entries\n`);
+          '
+
       - name: scripts/local-pilot.sh status
         if: always()
         run: scripts/local-pilot.sh status || true
@@ -219,6 +233,7 @@ jobs:
         run: |
           echo "::group::agent"; sudo cat agent.log || true; echo "::endgroup::"
           echo "::group::device-control fixture"; sudo cat "$SIQ_DEVCTL_DIR/enforcement.json" "$SIQ_DEVCTL_DIR/devices.json" || true; echo "::endgroup::"
+          echo "::group::remote-assistance fixture"; sudo ls -la "$SIQ_ASSIST_DIR"; sudo cat "$SIQ_ASSIST_DIR/prompt.json" "$SIQ_ASSIST_DIR/indicator.json" "$SIQ_ASSIST_DIR/captures.txt" || true; echo "::endgroup::"
           for s in agentproxy security-api migrate security-web postgres local-pilot-init access-gateway access-app; do
             echo "::group::$s"
             docker compose -f deploy/local-pilot/docker-compose.yml --profile access logs --no-color --tail 400 "$s" 2>&1 | grep -v ' query: ' | tail -n 300 || true
