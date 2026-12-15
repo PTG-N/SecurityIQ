@@ -265,6 +265,102 @@ async function accessAfterRelease() {
   prove('after release: the internal app is reachable again through the gateway');
 }
 
+// ── Device control (decision 14, batch F1) ───────────────────────────────────
+//
+// The CI agent is built with the devctlfixture tag and reads its "attached"
+// devices from SIQ_DEVCTL_DIR/devices.json; it writes what it enforced to
+// enforcement.json there instead of changing the runner. No real USB device.
+
+const DC = `${ADMIN}/device-control`;
+const DEVCTL_DIR = process.env.SIQ_DEVCTL_DIR || '/tmp/siq-devctl';
+const STICK = { key: 'siq-stick', vendor_id: '0781', product_id: '5581', serial: 'SIQFIXTURE01', device_class: 'mass_storage', bus: 'usb',
+  name: 'SanDisk Ultra (simulated)', instance_id: 'fixture:siq-stick' };
+const KEYBOARD = { key: 'siq-kbd', vendor_id: '046d', product_id: 'c31c', device_class: 'hid', bus: 'usb', has_hid: true,
+  name: 'Logitech keyboard (simulated)', instance_id: 'fixture:siq-kbd' };
+const STICK_ID = `${STICK.vendor_id}:${STICK.product_id}:${STICK.serial}`;
+
+function plugIn(devices) {
+  mkdirSync(DEVCTL_DIR, { recursive: true });
+  writeFileSync(join(DEVCTL_DIR, 'devices.json.tmp'), JSON.stringify(devices));
+  spawnSync('mv', [join(DEVCTL_DIR, 'devices.json.tmp'), join(DEVCTL_DIR, 'devices.json')]);
+}
+
+/** What the agent enforced (the file is the agent's, root-owned). */
+function enforced() {
+  const r = spawnSync('sudo', ['cat', join(DEVCTL_DIR, 'enforcement.json')], { encoding: 'utf8' });
+  try { return JSON.parse(r.stdout || '{}'); } catch { return {}; }
+}
+
+async function dcBlocks(t, pred) {
+  const { data } = await call('GET', `${DC}/blocks?limit=200`, { token: t });
+  return (data.items ?? []).find(pred) ?? null;
+}
+
+async function deviceControl(admin, approver, dev) {
+  plugIn([KEYBOARD, STICK]);
+  const seen = await until('the agent to report the simulated keyboard and USB stick', 120, async () => {
+    const { data } = await call('GET', `${DC}/devices?limit=200`, { token: admin });
+    const mine = (data.items ?? []).filter((d) => d.device_id === dev);
+    return mine.some((d) => d.id === STICK_ID) && mine.some((d) => d.device_class === 'hid') ? mine : null;
+  });
+  if (enforced().blocked?.[STICK.key]) fail('the stick was blocked before any APPLY_DEVICE_CONTROL');
+  prove(`device control monitoring: ${seen.length} simulated devices reported (${seen.map((d) => `${d.id ?? '?'} ${d.device_class}`).join(', ')}), nothing blocked without a command`);
+
+  // Policy: config:write (the approver role does not hold it), audited.
+  const policy = { classes: { mass_storage: 'block' }, notify_text: 'USB storage is blocked by Quest Global policy (local pilot).', max_exception_hours: 4 };
+  await call('PUT', `${DC}/policy`, { token: approver, json: { policy }, ok: [403] });
+  await call('PUT', `${DC}/policy`, { token: admin, json: { policy: { classes: { hid: 'block' } } }, ok: [400] });
+  await call('PUT', `${DC}/policy`, { token: admin, json: { policy } });
+  const { data: pub } = await call('POST', `${DC}/publish`, { token: admin, json: { device_group: 'local-pilot' } });
+  const apply = (pub.commands ?? []).find((c) => c.device_id === dev && c.type === 'APPLY_DEVICE_CONTROL');
+  if (!apply?.command_id) fail(`publish sent no APPLY_DEVICE_CONTROL to ${dev}: ${JSON.stringify(pub)}`);
+  const applied = await waitCommand(admin, dev, apply.command_id, 240);
+  const block = await until('the device_blocked event for the stick', 120, async () => dcBlocks(admin,
+    (e) => e.device_id === dev && e.response_status === 'blocked' && e.device?.serial === STICK.serial));
+  const st = enforced();
+  if (st.blocked?.[STICK.key] !== 'block' || st.blocked?.[KEYBOARD.key]) fail(`enforcement after APPLY: ${JSON.stringify(st)}`);
+  prove(`APPLY_DEVICE_CONTROL ${apply.command_id} (section ${pub.published[0].sha256.slice(0, 12)}, policy v${pub.published[0].version}): `
+    + `${applied.result?.detail}; the stick is blocked (device_blocked, reason ${block.raw_event?.reason}, user message recorded), the keyboard is not`);
+
+  // Temporary exception: proposed by one person, approved by another, single use.
+  const expiresAt = Math.floor(Date.now() / 1000) + 150;
+  const ex = await responseAction(admin, approver, dev, 'ALLOW_DEVICE_TEMPORARILY', { device: STICK_ID, expiresAt: String(expiresAt) });
+  await waitCommand(admin, dev, ex.commandId, 180);
+  await until('the stick to be allowed by the exception', 60, async () => (enforced().blocked?.[STICK.key] ? null : true));
+  const listed = await until('the exception to be listed as active', 60, async () => {
+    const { data } = await call('GET', `${DC}/exceptions`, { token: admin });
+    return (data.items ?? []).find((x) => x.action_key === ex.key && x.state === 'active') ?? null;
+  });
+  const again = await call('POST', `${RESP}/actions/${ex.key}/execute`, { token: admin, ok: [200, 201, 400, 409] });
+  if (again.status < 300 && again.data?.dispatch?.dispatched) fail('the same exception approval issued a second command');
+  prove(`ALLOW_DEVICE_TEMPORARILY ${ex.key}: approved by a second user, command ${ex.commandId} succeeded, the stick is usable until `
+    + `${listed.expires_at}; executing the same approval again issued nothing (single use: ${again.data?.dispatch?.detail?.slice(0, 80) ?? `HTTP ${again.status}`})`);
+
+  // Expiry: the agent removes the exception itself at expiresAt.
+  const waitMs = expiresAt * 1000 - Date.now();
+  log(`waiting ${Math.ceil(waitMs / 1000)} s for the exception to expire`);
+  await sleep(Math.max(0, waitMs));
+  await until('the stick to be blocked again after expiry', 90, async () => (enforced().blocked?.[STICK.key] === 'block' ? true : null));
+  await until('the device_blocked event after expiry', 90, async () => dcBlocks(admin,
+    (e) => e.device_id === dev && e.raw_event?.trigger === 'exception_expired' && e.device?.serial === STICK.serial));
+  await until('the exception to be listed as expired', 60, async () => {
+    const { data } = await call('GET', `${DC}/exceptions`, { token: admin });
+    return (data.items ?? []).some((x) => x.action_key === ex.key && x.state === 'expired') ? true : null;
+  });
+  prove('exception expiry: at expiresAt the agent removed the exception by its own clock and blocked the stick again (trigger exception_expired)');
+
+  // Break glass: reason required, no approval, removes everything; the sweep does not undo it.
+  await call('POST', `${DC}/endpoints/${dev}/break-glass`, { token: admin, json: { reason: '' }, ok: [400] });
+  const { data: bg } = await call('POST', `${DC}/endpoints/${dev}/break-glass`, { token: admin,
+    json: { reason: 'local pilot CI: break-glass test' } });
+  await waitCommand(admin, dev, bg.id, 180);
+  const after = enforced();
+  if (Object.keys(after.blocked ?? {}).length || after.global) fail(`enforcement after break glass: ${JSON.stringify(after)}`);
+  writeFileSync(join(OUT, 'device-control.json'), JSON.stringify({ apply: applied.result, exception: listed, after_break_glass: after }, null, 2));
+  prove(`break glass: REMOVE_DEVICE_CONTROL ${bg.id} (reason required, no approval) removed every block; nothing enforced`);
+  plugIn([]);
+}
+
 const OPEN_SOURCE_TEXT = [/wazuh/i, /greenbone/i, /\bAWX\b/, /velociraptor/i, /osquery/i, /clamav/i, /netbird/i, /openziti/i];
 const openSourceHits = (text) => OPEN_SOURCE_TEXT.filter((re) => re.test(text)).map(String);
 
@@ -329,6 +425,9 @@ async function consoleOnAgent(admin, dev) {
   if (!/CVE matching is built/.test(vs.notice ?? '') || vs.cveMatching?.built !== true) fail(`vulnerability notice: ${vs.notice}`);
   await call('GET', `${API}/api/v1/vulnerability/exposure?deviceId=${encodeURIComponent(dev)}`, { token: admin });
   await call('GET', `${API}/api/v1/vulnerability/scans`, { token: admin, ok: [404] });
+  // Decision 14, batch F1: device control is partial with the macOS gap named.
+  const devctl = (cov.mappings ?? []).find((m) => m.module === 'Falcon Device Control');
+  if (devctl?.status !== 'partial' || !/macOS has no pre-mount block/.test(devctl.shortfall ?? '')) fail(`coverage map device control: ${JSON.stringify(devctl)}`);
   prove('Coverage map is incumbent -> SecurityIQ agent: vulnerability management covered (CVE matching and network scanner, gaps named), ZTNA/SWG partial with its gaps named (decision 14, batch Z); the old scan routes are gone (404)');
 
   // Evidence upload directory: readiness has no storage problem.
@@ -342,7 +441,7 @@ async function consoleOnAgent(admin, dev) {
 /** The rewritten console pages and every script they load contain no open-source tool name. */
 async function consolePagesClean(dev) {
   const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
-    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access'];
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control'];
   const scripts = new Set();
   const bad = [];
   for (const path of pages) {
@@ -458,6 +557,9 @@ async function main() {
 
   // 2b. Private access and web filtering (decision 14).
   await accessAndWebFilter(admin, dev);
+
+  // 2c. Device control with a simulated USB device (decision 14, batch F1).
+  await deviceControl(admin, approver, dev);
 
   // 3. ISOLATE through the response flow and its gates.
   if (!reachFromAgentNs(OUTSIDE).ok) fail(`before isolation the namespace cannot reach ${OUTSIDE}`);
