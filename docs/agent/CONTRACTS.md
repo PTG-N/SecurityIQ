@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.6.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`) · proto `securityiq.agent.v1`
+Version: event schema 2.7.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `assist_session_consent`, `assist_session_start` and `assist_session_end`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -121,6 +121,7 @@ use is one chunk whatever the size.
 | `config_drift` | `rule.rule_id` | config (a baseline item whose check stopped passing: `raw_event.remediation_id`, `mode`, `reapplied` true \| false, `outcome` of the re-apply, `reason` `enforce_once` \| `audit` \| `rate_limited` \| `unsafe` \| `failed`; severity of the check) |
 | `firewall_block` | `network` (`direction`, `protocol`, remote and local address and port) | firewall (`response_status` `blocked`, or `detected` for a would-be block in audit mode; `rule.rule_id` the matching rule or `default_inbound`; `raw_event.mode` `enforce` \| `audit`, `source` `nflog` \| `simulated`; at most one per rule, direction, remote address and local port per minute, and `log_rate_per_second`) |
 | `firewall_status` | — (`raw_event.state` `applied` \| `removed` \| `rolled_back` \| `drift` \| `refused` \| `failed`, `policy_sha256`, `mode`, `method`, `rules_total`, `rules_applied`, `rules_skipped`, `default_inbound`, `command_id`, `reason`, `drift`, `guard_until`; severity `high` for `drift`, `rolled_back` and `failed`) | firewall (on every change and hourly while applied; HOST-FIREWALL.md section 7) |
+| `assist_session_consent`, `assist_session_start`, `assist_session_end` | `command_id` (the `START_ASSIST_SESSION` command; never `auto-`) | assist (remote assistance, view only; `REMOTE-ASSISTANCE.md`). All carry `raw_event.session_id`, `technician`, `relay_id`. Consent: `raw_event.outcome` `accepted` \| `declined` \| `timeout` \| `no_user` \| `error`. End: `raw_event.reason` `user_stop` \| `technician_end` \| `expired` \| `relay_closed` \| `policy_disabled` \| `agent_stop` \| `helper_exited` \| `error`, `duration_ms`, `frames`, `bytes`; `response_status` `allowed` (accepted, started, ended) or `blocked` (declined, timeout, no user) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
