@@ -259,7 +259,7 @@ Stop the test agents on the VMs with Ctrl+C (or `install-agent.ps1 -Uninstall -P
 
 The compose profile `access` adds an access gateway (`accessgw`, from the
 agentproxy image) on the pilot network and on an `internal` network, and a
-harmless internal app (`app.siq-internal.test`: HTTP 8080, TCP echo 7000)
+harmless internal app (`app.siq-internal.test`: HTTP 8080, TCP echo 7000, `ci/access-app.mjs`)
 on the internal network only. The CI end-to-end test creates the gateway in
 the console API (Access → Gateways), starts the profile with the one-time
 registration code and single-use enrolment token, and publishes the agent

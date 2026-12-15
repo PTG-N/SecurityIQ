@@ -177,10 +177,12 @@ async function accessAndWebFilter(admin, dev) {
   if (!gw.registration_code || !gw.enrolment_token) fail('gateway creation returned no registration code or token');
   log(`gateway gw-pilot created (registration code and single-use token shown once)`);
 
-  const up = spawnSync('docker', ['compose', '-f', 'deploy/local-pilot/docker-compose.yml', '--profile', 'access', 'up', '-d',
-    'access-app', 'access-gateway'], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'],
+  const composeUp = () => spawnSync('docker', ['compose', '-f', 'deploy/local-pilot/docker-compose.yml', '--profile', 'access', 'up', '-d',
+    '--pull', 'never', 'access-app', 'access-gateway'], { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'],
     env: { ...process.env, SIQ_GATEWAY_TOKEN: gw.enrolment_token, SIQ_GATEWAY_CODE: gw.registration_code,
       SIQ_GATEWAY_ID: 'gw-pilot', SIQ_GATEWAY_NAMES: GW_HOST } });
+  let up = composeUp();
+  if (up.status !== 0) { await sleep(5000); up = composeUp(); }
   if (up.status !== 0) fail('docker compose --profile access up failed');
   const online = await until('the gateway to register and poll its signed policy', 180, async () => {
     const { data } = await call('GET', `${ACCESS}/gateways`, { token: admin });

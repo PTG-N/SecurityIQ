@@ -276,11 +276,12 @@ services:
 
   # A harmless internal test app: HTTP on 8080, a TCP echo on 7000.
   access-app:
-    image: python:3.12-alpine
+    # The pilot's own Node image (built by "up"): no extra image pull.
+    image: securityiq-local-pilot/api-migrate:latest
     profiles: ["access"]
-    command: ["python3", "-u", "/app/access-app.py"]
+    command: ["node", "/app/access-app.mjs"]
     volumes:
-      - ./ci/access-app.py:/app/access-app.py:ro
+      - ./ci/access-app.mjs:/app/access-app.mjs:ro
     networks:
       internal:
         ipv4_address: ${SIQ_INTERNAL_APP_IP:-172.30.232.20}
