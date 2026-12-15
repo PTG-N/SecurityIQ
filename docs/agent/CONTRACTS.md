@@ -19,6 +19,7 @@ code wins and this file is the bug.
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
 | `access` | ztna | Private access (ZPA replacement, decision 14): loopback HTTP/CONNECT proxy with PAC, SOCKS5 and per-app forwards; each connection is one HTTP/2 stream to an access gateway over mTLS (`ZTNA-SWG-DESIGN.md`) | — |
 | `webfilter` | ztna | Web filtering (ZIA replacement, decision 14): loopback DNS resolver with block and allow lists, signed categories, safe search and CNAME-cloaking checks; optional SNI-checking CONNECT proxy; no TLS interception | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` |
+| `devicecontrol` | devctl | Device control (Falcon Device Control and Device Control Plus replacement, decision 14 batch F1): USB and removable-media inventory and events; per-class allow / audit / read-only / block with allow lists, encrypted models and expiring exceptions, enforced only by command, in user mode (`DEVICE-CONTROL.md`) | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -198,7 +199,18 @@ pressure, and has its own rate limits.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
-  `APPLY_DNS_FILTER` and `REMOVE_DNS_FILTER` do not.
+  `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
+  `REMOVE_DEVICE_CONTROL` and `REVOKE_DEVICE_EXCEPTION` do not.
+  `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
+  person, approved by another, single use).
+- Device control (decision 14 F1): `APPLY_DEVICE_CONTROL.policySha256` is the
+  SHA-256 of the exact signed `devicecontrol` section bytes to enforce; the
+  module answers `accepted` until that section arrives (at most 30 minutes)
+  and fails at once if it refused that section. `device` (kind
+  `usb_device_id`) is `vvvv:pppp` or `vvvv:pppp:serial` (lowercase hex ids,
+  serial `[A-Za-z0-9._-]{1,64}`). `ALLOW_DEVICE_TEMPORARILY.expiresAt` must
+  be in the future and at most 7 days ahead; the agent lifts the exception
+  at that time by its own clock, online or offline.
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
@@ -631,6 +643,7 @@ statically.
 | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` | collect | yes | yes | yes |
 | `REFRESH_POLICY` | agent | yes | yes | yes |
 | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` | webfilter | yes (NRPT registry rule) | yes (systemd-resolved drop-in; `failed` without systemd-resolved) | yes (`networksetup` per network service) |
+| `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` | devicecontrol | yes (device-installation and removable-storage policies, device node disable) | yes (USB sysfs `authorized`, `BLKROSET`, read-only remount) | yes, monitoring plus eject or read-only remount of a mounted disk **after** mount; other classes cannot be blocked (no Endpoint Security extension) |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

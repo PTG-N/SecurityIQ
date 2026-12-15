@@ -215,6 +215,10 @@ enum CommandType {
   UNINSTALL_SOFTWARE = 16;
   APPLY_DNS_FILTER = 17;   // webfilter: point the OS DNS client at the local filter (decision 14)
   REMOVE_DNS_FILTER = 18;  // webfilter: undo APPLY_DNS_FILTER
+  APPLY_DEVICE_CONTROL = 19;      // devicecontrol: enforce the signed section with this SHA-256 (decision 14, F1)
+  REMOVE_DEVICE_CONTROL = 20;     // devicecontrol: undo all enforcement (break glass)
+  ALLOW_DEVICE_TEMPORARILY = 21;  // devicecontrol: two-person-approved, expiring allow for one device
+  REVOKE_DEVICE_EXCEPTION = 22;   // devicecontrol: end that allow early
 }
 
 message Command {

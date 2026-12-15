@@ -169,6 +169,11 @@ var commandSupport = map[command.Type]struct {
 	command.RefreshPolicy:     {"agent", all},
 	command.ApplyDNSFilter:    {"webfilter", all},
 	command.RemoveDNSFilter:   {"webfilter", all},
+	// Device control: macOS answers each command (monitor + eject only).
+	command.ApplyDeviceControl:     {"devicecontrol", all},
+	command.RemoveDeviceControl:    {"devicecontrol", all},
+	command.AllowDeviceTemporarily: {"devicecontrol", all},
+	command.RevokeDeviceException:  {"devicecontrol", all},
 }
 
 var (

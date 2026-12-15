@@ -39,6 +39,7 @@ describe('agent command catalogue matches command.go', () => {
     expect(re.sha256Re).toBe('^[0-9a-f]{64}$');
     expect(re.catalogIDRe).toBe('^[a-z0-9][a-z0-9._-]{0,127}$');
     expect(re.procNameRe).toBe('^[^/\\\\:*?"<>|\\x00-\\x1f]{1,255}$');
+    expect(re.usbDeviceRe).toBe('^[0-9a-f]{4}:[0-9a-f]{4}(:[A-Za-z0-9._-]{1,64})?$');
   });
 });
 
@@ -92,6 +93,7 @@ describe('agent operations in the server catalogue', () => {
     expect(Object.keys(GATED_OPERATION_MODULE).sort()).toEqual([...AGENT_GATED_OPERATIONS].sort());
     expect(GATED_OPERATION_MODULE).toEqual({
       INSTALL_SOFTWARE: 'software', UNINSTALL_SOFTWARE: 'software', INSTALL_PATCHES: 'patch', COLLECT_ARTEFACT: 'collect',
+      ALLOW_DEVICE_TEMPORARILY: 'devicecontrol',
     });
   });
 });
@@ -107,6 +109,31 @@ describe('DNS filter commands (decision 14)', () => {
       expect(validateAgentParams(t, { listen: '1.2.3.4:53' })).toEqual(['undeclared parameter "listen"']);
     }
     expect(AGENT_COMMAND_CATALOGUE.APPLY_DNS_FILTER.reversedBy).toBe('REMOVE_DNS_FILTER');
+  });
+});
+
+describe('device control commands (decision 14 F1)', () => {
+  it('APPLY names a section hash, break glass and revoke need no approval, the exception is gated', () => {
+    expect(AGENT_COMMAND_CATALOGUE.APPLY_DEVICE_CONTROL.needsApproval).toBe(false);
+    expect(validateAgentParams('APPLY_DEVICE_CONTROL', { policySha256: 'ab'.repeat(32) })).toEqual([]);
+    expect(validateAgentParams('APPLY_DEVICE_CONTROL', { policySha256: 'AB'.repeat(32) })).toHaveLength(1);
+    expect(AGENT_COMMAND_CATALOGUE.REMOVE_DEVICE_CONTROL.needsApproval).toBe(false);
+    expect(AGENT_COMMAND_CATALOGUE.REVOKE_DEVICE_EXCEPTION.needsApproval).toBe(false);
+    expect(AGENT_COMMAND_CATALOGUE.ALLOW_DEVICE_TEMPORARILY.needsApproval).toBe(true);
+    expect(AGENT_GATED_OPERATIONS).toContain('ALLOW_DEVICE_TEMPORARILY');
+    expect(AGENT_RESPONSE_ACTIONS).not.toContain('ALLOW_DEVICE_TEMPORARILY');
+    expect(LONG_RUNNING_DEADLINE_SECONDS.APPLY_DEVICE_CONTROL).toBe(3600);
+  });
+  it.each([
+    ['0781:5581', true], ['0781:5581:4C530001', true], ['0781:55AB', false], ['0781:5581:a b', false], ['0781:5581:', false],
+  ])('usb_device_id %s -> %s', (device, ok) => {
+    expect(validateAgentParams('REVOKE_DEVICE_EXCEPTION', { device }).length === 0).toBe(ok);
+  });
+  it('the exception needs both its parameters and nothing else', () => {
+    expect(validateAgentParams('ALLOW_DEVICE_TEMPORARILY', { device: '0781:5581', expiresAt: '1765195200' })).toEqual([]);
+    expect(validateAgentParams('ALLOW_DEVICE_TEMPORARILY', { device: '0781:5581' })).toEqual(['missing parameter "expiresAt"']);
+    expect(validateAgentParams('ALLOW_DEVICE_TEMPORARILY', { device: '0781:5581', expiresAt: '1765195200', host: 'x' }))
+      .toEqual(['undeclared parameter "host"']);
   });
 });
 
