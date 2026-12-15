@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,7 +116,7 @@ func TestRunStandardProfileEndToEnd(t *testing.T) {
 	}
 	// The probe log: 0600, one JSON line per probe, digest as reported.
 	st, err := os.Stat(logPath)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) { // no Unix mode bits on Windows
 		t.Fatalf("probe log %v %v", st, err)
 	}
 	raw, _ := os.ReadFile(logPath)
