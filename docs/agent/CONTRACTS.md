@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.3.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`) · proto `securityiq.agent.v1`
+Version: event schema 2.4.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added `config_change` and `config_drift`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -112,6 +112,8 @@ use is one chunk whatever the size.
 | `inventory_snapshot` | — (`raw_event` as in "Software inventory snapshot" below; severity `info`) | inventory |
 | `access_connection` | `network` (the target: `domain` or `destination_ip`, `destination_port`, `protocol: tcp`) | access, accessgw (one per connection; `response_status` `allowed` \| `blocked`; `raw_event.decision`, `reason`, `app_id`, `gateway_id`, `rule_id`, `bytes_up`, `bytes_down`, `duration_ms`; the gateway adds `decided_by: "gateway"` and `client_device_id`) |
 | `web_block` | `network` (`domain` the blocked name, `protocol` `dns` \| `tls`) | webfilter (`response_status` `blocked`; `raw_event.method` `dns` \| `sni` \| `connect`, `reason` `block_list` \| `category` \| `cname`, `category`, `qtype`; at most one per name and reason per minute) |
+| `config_change` | `rule.rule_id` (the posture check the remediation fixes) | config (one per baseline item applied, verified or reverted: `raw_event.remediation_id`, `mode`, `outcome` `applied` \| `compliant` \| `audit_pass` \| `audit_fail` \| `failed` \| `not_applicable` \| `unsupported` \| `reverted` \| `nothing_to_revert`, `post_check` `pass` \| `fail` \| `error` \| `not_applicable`, `rolled_back`, `reason`, `command_id`, `trigger` `command` \| `drift`; `response_status` `allowed` or `failed`) |
+| `config_drift` | `rule.rule_id` | config (a baseline item whose check stopped passing: `raw_event.remediation_id`, `mode`, `reapplied` true \| false, `outcome` of the re-apply, `reason` `enforce_once` \| `audit` \| `rate_limited` \| `unsafe` \| `failed`; severity of the check) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,

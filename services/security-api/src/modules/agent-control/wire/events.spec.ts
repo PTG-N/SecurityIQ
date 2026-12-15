@@ -49,6 +49,8 @@ describe('validateEvent mirrors events.Event.Validate', () => {
     [{ event_type: 'dns_query' }, /requires network/],
     [{ event_type: 'access_connection', process: undefined }, /access_connection requires network/],
     [{ event_type: 'web_block', process: undefined }, /web_block requires network/],
+    [{ event_type: 'config_change', process: undefined }, /config_change requires rule\.rule_id/],
+    [{ event_type: 'config_drift', process: undefined, rule: { rule_id: '' } }, /config_drift requires rule\.rule_id/],
     [{ event_type: 'registry_set', registry: {} }, /registry\.registry_key/],
     [{ event_type: 'response_action' }, /command_id/],
     [{ rule: { mitre_technique: 'T59' } }, /mitre_technique/],
@@ -66,6 +68,16 @@ describe('access_connection and web_block (decision 14)', () => {
       raw_event: { decision: 'deny', reason: 'device_isolated' } }, DEV)).toEqual([]);
     expect(validateEvent({ ...base, process: undefined, event_type: 'web_block', module: 'webfilter',
       response_status: 'blocked', network: { protocol: 'dns', domain: 'casino.example' } }, DEV)).toEqual([]);
+  });
+});
+
+describe('config_change and config_drift (batch F3)', () => {
+  it('are accepted with the posture check as rule_id', () => {
+    for (const t of ['config_change', 'config_drift']) {
+      expect(validateEvent({ ...base, process: undefined, event_type: t, module: 'config',
+        rule: { rule_id: 'EP-CFG-L-SYSCTL-SR' },
+        raw_event: { remediation_id: 'linux.sysctl.send_redirects', outcome: 'applied', post_check: 'pass' } }, DEV)).toEqual([]);
+    }
   });
 });
 
