@@ -208,7 +208,8 @@ pressure, and has its own rate limits.
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
   `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
-  `APPLY_FIREWALL_POLICY` and `REMOVE_FIREWALL_POLICY` do not (the control
+  `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`
+  and `END_ASSIST_SESSION` do not (the control
   plane requires a second person for a firewall rollout to more than one
   device, and issues the two firewall commands only from a rollout).
   `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
@@ -232,6 +233,23 @@ pressure, and has its own rate limits.
   `audit` \| `enforce_once` \| `enforce_continuous`, ≤ 8 parameters per item
   named `[a-z][a-z0-9_]{0,31}` with values of 1–9 decimal digits. The
   server mirror is `parseConfigItems` in `wire/catalogue.ts`.
+- Remote assistance (decision 14 D2, `REMOTE-ASSISTANCE.md`):
+  `START_ASSIST_SESSION` {`sessionId` catalog_id, `relayId` catalog_id,
+  `technician` principal, `reason` display_text, `ticket` display_text
+  (optional), `endsAt` unix_time} asks the logged-in user to share their
+  screen, **view only**, with that technician through that relay (an access
+  gateway listed in the signed `assist` section, certificate pinned) until
+  `endsAt`. The user's consent on the device is the gate (no `approval_ref`;
+  the control plane may require a second person before signing). The
+  module answers `accepted` and completes when the session ends; a
+  `sessionId` is used once. `END_ASSIST_SESSION` {`sessionId`} ends it.
+  There is no parameter for input, files or commands. Kinds:
+  `principal` (`command.KindPrincipal`): `local@domain`,
+  `^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}$`; `display_text`
+  (`command.KindDisplayText`, `command.CheckDisplayText`): 1–200 code
+  points of letters, marks, numbers, dashes (Pd), spaces and
+  `.,:;!?'"()[]/#&+-_@%*=`, at least one not a space; no control or format
+  characters. The server mirror is `checkDisplayText` in `wire/catalogue.ts`.
 - `APPLY_FIREWALL_POLICY.policySha256` (kind `sha256`) is the SHA-256 of the
   exact `firewall` section bytes the command may enforce; the module
   refuses any other candidate (`HOST-FIREWALL.md` section 3).
@@ -823,6 +841,7 @@ statically.
 | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` | devicecontrol | yes (device-installation and removable-storage policies, device node disable) | yes (USB sysfs `authorized`, `BLKROSET`, read-only remount) | yes, monitoring plus eject or read-only remount of a mounted disk **after** mount; other classes cannot be blocked (no Endpoint Security extension) |
 | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` | config | yes (registry, netsh, NetUserModalsSet, AuditSetSystemPolicy) | yes (files under /etc, /proc/sys, systemctl) | yes (socketfilterfw, spctl, defaults) |
 | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` | firewall | yes (WFP provider and sublayer; not run on a VM) | yes (nftables table) | yes (pf anchor; not run on a Mac) |
+| `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

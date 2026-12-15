@@ -185,6 +185,9 @@ var commandSupport = map[command.Type]struct {
 	command.RevertConfig:         {"config", all},
 	command.ApplyFirewallPolicy:  {"firewall", all},
 	command.RemoveFirewallPolicy: {"firewall", all},
+	// Batch D2: view-only remote assistance, Windows only (REMOTE-ASSISTANCE.md 8).
+	command.StartAssistSession: {"assist", windowsOnly},
+	command.EndAssistSession:   {"assist", windowsOnly},
 }
 
 var (
