@@ -106,6 +106,8 @@ jobs:
       - run: go test -count=1 ./...
       - name: host firewall applies real WFP filters on this disposable runner (batch F2)
         run: go test -count=1 -v -run 'TestWFPEnforcerOnDisposableRunner' ./internal/modules/firewall/
+      - name: experience collector readings on this runner (batch D1, read-only)
+        run: go test -count=1 -v -run 'TestCollectorLive' ./internal/modules/experience/
 
   windows-scripts:
     # The Windows scripts we ship must parse under Windows PowerShell 5.1,
@@ -144,6 +146,8 @@ jobs:
         with:
           go-version-file: agent/securityiq-agent/go.mod
       - run: go test -count=1 ./...
+      - name: experience collector readings on this runner (batch D1, read-only)
+        run: go test -count=1 -v -run 'TestCollectorLive' ./internal/modules/experience/
 
   proto:
     name: proto lint and breaking-change check
