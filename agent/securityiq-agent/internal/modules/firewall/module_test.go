@@ -430,3 +430,20 @@ func TestSimulatedAuditOnWindows(t *testing.T) {
 		}
 	}
 }
+
+// An APPLY that arrived before its policy fails at once when that policy
+// is then refused (it does not wait out the 5 minutes).
+func TestWaitingApplyFailsWhenPolicyRefused(t *testing.T) {
+	h := newHarness(t, "")
+	bad := `{"enabled": true, "mode": "enforce", "rules": [{"id": "block-mgmt", "direction": "outbound", "action": "block", "remote_addresses": ["10.200.1.0/24"]}]}`
+	if res := h.m.Execute(context.Background(), applyCmd(sectionHash([]byte(bad)))); res.Status != command.Accepted {
+		t.Fatalf("%+v", res)
+	}
+	if err := h.m.ApplyPolicy(json.RawMessage(bad)); err == nil {
+		t.Fatal("accepted")
+	}
+	waitFor(t, "late failure", func() bool { return len(h.rt.Completed()) == 1 })
+	if r := h.rt.Completed()[0]; r.Status != command.Failed || !strings.Contains(r.Detail, "would block the control-plane connection") {
+		t.Fatalf("%+v", r)
+	}
+}

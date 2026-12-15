@@ -279,6 +279,9 @@ func (m *Module) ApplyPolicy(section json.RawMessage) error {
 	defer m.mu.Unlock()
 	if err != nil {
 		m.refusedHash, m.refusedReason = sectionHash(section), err.Error()
+		// Wake an APPLY waiting for this hash: it fails now with the reason.
+		close(m.candCh)
+		m.candCh = make(chan struct{})
 		if m.rt != nil {
 			m.emitStatusLocked("refused", events.SevMedium, map[string]interface{}{"policy_sha256": m.refusedHash, "reason": err.Error()})
 		}
