@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,7 +54,10 @@ func TestProbeOK(t *testing.T) {
 	if !r.OK || r.Status != 200 || r.Error != "" {
 		t.Fatalf("result %+v", r)
 	}
-	if r.ConnectMs <= 0 || r.TLSMs <= 0 || r.TTFBMs <= 0 || r.TotalMs < r.TTFBMs {
+	// Windows' monotonic clock advances per timer tick, so loopback
+	// timings there can be 0.
+	positive := func(v float64) bool { return v > 0 || (runtime.GOOS == "windows" && v == 0) }
+	if !positive(r.ConnectMs) || !positive(r.TLSMs) || !positive(r.TTFBMs) || r.TotalMs < r.TTFBMs {
 		t.Fatalf("timings %+v", r)
 	}
 	if r.Bytes != defaultMaxBody {
@@ -226,7 +230,7 @@ func TestProbeViaAccessProxy(t *testing.T) {
 	s := probeSettings()
 	s.accessProxy = proxy
 	r := p.probe(context.Background(), mustTarget(t, Target{ID: "erp", URL: srv.URL, ViaAccess: true}), s)
-	if !r.OK || r.Via != viaAccessGW || atomic.LoadInt32(hits) != 1 || r.TLSMs <= 0 {
+	if !r.OK || r.Via != viaAccessGW || atomic.LoadInt32(hits) != 1 || r.TLSMs < 0 {
 		t.Fatalf("via access: %+v hits %d", r, atomic.LoadInt32(hits))
 	}
 	// A direct target never touches the proxy, whatever the environment says.

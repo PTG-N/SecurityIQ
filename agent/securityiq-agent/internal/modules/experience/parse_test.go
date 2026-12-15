@@ -198,7 +198,7 @@ func TestDNSTimeAgainstLocalServer(t *testing.T) {
 		}
 	}()
 	d, ok := dnsTime(context.Background(), pc.LocalAddr().String(), "intranet.quest.example", time.Second)
-	if !ok || d <= 0 {
+	if !ok || d < 0 { // loopback can round to 0 ms on Windows
 		t.Fatalf("dnsTime %v %v", d, ok)
 	}
 	ln, _ := net.ListenPacket("udp", "127.0.0.1:0")
