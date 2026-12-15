@@ -38,6 +38,8 @@ import { AgentKeyResignService } from './agent-key-resign.service';
 import { DeviceCaService } from './keys/device-ca.service';
 import { AccessAdminController, AccessGatewayController } from './access/access.controller';
 import { AccessService } from './access/access.service';
+import { DeviceControlController } from './device-control/device-control.controller';
+import { DeviceControlService } from './device-control/device-control.service';
 import { FirewallAdminController } from './firewall/firewall.controller';
 import { FirewallService } from './firewall/firewall.service';
 
@@ -61,9 +63,9 @@ import { FirewallService } from './firewall/firewall.service';
     DataSecurityModule,
   ],
   // Access*: private access and web filtering (decision 14, access/).
-  // FirewallAdminController: host firewall management (decision 14, batch F2, firewall/).
+  // DeviceControl*: device control (decision 14 F1, device-control/); FirewallAdminController: host firewall (batch F2, firewall/).
   controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController,
-    FirewallAdminController],
+    DeviceControlController, FirewallAdminController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -89,6 +91,7 @@ import { FirewallService } from './firewall/firewall.service';
     SerialisedAuditService,
     { provide: AuditService, useExisting: SerialisedAuditService },
     AccessService,
+    DeviceControlService,
     AgentArtefactUploadService,
     AgentArtifactReleaseService,
     AgentAuditService,

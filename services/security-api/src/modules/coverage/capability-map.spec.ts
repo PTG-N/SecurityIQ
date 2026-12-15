@@ -37,6 +37,19 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     expect(find('Browser Isolation').status).toBe('gap');
   });
 
+  it('claims device control only as partial, with the macOS gap named (decision 14 F1)', () => {
+    for (const name of ['Falcon Device Control', 'Device Control Plus']) {
+      const d = find(name);
+      expect(d.status).toBe('partial');
+      expect(d.agentModules).toEqual(['devicecontrol']);
+      expect(d.decisionPending).toBe(false);
+    }
+    const f = find('Falcon Device Control');
+    for (const gap of [/macOS has no pre-mount block/, /Endpoint Security system extension/, /not run on real machines/, /User mode only/]) {
+      expect(f.shortfall).toMatch(gap);
+    }
+  });
+
   it('claims host firewall management only as partial, naming the gaps (decision 14, batch F2)', () => {
     const f = find('Falcon Firewall Management');
     expect(f).toMatchObject({ status: 'partial', decisionPending: false });
@@ -52,7 +65,7 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
 
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter', 'firewall']);
+      'access', 'webfilter', 'devicecontrol', 'firewall']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

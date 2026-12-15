@@ -4,6 +4,7 @@ import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
+	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/firewall"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
@@ -22,15 +23,16 @@ import (
 // at start-up instead of failing the agent.
 func laneModules() []module.Module {
 	return []module.Module{
-		telemetry.New(), // windows + linux lanes
-		respond.New(),   // windows + linux lanes
-		prevent.New(),   // prevent lane
-		inventory.New(), // prevent lane
-		patch.New(),     // patch lane
-		software.New(),  // patch lane
-		collect.New(),   // collect lane
-		access.New(),    // ztna lane (decision 14)
-		webfilter.New(), // ztna lane (decision 14)
-		firewall.New(),  // hostfw lane (decision 14, batch F2)
+		telemetry.New(),     // windows + linux lanes
+		respond.New(),       // windows + linux lanes
+		prevent.New(),       // prevent lane
+		inventory.New(),     // prevent lane
+		patch.New(),         // patch lane
+		software.New(),      // patch lane
+		collect.New(),       // collect lane
+		access.New(),        // ztna lane (decision 14)
+		webfilter.New(),     // ztna lane (decision 14)
+		devicecontrol.New(), // devctl lane (decision 14, batch F1)
+		firewall.New(),      // hostfw lane (decision 14, batch F2)
 	}
 }

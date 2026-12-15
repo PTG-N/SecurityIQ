@@ -215,8 +215,12 @@ enum CommandType {
   UNINSTALL_SOFTWARE = 16;
   APPLY_DNS_FILTER = 17;   // webfilter: point the OS DNS client at the local filter (decision 14)
   REMOVE_DNS_FILTER = 18;  // webfilter: undo APPLY_DNS_FILTER
-  APPLY_FIREWALL_POLICY = 19;   // firewall: enforce the signed `firewall` section with params.policySha256 (decision 14, batch F2)
-  REMOVE_FIREWALL_POLICY = 20;  // firewall: remove the managed rule set
+  APPLY_DEVICE_CONTROL = 19;      // devicecontrol: enforce the signed section with this SHA-256 (decision 14, F1)
+  REMOVE_DEVICE_CONTROL = 20;     // devicecontrol: undo all enforcement (break glass)
+  ALLOW_DEVICE_TEMPORARILY = 21;  // devicecontrol: two-person-approved, expiring allow for one device
+  REVOKE_DEVICE_EXCEPTION = 22;   // devicecontrol: end that allow early
+  APPLY_FIREWALL_POLICY = 23;   // firewall: enforce the signed `firewall` section with params.policySha256 (decision 14, batch F2)
+  REMOVE_FIREWALL_POLICY = 24;  // firewall: remove the managed rule set
 }
 
 message Command {
@@ -373,6 +377,19 @@ message Event {
   string response_status = 14;
   string command_id = 15;
   google.protobuf.Struct raw_event = 16;
+  Device device = 17;              // device_* events (schema 2.4.0, docs/agent/DEVICE-CONTROL.md)
+}
+
+// The device a device_connect / device_blocked / device_disconnect event is about.
+message Device {
+  string vendor_id = 1;     // four lowercase hex digits
+  string product_id = 2;
+  string serial = 3;
+  string device_class = 4;  // closed set, docs/agent/CONTRACTS.md
+  string bus = 5;
+  string name = 6;
+  string instance_id = 7;
+  string mount_point = 8;
 }
 
 message EventBatch {

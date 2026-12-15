@@ -18,6 +18,7 @@ export type AgentCommandType =
   | 'RUN_APPROVED_QUERY' | 'COLLECT_ARTEFACT' | 'SCAN_PATH' | 'INSTALL_PATCHES' | 'REFRESH_POLICY'
   | 'INSTALL_SOFTWARE' | 'UNINSTALL_SOFTWARE'
   | 'APPLY_DNS_FILTER' | 'REMOVE_DNS_FILTER'
+  | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION'
   | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY';
 
 export type ParamKind =
@@ -31,7 +32,9 @@ export type ParamKind =
   | 'local_abs_path'
   | 'sha256' | 'catalog_id' | 'catalog_id_list'
   /** Unix seconds, 1_000_000_000..9_999_999_999 (e.g. a block's expiry; decision 1). */
-  | 'unix_time';
+  | 'unix_time'
+  /** "vvvv:pppp" or "vvvv:pppp:serial" (Go KindUSBDevice; device control, decision 14 F1). */
+  | 'usb_device_id';
 
 export interface AgentParamSpec {
   name: string;
@@ -96,6 +99,18 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
     params: [] },
   REMOVE_DNS_FILTER: { type: 'REMOVE_DNS_FILTER', needsApproval: false, reversible: false, params: [] },
 
+  // Device control (decision 14 F1, docs/agent/DEVICE-CONTROL.md). APPLY
+  // names the SHA-256 of the signed devicecontrol section to enforce; the
+  // exception is a two-person gated operation; break glass and revoke only
+  // remove restrictions.
+  APPLY_DEVICE_CONTROL: { type: 'APPLY_DEVICE_CONTROL', needsApproval: false, reversible: true, reversedBy: 'REMOVE_DEVICE_CONTROL',
+    params: [p('policySha256', 'sha256', true)] },
+  REMOVE_DEVICE_CONTROL: { type: 'REMOVE_DEVICE_CONTROL', needsApproval: false, reversible: false, params: [] },
+  ALLOW_DEVICE_TEMPORARILY: { type: 'ALLOW_DEVICE_TEMPORARILY', needsApproval: true, reversible: true, reversedBy: 'REVOKE_DEVICE_EXCEPTION',
+    params: [p('device', 'usb_device_id', true), p('expiresAt', 'unix_time', true)] },
+  REVOKE_DEVICE_EXCEPTION: { type: 'REVOKE_DEVICE_EXCEPTION', needsApproval: false, reversible: false,
+    params: [p('device', 'usb_device_id', true)] },
+
   // Decision 14, batch F2 (docs/agent/HOST-FIREWALL.md): enforce the signed
   // `firewall` section whose SHA-256 is policySha256, and remove it. No
   // approval at the agent; the firewall rollout requires a second person
@@ -119,6 +134,8 @@ export const ROLLOUT_ONLY_COMMANDS: AgentCommandType[] = ['APPLY_FIREWALL_POLICY
  */
 export const AGENT_GATED_OPERATIONS: AgentCommandType[] = [
   'COLLECT_ARTEFACT', 'INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE',
+  // Decision 14 F1: a temporary device-control exception (two people, single use).
+  'ALLOW_DEVICE_TEMPORARILY',
 ];
 
 /**
@@ -133,6 +150,7 @@ export const GATED_OPERATION_MODULE: Record<string, string> = {
   UNINSTALL_SOFTWARE: 'software',
   INSTALL_PATCHES: 'patch',
   COLLECT_ARTEFACT: 'collect',
+  ALLOW_DEVICE_TEMPORARILY: 'devicecontrol',
 };
 
 /**
@@ -147,6 +165,9 @@ export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, num
   // The collect module answers `accepted` and uploads the artefact later
   // (WIRE.md documents the 2-hour deadline).
   COLLECT_ARTEFACT: 2 * 3600,
+  // The agent answers `accepted` when the policy carrying the named section
+  // has not reached it yet, and completes when it arrives (30 min on the agent).
+  APPLY_DEVICE_CONTROL: 3600,
 };
 
 /** The response actions the dispatcher may hand to an agent (server mode edr_delegate). */
@@ -163,6 +184,7 @@ export function isAgentCommandType(value: string): value is AgentCommandType {
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const CATALOG_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+const USB_DEVICE_RE = /^[0-9a-f]{4}:[0-9a-f]{4}(:[A-Za-z0-9._-]{1,64})?$/;
 // Go: ^[^/\\:*?"<>|\x00-\x1f]{1,255}$ — counted in runes. Array.from counts
 // code points, which matches Go's rune count for valid UTF-8.
 const PROC_NAME_FORBIDDEN_RE = /[/\\:*?"<>|\x00-\x1f]/;
@@ -208,6 +230,8 @@ export function checkKind(kind: ParamKind, v: string, goos?: string): string | n
       if (n < BigInt(1_000_000_000) || n > BigInt(9_999_999_999)) return 'must be a Unix time in seconds';
       return null;
     }
+    case 'usb_device_id':
+      return USB_DEVICE_RE.test(v) ? null : 'must be vvvv:pppp or vvvv:pppp:serial';
     default:
       return `unknown parameter kind "${kind as string}"`;
   }

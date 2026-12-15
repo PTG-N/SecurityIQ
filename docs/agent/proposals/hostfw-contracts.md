@@ -7,14 +7,14 @@ commits, each with its proto change, docs and tests, following batch Z.
    `blocked` or `detected` in audit mode; `rule.rule_id`) and
    `firewall_status` (state changes of the managed rule set, `raw_event`
    as in HOST-FIREWALL.md section 7). Both essential (never shed). Event
-   schema 2.4.0 (2.3.0 was batch Z). Server `wire/events.ts` mirrors them.
+   schema 2.5.0 (2.4.0 was device control, batch F1). Server `wire/events.ts` mirrors them.
 2. **Commands** `APPLY_FIREWALL_POLICY` (parameter `policySha256`, kind
    `sha256`, required: the hash of the exact `firewall` section bytes the
    command may enforce) and `REMOVE_FIREWALL_POLICY` (no parameters). Owner
    module `firewall`, no decision-gate approval at the agent (the control
    plane requires a second person for rollouts to more than one device and
-   refuses both types on the generic command route). Proto values 19 and
-   20. The `agent_command` type CHECK is widened by a migration that adds
+   refuses both types on the generic command route). Proto values 23 and
+   24. The `agent_command` type CHECK is widened by a migration that adds
    the two values to the constraint's current list, so lanes adding
    commands in parallel (devctl, cfgenf) do not drop each other's values.
 3. **Policy section** `firewall` (strict: unknown keys refused), documented

@@ -18,6 +18,7 @@ const NAV = [
   { href: '/endpoint-management', label: 'Endpoint Management', capability: 'endpoint:read' },
   { href: '/agent-fleet', label: 'Agent Fleet', capability: 'endpoint:read' },
   { href: '/access', label: 'Access', capability: 'endpoint:read' },
+  { href: '/device-control', label: 'Device Control', capability: 'endpoint:read' },
   { href: '/firewall', label: 'Host Firewall', capability: 'endpoint:read' },
   { href: '/agents', label: 'AI Agents', capability: 'agent:read' },
   { href: '/cases', label: 'Risk Cases', capability: 'risk:read' },

@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.4.0"
+const SchemaVersion = "2.5.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -61,9 +61,13 @@ const (
 	Logon  Type = "logon"
 	Logoff Type = "logoff"
 
-	// Devices
-	DeviceConnect Type = "device_connect"
-	DeviceBlocked Type = "device_blocked"
+	// Devices. device_blocked and device_disconnect require device (schema
+	// 2.4.0, decision 14 batch F1, docs/agent/DEVICE-CONTROL.md);
+	// device_connect validates device when present (macOS mount events from
+	// telemetry carry none).
+	DeviceConnect    Type = "device_connect"
+	DeviceBlocked    Type = "device_blocked"
+	DeviceDisconnect Type = "device_disconnect"
 
 	// Agent verdicts and actions
 	Detection      Type = "detection"
@@ -103,7 +107,7 @@ var knownTypes = map[Type]bool{
 	NetConnect: true, NetListen: true, DNSQuery: true,
 	RegistrySet: true, RegistryDelete: true,
 	Logon: true, Logoff: true,
-	DeviceConnect: true, DeviceBlocked: true,
+	DeviceConnect: true, DeviceBlocked: true, DeviceDisconnect: true,
 	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true,
 	InventoryChange: true, InventorySnapshot: true,
 	AccessConnection: true, WebBlock: true,
@@ -180,6 +184,31 @@ type Registry struct {
 	Data  string `json:"registry_data,omitempty"`
 }
 
+// Device describes a removable or peripheral device (device control).
+// VendorID and ProductID are four lowercase hex digits when known.
+type Device struct {
+	VendorID   string `json:"vendor_id,omitempty"`
+	ProductID  string `json:"product_id,omitempty"`
+	Serial     string `json:"serial,omitempty"`
+	Class      string `json:"device_class"`
+	Bus        string `json:"bus"`
+	Name       string `json:"name,omitempty"`
+	InstanceID string `json:"instance_id,omitempty"`
+	MountPoint string `json:"mount_point,omitempty"`
+}
+
+// DeviceClasses is the closed set of Device.Class values.
+var DeviceClasses = map[string]bool{
+	"mass_storage": true, "mtp": true, "cd_dvd": true, "bluetooth": true,
+	"printer": true, "audio": true, "video": true, "smart_card": true, "network": true,
+	"hid": true, "hub": true, "other": true,
+}
+
+// DeviceBuses is the closed set of Device.Bus values.
+var DeviceBuses = map[string]bool{
+	"usb": true, "bluetooth": true, "thunderbolt": true, "pci": true, "sata": true, "scsi": true, "other": true,
+}
+
 // Rule attributes an event to the rule that raised it, where one did.
 type Rule struct {
 	ID             string `json:"rule_id,omitempty"`
@@ -204,6 +233,8 @@ type Event struct {
 	File     *File     `json:"file,omitempty"`
 	Registry *Registry `json:"registry,omitempty"`
 	Rule     *Rule     `json:"rule,omitempty"`
+	// Device is the device a device_* event is about (schema 2.4.0).
+	Device *Device `json:"device,omitempty"`
 
 	ResponseStatus ResponseStatus `json:"response_status,omitempty"`
 	// CommandID links a response_action event to the command that caused it.
@@ -234,6 +265,7 @@ func NewID(now time.Time) string {
 
 var (
 	sha256Re    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	usbIDRe     = regexp.MustCompile(`^[0-9a-f]{4}$`)
 	techniqueRe = regexp.MustCompile(`^T\d{4}(\.\d{3})?$`)
 )
 
@@ -301,6 +333,24 @@ func (e *Event) Validate() error {
 	case RegistrySet, RegistryDelete:
 		if e.Registry == nil || e.Registry.Key == "" {
 			errs = append(errs, string(e.Type)+" requires registry.registry_key")
+		}
+	case DeviceBlocked, DeviceDisconnect:
+		if e.Device == nil {
+			errs = append(errs, string(e.Type)+" requires device")
+		}
+	}
+	if d := e.Device; d != nil {
+		if d.VendorID != "" && !usbIDRe.MatchString(d.VendorID) {
+			errs = append(errs, "device.vendor_id must be four lowercase hex digits")
+		}
+		if d.ProductID != "" && !usbIDRe.MatchString(d.ProductID) {
+			errs = append(errs, "device.product_id must be four lowercase hex digits")
+		}
+		if !DeviceClasses[d.Class] {
+			errs = append(errs, fmt.Sprintf("invalid device.device_class %q", d.Class))
+		}
+		if !DeviceBuses[d.Bus] {
+			errs = append(errs, fmt.Sprintf("invalid device.bus %q", d.Bus))
 		}
 	}
 	if len(errs) > 0 {

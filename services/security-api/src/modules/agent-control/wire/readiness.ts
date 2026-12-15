@@ -198,6 +198,9 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736015000000-AgentWebCategoriesKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_WEB_CATEGORIES') },
   { name: '1736020000000-AgentDnsFilterCommands', marker: checkMentions('agent_command', 'APPLY_DNS_FILTER') },
   { name: '1736030000000-AccessZtna', marker: `to_regclass('public.access_gateway') IS NOT NULL AND to_regclass('public.access_rule') IS NOT NULL` },
+  // Decision 14 F1: device control.
+  { name: '1736040000000-AgentDeviceControlCommands', marker: `${checkMentions('agent_command', 'APPLY_DEVICE_CONTROL')} AND ${checkMentions('response_action', 'ALLOW_DEVICE_TEMPORARILY')}` },
+  { name: '1736050000000-DeviceControl', marker: `to_regclass('public.device_control_policy') IS NOT NULL` },
   { name: '1736052000000-AgentFirewallCommands', marker: checkMentions('agent_command', 'APPLY_FIREWALL_POLICY') },
   { name: '1736054000000-HostFirewall', marker: `to_regclass('public.firewall_policy') IS NOT NULL AND to_regclass('public.firewall_rollout') IS NOT NULL` },
 ];

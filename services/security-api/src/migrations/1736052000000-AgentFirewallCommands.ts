@@ -1,5 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { FIREWALL_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
+import { ALL_AGENT_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
 
 /**
  * Decision 14 (batch F2, docs/agent/HOST-FIREWALL.md):
@@ -8,8 +8,9 @@ import { FIREWALL_COMMAND_TYPES, checkValues } from '../modules/agent-control/wi
  *
  * ADDITIVE ONLY: the type CHECK is WIDENED; every row valid before stays
  * valid. Other lanes widen the same constraint in parallel, so the new list
- * is the constraint's CURRENT values plus these two (never a fixed list that
- * could drop a value another migration added). Still no RUN_COMMAND.
+ * is every known type (device control's included) plus the constraint's
+ * CURRENT values (never a fixed list that could drop a value another
+ * migration added). Still no RUN_COMMAND.
  */
 export class AgentFirewallCommands1736052000000 implements MigrationInterface {
   name = 'AgentFirewallCommands1736052000000';
@@ -31,8 +32,11 @@ export class AgentFirewallCommands1736052000000 implements MigrationInterface {
   }
 
   public async up(q: QueryRunner): Promise<void> {
+    // Runs after device control's 1736040000000 (which rewrites the whole
+    // list): every known type, devctl's included, plus anything else the
+    // constraint already allows.
     const values = await this.current(q);
-    await this.set(q, [...values, ...FIREWALL_COMMAND_TYPES.filter((t) => !values.includes(t))]);
+    await this.set(q, [...ALL_AGENT_COMMAND_TYPES, ...values.filter((v) => !ALL_AGENT_COMMAND_TYPES.includes(v))]);
   }
 
   public async down(q: QueryRunner): Promise<void> {

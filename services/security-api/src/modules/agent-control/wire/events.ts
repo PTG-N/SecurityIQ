@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.4.0';
+export const EVENT_SCHEMA_VERSION = '2.5.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -23,6 +23,8 @@ export const EVENT_TYPES = [
   'registry_set', 'registry_delete',
   'logon', 'logoff',
   'device_connect', 'device_blocked',
+  // Device control (decision 14 batch F1, docs/agent/DEVICE-CONTROL.md; schema 2.4.0).
+  'device_disconnect',
   'detection', 'scan_result', 'response_action', 'patch_status', 'policy_drift',
   'inventory_change', 'inventory_snapshot',
   // Private access and web filtering (decision 14, docs/agent/ZTNA-SWG-DESIGN.md).
@@ -39,6 +41,13 @@ const SEVERITIES = new Set(['critical', 'high', 'medium', 'low', 'info']);
 const RESPONSE_STATUSES = new Set(['none', 'detected', 'blocked', 'quarantined', 'isolated', 'allowed', 'failed']);
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const TECHNIQUE_RE = /^T\d{4}(\.\d{3})?$/;
+const USB_ID_RE = /^[0-9a-f]{4}$/;
+/** events.DeviceClasses and events.DeviceBuses. */
+export const DEVICE_CLASSES = ['mass_storage', 'mtp', 'cd_dvd', 'bluetooth', 'printer', 'audio', 'video', 'smart_card',
+  'network', 'hid', 'hub', 'other'] as const;
+export const DEVICE_BUSES = ['usb', 'bluetooth', 'thunderbolt', 'pci', 'sata', 'scsi', 'other'] as const;
+const CLASSES = new Set<string>(DEVICE_CLASSES);
+const BUSES = new Set<string>(DEVICE_BUSES);
 
 /** Upper bounds that keep one hostile event from bloating the store. */
 const MAX_TEXT = 32 * 1024;
@@ -61,6 +70,8 @@ export interface WireEvent {
   file?: Record<string, any> | null;
   registry?: Record<string, any> | null;
   rule?: Record<string, any> | null;
+  /** Schema 2.4.0: the device of a device_* event. */
+  device?: Record<string, any> | null;
   response_status?: string;
   command_id?: string;
   /** Decision 10: a response_action the agent took by itself (command_id `auto-<id>`). */
@@ -102,7 +113,7 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
   else if (e.device_id !== deviceId) errs.push('device_id does not match the authenticated device');
   if (!str(e.module)) errs.push('module is required');
 
-  for (const key of ['process', 'network', 'file', 'registry', 'rule', 'raw_event']) {
+  for (const key of ['process', 'network', 'file', 'registry', 'rule', 'device', 'raw_event']) {
     if (e[key] !== undefined && e[key] !== null && !isObj(e[key])) errs.push(`${key} must be an object`);
   }
   const file = isObj(e.file) ? e.file : null;
@@ -110,6 +121,7 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
   const net = isObj(e.network) ? e.network : null;
   const reg = isObj(e.registry) ? e.registry : null;
   const rule = isObj(e.rule) ? e.rule : null;
+  const dev = isObj(e.device) ? e.device : null;
 
   if (file && str(file.file_hash) && !SHA256_RE.test(file.file_hash)) errs.push('file_hash must be lowercase hex SHA-256');
   if (proc && str(proc.process_sha256) && !SHA256_RE.test(proc.process_sha256)) errs.push('process_sha256 must be lowercase hex SHA-256');
@@ -133,8 +145,17 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
     case 'registry_set': case 'registry_delete':
       if (!reg || !str(reg.registry_key)) errs.push(`${e.event_type} requires registry.registry_key`);
       break;
+    case 'device_blocked': case 'device_disconnect':
+      if (!dev) errs.push(`${e.event_type} requires device`);
+      break;
     default:
       break;
+  }
+  if (dev) {
+    if (str(dev.vendor_id) && !USB_ID_RE.test(dev.vendor_id)) errs.push('device.vendor_id must be four lowercase hex digits');
+    if (str(dev.product_id) && !USB_ID_RE.test(dev.product_id)) errs.push('device.product_id must be four lowercase hex digits');
+    if (!CLASSES.has(str(dev.device_class))) errs.push(`invalid device.device_class "${str(dev.device_class)}"`);
+    if (!BUSES.has(str(dev.bus))) errs.push(`invalid device.bus "${str(dev.bus)}"`);
   }
 
   // Server-only bounds (the agent has no reason to exceed them).
@@ -214,6 +235,7 @@ export function toSecurityEventRow(
         network: e.network ?? undefined,
         file: e.file ?? undefined,
         registry: e.registry ?? undefined,
+        device: e.device ?? undefined,
       },
     },
   };
