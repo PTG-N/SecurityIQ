@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.3.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`) · proto `securityiq.agent.v1`
+Version: event schema 2.4.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -102,7 +102,9 @@ use is one chunk whatever the size.
 | `network_connect`, `network_listen`, `dns_query` | `network` | telemetry |
 | `registry_set`, `registry_delete` | `registry.registry_key` | telemetry (Windows) |
 | `logon`, `logoff` | — (`raw_event.outcome` = `success` \| `failure` by convention; a failed logon is `logon` with `failure`, severity low) | telemetry |
-| `device_connect`, `device_blocked` | — | policy / device control |
+| `device_connect` | — (`device` validated when present; telemetry's macOS mount events carry none) | devicecontrol (one per device seen; `response_status` `allowed` \| `blocked` \| `detected`; `raw_event.action`, `reason`, `match`), telemetry (macOS mounts) |
+| `device_blocked` | `device` | devicecontrol (`response_status` `blocked` (also for `read_only`), `detected` in audit mode, `failed` with `raw_event.error`; `raw_event.action` `block` \| `read_only`, `reason`, `mechanism`, `notification`) |
+| `device_disconnect` | `device` | devicecontrol |
 | `detection` | `rule` recommended | telemetry, prevent |
 | `scan_result` | `file` recommended | prevent |
 | `response_action` | `command_id` (automatic actions: `automatic: true` and `command_id` `auto-<id>`, see below) | respond |
@@ -118,6 +120,13 @@ The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
 `--password …` and similar) in `process.command_line` and in `raw_event`
 fields named like a command line, before validation. Posture snapshots are
 redacted the same way.
+
+The `device` payload (schema 2.4.0): `vendor_id` and `product_id` four
+lowercase hex digits when known, `serial`, `device_class` (one of
+`mass_storage`, `mtp`, `cd_dvd`, `bluetooth`, `printer`, `audio`, `video`,
+`smart_card`, `network`, `hid`, `hub`, `other`), `bus` (`usb`, `bluetooth`,
+`thunderbolt`, `pci`, `sata`, `scsi`, `other`), `name`, `instance_id`,
+`mount_point`. The server keeps it in `metadata.agent.device`.
 
 Every event needs `event_key` (use `events.NewID`), `event_type`, `severity`,
 `occurred_at`, `device_id` and `module`. Hashes are lowercase hex SHA-256.

@@ -371,6 +371,19 @@ message Event {
   string response_status = 14;
   string command_id = 15;
   google.protobuf.Struct raw_event = 16;
+  Device device = 17;              // device_* events (schema 2.4.0, docs/agent/DEVICE-CONTROL.md)
+}
+
+// The device a device_connect / device_blocked / device_disconnect event is about.
+message Device {
+  string vendor_id = 1;     // four lowercase hex digits
+  string product_id = 2;
+  string serial = 3;
+  string device_class = 4;  // closed set, docs/agent/CONTRACTS.md
+  string bus = 5;
+  string name = 6;
+  string instance_id = 7;
+  string mount_point = 8;
 }
 
 message EventBatch {
