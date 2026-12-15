@@ -91,6 +91,9 @@ export const CAP = {
   respond: 'response:execute',
   configWrite: 'config:write',
   caseRead: 'case:read',
+  /** View-only remote assistance (decision 14, batch D2). */
+  assist: 'assist:request',
+  approve: 'response:approve',
 } as const;
 
 /** The Shell's rule: a capability is held, or the wildcard. */
