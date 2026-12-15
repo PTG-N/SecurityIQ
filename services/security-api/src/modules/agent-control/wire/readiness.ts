@@ -208,6 +208,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736066000000-HostFirewall', marker: `to_regclass('public.firewall_policy') IS NOT NULL AND to_regclass('public.firewall_rollout') IS NOT NULL` },
   // Decision 14 D2: remote assistance.
   { name: '1736073000000-AgentAssistCommands', marker: `${checkMentions('agent_command', 'START_ASSIST_SESSION')} AND ${checkMentions('response_action', 'START_ASSIST_SESSION')}` },
+  { name: '1736074000000-AssistSessions', marker: `to_regclass('public.assist_session') IS NOT NULL AND to_regclass('public.assist_relay') IS NOT NULL AND to_regclass('public.assist_setting') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

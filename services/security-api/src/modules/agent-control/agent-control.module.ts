@@ -40,6 +40,8 @@ import { AccessAdminController, AccessGatewayController } from './access/access.
 import { AccessService } from './access/access.service';
 import { ConfigAdminController } from './config/config.controller';
 import { ConfigEnforcementService } from './config/config.service';
+import { AssistController, AssistRelayController } from './assist/assist.controller';
+import { AssistService } from './assist/assist.service';
 import { DeviceControlController } from './device-control/device-control.controller';
 import { DeviceControlService } from './device-control/device-control.service';
 import { FirewallAdminController } from './firewall/firewall.controller';
@@ -69,7 +71,9 @@ import { FirewallService } from './firewall/firewall.service';
   controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController,
     DeviceControlController, FirewallAdminController,
     // Configuration enforcement (decision 14, batch F3, config/).
-    ConfigAdminController],
+    ConfigAdminController,
+    // View-only remote assistance (decision 14, batch D2, assist/).
+    AssistController, AssistRelayController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -97,6 +101,7 @@ import { FirewallService } from './firewall/firewall.service';
     AccessService,
     DeviceControlService,
     ConfigEnforcementService,
+    AssistService,
     AgentArtefactUploadService,
     AgentArtifactReleaseService,
     AgentAuditService,
