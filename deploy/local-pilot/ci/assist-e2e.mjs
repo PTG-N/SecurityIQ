@@ -94,6 +94,13 @@ export async function remoteAssistance(h) {
 
   // ── 2. The same signed START delivered again is rejected (replay) ─────────
   {
+    // The agent's own final result for the START must be in first, or it
+    // could land after the re-queue and look like the answer.
+    await until('the final result of the declined START', 120, async () => {
+      const x = (await commands(admin, dev)).find((y) => y.id === d.command_id);
+      return x && x.status === 'failed' && x.result?.output?.consent === 'declined' ? x : null;
+    });
+    await sleep(3000);
     const shown = file('prompt.json');
     const sql = `UPDATE agent_command SET status = 'queued', delivered_at = NULL, delivery_count = 0, finished_at = NULL, result = NULL,
       accepted_at = NULL, final_deadline_at = NULL WHERE id = '${d.command_id}' AND type = 'START_ASSIST_SESSION'`;
@@ -102,7 +109,7 @@ export async function remoteAssistance(h) {
     if (r.status !== 0 || !/UPDATE 1/.test(r.stdout)) fail(`could not re-queue the START command: ${r.stdout} ${r.stderr}`);
     const c = await until('the agent to answer the re-delivered START', 120, async () => {
       const x = (await commands(admin, dev)).find((y) => y.id === d.command_id);
-      return x && ['rejected', 'failed', 'succeeded'].includes(x.status) ? x : null;
+      return x && ['rejected', 'succeeded', 'accepted'].includes(x.status) ? x : null;
     });
     const detail = c.result?.detail ?? '';
     if (c.status !== 'rejected' || !/already executed/.test(detail)) fail(`replay: ${c.status} ${detail}`);
