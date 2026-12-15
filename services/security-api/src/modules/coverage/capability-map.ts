@@ -94,12 +94,16 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
   {
     domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Spotlight',
     monitoringFunction: 'Vulnerability management',
-    securityIq: 'Network scanner (decision 14): SecurityIQ scanner nodes probe approved internal ranges with signed, approved jobs '
-      + '(host discovery, TCP ports, service fingerprints with CPEs, TLS, HTTP and weak-configuration checks) and file exposure and '
-      + 'misconfiguration findings by host, validated closed by rescan. The agent reports installed software (collect) and missing OS updates (patch).',
-    agentModules: ['collect', 'patch'], status: 'partial', decisionPending: false,
-    shortfall: 'CVE matching is not built yet: installed software and fingerprinted service versions are not yet matched against '
-      + 'CVE data (decision 14 1a, in progress). The scanner has run in CI only, not yet on the internal network.',
+    securityIq: 'CVE matching (decision 14, batch V1): inventory sends the full software inventory, OS build and installed KBs; '
+      + 'the server matches it against OSV (Debian, Ubuntu, Red Hat, AlmaLinux, Rocky), NVD, the Microsoft Security Update Guide '
+      + 'and CISA KEV, with findings fixed only when a later inventory proves it. patch reports missing OS updates. '
+      + 'Network scanner (batch V2): SecurityIQ scanner nodes probe approved internal ranges with signed, approved jobs '
+      + '(discovery, TCP ports, service fingerprints with CPEs matched to CVEs, TLS, HTTP and weak-configuration checks), '
+      + 'so devices without the agent are assessed too; findings are validated closed by rescan.',
+    agentModules: ['inventory', 'patch'], status: 'covered', decisionPending: false,
+    shortfall: 'Third-party applications match on NVD version ranges (medium confidence); Linux distributions other than Debian, '
+      + 'Ubuntu and the RHEL family are not matched. The scanner is TCP only (no UDP services) and fingerprints versions from '
+      + 'banners only. Neither has run on real fleet machines or the internal network yet (CI only).',
     dimension: 'D5',
   },
   {
@@ -233,8 +237,8 @@ export const SECURITYIQ_CONTRIBUTION = [
 
 export const COVERAGE_NOTE =
   'Each incumbent module against the SecurityIQ agent module that replaces it. Endpoint security is partly covered and '
-  + 'mostly not yet run on real machines (docs/agent/STATUS.md). Vulnerability management is partial (network scanner built, '
-  + 'CVE matching in progress); ZTNA/SWG is a gap. Nothing here claims coverage that is not built.';
+  + 'mostly not yet run on real machines (docs/agent/STATUS.md). Vulnerability management is covered by agent-based CVE '
+  + 'matching and the network scanner, not yet proven on the fleet. ZTNA/SWG are gaps; nothing here claims coverage that is not built.';
 
 export function coverageSummary() {
   const by = (status: CoverageStatus) => CAPABILITY_MAP.filter((c) => c.status === status).length;

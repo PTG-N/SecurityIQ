@@ -172,13 +172,14 @@ async function consoleOnAgent(admin, dev) {
   if (covHits.length) fail(`coverage map names ${covHits.join(', ')}`);
   const spotlight = (cov.mappings ?? []).find((m) => m.module === 'Falcon Spotlight');
   const ztna = (cov.mappings ?? []).find((m) => m.module === 'Platform Bundle (ZIA + ZPA)');
-  // Decision 14: the network scanner is built (partial: CVE matching is not); ZTNA/SWG stays a gap.
-  if (spotlight?.status !== 'partial' || !/CVE matching is not built yet/.test(spotlight.shortfall ?? '') || ztna?.status !== 'gap' || !ztna.decisionPending) fail('coverage map overclaims vulnerability or ZTNA coverage');
+  // Decision 14: CVE matching (V1) and the network scanner (V2) are built: covered, with honest gaps named.
+  if (spotlight?.status !== 'covered' || spotlight.decisionPending || !/TCP only/.test(spotlight.shortfall ?? '')) fail(`coverage map Spotlight: ${JSON.stringify(spotlight)}`);
+  if (ztna?.status !== 'gap' || !ztna.decisionPending) fail('coverage map claims ZTNA coverage');
   const { data: vs } = await call('GET', `${API}/api/v1/vulnerability/summary`, { token: admin });
-  if (!/CVE matching is not built yet/.test(vs.notice ?? '')) fail(`vulnerability notice: ${vs.notice}`);
+  if (!/CVE matching is built/.test(vs.notice ?? '') || vs.cveMatching?.built !== true) fail(`vulnerability notice: ${vs.notice}`);
   await call('GET', `${API}/api/v1/vulnerability/exposure?deviceId=${encodeURIComponent(dev)}`, { token: admin });
   await call('GET', `${API}/api/v1/vulnerability/scans`, { token: admin, ok: [404] });
-  prove('Coverage map is incumbent -> SecurityIQ agent with vulnerability management partial (network scanner built, CVE matching not) and ZTNA/SWG a gap (decision pending); Vulnerability says "CVE matching is not built yet"; the scan routes are gone (404)');
+  prove('Coverage map is incumbent -> SecurityIQ agent: vulnerability management covered (CVE matching and network scanner, gaps named), ZTNA/SWG a gap (decision pending); the old scan routes are gone (404)');
 
   // Evidence upload directory: readiness has no storage problem.
   const { data: ready } = await call('GET', `${ADMIN}/readiness`, { token: admin });
@@ -208,6 +209,61 @@ async function consolePagesClean(dev) {
   }
   if (bad.length) fail(`console text names open-source tools: ${bad.join('; ')}`);
   prove(`console pages ${pages.length} and their ${scripts.size} scripts fetched over HTTP: no Wazuh, Greenbone, AWX, Velociraptor, osquery, ClamAV, NetBird or OpenZiti text`);
+}
+
+/**
+ * CVE matching end to end: the runner has the synthetic package
+ * siq-vuln-fixture 1.0-1 installed (local-pilot.yml); the agent reports its
+ * software inventory (inventory_snapshot); the CI fixture bundle (one
+ * synthetic OSV advisory, SIQ-TEST-2026-0001, fixed in 1.0-2) is imported
+ * as an offline bundle through the admin action; the matcher must produce a
+ * finding for this device, visible through the API.
+ */
+async function cveMatching(admin, dev) {
+  const CVE = `${API}/api/v1/vulnerability/cve`;
+  const inv = await until('the agent software inventory snapshot', 420, async () => {
+    const { data } = await call('GET', `${CVE}/devices/${encodeURIComponent(dev)}`, { token: admin });
+    return data.inventory && data.inventory.row_count > 0 ? data.inventory : null;
+  }, 5000);
+  log(`inventory snapshot ${inv.snapshot_id}: ${inv.row_count} item(s), os ${JSON.stringify(inv.os)}, complete ${inv.complete}`);
+  const before = (await call('GET', `${CVE}/feeds`, { token: admin })).data;
+  if (!before.bundles.some((b) => b.name === 'ci-fixture')) fail(`bundle ci-fixture not offered: ${JSON.stringify(before.bundles)}`);
+  await call('POST', `${CVE}/feeds/import`, { token: admin, json: { bundle: 'ci-fixture' }, ok: [202] });
+  // Importing needs config:write: the approver (CISO) is refused.
+  const approver = await login('pilot-approver@securityiq.dev');
+  await call('POST', `${CVE}/feeds/import`, { token: approver, json: { bundle: 'ci-fixture' }, ok: [403] });
+  const feeds = await until('the bundle import', 120, async () => {
+    const { data } = await call('GET', `${CVE}/feeds`, { token: admin });
+    const osv = data.feeds.find((f) => f.feed === 'osv');
+    return osv?.last_success && /ci-fixture/.test(osv.last_success.source) ? data : null;
+  });
+  const osv = feeds.feeds.find((f) => f.feed === 'osv');
+  if (osv.state !== 'fresh' || osv.last_success.files[0].verified !== 'bundle-manifest') fail(`osv feed: ${JSON.stringify(osv)}`);
+  // The other feeds were never imported: the API says so instead of implying coverage.
+  if (!feeds.feeds.filter((f) => f.feed !== 'osv').every((f) => f.state === 'missing')) fail(`feed states: ${JSON.stringify(feeds.feeds.map((f) => [f.feed, f.state]))}`);
+  const finding = await until('the CVE finding for siq-vuln-fixture', 180, async () => {
+    const { data } = await call('GET', `${CVE}/findings?device_id=${encodeURIComponent(dev)}&q=SIQ-TEST-2026-0001`, { token: admin });
+    return data.items.find((f) => f.vuln_id === 'SIQ-TEST-2026-0001') ?? null;
+  }, 5000);
+  const bad = [];
+  if (finding.component !== 'siq-vuln-fixture' || finding.installed_version !== '1.0-1' || finding.fixed_version !== '1.0-2') bad.push('component/versions');
+  if (finding.state !== 'open' || finding.match_source !== 'osv' || finding.confidence !== 'high') bad.push('state/source/confidence');
+  if (finding.severity !== 'critical' || finding.cvss?.score !== 9.8) bad.push('severity');
+  if (!(finding.evidence?.installed ?? []).some((r) => r.name === 'siq-vuln-fixture' && r.source === 'dpkg')) bad.push('evidence');
+  if (bad.length) fail(`finding ${bad.join(', ')}: ${JSON.stringify(finding)}`);
+  const { data: sum } = await call('GET', `${CVE}/summary`, { token: admin });
+  if (!(sum.findings.open.critical >= 1) || !(sum.coverage.devices_with_inventory >= 1)) fail(`summary: ${JSON.stringify(sum)}`);
+  const { data: top } = await call('GET', `${CVE}/top-software`, { token: admin });
+  if (!top.items.some((t) => t.component === 'siq-vuln-fixture')) fail(`top software: ${JSON.stringify(top)}`);
+  const { data: list } = await call('GET', `${API}/api/v1/vulnerability?deviceId=${encodeURIComponent(dev)}`, { token: admin });
+  if (!list.items.some((v) => v.sourceSystem === 'securityiq-agent-cve')) fail('the vulnerability list does not include the agent CVE finding');
+  const { data: devView } = await call('GET', `${CVE}/devices/${encodeURIComponent(dev)}`, { token: admin });
+  const rem = devView.findings.items.find((f) => f.id === finding.id)?.remediation;
+  if (!rem || typeof rem.available !== 'boolean') fail(`no remediation decision: ${JSON.stringify(rem)}`);
+  writeFileSync(join(OUT, 'cve-finding.json'), JSON.stringify({ inventory: inv, finding, remediation: rem, feeds: feeds.feeds }, null, 2));
+  prove(`CVE matching: the agent reported ${inv.row_count} installed item(s); the offline bundle ci-fixture imported (manifest verified); `
+    + `finding SIQ-TEST-2026-0001 on ${dev}: siq-vuln-fixture 1.0-1 -> 1.0-2, critical (CVSS 9.8), osv/high, open; `
+    + `summary, top software and /api/v1/vulnerability include it; NVD, MSRC and KEV honestly "missing"; remediation: ${rem.available ? rem.actionType : rem.reason}`);
 }
 
 async function main() {
@@ -366,6 +422,9 @@ async function main() {
     if (res.status !== 200 || !html.includes(text)) fail(`console ${path}: HTTP ${res.status}, "${text}" ${html.includes(text) ? 'found' : 'missing'}`);
   }
   prove('console pages /agent-fleet, the device page and /login answer 200 with the expected text');
+
+  // 7b. Decision 14 (batch V1): CVE matching from the agent's inventory.
+  await cveMatching(admin, dev);
 
   // 8. Revoke.
   {

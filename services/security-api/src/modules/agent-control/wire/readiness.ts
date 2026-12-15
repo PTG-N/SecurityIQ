@@ -194,6 +194,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736000000000-AgentHeartbeatIsolation', marker: col('agent_heartbeat', 'isolation_reported') },
   // Decision 14: the network scanner (network-scan module; its scanner routes are agent-control routes).
   { name: '1736010000000-NetworkScan', marker: `to_regclass('public.network_scan_job') IS NOT NULL AND ${col('vulnerability', 'finding_type')}` },
+  { name: '1736014000000-VulnIntel', marker: `to_regclass('public.vuln_finding') IS NOT NULL AND to_regclass('public.vuln_inventory_part') IS NOT NULL` },
 ];
 
 function col(table: string, column: string): string {

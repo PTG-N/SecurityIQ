@@ -18,16 +18,17 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
       .toEqual(new Set(['CrowdStrike Falcon', 'Zscaler', 'ManageEngine Endpoint Central']));
   });
 
-  it('keeps ZTNA/SWG a gap with a decision pending', () => {
+  it('keeps ZTNA/SWG as a gap with a decision pending', () => {
     expect(find('Platform Bundle (ZIA + ZPA)').status).toBe('gap');
     expect(find('Platform Bundle (ZIA + ZPA)').decisionPending).toBe(true);
   });
 
-  it('vulnerability management is partial: the network scanner is built, CVE matching is not (decision 14)', () => {
-    expect(find('Falcon Spotlight').status).toBe('partial');
-    expect(find('Falcon Spotlight').decisionPending).toBe(false);
+  it('marks vulnerability management covered by CVE matching plus the network scanner, with the honest gaps', () => {
+    expect(find('Falcon Spotlight')).toMatchObject({ status: 'covered', decisionPending: false });
+    expect(find('Falcon Spotlight').securityIq).toMatch(/CVE matching/);
     expect(find('Falcon Spotlight').securityIq).toMatch(/Network scanner/);
-    expect(find('Falcon Spotlight').shortfall).toMatch(/CVE matching is not built yet/);
+    expect(find('Falcon Spotlight').shortfall).toMatch(/TCP only/);
+    expect(find('Falcon Spotlight').shortfall).toMatch(/not .*run on real fleet machines/);
   });
 
   it('does not claim NGAV or EDR coverage beyond partial', () => {

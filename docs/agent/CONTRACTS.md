@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.1.0 · proto `securityiq.agent.v1`
+Version: event schema 2.2.0 · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -9,7 +9,7 @@ code wins and this file is the bug.
 
 | Name | Lane | Purpose | Handles commands |
 | --- | --- | --- | --- |
-| `inventory` | prevent | Hardware, software, users, services; replaces osquery/Fleet snapshot queries | — |
+| `inventory` | prevent | Hardware, software, users, services; replaces osquery/Fleet snapshot queries; full software inventory snapshots for CVE matching (decision 14) | — |
 | `telemetry` | windows / linux / macos | Streamed process, file, network, registry, logon events; FIM | — |
 | `respond` | windows / linux / macos | Kill, block, quarantine, isolate, and their reversals | `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `UNBLOCK_PROCESS`, `QUARANTINE_FILE`, `RESTORE_FILE`, `BLOCK_HASH`, `UNBLOCK_HASH`, `ISOLATE_ENDPOINT`, `RELEASE_ISOLATION` |
 | `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries | `SCAN_PATH` |
@@ -98,6 +98,7 @@ use is one chunk whatever the size.
 | `patch_status` | — | patch |
 | `policy_drift` | — | posture, software |
 | `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory, collect (scheduled query diffs, `raw_event.source: "collect"`) |
+| `inventory_snapshot` | — (`raw_event` as in "Software inventory snapshot" below; severity `info`) | inventory |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
@@ -405,10 +406,57 @@ keeps the previous engine.
 | `tables` | `installed_software`, `services`, `users`, `local_admins`, `listening_ports` | ≤ 64; replaces the default set |
 | `tables.<name>.key` | — | At least one field identifying a row |
 | `tables.<name>.ignore` | `[]` | Fields that never count as a change |
+| `software_snapshot` | `true` | Send the full software inventory (`inventory_snapshot`) after each sweep when it changed |
+| `snapshot_interval` | `24h` | ≥ `1h`; an unchanged inventory is sent again after this long |
 
 The synthetic table `agent_canary_folders` (key `path`) is always diffed and
 its rows reported on first sight, so canary folders are visible as agent
 data (`user_data: "false"`).
+
+A policy that arrives before the first sweep with a shorter `jitter` brings
+the first sweep forward (it otherwise waits 30 s plus the default jitter).
+
+#### Software inventory snapshot (`inventory_snapshot`, decision 14)
+
+After each sweep, and once 30 s to 2.5 min after start (without waiting for
+the first sweep's jitter), the module collects every installed package or
+application, the OS build and, on Windows, the installed KBs, and sends them
+when the list changed or the last snapshot is older than
+`snapshot_interval` (the last digest is kept in the StateDir, so a restart
+alone sends nothing). The server matches them against vulnerability data
+(CVE matching, batch V1). Collection is read-only: `/etc/os-release` and
+`/var/lib/dpkg/status` (read directly), `rpm -qa --qf` with a fixed format
+on RPM distributions, the embedded `software_windows.ps1` (no input) on
+Windows, and `Info.plist` files under `/Applications` and `~/Applications`
+plus `SystemVersion.plist` on macOS. The invocations go through the patch
+lane's runner (`internal/modules/patch/runner`).
+
+One snapshot is split into parts so each `raw_event` stays under 48 KiB.
+Every part carries:
+
+| Key | Meaning |
+| --- | --- |
+| `inventory_snapshot` | `true` |
+| `table` | `software` |
+| `snapshot_id` | the same for every part (`events.NewID`) |
+| `part`, `parts` | 1-based part number and the total; the server assembles a snapshot only when all parts arrived |
+| `row_count` | rows in the whole snapshot |
+| `collected_at` | RFC 3339 UTC |
+| `digest` | hex SHA-256 over the OS facts and the sorted rows |
+| `complete` | `false` when a collector failed (`errors` lists them); the server never treats a row missing from an incomplete snapshot as removed |
+| `os` | `platform`, `name`, `distro_id`, `distro_like`, `version_id`, `codename`, `kernel`, `arch`; Windows also `build`, `ubr`, `display_version`, `edition`, `installation_type` (`version_id` is `10.0.<build>`); macOS `build` is the ProductBuildVersion |
+| `rows` | the part's rows |
+
+Row keys (strings; empty values are omitted; each value at most 512
+characters):
+
+| `source` | Keys |
+| --- | --- |
+| `dpkg` | `name` (binary package), `version` (with epoch), `arch`, `publisher` (Maintainer), `source_name`, `source_version` (the source package, which Debian and Ubuntu security data use), `purl` |
+| `rpm` | `name`, `version` (`version-release`), `epoch` (absent when 0), `arch`, `publisher` (Vendor), `source_name` (from SOURCERPM), `purl` |
+| `windows_registry` | `name` (DisplayName), `version` (DisplayVersion), `publisher`, `product_code` (MSI ProductCode, only for Windows Installer products), `scope` (`machine` or `user`), `arch` (`x64`, `x86`, empty for user hives), `install_date` |
+| `windows_kb` | `name` (`KB<number>`), `install_date` |
+| `macos_app` | `name`, `version` (CFBundleShortVersionString), `build` (CFBundleVersion), `bundle_id`, `path` |
 
 ### `patch`
 

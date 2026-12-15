@@ -49,6 +49,5 @@ a152a06446402b8bb07aaa0b6727f8107a1ddbf9:docker-compose.tools.yml:curl-auth-user
 
 # greenbone-report.xml: asset_key is a scan-asset UUID, not a key.
 a152a06446402b8bb07aaa0b6727f8107a1ddbf9:greenbone-report.xml:generic-api-key:156
-
-# network-scan results.spec.ts: a scan job id (nsj-...), not a key; the variable is renamed since.
+# lane/netscan test scan-job id (nsj-...), not a key; constant renamed in febf133
 97c1fd4f034527f7700ed7b3717342d32df13bb8:services/security-api/src/modules/network-scan/wire/results.spec.ts:generic-api-key:3
