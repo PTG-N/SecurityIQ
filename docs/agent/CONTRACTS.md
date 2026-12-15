@@ -269,6 +269,7 @@ and fails if a key is missing from the table of its section below.
 | `collect` | collect lane | **refused** | `collect-policy-and-catalogue.md` |
 | `access` | ztna lane | ignored | `ztna-contracts.md` |
 | `webfilter` | ztna lane | ignored | `ztna-contracts.md` |
+| `devicecontrol` | devctl lane | **refused** | `devctl-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -620,6 +621,35 @@ names are answered locally whatever the upstreams do (also while
 isolated). The category list is re-read every 5 minutes; one that fails
 to verify or parse is refused, the previous stays (health `degraded`).
 `web_block` at most once per name, method and reason per minute.
+
+### `devicecontrol`
+
+Policy alone never changes the device: `APPLY_DEVICE_CONTROL` names the
+SHA-256 of the exact section bytes to enforce (`DEVICE-CONTROL.md` section
+3). The control plane composes the base policy and the device group's
+override before signing. A missing section means monitoring only.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `true` | `false`: no inventory or events; an applied disabled section enforces nothing |
+| `mode` | `enforce` | `enforce` or `audit` (evaluate and report would-be blocks as `device_blocked` `detected`; change nothing) |
+| `default_action` | `allow` | `allow`, `audit` or `block` for the removable data classes (`mass_storage`, `mtp`, `cd_dvd`, `bluetooth`, `other`) without a `classes` entry. `read_only` is refused here |
+| `classes` | `{}` | Class → `allow`, `audit`, `read_only` (only `mass_storage`, `cd_dvd`) or `block`. `printer`, `audio`, `video`, `smart_card`, `network` follow only this map. `hid` and `hub` may only be `allow` or `audit`: anything else refuses the section |
+| `allow_list` | `[]` | ≤ 2000 entries; always allowed (full access) |
+| `allow_list.id` | — | `vvvv:pppp` or `vvvv:pppp:serial` (lowercase hex ids, serial `[A-Za-z0-9._-]{1,64}`); the serial form wins |
+| `allow_list.note` | — | ≤ 200 characters |
+| `encrypted_models` | `[]` | ≤ 2000 approved hardware-encrypted `mass_storage` models, always allowed |
+| `encrypted_models.id` | — | `vvvv:pppp` |
+| `encrypted_models.name` | — | ≤ 200 characters |
+| `notify_text` | `""` | ≤ 500 characters. Windows shows it in its "installation prevented" dialog (`DeniedPolicy`); Linux and macOS put it in the event only |
+| `max_exception_hours` | 24 | 1–168: the longest `ALLOW_DEVICE_TEMPORARILY` the applied policy accepts (the agent's hard cap is 7 days) |
+| `poll_interval_seconds` | 2 | 1–60; five times slower while over the resource budget, never off |
+| `linux_strict` | `false` | Linux: `authorized_default = 0` on the root hubs while enforcing, so a new device is held until evaluated (HID and hubs authorised at once). Restored to 1 when the agent stops. Off by default: a crashed agent leaves new USB devices unauthorised until it restarts |
+
+Precedence per device: protected (any HID or hub function the backend
+cannot separate, the system disk, a Bluetooth adapter on Linux and macOS)
+→ unexpired exception → `allow_list` → `encrypted_models` → `classes` /
+`default_action`.
 
 ## Command support by OS
 
