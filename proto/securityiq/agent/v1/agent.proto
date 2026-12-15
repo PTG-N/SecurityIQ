@@ -215,6 +215,8 @@ enum CommandType {
   UNINSTALL_SOFTWARE = 16;
   APPLY_DNS_FILTER = 17;   // webfilter: point the OS DNS client at the local filter (decision 14)
   REMOVE_DNS_FILTER = 18;  // webfilter: undo APPLY_DNS_FILTER
+  APPLY_FIREWALL_POLICY = 19;   // firewall: enforce the signed `firewall` section with params.policySha256 (decision 14, batch F2)
+  REMOVE_FIREWALL_POLICY = 20;  // firewall: remove the managed rule set
 }
 
 message Command {

@@ -63,6 +63,12 @@ const (
 	// undo it (decision 14; rule 7: system DNS changes only in a command).
 	ApplyDNSFilter  Type = "APPLY_DNS_FILTER"
 	RemoveDNSFilter Type = "REMOVE_DNS_FILTER"
+
+	// Enforce the managed host-firewall rule set from the signed `firewall`
+	// policy section whose SHA-256 the command names, and remove it
+	// (decision 14, batch F2; rule 7: firewall changes only in a command).
+	ApplyFirewallPolicy  Type = "APPLY_FIREWALL_POLICY"
+	RemoveFirewallPolicy Type = "REMOVE_FIREWALL_POLICY"
 )
 
 // ParamKind constrains a parameter value.
@@ -134,6 +140,16 @@ var catalogue = map[Type]Spec{
 	// only, reversible, like SCAN_PATH (ZTNA-SWG-DESIGN.md 5.2).
 	ApplyDNSFilter:  {Type: ApplyDNSFilter, Reversible: true, ReversedBy: RemoveDNSFilter},
 	RemoveDNSFilter: {Type: RemoveDNSFilter},
+
+	// policySha256 binds the command to one exact `firewall` section: the
+	// module applies its verified candidate only if the section's SHA-256
+	// equals it, so a command never enforces a document the server did not
+	// mean. The rules themselves come from signed policy, never from the
+	// command. No decision-gate approval at the agent: the control plane
+	// requires a second person for rollouts to more than one device
+	// (docs/agent/HOST-FIREWALL.md section 8).
+	ApplyFirewallPolicy:  {Type: ApplyFirewallPolicy, Reversible: true, ReversedBy: RemoveFirewallPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
+	RemoveFirewallPolicy: {Type: RemoveFirewallPolicy},
 }
 
 // Lookup returns the spec for t.

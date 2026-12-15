@@ -225,3 +225,33 @@ func TestVerifierRejectsNetworkAndDevicePaths(t *testing.T) {
 		}
 	}
 }
+
+// Batch F2: APPLY_FIREWALL_POLICY carries exactly the section hash; neither
+// firewall command needs an approval or takes anything else.
+func TestFirewallCommandSpecs(t *testing.T) {
+	apply, ok := Lookup(ApplyFirewallPolicy)
+	if !ok || apply.NeedsApproval || !apply.Reversible || apply.ReversedBy != RemoveFirewallPolicy {
+		t.Fatalf("APPLY_FIREWALL_POLICY spec: %+v", apply)
+	}
+	good := strings.Repeat("ab", 32)
+	if err := checkParams(apply, map[string]string{"policySha256": good}); err != nil {
+		t.Errorf("valid hash refused: %v", err)
+	}
+	for name, params := range map[string]map[string]string{
+		"missing":   {},
+		"uppercase": {"policySha256": strings.ToUpper(good)},
+		"short":     {"policySha256": "abcd"},
+		"extra":     {"policySha256": good, "rules": "[]"},
+	} {
+		if err := checkParams(apply, params); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	rm, ok := Lookup(RemoveFirewallPolicy)
+	if !ok || rm.NeedsApproval || len(rm.Params) != 0 {
+		t.Fatalf("REMOVE_FIREWALL_POLICY spec: %+v", rm)
+	}
+	if err := checkParams(rm, map[string]string{"policySha256": good}); err == nil {
+		t.Error("REMOVE_FIREWALL_POLICY accepted a parameter")
+	}
+}

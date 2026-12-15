@@ -19,6 +19,7 @@ code wins and this file is the bug.
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
 | `access` | ztna | Private access (ZPA replacement, decision 14): loopback HTTP/CONNECT proxy with PAC, SOCKS5 and per-app forwards; each connection is one HTTP/2 stream to an access gateway over mTLS (`ZTNA-SWG-DESIGN.md`) | — |
 | `webfilter` | ztna | Web filtering (ZIA replacement, decision 14): loopback DNS resolver with block and allow lists, signed categories, safe search and CNAME-cloaking checks; optional SNI-checking CONNECT proxy; no TLS interception | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` |
+| `firewall` | hostfw | Managed host firewall (Falcon Firewall Management and ManageEngine firewall policy replacement, decision 14): ordered rules and rule groups from the `firewall` section, enforced only by command in SecurityIQ-owned objects (WFP provider and sublayer, nft table `inet securityiq_firewall`, pf anchor `com.apple/010.com.securityiq.firewall`); automatic rollback, audit mode, drift and blocked-connection events (`HOST-FIREWALL.md`) | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -191,7 +192,13 @@ pressure, and has its own rate limits.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
-  `APPLY_DNS_FILTER` and `REMOVE_DNS_FILTER` do not.
+  `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_FIREWALL_POLICY` and
+  `REMOVE_FIREWALL_POLICY` do not (the control plane requires a second
+  person for a firewall rollout to more than one device, and issues the
+  two firewall commands only from a rollout).
+- `APPLY_FIREWALL_POLICY.policySha256` (kind `sha256`) is the SHA-256 of the
+  exact `firewall` section bytes the command may enforce; the module
+  refuses any other candidate (`HOST-FIREWALL.md` section 3).
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
@@ -624,6 +631,7 @@ statically.
 | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` | collect | yes | yes | yes |
 | `REFRESH_POLICY` | agent | yes | yes | yes |
 | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` | webfilter | yes (NRPT registry rule) | yes (systemd-resolved drop-in; `failed` without systemd-resolved) | yes (`networksetup` per network service) |
+| `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` | firewall | yes (WFP provider and sublayer; not run on a VM) | yes (nftables table) | yes (pf anchor; not run on a Mac) |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

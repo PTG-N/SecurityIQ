@@ -3,9 +3,10 @@ import { dirname, join } from 'path';
 import { ACTION_CATALOGUE } from '../../response/action-catalogue';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, GATED_OPERATION_MODULE, LONG_RUNNING_DEADLINE_SECONDS,
-  toAgentParams, validateAgentParams,
+  ROLLOUT_ONLY_COMMANDS, toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
+import { FIREWALL_COMMAND_TYPES, checkValues } from '../../../migrations/1736052000000-AgentFirewallCommands';
 
 function repoFile(rel: string): string | null {
   let dir = __dirname;
@@ -107,6 +108,32 @@ describe('DNS filter commands (decision 14)', () => {
       expect(validateAgentParams(t, { listen: '1.2.3.4:53' })).toEqual(['undeclared parameter "listen"']);
     }
     expect(AGENT_COMMAND_CATALOGUE.APPLY_DNS_FILTER.reversedBy).toBe('REMOVE_DNS_FILTER');
+  });
+});
+
+describe('host firewall commands (decision 14, batch F2)', () => {
+  it('APPLY_FIREWALL_POLICY takes exactly the section hash; neither needs approval or is a response action', () => {
+    expect(AGENT_COMMAND_CATALOGUE.APPLY_FIREWALL_POLICY.params).toEqual([{ name: 'policySha256', kind: 'sha256', required: true }]);
+    expect(AGENT_COMMAND_CATALOGUE.REMOVE_FIREWALL_POLICY.params).toEqual([]);
+    for (const t of ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'] as const) {
+      expect(AGENT_COMMAND_CATALOGUE[t].needsApproval).toBe(false);
+      expect(AGENT_RESPONSE_ACTIONS).not.toContain(t);
+      expect(AGENT_GATED_OPERATIONS).not.toContain(t);
+      expect(ROLLOUT_ONLY_COMMANDS).toContain(t);
+    }
+    expect(validateAgentParams('APPLY_FIREWALL_POLICY', { policySha256: 'ab'.repeat(32) })).toEqual([]);
+    expect(validateAgentParams('APPLY_FIREWALL_POLICY', {})).toEqual(['missing parameter "policySha256"']);
+    expect(validateAgentParams('APPLY_FIREWALL_POLICY', { policySha256: 'AB'.repeat(32) }).length).toBe(1);
+    expect(validateAgentParams('APPLY_FIREWALL_POLICY', { policySha256: 'ab'.repeat(32), rules: '[]' }))
+      .toEqual(['undeclared parameter "rules"']);
+    expect(AGENT_COMMAND_CATALOGUE.APPLY_FIREWALL_POLICY.reversedBy).toBe('REMOVE_FIREWALL_POLICY');
+  });
+
+  it('the migration widens the CHECK from its current values (parallel lanes keep theirs)', () => {
+    const def = "CHECK ((type = ANY (ARRAY['TERMINATE_PROCESS'::text, 'APPLY_DNS_FILTER'::text, 'SOME_OTHER_LANE'::text])))";
+    expect(checkValues(def)).toEqual(['TERMINATE_PROCESS', 'APPLY_DNS_FILTER', 'SOME_OTHER_LANE']);
+    expect(checkValues("CHECK (type IN ('A_B', 'C'))")).toEqual(['A_B', 'C']);
+    expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
   });
 });
 
