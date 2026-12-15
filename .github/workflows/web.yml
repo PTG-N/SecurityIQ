@@ -43,6 +43,8 @@ jobs:
       - run: npm ci
       - name: fleet helpers (node --test, no node_modules needed)
         run: node --experimental-strip-types --no-warnings --test apps/security-web/src/lib/fleet.test.mjs
+      - name: CVE matching helpers (node --test)
+        run: node --experimental-strip-types --no-warnings --test apps/security-web/src/app/vulnerability/cve-helpers.test.mjs
       - name: no open-source tool named in the console (decision 13)
         run: node --test apps/security-web/src/lib/no-open-source.test.mjs
       - name: tsc --noEmit

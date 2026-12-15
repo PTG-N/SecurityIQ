@@ -1,0 +1,31 @@
+{
+  "format": "securityiq.vuln-bundle/v1",
+  "created_at": "2026-12-14T00:00:00Z",
+  "description": "Test fixture: trimmed public-format samples (not real data)",
+  "files": [
+    {
+      "path": "osv/distros.json",
+      "feed": "osv",
+      "sha256": "13c18ec182e5801ee225ec3b84d34920d3d64d9b2c05a5ca84e8cbe9503dcdec",
+      "scope": "delta"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-sample.json",
+      "feed": "nvd",
+      "sha256": "9004deeeb2d3fac661bf0abc0d67dfd80ebb3625ce41d6e455b1a29d6e28790e",
+      "scope": "delta"
+    },
+    {
+      "path": "msrc/2024-Jan.json",
+      "feed": "msrc",
+      "sha256": "a3328aa535ff45ee56cfab28f4bb348400385cef0ec8e3153335f261edaa08b4",
+      "scope": "delta"
+    },
+    {
+      "path": "kev/known_exploited_vulnerabilities.json",
+      "feed": "kev",
+      "sha256": "d3c48e7257ac24134bae20a1e1d675edb6b3a5c281cb25860dbf441dc4e85a0f",
+      "scope": "full"
+    }
+  ]
+}

@@ -192,6 +192,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1735980000000-AgentDeviceGroupPolicy', marker: `${col('agent_policy', 'device_group')} AND ${col('device_agent', 'device_group')}` },
   { name: '1735990000000-AgentAutoQuarantine', marker: `to_regclass('public.agent_auto_quarantine') IS NOT NULL` },
   { name: '1736000000000-AgentHeartbeatIsolation', marker: col('agent_heartbeat', 'isolation_reported') },
+  { name: '1736014000000-VulnIntel', marker: `to_regclass('public.vuln_finding') IS NOT NULL AND to_regclass('public.vuln_inventory_part') IS NOT NULL` },
 ];
 
 function col(table: string, column: string): string {

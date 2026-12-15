@@ -8,7 +8,7 @@ verification is tracked in STATUS.md.
 | Falcon Insight (EDR) | Telemetry, detection, investigation, response | telemetry, prevent, respond, collect | Built |
 | Falcon Prevent (NGAV) | Malware prevention | prevent: signatures, YARA subset, archives, hash sets, auto-quarantine | Built. No ML model; no pre-execution block on macOS without ES |
 | Falcon Discover | Asset and app inventory | inventory, collect queries | Built |
-| Falcon Spotlight | Vulnerability management | CVE matching + network scanner | **Building (batch V)** |
+| Falcon Spotlight | Vulnerability management | CVE matching + network scanner | CVE matching built (batch V1: agent inventory vs OSV, NVD, MSRC, KEV); network scanner **building** |
 | Falcon Firewall Mgmt | Host firewall policy | — | Planned (batch F) |
 | Falcon Device Control | USB and removable media | — | Planned (batch F) |
 | Falcon OverWatch | Managed threat hunting | — | People, not software: SOC staffing |

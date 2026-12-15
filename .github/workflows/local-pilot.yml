@@ -85,6 +85,22 @@ jobs:
           git status --porcelain --ignored deploy/local-pilot | tee git-status.txt
           if git status --porcelain deploy/local-pilot | grep -q .; then echo "::error::local pilot state is not ignored"; exit 1; fi
 
+      - name: CVE matching fixtures - synthetic package installed, CI bundle offered
+        run: |
+          set -eux
+          # An empty package siq-vuln-fixture 1.0-1: the CI bundle's synthetic
+          # advisory SIQ-TEST-2026-0001 says it is fixed in 1.0-2.
+          pkg="$RUNNER_TEMP/siq-vuln-fixture"
+          mkdir -p "$pkg/DEBIAN"
+          printf 'Package: siq-vuln-fixture\nVersion: 1.0-1\nArchitecture: all\nMaintainer: SecurityIQ CI <ci@securityiq.invalid>\nDescription: SecurityIQ CI fixture (empty)\n' > "$pkg/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$pkg" "$RUNNER_TEMP/siq-vuln-fixture.deb"
+          sudo dpkg -i "$RUNNER_TEMP/siq-vuln-fixture.deb"
+          dpkg-query -W siq-vuln-fixture
+          sudo mkdir -p deploy/local-pilot/.state/vuln-bundles
+          sudo cp -r services/security-api/src/modules/vuln-intel/fixtures/ci-bundle deploy/local-pilot/.state/vuln-bundles/ci-fixture
+          sudo chmod -R a+rX deploy/local-pilot/.state/vuln-bundles
+          ls -lR deploy/local-pilot/.state/vuln-bundles
+
       - name: run the Linux agent (as root, in the namespace) against the proxy
         run: |
           set -eu
@@ -140,6 +156,18 @@ jobs:
             const storage = (ready.problems || []).filter((p) => p.check === "storage_reachable");
             if (storage.length) bad.push(`upload/artefact directory: ${storage.map((p) => p.detail).join("; ")}`);
             if (bad.length) { for (const b of bad) console.log(`::error::${b}`); process.exit(1); }
+          '
+
+      - name: decision 14 - CVE matching finding from the agent inventory
+        run: |
+          node -e '
+            const fs = require("fs");
+            const c = JSON.parse(fs.readFileSync(`${process.env.SIQ_OUT}/cve-finding.json`, "utf8"));
+            const f = c.finding;
+            console.log(JSON.stringify({ inventory: { snapshot: c.inventory.snapshot_id, rows: c.inventory.row_count, os: c.inventory.os }, finding: f, remediation: c.remediation }, null, 2));
+            if (f.vuln_id !== "SIQ-TEST-2026-0001" || f.state !== "open" || f.confidence !== "high") { console.log("::error::no open fixture finding"); process.exit(1); }
+            if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              `### CVE matching\n\n- ${f.vuln_id} on ${f.device_id}: ${f.component} ${f.installed_version} -> ${f.fixed_version}, ${f.severity}, confidence ${f.confidence}; agent inventory ${c.inventory.row_count} items\n`);
           '
 
       - name: scripts/local-pilot.sh status

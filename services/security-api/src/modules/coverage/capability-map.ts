@@ -94,10 +94,13 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
   {
     domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Spotlight',
     monitoringFunction: 'Vulnerability management',
-    securityIq: 'The agent reports installed software (collect) and missing OS updates (patch). There is no scanner and no CVE matching.',
-    agentModules: ['collect', 'patch'], status: 'gap', decisionPending: true,
-    shortfall: 'CVE matching is not built yet — decision pending on the vulnerability approach. Missing OS updates are visible; '
-      + 'vulnerabilities in third-party software are not.',
+    securityIq: 'CVE matching (decision 14, batch V1): inventory sends the full software inventory, OS build and installed KBs; '
+      + 'the server matches it against OSV (Debian, Ubuntu, Red Hat, AlmaLinux, Rocky), NVD, the Microsoft Security Update Guide '
+      + 'and CISA KEV, with findings fixed only when a later inventory proves it. patch reports missing OS updates.',
+    agentModules: ['inventory', 'patch'], status: 'partial', decisionPending: false,
+    shortfall: 'No network scanner yet (decision 14, built in a later batch): devices without the agent are not assessed. '
+      + 'Third-party applications match on NVD version ranges (medium confidence); Linux distributions other than Debian, '
+      + 'Ubuntu and the RHEL family are not matched. Not yet run on real fleet machines.',
     dimension: 'D5',
   },
   {
@@ -231,8 +234,8 @@ export const SECURITYIQ_CONTRIBUTION = [
 
 export const COVERAGE_NOTE =
   'Each incumbent module against the SecurityIQ agent module that replaces it. Endpoint security is partly covered and '
-  + 'mostly not yet run on real machines (docs/agent/STATUS.md). Vulnerability scanning and ZTNA/SWG are gaps with a '
-  + 'decision pending; nothing here claims coverage that is not built.';
+  + 'mostly not yet run on real machines (docs/agent/STATUS.md). Vulnerability management is partial: agent-based CVE '
+  + 'matching is built, a network scanner is not yet. ZTNA/SWG are gaps; nothing here claims coverage that is not built.';
 
 export function coverageSummary() {
   const by = (status: CoverageStatus) => CAPABILITY_MAP.filter((c) => c.status === status).length;
