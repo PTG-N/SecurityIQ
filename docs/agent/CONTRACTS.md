@@ -22,6 +22,7 @@ code wins and this file is the bug.
 | `devicecontrol` | devctl | Device control (Falcon Device Control and Device Control Plus replacement, decision 14 batch F1): USB and removable-media inventory and events; per-class allow / audit / read-only / block with allow lists, encrypted models and expiring exceptions, enforced only by command, in user mode (`DEVICE-CONTROL.md`) | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` |
 | `config` | cfgenf | Configuration enforcement (decision 14, batch F3; `CONFIG-ENFORCEMENT.md`): applies, verifies (by re-running the posture check) and reverts items of the fixed remediation catalogue below; re-applies `enforce_continuous` items on drift, rate-limited; records the previous value before every change | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` |
 | `firewall` | hostfw | Managed host firewall (Falcon Firewall Management and ManageEngine firewall policy replacement, decision 14): ordered rules and rule groups from the `firewall` section, enforced only by command in SecurityIQ-owned objects (WFP provider and sublayer, nft table `inet securityiq_firewall`, pf anchor `com.apple/010.com.securityiq.firewall`); automatic rollback, audit mode, drift and blocked-connection events (`HOST-FIREWALL.md`) | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` |
+| `assist` | rassist | Remote assistance, **view only** (ManageEngine Endpoint Central Remote Control replacement, decision 14 batch D2; `REMOTE-ASSISTANCE.md`): after the logged-in user accepts a consent prompt, periodic PNG tiles of the changed parts of the screen go outbound to a relay in the access gateway over TLS 1.3 HTTP/2 with a pinned certificate, with an always-on-top indicator and Stop button; no input, files or commands. Windows only (helper started in the user's session) | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -314,6 +315,7 @@ and fails if a key is missing from the table of its section below.
 | `devicecontrol` | devctl lane | **refused** | `devctl-contracts.md` |
 | `config` | cfgenf lane | ignored | `cfgenf-contracts.md` |
 | `firewall` | hostfw lane | **refused** | `hostfw-contracts.md` |
+| `assist` | rassist lane | **refused** | `rassist-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -815,6 +817,29 @@ applied, and the automatic rollback. Drift (the table, anchor or filters
 removed or edited) is reported every 60 s as `firewall_status` `drift` and
 never repaired without a command. Mechanisms, isolation precedence and
 limits: `HOST-FIREWALL.md`.
+
+### `assist`
+
+Remote assistance, view only (decision 14, batch D2; `REMOTE-ASSISTANCE.md`).
+Unknown keys are **refused**: in particular there is no key that enables
+remote control, input, files or commands, and an attempt to add one refuses
+the whole section.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | `false`: `START_ASSIST_SESSION` fails ("disabled by policy"); turning it off ends a running session (`policy_disabled`) |
+| `relays` | `[]` | ≤ 8 relays (access gateways running the assist relay); `START_ASSIST_SESSION.relayId` must name one. Each needs all four keys below |
+| `relays.id` | — | `^[a-z0-9][a-z0-9._-]{0,63}$`, unique |
+| `relays.address` | — | `host:port` the device dials (outbound only) |
+| `relays.server_name` | — | DNS name or IP the relay's certificate must hold |
+| `relays.certificate_pem` | — | The relay's own certificate: the **only** trust root for that connection (TLS 1.3, ALPN h2, `module.GatewayDialer`) |
+| `max_fps` | 2 | Frames per second while streaming; 1–5, clamped |
+| `consent_timeout_seconds` | 60 | 15–300, clamped; no answer in time is `timeout` (declined) |
+| `max_session_minutes` | 60 | 1–240, clamped; a START whose `endsAt` is further away is refused |
+
+Only one session runs at a time per device. Nothing is captured before the
+user accepts. The module keeps the session ids it has used under its
+StateDir (a START with a used `sessionId` fails).
 
 ## Command support by OS
 
