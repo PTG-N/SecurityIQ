@@ -104,6 +104,8 @@ jobs:
         with:
           go-version-file: agent/securityiq-agent/go.mod
       - run: go test -count=1 ./...
+      - name: host firewall applies real WFP filters on this disposable runner (batch F2)
+        run: go test -count=1 -v -run 'TestWFPEnforcerOnDisposableRunner' ./internal/modules/firewall/
 
   windows-scripts:
     # The Windows scripts we ship must parse under Windows PowerShell 5.1,
