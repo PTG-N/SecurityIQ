@@ -16,6 +16,7 @@ import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
+	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/posture"
@@ -97,16 +98,17 @@ func policyKeys(t reflect.Type, prefix string, out *[]string) {
 func TestPolicyKeysDocumented(t *testing.T) {
 	doc := contractsDoc(t)
 	structs := map[string]interface{}{
-		"posture":   posture.Config{},
-		"telemetry": telemetry.Config{},
-		"respond":   respond.Config{},
-		"prevent":   prevent.Policy{},
-		"inventory": inventory.Policy{},
-		"patch":     patch.Config{},
-		"software":  software.Config{},
-		"collect":   collect.Policy{},
-		"access":    access.Config{},
-		"webfilter": webfilter.Config{},
+		"posture":       posture.Config{},
+		"telemetry":     telemetry.Config{},
+		"respond":       respond.Config{},
+		"prevent":       prevent.Policy{},
+		"inventory":     inventory.Policy{},
+		"patch":         patch.Config{},
+		"software":      software.Config{},
+		"collect":       collect.Policy{},
+		"access":        access.Config{},
+		"webfilter":     webfilter.Config{},
+		"devicecontrol": devicecontrol.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
@@ -169,6 +171,11 @@ var commandSupport = map[command.Type]struct {
 	command.RefreshPolicy:     {"agent", all},
 	command.ApplyDNSFilter:    {"webfilter", all},
 	command.RemoveDNSFilter:   {"webfilter", all},
+	// Device control: macOS answers each command (monitor + eject only).
+	command.ApplyDeviceControl:     {"devicecontrol", all},
+	command.RemoveDeviceControl:    {"devicecontrol", all},
+	command.AllowDeviceTemporarily: {"devicecontrol", all},
+	command.RevokeDeviceException:  {"devicecontrol", all},
 }
 
 var (

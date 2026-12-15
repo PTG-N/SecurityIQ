@@ -43,11 +43,17 @@ jobs:
       SIQ_OUTSIDE_URL: http://10.200.2.1:18080/
       SIQ_MARKER_DIR: /tmp/siq-marker
       SIQ_OUT: e2e-out
+      # Device control (decision 14 F1): the CI agent reads simulated USB
+      # devices from here (devctlfixture build tag; release builds cannot).
+      SIQ_DEVCTL_DIR: /tmp/siq-devctl
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: agent/securityiq-agent/go.mod
 
       - name: agent network namespace (veth to the host) and an "outside" host
         run: |
@@ -111,14 +117,27 @@ jobs:
           sudo chmod -R a+rX deploy/local-pilot/.state/vuln-bundles
           ls -lR deploy/local-pilot/.state/vuln-bundles
 
+      - name: build the CI agent with the device-control fixture (no real USB device)
+        working-directory: agent/securityiq-agent
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/devctl-agent"
+          CGO_ENABLED=0 go build -tags devctlfixture -trimpath \
+            -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=local-pilot-devctl" \
+            -o "$RUNNER_TEMP/devctl-agent/securityiq-agent-linux-amd64" ./cmd/agent
+          mkdir -p "$SIQ_DEVCTL_DIR"
+          echo '[]' > "$SIQ_DEVCTL_DIR/devices.json"
+
       - name: run the Linux agent (as root, in the namespace) against the proxy
         run: |
           set -eu
           kit=deploy/local-pilot/.state/agent
           sudo mkdir -p /var/tmp/siq-agent-state
           token="$(cat deploy/local-pilot/.state/enrolment-token.txt)"
-          sudo nohup ip netns exec "$SIQ_NETNS" env SECURITYIQ_ENROLMENT_SECRET="$token" \
-            "$PWD/$kit/securityiq-agent-linux-amd64" serve --server "$SIQ_PROXY_URL" \
+          # The kit's agent built with the devctlfixture tag (previous step);
+          # everything else is the same binary the pilot hands out.
+          sudo nohup ip netns exec "$SIQ_NETNS" env SECURITYIQ_ENROLMENT_SECRET="$token" SECURITYIQ_DEVCTL_FIXTURE="$SIQ_DEVCTL_DIR" \
+            "$RUNNER_TEMP/devctl-agent/securityiq-agent-linux-amd64" serve --server "$SIQ_PROXY_URL" \
             --ca "$PWD/$kit/ca.pem" --rules "$PWD/$kit/rules/baseline.json" --state /var/tmp/siq-agent-state \
             > agent.log 2>&1 &
           sleep 10
@@ -180,6 +199,17 @@ jobs:
               `### CVE matching\n\n- ${f.vuln_id} on ${f.device_id}: ${f.component} ${f.installed_version} -> ${f.fixed_version}, ${f.severity}, confidence ${f.confidence}; agent inventory ${c.inventory.row_count} items\n`);
           '
 
+      - name: decision 14 F1 - device control block, exception, expiry, break glass (simulated device)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const d = JSON.parse(fs.readFileSync(`${process.env.SIQ_OUT}/device-control.json`, "utf8"));
+            console.log(JSON.stringify(d, null, 2));
+            if (Object.keys(d.after_break_glass.blocked || {}).length) { console.log("::error::blocks left after break glass"); process.exit(1); }
+            if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              `### Device control (simulated USB device)\n\n- APPLY: ${d.apply.detail}\n- exception ${d.exception.action_key} on ${d.exception.device} until ${d.exception.expires_at}, expired and re-blocked; break glass removed every block\n`);
+          '
+
       - name: scripts/local-pilot.sh status
         if: always()
         run: scripts/local-pilot.sh status || true
@@ -188,6 +218,7 @@ jobs:
         if: always()
         run: |
           echo "::group::agent"; sudo cat agent.log || true; echo "::endgroup::"
+          echo "::group::device-control fixture"; sudo cat "$SIQ_DEVCTL_DIR/enforcement.json" "$SIQ_DEVCTL_DIR/devices.json" || true; echo "::endgroup::"
           for s in agentproxy security-api migrate security-web postgres local-pilot-init access-gateway access-app; do
             echo "::group::$s"
             docker compose -f deploy/local-pilot/docker-compose.yml --profile access logs --no-color --tail 400 "$s" 2>&1 | grep -v ' query: ' | tail -n 300 || true

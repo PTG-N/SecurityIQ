@@ -69,6 +69,33 @@ describe('access_connection and web_block (decision 14)', () => {
   });
 });
 
+describe('device events (schema 2.4.0, decision 14 batch F1)', () => {
+  const device = { vendor_id: '0781', product_id: '5581', serial: '4C530001', device_class: 'mass_storage', bus: 'usb' };
+  const ev = (over: Record<string, unknown>) => ({ ...base, process: undefined, module: 'devicecontrol', ...over });
+  it('accept a valid device payload', () => {
+    for (const t of ['device_connect', 'device_blocked', 'device_disconnect']) {
+      expect(validateEvent(ev({ event_type: t, device, response_status: 'blocked' }), DEV)).toEqual([]);
+    }
+    // macOS mount events from telemetry carry no device payload.
+    expect(validateEvent(ev({ event_type: 'device_connect', module: 'telemetry', raw_event: { action: 'mount' } }), DEV)).toEqual([]);
+  });
+  it.each([
+    [{ event_type: 'device_blocked' }, /device_blocked requires device/],
+    [{ event_type: 'device_disconnect' }, /device_disconnect requires device/],
+    [{ event_type: 'device_connect', device: { ...device, vendor_id: '0781X' } }, /vendor_id/],
+    [{ event_type: 'device_connect', device: { ...device, product_id: '55AB' } }, /product_id/],
+    [{ event_type: 'device_blocked', device: { ...device, device_class: 'usb_stick' } }, /device_class/],
+    [{ event_type: 'device_blocked', device: { ...device, bus: 'firewire' } }, /device\.bus/],
+    [{ event_type: 'device_blocked', device: 'x' }, /device must be an object/],
+  ])('rejects %j', (over, re) => {
+    expect(validateEvent(ev(over), DEV).join('; ')).toMatch(re);
+  });
+  it('keep the device in metadata.agent', () => {
+    const row = toSecurityEventRow(ev({ event_type: 'device_blocked', device }) as any, { tenantId: 't', schemaVersion: '2.4.0', agentVersion: 'v' });
+    expect((row.metadata as any).agent.device).toEqual(device);
+  });
+});
+
 describe('toSecurityEventRow', () => {
   it('maps onto security_event columns without inventing values', () => {
     const row = toSecurityEventRow({

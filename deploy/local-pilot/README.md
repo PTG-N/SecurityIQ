@@ -273,3 +273,20 @@ SIQ_GATEWAY_TOKEN=<token> SIQ_GATEWAY_CODE=<code> SIQ_GATEWAY_NAMES=<this machin
 Agents then reach the app only through their local proxy
 (`curl --socks5-hostname 127.0.0.1:1080 http://app.siq-internal.test:8080/`).
 Design: `docs/agent/ZTNA-SWG-DESIGN.md`.
+
+## Device control (decision 14, batch F1)
+
+Console → **Device Control**. Save a policy (for example *USB storage:
+block*), then **Publish** to the device group: publishing sends each device
+a signed `APPLY_DEVICE_CONTROL`, and only that command makes the agent
+enforce. On a Windows or Linux VM, plug in a USB stick: it appears under
+*Devices* and *Blocks*. Request a temporary exception under *Exceptions*;
+a second user (pilot-approver) approves it, then *Send to endpoint*. The
+endpoint ends it at the expiry by itself. *Break glass* on the *Devices* tab
+removes all enforcement from one endpoint. On macOS a blocked disk is
+ejected only after it mounts (no pre-mount block).
+
+The CI end-to-end test does not use a real USB device: it builds the agent
+with the `devctlfixture` tag and feeds it simulated devices through
+`SECURITYIQ_DEVCTL_FIXTURE` (the agents the pilot hands out are built
+without that tag and ignore the variable). Design: `docs/agent/DEVICE-CONTROL.md`.

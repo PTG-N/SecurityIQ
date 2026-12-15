@@ -36,7 +36,9 @@ export type ActionType =
   | 'INSTALL_SOFTWARE'
   | 'UNINSTALL_SOFTWARE'
   | 'INSTALL_PATCHES'
-  | 'COLLECT_ARTEFACT';
+  | 'COLLECT_ARTEFACT'
+  // ── Device control (decision 14 F1; docs/agent/DEVICE-CONTROL.md) ─────────
+  | 'ALLOW_DEVICE_TEMPORARILY';
 
 export type ExecutionMode =
   | 'mdm_delegate' | 'edr_delegate' | 'network_delegate'
@@ -59,7 +61,11 @@ export interface ParameterSpec {
     /** An id from an approved catalogue (agent KindCatalogID). Never a path or URL. */
     | 'catalog_id'
     /** Comma-separated catalogue ids (agent KindIDList), e.g. patch ids. */
-    | 'catalog_id_list';
+    | 'catalog_id_list'
+    /** Unix seconds (agent KindUnixTime), e.g. an expiry. */
+    | 'unix_time'
+    /** "vvvv:pppp" or "vvvv:pppp:serial" (agent KindUSBDevice). */
+    | 'usb_device_id';
   required: boolean;
   description: string;
 }
@@ -443,6 +449,24 @@ export const ACTION_CATALOGUE: Record<ActionType, ActionSpec> = {
     ],
     userImpact: 'Usually none visible. Data from the device, which may include personal data, is copied to SecurityIQ.',
   },
+
+  ALLOW_DEVICE_TEMPORARILY: {
+    type: 'ALLOW_DEVICE_TEMPORARILY',
+    label: 'Allow a USB device temporarily',
+    description: 'Let one USB device (vendor:product[:serial]) be used on one endpoint until the expiry, despite device control.',
+    mode: 'agent_operation',
+    capability: 'response:execute',
+    // REVOKE_DEVICE_EXCEPTION ends it early, and the agent removes it at
+    // expiresAt by itself, online or offline.
+    reversible: true,
+    blastRadius: 'device',
+    maxAutomationLevel: 'one_click_approve',
+    parameters: [
+      { name: 'device', type: 'usb_device_id', required: true, description: 'USB vendor:product, optionally :serial (lowercase hex ids)' },
+      { name: 'expiresAt', type: 'unix_time', required: true, description: 'When the exception ends (Unix seconds)' },
+    ],
+    userImpact: 'The named device works on that endpoint until the expiry. Data can be copied to or from it in that time.',
+  },
 };
 
 export function isKnownAction(value: string): value is ActionType {
@@ -466,6 +490,8 @@ const PATTERNS: Record<string, RegExp> = {
   ip: /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+$/,
   domain: /^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/,
   path: /^(\/|[A-Za-z]:\\).+/,
+  unix_time: /^\d{10}$/,
+  usb_device_id: /^[0-9a-f]{4}:[0-9a-f]{4}(:[A-Za-z0-9._-]{1,64})?$/,
 };
 
 /**
@@ -503,7 +529,7 @@ export function validateAction(
       if (Number.isNaN(Number(value))) errors.push(`Parameter '${p.name}' must be a number.`);
       continue;
     }
-    if ((p.type === 'catalog_id' || p.type === 'catalog_id_list') && typeof value !== 'string') {
+    if ((p.type === 'catalog_id' || p.type === 'catalog_id_list' || p.type === 'usb_device_id' || p.type === 'unix_time') && typeof value !== 'string') {
       // String(['a','b']) would read as "a,b" here and reach the agent as JSON.
       errors.push(`Parameter '${p.name}' must be a string.`);
       continue;
