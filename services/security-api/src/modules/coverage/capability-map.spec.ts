@@ -18,10 +18,12 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
       .toEqual(new Set(['CrowdStrike Falcon', 'Zscaler', 'ManageEngine Endpoint Central']));
   });
 
-  it('keeps vulnerability scanning as a gap with a decision pending', () => {
-    expect(find('Falcon Spotlight').status).toBe('gap');
-    expect(find('Falcon Spotlight').decisionPending).toBe(true);
-    expect(find('Falcon Spotlight').shortfall).toMatch(/CVE matching is not built yet/);
+  it('marks vulnerability management covered by CVE matching plus the network scanner, with the honest gaps', () => {
+    expect(find('Falcon Spotlight')).toMatchObject({ status: 'covered', decisionPending: false });
+    expect(find('Falcon Spotlight').securityIq).toMatch(/CVE matching/);
+    expect(find('Falcon Spotlight').securityIq).toMatch(/Network scanner/);
+    expect(find('Falcon Spotlight').shortfall).toMatch(/TCP only/);
+    expect(find('Falcon Spotlight').shortfall).toMatch(/not .*run on real fleet machines/);
   });
 
   it('claims ZTNA/SWG only as partial, naming what the incumbent does that we do not (decision 14)', () => {
@@ -50,7 +52,7 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
   it('summarises honestly', () => {
     const s = coverageSummary();
     expect(s.covered + s.partial + s.gap + s.outOfScope).toBe(s.totalModules);
-    expect(s.decisionPending).toBeGreaterThanOrEqual(2);
+    expect(s.decisionPending).toBeGreaterThanOrEqual(1);
     expect(s.fullyCoveredPct).toBeLessThan(50);
   });
 });

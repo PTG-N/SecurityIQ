@@ -1,0 +1,56 @@
+{
+  "DocumentTitle": {"Value": "January 2024 Security Updates"},
+  "DocumentType": {"Value": "Security Update"},
+  "DocumentTracking": {"Identification": {"ID": {"Value": "2024-Jan"}, "Alias": {"Value": "2024-Jan"}}, "Status": 2, "Version": "1.0",
+    "InitialReleaseDate": "2024-01-09T08:00:00", "CurrentReleaseDate": "2024-01-31T08:00:00"},
+  "ProductTree": {
+    "Branch": [{"Items": [{"Items": [
+      {"ProductID": "12242", "Value": "Windows 11 Version 23H2 for x64-based Systems"},
+      {"ProductID": "12243", "Value": "Windows 11 Version 23H2 for ARM64-based Systems"},
+      {"ProductID": "10951", "Value": "Windows Server 2022"},
+      {"ProductID": "10952", "Value": "Windows Server 2022 (Server Core installation)"},
+      {"ProductID": "11762", "Value": "Microsoft Office LTSC 2021 for 64-bit editions"}
+    ], "Type": 2, "Name": "Microsoft"}], "Type": 0, "Name": "Microsoft"}],
+    "FullProductName": [
+      {"ProductID": "12242", "Value": "Windows 11 Version 23H2 for x64-based Systems"},
+      {"ProductID": "12243", "Value": "Windows 11 Version 23H2 for ARM64-based Systems"},
+      {"ProductID": "10951", "Value": "Windows Server 2022"},
+      {"ProductID": "10952", "Value": "Windows Server 2022 (Server Core installation)"},
+      {"ProductID": "11762", "Value": "Microsoft Office LTSC 2021 for 64-bit editions"}
+    ]
+  },
+  "Vulnerability": [
+    {
+      "Title": {"Value": "Microsoft Message Queuing (MSMQ) Remote Code Execution Vulnerability"},
+      "CVE": "CVE-2024-20700",
+      "Threats": [{"Description": {"Value": "Critical"}, "ProductID": ["12242", "12243", "10951", "10952"], "Type": 3}],
+      "CVSSScoreSets": [{"BaseScore": 7.5, "TemporalScore": 6.5, "Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C", "ProductID": ["12242", "12243", "10951", "10952"]}],
+      "Remediations": [
+        {"Description": {"Value": "5034123"}, "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5034123", "Supercedence": "5033375",
+         "ProductID": ["12242", "12243"], "Type": 2, "SubType": "Security Update", "FixedBuild": "10.0.22631.3007", "RestartRequired": {"Value": "Yes"}},
+        {"Description": {"Value": "5034129"}, "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5034129", "Supercedence": "5033118",
+         "ProductID": ["10951", "10952"], "Type": 2, "SubType": "Security Update", "FixedBuild": "10.0.20348.2227"},
+        {"Description": {"Value": "Release Notes"}, "URL": "https://support.microsoft.com", "ProductID": ["12242"], "Type": 5}
+      ]
+    },
+    {
+      "Title": {"Value": "Windows Kerberos Security Feature Bypass Vulnerability"},
+      "CVE": "CVE-2024-20674",
+      "Threats": [{"Description": {"Value": "Critical"}, "ProductID": ["12242", "10951"], "Type": 3}],
+      "CVSSScoreSets": [{"BaseScore": 9.0, "Vector": "CVSS:3.1/AV:A/AC:H/PR:N/UI:N/S:C/C:H/I:H/A:H", "ProductID": ["12242", "10951"]}],
+      "Remediations": [
+        {"Description": {"Value": "5034123"}, "ProductID": ["12242"], "Type": 2, "SubType": "Security Update", "FixedBuild": "10.0.22631.3007"},
+        {"Description": {"Value": "5034129"}, "ProductID": ["10951"], "Type": 2, "SubType": "Security Update", "FixedBuild": "10.0.20348.2227"}
+      ]
+    },
+    {
+      "Title": {"Value": "Microsoft Office Remote Code Execution Vulnerability"},
+      "CVE": "CVE-2024-20677",
+      "Threats": [{"Description": {"Value": "Important"}, "ProductID": ["11762"], "Type": 3}],
+      "CVSSScoreSets": [{"BaseScore": 7.8, "Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H", "ProductID": ["11762"]}],
+      "Remediations": [
+        {"Description": {"Value": "5002522"}, "ProductID": ["11762"], "Type": 2, "SubType": "Security Update"}
+      ]
+    }
+  ]
+}

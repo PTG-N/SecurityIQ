@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.2.0';
+export const EVENT_SCHEMA_VERSION = '2.3.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -24,7 +24,7 @@ export const EVENT_TYPES = [
   'logon', 'logoff',
   'device_connect', 'device_blocked',
   'detection', 'scan_result', 'response_action', 'patch_status', 'policy_drift',
-  'inventory_change',
+  'inventory_change', 'inventory_snapshot',
   // Private access and web filtering (decision 14, docs/agent/ZTNA-SWG-DESIGN.md).
   'access_connection', 'web_block',
   'agent_health', 'agent_tamper',
@@ -229,6 +229,15 @@ export const INVENTORY_HISTORY_TYPES: ReadonlySet<string> = new Set(['inventory_
 
 export function isInventoryHistory(eventType: unknown): boolean {
   return typeof eventType === 'string' && INVENTORY_HISTORY_TYPES.has(eventType);
+}
+
+/**
+ * `inventory_snapshot` (decision 14): one part of a full software inventory
+ * for CVE matching. Neither telemetry nor history: the parts go to the
+ * vuln-intel inventory store (vuln_inventory_part), never to security_event.
+ */
+export function isInventorySnapshot(eventType: unknown): boolean {
+  return eventType === 'inventory_snapshot';
 }
 
 const INVENTORY_CHANGES = new Set(['added', 'removed', 'changed', 'truncated']);

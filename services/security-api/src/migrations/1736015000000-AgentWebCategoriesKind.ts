@@ -7,8 +7,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * ADDITIVE ONLY: the release kind CHECK is WIDENED; every row valid before
  * stays valid.
  */
-export class AgentWebCategoriesKind1736010000000 implements MigrationInterface {
-  name = 'AgentWebCategoriesKind1736010000000';
+export class AgentWebCategoriesKind1736015000000 implements MigrationInterface {
+  name = 'AgentWebCategoriesKind1736015000000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`ALTER TABLE agent_artifact_release DROP CONSTRAINT agent_artifact_release_kind_ck`);

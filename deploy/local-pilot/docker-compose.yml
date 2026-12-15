@@ -147,8 +147,14 @@ services:
       # Local pilot only (wire/dev-identity.ts): test VMs have no CMDB owner,
       # business unit or zone, so the identity gate (>= 75) could never pass.
       AGENT_DEV_ASSUMED_IDENTITY: local pilot
+      # CVE matching (decision 14): offline feed bundles dropped in
+      # .state/vuln-bundles are offered to the admin; online downloads (NVD,
+      # OSV, MSRC, KEV: several GB) only when SIQ_VULN_FEED_ONLINE=true.
+      VULN_FEED_BUNDLE_DIR: /vuln-bundles
+      VULN_FEED_ONLINE: ${SIQ_VULN_FEED_ONLINE:-false}
     volumes:
       - ./.state/api:/state/api:ro
+      - ./.state/vuln-bundles:/vuln-bundles:ro
       - ./node:/local-pilot:ro
       - api-data:/data
     ports:

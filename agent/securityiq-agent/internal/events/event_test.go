@@ -2,6 +2,8 @@ package events
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -124,5 +126,25 @@ func TestAccessAndWebBlockTypes(t *testing.T) {
 		if err := e.Validate(); err != nil {
 			t.Errorf("%s: %v", typ, err)
 		}
+	}
+}
+
+// The schema version is the one CONTRACTS.md states (2.3.0: access_connection
+// and web_block, after 2.2.0's inventory_snapshot).
+func TestSchemaVersionDocumented(t *testing.T) {
+	if SchemaVersion != "2.3.0" {
+		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
+	}
+	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock} {
+		if !Known(typ) {
+			t.Errorf("%s is not a known type", typ)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docs", "agent", "CONTRACTS.md"))
+	if err != nil {
+		t.Skip("CONTRACTS.md not found")
+	}
+	if !strings.Contains(string(raw), "Version: event schema "+SchemaVersion) {
+		t.Errorf("CONTRACTS.md does not state event schema %s", SchemaVersion)
 	}
 }

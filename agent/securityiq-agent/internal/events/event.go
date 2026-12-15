@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.2.0"
+const SchemaVersion = "2.3.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -74,6 +74,10 @@ const (
 	// InventoryChange: a row added, removed or changed between two inventory
 	// sweeps. raw_event carries table, change, key, before, after.
 	InventoryChange Type = "inventory_change"
+	// InventorySnapshot: one part of a full software inventory (decision 14,
+	// CVE matching). raw_event carries snapshot_id, part, parts, os and rows;
+	// see docs/agent/CONTRACTS.md "Software inventory snapshot".
+	InventorySnapshot Type = "inventory_snapshot"
 
 	// Private access and web filtering (decision 14, batch Z;
 	// docs/agent/ZTNA-SWG-DESIGN.md). Both require network: the target of
@@ -93,7 +97,8 @@ var knownTypes = map[Type]bool{
 	RegistrySet: true, RegistryDelete: true,
 	Logon: true, Logoff: true,
 	DeviceConnect: true, DeviceBlocked: true,
-	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true, InventoryChange: true,
+	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true,
+	InventoryChange: true, InventorySnapshot: true,
 	AccessConnection: true, WebBlock: true,
 	AgentHealth: true, AgentTamper: true,
 }

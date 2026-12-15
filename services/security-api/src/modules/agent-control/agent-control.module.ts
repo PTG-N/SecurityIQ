@@ -106,6 +106,12 @@ import { AccessService } from './access/access.service';
     CommandKeyService,
     DeviceCaService,
   ],
-  exports: [AgentCommandService],
+  // AgentCommandService for the dispatcher. The rest for the network-scan
+  // module (decision 14): its scanner routes are agent-control routes
+  // (same guard, rate limits, command key) and scanners enrol here.
+  exports: [
+    AgentCommandService, AgentRequestGuard, AgentRateLimitService, AGENT_CONTROL_CONFIG, AgentAuditService,
+    CommandKeyService, AgentEnrolmentService,
+  ],
 })
 export class AgentControlModule {}

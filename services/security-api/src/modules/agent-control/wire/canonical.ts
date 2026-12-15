@@ -163,6 +163,8 @@ export const SIGNING_DOMAINS = [
   // Decision 14: the access policy document each gateway receives
   // (access/access-wire.ts, Go internal/accesspolicy).
   'securityiq-access-policy-v1',
+  // Decision 14: network-scanner jobs (network-scan/wire/scan-job.ts; WIRE.md "Scan job signature").
+  'securityiq-scan-job-v1',
 ] as const;
 
 export function hasSigningDomain(data: Buffer): boolean {

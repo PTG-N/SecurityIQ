@@ -451,7 +451,7 @@ device, so only the control plane stays reachable, as before.
 Proposal: `docs/agent/proposals/ztna-contracts.md`. Each lands in one
 commit with its proto change, docs and tests:
 
-1. Event types `access_connection` and `web_block` (schema 2.2.0; server
+1. Event types `access_connection` and `web_block` (schema 2.3.0, after the vuln lane's 2.2.0; server
    `wire/events.ts`).
 2. `ARTIFACT_KIND_WEB_CATEGORIES = 9`, readable through
    `module.VerifiedArtefacts`; server artefact kinds and release table.

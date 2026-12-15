@@ -10,7 +10,7 @@ Each item lands in its own commit with its proto change, docs and tests.
 
 - `internal/events/event.go`: `AccessConnection Type = "access_connection"`
   and `WebBlock Type = "web_block"`, both requiring `network` (the target or
-  the queried name). Schema version 2.2.0.
+  the queried name). Schema version 2.3.0 (2.2.0 is the vuln lane's `inventory_snapshot`).
 - Both are **essential** (not in `agentrt.Optional`): a denied connection or
   a block is a security decision, not bulk telemetry.
 - Server: `wire/events.ts` `EVENT_TYPES` and `EVENT_SCHEMA_VERSION`.

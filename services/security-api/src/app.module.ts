@@ -21,6 +21,7 @@ import { PolicyEngineModule } from './modules/policy-engine/policy-engine.module
 import { DataSecurityModule } from './modules/data-security/data-security.module';
 import { AiSecurityModule } from './modules/ai-security/ai-security.module';
 import { VulnerabilityModule } from './modules/vulnerability/vulnerability.module';
+import { NetworkScanModule } from './modules/network-scan/network-scan.module';
 import { GraphProjectionModule } from './modules/graph-projection/graph-projection.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { HuntingModule } from './modules/hunting/hunting.module';
@@ -33,6 +34,7 @@ import { ResponseModule } from './modules/response/response.module';
 import { RiskModule } from './modules/risk/risk.module';
 import { RulesModule } from './modules/rules/rules.module';
 import { ScoringModule } from './modules/scoring/scoring.module';
+import { VulnIntelModule } from './modules/vuln-intel/vuln-intel.module';
 
 @Module({
   imports: [
@@ -66,6 +68,7 @@ import { ScoringModule } from './modules/scoring/scoring.module';
     DataSecurityModule,
     AiSecurityModule,
     VulnerabilityModule,
+    NetworkScanModule,
     RiskModule,
     NotificationsModule,
     ResponseModule,
@@ -74,6 +77,7 @@ import { ScoringModule } from './modules/scoring/scoring.module';
     AlertsModule,
     HuntingModule,
     CorrelationModule,
+    VulnIntelModule,
     ReportingModule,
     AdminModule,
   ],

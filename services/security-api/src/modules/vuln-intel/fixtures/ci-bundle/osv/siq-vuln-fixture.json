@@ -1,0 +1,18 @@
+[
+  {
+    "schema_version": "1.6.0",
+    "id": "SIQ-TEST-2026-0001",
+    "modified": "2026-12-14T00:00:00Z",
+    "published": "2026-12-14T00:00:00Z",
+    "summary": "SYNTHETIC CI fixture: siq-vuln-fixture before 1.0-2 (not a real vulnerability)",
+    "details": "Used only by the local-pilot CI: the runner installs the empty package siq-vuln-fixture 1.0-1, the agent reports it, and the server must match this advisory.",
+    "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+    "affected": [
+      {"package": {"ecosystem": "Ubuntu:22.04:LTS", "name": "siq-vuln-fixture"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0-2"}]}]},
+      {"package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "siq-vuln-fixture"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0-2"}]}]},
+      {"package": {"ecosystem": "Ubuntu:26.04:LTS", "name": "siq-vuln-fixture"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0-2"}]}]},
+      {"package": {"ecosystem": "Debian:12", "name": "siq-vuln-fixture"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0-2"}]}]},
+      {"package": {"ecosystem": "Debian:13", "name": "siq-vuln-fixture"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0-2"}]}]}
+    ]
+  }
+]

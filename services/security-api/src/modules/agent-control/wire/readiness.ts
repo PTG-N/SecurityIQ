@@ -192,7 +192,10 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1735980000000-AgentDeviceGroupPolicy', marker: `${col('agent_policy', 'device_group')} AND ${col('device_agent', 'device_group')}` },
   { name: '1735990000000-AgentAutoQuarantine', marker: `to_regclass('public.agent_auto_quarantine') IS NOT NULL` },
   { name: '1736000000000-AgentHeartbeatIsolation', marker: col('agent_heartbeat', 'isolation_reported') },
-  { name: '1736010000000-AgentWebCategoriesKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_WEB_CATEGORIES') },
+  // Decision 14: the network scanner (network-scan module; its scanner routes are agent-control routes).
+  { name: '1736010000000-NetworkScan', marker: `to_regclass('public.network_scan_job') IS NOT NULL AND ${col('vulnerability', 'finding_type')}` },
+  { name: '1736014000000-VulnIntel', marker: `to_regclass('public.vuln_finding') IS NOT NULL AND to_regclass('public.vuln_inventory_part') IS NOT NULL` },
+  { name: '1736015000000-AgentWebCategoriesKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_WEB_CATEGORIES') },
   { name: '1736020000000-AgentDnsFilterCommands', marker: checkMentions('agent_command', 'APPLY_DNS_FILTER') },
   { name: '1736030000000-AccessZtna', marker: `to_regclass('public.access_gateway') IS NOT NULL AND to_regclass('public.access_rule') IS NOT NULL` },
 ];
