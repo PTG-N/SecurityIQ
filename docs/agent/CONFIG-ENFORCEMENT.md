@@ -301,7 +301,15 @@ The server issues `APPLY_CONFIG_BASELINE` to a device:
   15 minutes.
 
 Reconcile runs after every baseline or assignment change, and every 60 s
-for devices with fresh drift reports. `REVERT_CONFIG` is an explicit action
+for devices with fresh drift reports. A device that was reverted stays reverted: the
+server does not send the same baseline again. It sends the baseline again
+only when the baseline or the assignment changes, or when an operator
+dispatches it again (**Dispatch now**).
+
+A baseline that enforces a high-impact item goes to a device only as one
+approved command holding the device's **whole** baseline. The agent
+replaces its intents with each command, so splitting the baseline into an
+approved part and a direct part would make one command undo the other. `REVERT_CONFIG` is an explicit action
 (`config:write`, a reason required, audited). Neither command can be issued
 through the generic `POST devices/:id/commands` route.
 
