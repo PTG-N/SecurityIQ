@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.5.0';
+export const EVENT_SCHEMA_VERSION = '2.6.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -29,6 +29,8 @@ export const EVENT_TYPES = [
   'inventory_change', 'inventory_snapshot',
   // Private access and web filtering (decision 14, docs/agent/ZTNA-SWG-DESIGN.md).
   'access_connection', 'web_block',
+  // Configuration enforcement (decision 14, batch F3, docs/agent/CONFIG-ENFORCEMENT.md).
+  'config_change', 'config_drift',
   // Host firewall management (decision 14, docs/agent/HOST-FIREWALL.md).
   'firewall_block', 'firewall_status',
   'agent_health', 'agent_tamper',
@@ -147,6 +149,9 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
       break;
     case 'device_blocked': case 'device_disconnect':
       if (!dev) errs.push(`${e.event_type} requires device`);
+      break;
+    case 'config_change': case 'config_drift':
+      if (!rule || !str(rule.rule_id)) errs.push(`${e.event_type} requires rule.rule_id`);
       break;
     default:
       break;

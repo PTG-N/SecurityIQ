@@ -38,6 +38,8 @@ import { AgentKeyResignService } from './agent-key-resign.service';
 import { DeviceCaService } from './keys/device-ca.service';
 import { AccessAdminController, AccessGatewayController } from './access/access.controller';
 import { AccessService } from './access/access.service';
+import { ConfigAdminController } from './config/config.controller';
+import { ConfigEnforcementService } from './config/config.service';
 import { DeviceControlController } from './device-control/device-control.controller';
 import { DeviceControlService } from './device-control/device-control.service';
 import { FirewallAdminController } from './firewall/firewall.controller';
@@ -65,7 +67,9 @@ import { FirewallService } from './firewall/firewall.service';
   // Access*: private access and web filtering (decision 14, access/).
   // DeviceControl*: device control (decision 14 F1, device-control/); FirewallAdminController: host firewall (batch F2, firewall/).
   controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController,
-    DeviceControlController, FirewallAdminController],
+    DeviceControlController, FirewallAdminController,
+    // Configuration enforcement (decision 14, batch F3, config/).
+    ConfigAdminController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -92,6 +96,7 @@ import { FirewallService } from './firewall/firewall.service';
     { provide: AuditService, useExisting: SerialisedAuditService },
     AccessService,
     DeviceControlService,
+    ConfigEnforcementService,
     AgentArtefactUploadService,
     AgentArtifactReleaseService,
     AgentAuditService,

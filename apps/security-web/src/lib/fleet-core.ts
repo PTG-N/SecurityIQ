@@ -18,7 +18,9 @@ export const ADMIN = '/api/v1/agent-control/admin';
 // ── Server constants (copied; the server is the authority) ──────────────────
 
 /** agent-policy.service.ts POLICY_SECTIONS */
-export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'inventory', 'patch', 'software', 'collect', 'agent'] as const;
+export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'inventory', 'patch', 'software', 'collect', 'agent',
+  // Decision 14 (batch F3): configuration enforcement settings.
+  'config'] as const;
 /** agent-policy.service.ts MAX_POLICY_BYTES */
 export const MAX_POLICY_BYTES = 256 * 1024;
 /** wire/enrolment-tokens.ts */

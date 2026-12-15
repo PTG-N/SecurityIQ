@@ -16,6 +16,7 @@ import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
+	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/firewall"
 	"github.com/securityiq/agent/internal/modules/inventory"
@@ -110,6 +111,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"access":        access.Config{},
 		"webfilter":     webfilter.Config{},
 		"devicecontrol": devicecontrol.Config{},
+		"config":        cfgmod.Config{},
 		"firewall":      firewall.Config{},
 	}
 	consumers := map[string]bool{}
@@ -178,8 +180,11 @@ var commandSupport = map[command.Type]struct {
 	command.RemoveDeviceControl:    {"devicecontrol", all},
 	command.AllowDeviceTemporarily: {"devicecontrol", all},
 	command.RevokeDeviceException:  {"devicecontrol", all},
-	command.ApplyFirewallPolicy:    {"firewall", all},
-	command.RemoveFirewallPolicy:   {"firewall", all},
+	// Batch F3: configuration enforcement (CONFIG-ENFORCEMENT.md).
+	command.ApplyConfigBaseline:  {"config", all},
+	command.RevertConfig:         {"config", all},
+	command.ApplyFirewallPolicy:  {"firewall", all},
+	command.RemoveFirewallPolicy: {"firewall", all},
 }
 
 var (

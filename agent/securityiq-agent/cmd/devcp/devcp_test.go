@@ -22,6 +22,7 @@ import (
 	"github.com/securityiq/agent/internal/config"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
+	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/posture"
@@ -416,6 +417,7 @@ func TestExamplePoliciesAreValid(t *testing.T) {
 		"inventory": func(s json.RawMessage) error { _, err := inventory.ParsePolicy(s); return err },
 		"patch":     func(s json.RawMessage) error { return patch.New().ApplyPolicy(s) },
 		"software":  func(s json.RawMessage) error { return software.New().ApplyPolicy(s) },
+		"config":    func(s json.RawMessage) error { return cfgmod.New().ApplyPolicy(s) },
 	}
 	for _, f := range files {
 		sections, err := readPolicyFile(f)

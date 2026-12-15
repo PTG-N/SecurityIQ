@@ -290,3 +290,30 @@ The CI end-to-end test does not use a real USB device: it builds the agent
 with the `devctlfixture` tag and feeds it simulated devices through
 `SECURITYIQ_DEVCTL_FIXTURE` (the agents the pilot hands out are built
 without that tag and ignore the variable). Design: `docs/agent/DEVICE-CONTROL.md`.
+
+## Configuration enforcement (decision 14, batch F3)
+
+Console: **Configuration**. Design: `docs/agent/CONFIG-ENFORCEMENT.md`.
+
+1. **Baselines:** choose catalogue items, a mode for each and its bounded
+   parameters. Editing needs `config:write` (pilot-admin).
+2. **Assignments:** assign the baseline to the device group `local-pilot`.
+   The agent receives a signed `APPLY_CONFIG_BASELINE`. It checks each
+   change with its posture check, and puts the old value back if the check
+   does not pass.
+3. **Compliance:** an item is compliant only after the agent's post-check
+   passed.
+4. **Drift:** in the pilot policy, `config.drift_check_seconds` is 30.
+   Items in `enforce_continuous` mode are re-applied within about that time.
+5. **Revert:** a reason is required. It restores the values the agent found
+   before its first change.
+
+Items marked high impact (lockout policy, LSA protection, RDP NLA, sshd
+root login and passwords) are never sent directly. Propose them from the
+device view as a response action. pilot-approver approves them, as for
+isolation.
+
+The CI end-to-end test (`ci/e2e.mjs`) proves this on the Linux agent. It
+uses `linux.sysctl.send_redirects`, a per-network-namespace setting, so the
+runner itself is not changed: apply and check, re-enforce after a drift,
+then revert to the original value.

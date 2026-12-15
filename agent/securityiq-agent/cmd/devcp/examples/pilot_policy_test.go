@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/securityiq/agent/internal/events"
+	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/posture"
@@ -53,6 +54,7 @@ func TestPilotPolicy(t *testing.T) {
 		"inventory": {&inventory.Policy{}, func(s json.RawMessage) error { _, err := inventory.ParsePolicy(s); return err }},
 		"patch":     {&patch.Config{}, func(s json.RawMessage) error { return patch.New().ApplyPolicy(s) }},
 		"software":  {&software.Config{}, func(s json.RawMessage) error { return software.New().ApplyPolicy(s) }},
+		"config":    {&cfgmod.Config{}, func(s json.RawMessage) error { return cfgmod.New().ApplyPolicy(s) }},
 	}
 	for name, sec := range doc {
 		if strings.HasPrefix(name, "_") {

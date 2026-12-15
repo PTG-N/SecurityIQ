@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.5.0"
+const SchemaVersion = "2.6.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -89,6 +89,14 @@ const (
 	AccessConnection Type = "access_connection"
 	WebBlock         Type = "web_block"
 
+	// Configuration enforcement (decision 14, batch F3;
+	// docs/agent/CONFIG-ENFORCEMENT.md). Both require rule.rule_id: the
+	// posture check the remediation fixes. config_change reports one item of
+	// APPLY_CONFIG_BASELINE or REVERT_CONFIG (or a drift re-apply);
+	// config_drift reports a baseline item whose check stopped passing.
+	ConfigChange Type = "config_change"
+	ConfigDrift  Type = "config_drift"
+
 	// Host firewall management (decision 14, batch F2;
 	// docs/agent/HOST-FIREWALL.md). firewall_block requires network: the
 	// blocked (or, in audit mode, would-be blocked) connection.
@@ -111,6 +119,7 @@ var knownTypes = map[Type]bool{
 	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true,
 	InventoryChange: true, InventorySnapshot: true,
 	AccessConnection: true, WebBlock: true,
+	ConfigChange: true, ConfigDrift: true,
 	FirewallBlock: true, FirewallStatus: true,
 	AgentHealth: true, AgentTamper: true,
 }
@@ -333,6 +342,10 @@ func (e *Event) Validate() error {
 	case RegistrySet, RegistryDelete:
 		if e.Registry == nil || e.Registry.Key == "" {
 			errs = append(errs, string(e.Type)+" requires registry.registry_key")
+		}
+	case ConfigChange, ConfigDrift:
+		if e.Rule == nil || e.Rule.ID == "" {
+			errs = append(errs, string(e.Type)+" requires rule.rule_id")
 		}
 	case DeviceBlocked, DeviceDisconnect:
 		if e.Device == nil {

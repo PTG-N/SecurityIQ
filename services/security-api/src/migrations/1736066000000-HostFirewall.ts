@@ -14,8 +14,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * ADDITIVE ONLY: two new tables with FORCED row-level security and an
  * index on security_event for the two firewall event types.
  */
-export class HostFirewall1736054000000 implements MigrationInterface {
-  name = 'HostFirewall1736054000000';
+export class HostFirewall1736066000000 implements MigrationInterface {
+  name = 'HostFirewall1736066000000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`

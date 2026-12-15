@@ -50,6 +50,14 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     }
   });
 
+  it('claims configuration management only as partial, with the catalogue and run limits named (batch F3)', () => {
+    const c = find('Configuration Management');
+    expect(c).toMatchObject({ status: 'partial', decisionPending: false, incumbent: 'ManageEngine Endpoint Central' });
+    expect(c.agentModules).toEqual(['config', 'posture']);
+    for (const gap of [/fixed catalogue of 30/, /Group Policy and MDM/, /report-only/, /CI Windows Server VM only/, /not as root/]) expect(c.shortfall).toMatch(gap);
+    expect(find('Endpoint Central (Endpoints)').shortfall).not.toMatch(/No configuration management/);
+  });
+
   it('claims host firewall management only as partial, naming the gaps (decision 14, batch F2)', () => {
     const f = find('Falcon Firewall Management');
     expect(f).toMatchObject({ status: 'partial', decisionPending: false });
@@ -65,7 +73,7 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
 
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter', 'devicecontrol', 'firewall']);
+      'access', 'webfilter', 'devicecontrol', 'config', 'firewall']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

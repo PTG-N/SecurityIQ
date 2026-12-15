@@ -348,13 +348,13 @@ Each lands in its own commit with its proto change, docs and tests
 (proposal: `docs/agent/proposals/hostfw-contracts.md`):
 
 1. Event types `firewall_block` (requires `network`) and `firewall_status`;
-   event schema 2.5.0. Server `wire/events.ts`.
+   event schema 2.6.0. Server `wire/events.ts`.
 2. Commands `APPLY_FIREWALL_POLICY {policySha256: sha256}` and
    `REMOVE_FIREWALL_POLICY`, owner `firewall`, no approval at the agent;
-   proto values 23 and 24; Go and server catalogues; the `agent_command`
+   proto values 25 and 26; Go and server catalogues; the `agent_command`
    type CHECK widened by a migration that adds the two values to whatever
    the constraint holds when it runs, listing every known type (device
-   control's included; it runs after device control's migrations).
+   control's and config's included; it runs after their migrations).
 3. Policy section `firewall` in `CONTRACTS.md` and the server's section
    list.
 

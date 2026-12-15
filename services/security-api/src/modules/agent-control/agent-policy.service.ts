@@ -27,6 +27,8 @@ export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'i
   'access', 'webfilter',
   // Decision 14 (batch F1): device control.
   'devicecontrol',
+  // Decision 14 (batch F3): configuration enforcement settings (the baseline itself is a command).
+  'config',
   // Decision 14 (batch F2): managed host firewall (docs/agent/HOST-FIREWALL.md).
   'firewall'];
 const MAX_POLICY_BYTES = 256 * 1024;

@@ -4,6 +4,7 @@ import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
+	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/firewall"
 	"github.com/securityiq/agent/internal/modules/inventory"
@@ -33,6 +34,7 @@ func laneModules() []module.Module {
 		access.New(),        // ztna lane (decision 14)
 		webfilter.New(),     // ztna lane (decision 14)
 		devicecontrol.New(), // devctl lane (decision 14, batch F1)
+		cfgmod.New(),        // cfgenf lane (decision 14, batch F3); serve.go wires its rule bundle and posture trigger
 		firewall.New(),      // hostfw lane (decision 14, batch F2)
 	}
 }

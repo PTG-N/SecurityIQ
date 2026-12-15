@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.5.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `firewall_block` and `firewall_status`) · proto `securityiq.agent.v1`
+Version: event schema 2.6.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -20,6 +20,7 @@ code wins and this file is the bug.
 | `access` | ztna | Private access (ZPA replacement, decision 14): loopback HTTP/CONNECT proxy with PAC, SOCKS5 and per-app forwards; each connection is one HTTP/2 stream to an access gateway over mTLS (`ZTNA-SWG-DESIGN.md`) | — |
 | `webfilter` | ztna | Web filtering (ZIA replacement, decision 14): loopback DNS resolver with block and allow lists, signed categories, safe search and CNAME-cloaking checks; optional SNI-checking CONNECT proxy; no TLS interception | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` |
 | `devicecontrol` | devctl | Device control (Falcon Device Control and Device Control Plus replacement, decision 14 batch F1): USB and removable-media inventory and events; per-class allow / audit / read-only / block with allow lists, encrypted models and expiring exceptions, enforced only by command, in user mode (`DEVICE-CONTROL.md`) | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` |
+| `config` | cfgenf | Configuration enforcement (decision 14, batch F3; `CONFIG-ENFORCEMENT.md`): applies, verifies (by re-running the posture check) and reverts items of the fixed remediation catalogue below; re-applies `enforce_continuous` items on drift, rate-limited; records the previous value before every change | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` |
 | `firewall` | hostfw | Managed host firewall (Falcon Firewall Management and ManageEngine firewall policy replacement, decision 14): ordered rules and rule groups from the `firewall` section, enforced only by command in SecurityIQ-owned objects (WFP provider and sublayer, nft table `inet securityiq_firewall`, pf anchor `com.apple/010.com.securityiq.firewall`); automatic rollback, audit mode, drift and blocked-connection events (`HOST-FIREWALL.md`) | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
@@ -116,6 +117,8 @@ use is one chunk whatever the size.
 | `inventory_snapshot` | — (`raw_event` as in "Software inventory snapshot" below; severity `info`) | inventory |
 | `access_connection` | `network` (the target: `domain` or `destination_ip`, `destination_port`, `protocol: tcp`) | access, accessgw (one per connection; `response_status` `allowed` \| `blocked`; `raw_event.decision`, `reason`, `app_id`, `gateway_id`, `rule_id`, `bytes_up`, `bytes_down`, `duration_ms`; the gateway adds `decided_by: "gateway"` and `client_device_id`) |
 | `web_block` | `network` (`domain` the blocked name, `protocol` `dns` \| `tls`) | webfilter (`response_status` `blocked`; `raw_event.method` `dns` \| `sni` \| `connect`, `reason` `block_list` \| `category` \| `cname`, `category`, `qtype`; at most one per name and reason per minute) |
+| `config_change` | `rule.rule_id` (the posture check the remediation fixes) | config (one per baseline item applied, verified or reverted: `raw_event.remediation_id`, `mode`, `outcome` `applied` \| `compliant` \| `audit_pass` \| `audit_fail` \| `failed` \| `not_applicable` \| `unsupported` \| `reverted` \| `nothing_to_revert`, `post_check` `pass` \| `fail` \| `error` \| `not_applicable`, `rolled_back`, `reason`, `command_id`, `trigger` `command` \| `drift`; `response_status` `allowed` or `failed`) |
+| `config_drift` | `rule.rule_id` | config (a baseline item whose check stopped passing: `raw_event.remediation_id`, `mode`, `reapplied` true \| false, `outcome` of the re-apply, `reason` `enforce_once` \| `audit` \| `rate_limited` \| `unsafe` \| `failed`; severity of the check) |
 | `firewall_block` | `network` (`direction`, `protocol`, remote and local address and port) | firewall (`response_status` `blocked`, or `detected` for a would-be block in audit mode; `rule.rule_id` the matching rule or `default_inbound`; `raw_event.mode` `enforce` \| `audit`, `source` `nflog` \| `simulated`; at most one per rule, direction, remote address and local port per minute, and `log_rate_per_second`) |
 | `firewall_status` | — (`raw_event.state` `applied` \| `removed` \| `rolled_back` \| `drift` \| `refused` \| `failed`, `policy_sha256`, `mode`, `method`, `rules_total`, `rules_applied`, `rules_skipped`, `default_inbound`, `command_id`, `reason`, `drift`, `guard_until`; severity `high` for `drift`, `rolled_back` and `failed`) | firewall (on every change and hourly while applied; HOST-FIREWALL.md section 7) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
@@ -203,10 +206,10 @@ pressure, and has its own rate limits.
 - Response actions and reversals need `approval_ref` (the decision-gate
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
-  `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `APPLY_FIREWALL_POLICY`
-  and `REMOVE_FIREWALL_POLICY` do not (the control plane requires a second
-  person for a firewall rollout to more than one device, and issues the
-  two firewall commands only from a rollout).
+  `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
+  `APPLY_FIREWALL_POLICY` and `REMOVE_FIREWALL_POLICY` do not (the control
+  plane requires a second person for a firewall rollout to more than one
+  device, and issues the two firewall commands only from a rollout).
   `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
   person, approved by another, single use).
 - Device control (decision 14 F1): `APPLY_DEVICE_CONTROL.policySha256` is the
@@ -217,6 +220,17 @@ pressure, and has its own rate limits.
   serial `[A-Za-z0-9._-]{1,64}`). `ALLOW_DEVICE_TEMPORARILY.expiresAt` must
   be in the future and at most 7 days ahead; the agent lifts the exception
   at that time by its own clock, online or offline.
+  `APPLY_CONFIG_BASELINE` needs it only when it enforces a high-impact
+  remediation ("Configuration remediation catalogue"): the Verifier accepts
+  it either way, the config module refuses such an item without one, and
+  the server signs one only from an approved response action whose
+  parameters are exactly the command's.
+- `APPLY_CONFIG_BASELINE.items` has kind `config_items`
+  (`command.KindConfigItems`, `command.ParseConfigItems`): `id=mode[,name:value]*`
+  joined by `;`; 1–64 items, ≤ 4096 bytes, unique catalogue ids, mode
+  `audit` \| `enforce_once` \| `enforce_continuous`, ≤ 8 parameters per item
+  named `[a-z][a-z0-9_]{0,31}` with values of 1–9 decimal digits. The
+  server mirror is `parseConfigItems` in `wire/catalogue.ts`.
 - `APPLY_FIREWALL_POLICY.policySha256` (kind `sha256`) is the SHA-256 of the
   exact `firewall` section bytes the command may enforce; the module
   refuses any other candidate (`HOST-FIREWALL.md` section 3).
@@ -279,6 +293,7 @@ and fails if a key is missing from the table of its section below.
 | `access` | ztna lane | ignored | `ztna-contracts.md` |
 | `webfilter` | ztna lane | ignored | `ztna-contracts.md` |
 | `devicecontrol` | devctl lane | **refused** | `devctl-contracts.md` |
+| `config` | cfgenf lane | ignored | `cfgenf-contracts.md` |
 | `firewall` | hostfw lane | **refused** | `hostfw-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
@@ -661,6 +676,69 @@ cannot separate, the system disk, a Bluetooth adapter on Linux and macOS)
 → unexpired exception → `allow_list` → `encrypted_models` → `classes` /
 `default_action`.
 
+### `config`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `true` | `false`: `APPLY_CONFIG_BASELINE` fails and drift is not checked (health `disabled`); `REVERT_CONFIG` still works |
+| `drift_check_seconds` | 300 | Clamped to 15–86400; jittered ±10 %; each sweep checks every item of the last baseline and is skipped while over budget |
+| `max_reapply_per_hour` | 4 | Clamped to 1–60; re-applies of one `enforce_continuous` item in any rolling hour. Beyond it: one `config_drift` with `reason: rate_limited` per window, health `degraded` |
+
+The baseline itself is not policy: it arrives only in the signed
+`APPLY_CONFIG_BASELINE` (the device's whole baseline; it replaces the
+previous one). State is `config-state.json` under the module StateDir:
+the intents (items, their command id and approval reference) and the
+records (the value found before the first change of each remediation,
+written and fsynced before the change; kept across re-applies, removed by a
+successful revert). A corrupt state file makes the module `failed` and
+every command fails without changing anything.
+
+#### Configuration remediation catalogue
+
+Closed and fixed in code (`internal/modules/config/catalogue.go`); each
+entry is verified by its posture check (`rules/baseline.json`). Parameters
+are bounded integers; defaults in parentheses. Item outcomes: `applied`,
+`compliant` (check passes and the value already is the target),
+`audit_pass`, `audit_fail`, `failed` (with `rolled_back` when the change
+was undone because the check did not pass), `not_applicable`,
+`unsupported` (id unknown to this agent), `reverted`, `nothing_to_revert`.
+An item out of bounds, with an undeclared parameter, or a report-only item
+in an enforce mode refuses the whole command; so does a **high** item in an
+enforce mode without `approval_ref`.
+
+| Remediation | Check | OS | Impact | Parameters | Change |
+| --- | --- | --- | --- | --- | --- |
+| `win.firewall.profiles` | EP-FW-002 | windows | low | — | Domain, Private and Public profiles on (`netsh advfirewall set <profile> state on`); refused when a profile blocks outbound by default |
+| `win.smb1.disabled` | EP-CFG-W-SMB1 | windows | low | — | `LanmanServer\Parameters\SMB1 = 0` |
+| `win.lsa.protection` | EP-CFG-W-LSA | windows | **high** | — | `Control\Lsa\RunAsPPL = 1` (reboot) |
+| `win.screen_lock.timeout` | EP-CFG-W-LOCK | windows | low | `seconds` 60–900 (600) | `Policies\System\InactivityTimeoutSecs` |
+| `win.defender.realtime` | EP-CFG-W-DEFENDER | windows | low | — | Removes `DisableRealtimeMonitoring` policy; not applicable without an active Defender |
+| `win.rdp.nla` | EP-CFG-W-RDPNLA | windows | **high** | — | `RDP-Tcp\UserAuthentication = 1` |
+| `win.guest.disabled` | EP-CFG-W-GUEST | windows | low | — | Disables the RID 501 account (not on domain controllers) |
+| `win.account_policy.password` | EP-CFG-W-PWD | windows | low | `min_length` 8–14 (12), `history` 0–24 (10), `max_age_days` 0 or 30–365 (0) | `NetUserModalsSet` level 0 (not on domain controllers) |
+| `win.account_policy.lockout` | EP-CFG-W-LOCKOUT | windows | **high** | `threshold` 5–50 (10), `duration_minutes` 15–1440 (15), `window_minutes` 15–1440 (15), window ≤ duration | `NetUserModalsSet` level 3 (not on domain controllers) |
+| `win.audit_policy.baseline` | EP-CFG-W-AUDIT | windows | low | — | Success and failure for the 12 subcategories in `cfgfacts.AuditBaseline` (`AuditSetSystemPolicy`) |
+| `win.bitlocker.status` | EP-ENC-001-WIN | windows | low | — | Report only (`audit`) |
+| `linux.sshd.permit_root_login` | EP-CFG-L-SSHROOT | linux | **high** | — | Drop-in `00-securityiq-permitrootlogin.conf`, `sshd -t`, `systemctl try-reload-or-restart`; refused when root is the only admin with a shell |
+| `linux.sshd.password_auth` | EP-CFG-L-SSHPWD | linux | **high** | — | Drop-in `00-securityiq-passwordauth.conf`, same checks; refused when no admin has an `authorized_keys` |
+| `linux.unattended_upgrades` | EP-CFG-L-AUTOUPD | linux | low | — | `/etc/apt/apt.conf.d/90securityiq-unattended-upgrades`, or `systemctl enable --now dnf-automatic-install.timer` |
+| `linux.auditd.enabled` | EP-CFG-L-AUDITD | linux | low | — | `systemctl enable --now auditd.service` |
+| `linux.sysctl.send_redirects` | EP-CFG-L-SYSCTL-SR | linux | low | — | `net.ipv4.conf.all.send_redirects = 0` now and in `/etc/sysctl.d/90-securityiq-send-redirects.conf` |
+| `linux.sysctl.accept_redirects` | EP-CFG-L-SYSCTL-AR | linux | low | — | `net.ipv4.conf.all.accept_redirects = 0` now and in `/etc/sysctl.d/90-securityiq-accept-redirects.conf` |
+| `linux.sysctl.accept_source_route` | EP-CFG-L-SYSCTL-SRR | linux | low | — | `net.ipv4.conf.all.accept_source_route = 0` now and in `/etc/sysctl.d/90-securityiq-accept-source-route.conf` |
+| `linux.sysctl.tcp_syncookies` | EP-CFG-L-SYSCTL-SYN | linux | low | — | `net.ipv4.tcp_syncookies = 1` now and in `/etc/sysctl.d/90-securityiq-tcp-syncookies.conf` |
+| `linux.sysctl.icmp_echo_ignore_broadcasts` | EP-CFG-L-SYSCTL-ICMPB | linux | low | — | `net.ipv4.icmp_echo_ignore_broadcasts = 1` now and in `/etc/sysctl.d/90-securityiq-icmp-echo-ignore-broadcasts.conf` |
+| `linux.sysctl.log_martians` | EP-CFG-L-SYSCTL-MART | linux | low | — | `net.ipv4.conf.all.log_martians = 1` now and in `/etc/sysctl.d/90-securityiq-log-martians.conf` |
+| `linux.sysctl.kptr_restrict` | EP-CFG-L-SYSCTL-KPTR | linux | low | — | `kernel.kptr_restrict = 1` now and in `/etc/sysctl.d/90-securityiq-kptr-restrict.conf` |
+| `linux.sysctl.dmesg_restrict` | EP-CFG-L-SYSCTL-DMESG | linux | low | — | `kernel.dmesg_restrict = 1` now and in `/etc/sysctl.d/90-securityiq-dmesg-restrict.conf` |
+| `linux.sysctl.randomize_va_space` | EP-CFG-L-SYSCTL-ASLR | linux | low | — | `kernel.randomize_va_space = 2` now and in `/etc/sysctl.d/90-securityiq-randomize-va-space.conf` |
+| `linux.sysctl.protected_hardlinks` | EP-CFG-L-SYSCTL-HLINK | linux | low | — | `fs.protected_hardlinks = 1` now and in `/etc/sysctl.d/90-securityiq-protected-hardlinks.conf` |
+| `linux.sysctl.protected_symlinks` | EP-CFG-L-SYSCTL-SLINK | linux | low | — | `fs.protected_symlinks = 1` now and in `/etc/sysctl.d/90-securityiq-protected-symlinks.conf` |
+| `mac.firewall.enabled` | EP-FW-002 | darwin | low | — | `socketfilterfw --setglobalstate on` |
+| `mac.gatekeeper.enabled` | EP-CFG-M-GATEKEEPER | darwin | low | — | `spctl --global-enable` (`--master-enable` before macOS 15) |
+| `mac.auto_updates` | EP-CFG-M-AUTOUPD | darwin | low | — | `com.apple.SoftwareUpdate` `AutomaticCheckEnabled`, `AutomaticDownload`, `CriticalUpdateInstall` = true |
+| `mac.screen_lock` | EP-LOCK-006 | darwin | low | — | Report only (`audit`): needs a configuration profile |
+
 ### `firewall`
 
 | Key | Default | Rule |
@@ -742,6 +820,7 @@ statically.
 | `REFRESH_POLICY` | agent | yes | yes | yes |
 | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` | webfilter | yes (NRPT registry rule) | yes (systemd-resolved drop-in; `failed` without systemd-resolved) | yes (`networksetup` per network service) |
 | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` | devicecontrol | yes (device-installation and removable-storage policies, device node disable) | yes (USB sysfs `authorized`, `BLKROSET`, read-only remount) | yes, monitoring plus eject or read-only remount of a mounted disk **after** mount; other classes cannot be blocked (no Endpoint Security extension) |
+| `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` | config | yes (registry, netsh, NetUserModalsSet, AuditSetSystemPolicy) | yes (files under /etc, /proc/sys, systemctl) | yes (socketfilterfw, spctl, defaults) |
 | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` | firewall | yes (WFP provider and sublayer; not run on a VM) | yes (nftables table) | yes (pf anchor; not run on a Mac) |
 
 Within a supported command some catalogue ids are platform specific (for
