@@ -160,6 +160,9 @@ export const GOLDEN_ARTIFACT_BYTES =
 export const SIGNING_DOMAINS = [
   COMMAND_SIGNING_DOMAIN, POLICY_SIGNING_DOMAIN, ARTIFACT_SIGNING_DOMAIN, 'securityiq-software-manifest-v1',
   KEY_ROTATION_SIGNING_DOMAIN,
+  // Decision 14: the access policy document each gateway receives
+  // (access/access-wire.ts, Go internal/accesspolicy).
+  'securityiq-access-policy-v1',
   // Decision 14: network-scanner jobs (network-scan/wire/scan-job.ts; WIRE.md "Scan job signature").
   'securityiq-scan-job-v1',
 ] as const;

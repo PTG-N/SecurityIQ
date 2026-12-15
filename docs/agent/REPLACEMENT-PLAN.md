@@ -12,8 +12,8 @@ verification is tracked in STATUS.md.
 | Falcon Firewall Mgmt | Host firewall policy | — | Planned (batch F) |
 | Falcon Device Control | USB and removable media | — | Planned (batch F) |
 | Falcon OverWatch | Managed threat hunting | — | People, not software: SOC staffing |
-| Zscaler ZPA | Zero-trust app access | agent access client + gateway | **Building (batch Z)** |
-| Zscaler ZIA | Web filtering / SWG | agent DNS + SNI filter | **Building (batch Z)** |
+| Zscaler ZPA | Zero-trust app access | `access` module + `accessgw` gateway, signed per-connection policy (`ZTNA-SWG-DESIGN.md`) | Built on `lane/ztna` (batch Z): direct mode; relay (no inbound port) is phase 2. TCP and proxy-aware clients only; no VM run |
+| Zscaler ZIA | Web filtering / SWG | `webfilter` module: DNS filter, signed categories, safe search, optional SNI check | Built on `lane/ztna` (batch Z). No TLS inspection, DLP or CASB; no VM run |
 | Zscaler ZDX | Digital experience monitoring | — | Planned (batch D) |
 | Zscaler Browser Isolation | Remote browser isolation | — | Out of scope for now |
 | ManageEngine Endpoint Central | Patch | patch | Built |

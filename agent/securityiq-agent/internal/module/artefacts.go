@@ -12,12 +12,15 @@ const (
 	ArtefactPatchCatalogue = "ARTIFACT_KIND_PATCH_CATALOGUE"
 	ArtefactQueryCatalogue = "ARTIFACT_KIND_QUERY_CATALOGUE"
 	ArtefactHashSet        = "ARTIFACT_KIND_HASH_SET"
+	// ArtefactWebCategories: webfilter category lists (decision 14).
+	ArtefactWebCategories = "ARTIFACT_KIND_WEB_CATEGORIES"
 )
 
 // ReadableArtefactKinds lists every kind ReadVerifiedArtefact may be asked
 // for. Any other kind is refused.
 var ReadableArtefactKinds = []string{
 	ArtefactRuleBundle, ArtefactYaraSet, ArtefactPatchCatalogue, ArtefactQueryCatalogue, ArtefactHashSet,
+	ArtefactWebCategories,
 }
 
 // ErrNoArtefact means no artefact of the kind has been installed yet. A

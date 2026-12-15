@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.2.0';
+export const EVENT_SCHEMA_VERSION = '2.3.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -25,6 +25,8 @@ export const EVENT_TYPES = [
   'device_connect', 'device_blocked',
   'detection', 'scan_result', 'response_action', 'patch_status', 'policy_drift',
   'inventory_change', 'inventory_snapshot',
+  // Private access and web filtering (decision 14, docs/agent/ZTNA-SWG-DESIGN.md).
+  'access_connection', 'web_block',
   'agent_health', 'agent_tamper',
 ] as const;
 
@@ -123,7 +125,7 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
     case 'file_create': case 'file_modify': case 'file_delete': case 'file_rename': case 'fim_change':
       if (!file || !str(file.file_path)) errs.push(`${e.event_type} requires file.file_path`);
       break;
-    case 'network_connect': case 'network_listen': case 'dns_query':
+    case 'network_connect': case 'network_listen': case 'dns_query': case 'access_connection': case 'web_block':
       if (!net) errs.push(`${e.event_type} requires network`);
       break;
     case 'registry_set': case 'registry_delete':

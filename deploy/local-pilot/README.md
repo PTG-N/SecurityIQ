@@ -254,3 +254,22 @@ Stop the test agents on the VMs with Ctrl+C (or `install-agent.ps1 -Uninstall -P
   inert with `NODE_ENV=production`, the API refuses to start with it there,
   and readiness reports it as an error.
 - `ci/e2e.mjs` is the proof run by `.github/workflows/local-pilot.yml`.
+
+## Private access and web filtering (decision 14)
+
+The compose profile `access` adds an access gateway (`accessgw`, from the
+agentproxy image) on the pilot network and on an `internal` network, and a
+harmless internal app (`app.siq-internal.test`: HTTP 8080, TCP echo 7000, `ci/access-app.mjs`)
+on the internal network only. The CI end-to-end test creates the gateway in
+the console API (Access → Gateways), starts the profile with the one-time
+registration code and single-use enrolment token, and publishes the agent
+`access` and `webfilter` sections (Access → Policy → Publish). By hand:
+
+```bash
+SIQ_GATEWAY_TOKEN=<token> SIQ_GATEWAY_CODE=<code> SIQ_GATEWAY_NAMES=<this machine's address> \
+  docker compose -f deploy/local-pilot/docker-compose.yml --profile access up -d access-app access-gateway
+```
+
+Agents then reach the app only through their local proxy
+(`curl --socks5-hostname 127.0.0.1:1080 http://app.siq-internal.test:8080/`).
+Design: `docs/agent/ZTNA-SWG-DESIGN.md`.

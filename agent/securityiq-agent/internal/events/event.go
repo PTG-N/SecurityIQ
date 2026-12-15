@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.2.0"
+const SchemaVersion = "2.3.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -79,6 +79,12 @@ const (
 	// see docs/agent/CONTRACTS.md "Software inventory snapshot".
 	InventorySnapshot Type = "inventory_snapshot"
 
+	// Private access and web filtering (decision 14, batch Z;
+	// docs/agent/ZTNA-SWG-DESIGN.md). Both require network: the target of
+	// the connection, or the name that was blocked.
+	AccessConnection Type = "access_connection"
+	WebBlock         Type = "web_block"
+
 	// Agent self-reporting
 	AgentHealth Type = "agent_health"
 	AgentTamper Type = "agent_tamper"
@@ -93,6 +99,7 @@ var knownTypes = map[Type]bool{
 	DeviceConnect: true, DeviceBlocked: true,
 	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true,
 	InventoryChange: true, InventorySnapshot: true,
+	AccessConnection: true, WebBlock: true,
 	AgentHealth: true, AgentTamper: true,
 }
 
@@ -279,7 +286,7 @@ func (e *Event) Validate() error {
 		if e.File == nil || e.File.Path == "" {
 			errs = append(errs, string(e.Type)+" requires file.file_path")
 		}
-	case NetConnect, NetListen, DNSQuery:
+	case NetConnect, NetListen, DNSQuery, AccessConnection, WebBlock:
 		if e.Network == nil {
 			errs = append(errs, string(e.Type)+" requires network")
 		}

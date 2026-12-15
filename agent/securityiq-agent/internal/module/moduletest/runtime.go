@@ -3,6 +3,7 @@ package moduletest
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log"
@@ -22,6 +23,8 @@ var (
 
 	_ module.ControlPlaneEndpoints = (*Runtime)(nil)
 	_ module.LocalQuarantine       = (*Runtime)(nil)
+	_ module.GatewayDialer         = (*Runtime)(nil)
+	_ module.IsolationView         = (*Runtime)(nil)
 )
 
 // Artefact is a pushed artefact the test pretends the agent has verified.
@@ -54,10 +57,17 @@ type Runtime struct {
 	// started respond module in an end-to-end test, or a fake. Nil returns
 	// module.ErrNoQuarantine, as the real runtime does without a provider.
 	Quarantine module.QuarantineProvider
-	mu         sync.Mutex
-	events     []events.Event
-	invalid    []error
-	completed  []command.Result
+	// Gateway serves DialGateway (module.GatewayDialer): in tests usually
+	// agent.GatewayTLSConfig + agent.DialGatewayTLS with a test certificate.
+	// Nil returns module.ErrNoGatewayDialer, as the real runtime does before
+	// enrolment.
+	Gateway func(ctx context.Context, t module.GatewayTarget) (*tls.Conn, error)
+	// isolation is served by CurrentIsolation; set it with SetIsolation.
+	isolation *module.IsolationStatus
+	mu        sync.Mutex
+	events    []events.Event
+	invalid   []error
+	completed []command.Result
 }
 
 // ControlPlaneEndpoints implements module.ControlPlaneEndpoints from
@@ -200,4 +210,30 @@ func (r *Runtime) ReadVerifiedArtefact(kind string) ([]byte, string, error) {
 		return nil, "", a.Err
 	}
 	return append([]byte(nil), a.Data...), a.Version, nil
+}
+
+// DialGateway implements module.GatewayDialer from Gateway.
+func (r *Runtime) DialGateway(ctx context.Context, t module.GatewayTarget) (*tls.Conn, error) {
+	if r.Gateway == nil {
+		return nil, module.ErrNoGatewayDialer
+	}
+	return r.Gateway(ctx, t)
+}
+
+// SetIsolation sets what CurrentIsolation reports (nil: no report).
+func (r *Runtime) SetIsolation(s *module.IsolationStatus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.isolation = s
+}
+
+// CurrentIsolation implements module.IsolationView.
+func (r *Runtime) CurrentIsolation() *module.IsolationStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.isolation == nil {
+		return nil
+	}
+	c := *r.isolation
+	return &c
 }

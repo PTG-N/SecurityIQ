@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.2.0 · proto `securityiq.agent.v1`
+Version: event schema 2.3.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -17,6 +17,8 @@ code wins and this file is the bug.
 | `software` | patch | Installed-software inventory with allow/deny drift (`policy_drift`); approved install and uninstall from the signed package catalogue | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` |
 | `collect` | collect | Approved queries (osquery replacement, no SQL) and forensic artefact bundles (Velociraptor replacement) | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` |
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
+| `access` | ztna | Private access (ZPA replacement, decision 14): loopback HTTP/CONNECT proxy with PAC, SOCKS5 and per-app forwards; each connection is one HTTP/2 stream to an access gateway over mTLS (`ZTNA-SWG-DESIGN.md`) | — |
+| `webfilter` | ztna | Web filtering (ZIA replacement, decision 14): loopback DNS resolver with block and allow lists, signed categories, safe search and CNAME-cloaking checks; optional SNI-checking CONNECT proxy; no TLS interception | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -54,10 +56,15 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | `module.ControlPlaneEndpoints` | `ControlPlaneEndpoints(ctx) ([]netip.AddrPort, error)` | `respond` (isolation agent permit, SR2-03) | `agentrt.Host.ControlPlane` → `agentrt.ControlPlaneResolver` for the configured `server_url`: the URL's port (443 when absent); its IP literal, or the addresses the agent resolves for its host (system resolver, cached 5 min; unspecified and multicast addresses dropped). A failed lookup or no usable address is an error, never stale or empty. The agent's transport uses no proxy |
 | `module.VerifiedArtefacts` | `ReadVerifiedArtefact(kind) (data []byte, version string, err error)` | `collect` (query catalogue), `prevent` (YARA and hash sets), `patch` (catalogue) — adoption is up to each lane | `agentrt.Host.Artefacts` → `agent.ReadVerifiedArtifact`: `<kind>/current` must equal a `<kind>/<version>` whose `.sig` verifies with the command-key ring (the enrolment key, or the keys a stored rotation allows now), on every call |
 | `module.LocalQuarantine` | `QuarantineDetected(ctx, path, sha256, module.Detection) (quarantineID, error)` | `prevent` (automatic quarantine, decision 10) | `agentrt.Host.Quarantine` → `module.Registry.QuarantineDetected` → the one registered `module.QuarantineProvider` (`respond`), i.e. the `QUARANTINE_FILE` code path and store. The runtime stamps `Detection.Module` with the calling module; the provider cannot call itself. Refused (`module.ErrNoQuarantine`) when no provider is registered or it is failed, unsupported or disabled. `Detection.Validate`: name 1–128 of `[A-Za-z0-9_.:-]`, severity `high` or `critical`, `sha256` lowercase hex and required: the moved file must still hash to it, otherwise it is put back and the call fails (`module.ErrQuarantineChanged`). The returned id works with `RESTORE_FILE` |
+| `module.GatewayDialer` | `DialGateway(ctx, module.GatewayTarget{Address, ServerName, CertificatePEM}) (*tls.Conn, error)` | `access` (decision 14) | `agentrt.Host.Gateways` → `agent.GatewayTLSConfig` + `DialGatewayTLS`: TLS 1.3 only, ALPN `h2` required (refused otherwise), the device's enrolment certificate chain and key as client certificate (re-read on every dial, so a renewal applies), `CertificatePEM` from signed policy as the **only** root and `ServerName` checked against it. No system roots, no control-plane CA, no `InsecureSkipVerify`. `module.ErrNoGatewayDialer` before enrolment. The module never sees the key |
+| `module.IsolationView` | `CurrentIsolation() *module.IsolationStatus` | `access` (refuses tunnels while isolated) | `agentrt.Host.Isolation` → `module.Registry.IsolationStatus`, the merged report the heartbeat carries; nil when no module reports |
+
 
 `ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
 `ARTIFACT_KIND_RULE_BUNDLE`, `_YARA_SET`, `_PATCH_CATALOGUE`,
-`_QUERY_CATALOGUE` and `_HASH_SET` (new, proto value 8). Agent binaries and
+`_QUERY_CATALOGUE`, `_HASH_SET` (proto value 8) and `_WEB_CATEGORIES`
+(proto value 9, decision 14: webfilter category lists, format
+`securityiq.web-categories/v1`, at most 50 MB; `ZTNA-SWG-DESIGN.md` 5.4). Agent binaries and
 software packages are refused. `module.ErrNoArtefact` means nothing of that
 kind is installed (use built-in defaults); any other error means an
 artefact exists but did not verify, and the module must refuse it, never
@@ -66,7 +73,11 @@ read the file itself. Modules never get the command key.
 `moduletest.Runtime.ControlPlane` / `ControlPlaneErr` fake endpoints (empty
 means an error), and `moduletest.Runtime.Quarantine` (a started `respond`
 module or a fake `module.QuarantineProvider`; nil means
-`module.ErrNoQuarantine`) serves `QuarantineDetected`.
+`module.ErrNoQuarantine`) serves `QuarantineDetected`,
+`moduletest.Runtime.Gateway` serves `DialGateway` (nil means
+`module.ErrNoGatewayDialer`) and `SetIsolation` sets what
+`CurrentIsolation` returns. `internal/accesstest` makes test device and
+gateway certificates.
 
 `UploadArtefact` hashes `r` once and refuses a size or SHA-256 mismatch
 before sending anything; it then sends 4 MiB chunks from the server's
@@ -99,6 +110,8 @@ use is one chunk whatever the size.
 | `policy_drift` | — | posture, software |
 | `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory, collect (scheduled query diffs, `raw_event.source: "collect"`) |
 | `inventory_snapshot` | — (`raw_event` as in "Software inventory snapshot" below; severity `info`) | inventory |
+| `access_connection` | `network` (the target: `domain` or `destination_ip`, `destination_port`, `protocol: tcp`) | access, accessgw (one per connection; `response_status` `allowed` \| `blocked`; `raw_event.decision`, `reason`, `app_id`, `gateway_id`, `rule_id`, `bytes_up`, `bytes_down`, `duration_ms`; the gateway adds `decided_by: "gateway"` and `client_device_id`) |
+| `web_block` | `network` (`domain` the blocked name, `protocol` `dns` \| `tls`) | webfilter (`response_status` `blocked`; `raw_event.method` `dns` \| `sni` \| `connect`, `reason` `block_list` \| `category` \| `cname`, `category`, `qtype`; at most one per name and reason per minute) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
@@ -175,7 +188,8 @@ pressure, and has its own rate limits.
 - Lifetime at most 15 minutes; issued no more than 2 minutes in the future.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate
-  evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH` and `REFRESH_POLICY` do not.
+  evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
+  `APPLY_DNS_FILTER` and `REMOVE_DNS_FILTER` do not.
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
@@ -232,6 +246,8 @@ and fails if a key is missing from the table of its section below.
 | `patch` | patch lane | ignored | `patch-policy.md` |
 | `software` | patch lane | ignored | `patch-policy.md` |
 | `collect` | collect lane | **refused** | `collect-policy-and-catalogue.md` |
+| `access` | ztna lane | ignored | `ztna-contracts.md` |
+| `webfilter` | ztna lane | ignored | `ztna-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -525,6 +541,65 @@ no SQL, path, program or argument field) are specified in
 returns `accepted`, completes with the bundle summary, then uploads the
 bundle (WIRE.md "Artefact upload").
 
+### `access`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | Off (or no section): no listeners, health `disabled` |
+| `http_listen` | `127.0.0.1:3128` | Loopback only (`127.0.0.1`, `::1`), else the section is refused. HTTP proxy: `CONNECT host:port`, absolute-URI `http://` requests, and `GET /proxy.pac` |
+| `socks_listen` | `127.0.0.1:1080` | Loopback only. SOCKS5 CONNECT, no authentication, names passed unresolved |
+| `pac_default` | `DIRECT` | What the PAC returns for non-app hosts: `;`-separated `DIRECT` or `PROXY`/`SOCKS`/`SOCKS5` on a loopback address (e.g. the webfilter SNI proxy) |
+| `gateways` | `[]` | ≤ 16. Apps need at least one when enabled |
+| `gateways.id` | — | `[a-z0-9][a-z0-9._-]{0,63}`, unique |
+| `gateways.address` | — | `host:port` the device dials |
+| `gateways.server_name` | — | Name or IP the gateway certificate must hold |
+| `gateways.certificate_pem` | — | The gateway's own certificate, registered with the control plane; the **only** trust anchor for that gateway (`module.GatewayDialer`). Missing refuses the section |
+| `apps` | `[]` | ≤ 512 |
+| `apps.id` | — | Same shape as gateway ids, unique |
+| `apps.name` | — | Display name |
+| `apps.hosts` | — | 1–64: exact names, `*.suffix` (two labels or more after `*.`), IP addresses, CIDR blocks (not `/0`). Names match names only; IPs match IP and CIDR entries only |
+| `apps.ports` | — | 1–64: numbers or `"a-b"` ranges |
+| `apps.gateways` | all | Gateway ids that serve the app, tried in `gateways` order; failover only when a gateway is unreachable, never after a refusal |
+| `forwards` | `[]` | ≤ 64 per-app loopback forwards |
+| `forwards.listen` | — | Loopback address, unique, not a proxy port |
+| `forwards.app` | — | An app id |
+| `forwards.target` | — | `host:port` inside that app |
+| `connect_timeout` | `20s` | 1s–2m: TLS to the gateway and its answer |
+
+The apps here are a routing table, not an authorisation: the gateway
+decides every connection from its own signed access policy. A target that
+matches no app is refused locally (`not_an_app`), and every connection is
+refused locally while `module.IsolationView` reports isolation
+(`device_isolated`). One `access_connection` event per connection (refusals
+deduplicated per target and reason for 10 s).
+
+### `webfilter`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | Off (or no section): no listener, health `disabled`; `APPLY_DNS_FILTER` then fails |
+| `listen` | `127.0.0.1:53` | Loopback address and port (UDP and TCP). `APPLY_DNS_FILTER` on Windows and macOS needs port 53 |
+| `upstreams` | none | 1–8 IP addresses with optional `:port` (default 53), tried in order. **Required when enabled**: the filter never guesses its resolvers. The listen address itself is refused |
+| `upstream_timeout` | `2s` | 100ms–10s per upstream |
+| `blocked_categories` | `[]` | ≤ 256 names `[a-z0-9][a-z0-9_-]{0,63}`, looked up in the signed `ARTIFACT_KIND_WEB_CATEGORIES` list. Without an installed list nothing is blocked by category (health says so) |
+| `block_domains` | `[]` | ≤ 100,000 domains; each covers its subdomains (a leading `*.` is accepted and means the same) |
+| `allow_domains` | `[]` | Same syntax; wins over block lists, categories, safe search and the CNAME check |
+| `safe_search` | `false` | Google, Bing, YouTube and DuckDuckGo answered with a CNAME to their enforcement names (`ZTNA-SWG-DESIGN.md` 5.1) |
+| `block_ipv4` | `0.0.0.0` | A answer for a blocked name (e.g. an internal block page) |
+| `block_ipv6` | `::` | AAAA answer; other types get NODATA |
+| `block_ttl` | 60 | 0–86400 seconds |
+| `log_queries` | `blocked` | `none`, `blocked` or `all`: which queries emit `dns_query` (optional type, shed first) |
+| `sni.enabled` | `false` | Run the SNI-checking CONNECT proxy (no TLS interception); point `access.pac_default` at it |
+| `sni.listen` | `127.0.0.1:3129` | Loopback only |
+
+A forwarded answer whose CNAME chain reaches a blocked name is replaced by
+the block answer (`reason: cname`). When every upstream fails the client
+gets `SERVFAIL` and health is `degraded` until an answer succeeds; blocked
+names are answered locally whatever the upstreams do (also while
+isolated). The category list is re-read every 5 minutes; one that fails
+to verify or parse is refused, the previous stays (health `degraded`).
+`web_block` at most once per name, method and reason per minute.
+
 ## Command support by OS
 
 Each command has exactly one owning module on every OS (`Handles()` does
@@ -546,6 +621,7 @@ statically.
 | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` | software | yes (MSI only) | no: no fixed-argument installer implemented yet | no: same |
 | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` | collect | yes | yes | yes |
 | `REFRESH_POLICY` | agent | yes | yes | yes |
+| `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` | webfilter | yes (NRPT registry rule) | yes (systemd-resolved drop-in; `failed` without systemd-resolved) | yes (`networksetup` per network service) |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

@@ -58,6 +58,11 @@ const (
 	// Software from the approved, signed package catalogue (decision 4).
 	InstallSoftware   Type = "INSTALL_SOFTWARE"
 	UninstallSoftware Type = "UNINSTALL_SOFTWARE"
+
+	// Point the operating system's DNS client at the webfilter resolver, and
+	// undo it (decision 14; rule 7: system DNS changes only in a command).
+	ApplyDNSFilter  Type = "APPLY_DNS_FILTER"
+	RemoveDNSFilter Type = "REMOVE_DNS_FILTER"
 )
 
 // ParamKind constrains a parameter value.
@@ -123,6 +128,12 @@ var catalogue = map[Type]Spec{
 	// No installer path, URL or command line is ever sent (rule 1).
 	InstallSoftware:   {Type: InstallSoftware, NeedsApproval: true, Params: []Param{{"softwareId", KindCatalogID, true}}},
 	UninstallSoftware: {Type: UninstallSoftware, NeedsApproval: true, Params: []Param{{"softwareId", KindCatalogID, true}}},
+
+	// No parameters: the resolver address comes from the signed webfilter
+	// policy, never from the command. No approval: DNS client configuration
+	// only, reversible, like SCAN_PATH (ZTNA-SWG-DESIGN.md 5.2).
+	ApplyDNSFilter:  {Type: ApplyDNSFilter, Reversible: true, ReversedBy: RemoveDNSFilter},
+	RemoveDNSFilter: {Type: RemoveDNSFilter},
 }
 
 // Lookup returns the spec for t.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
@@ -9,6 +10,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/respond"
 	"github.com/securityiq/agent/internal/modules/software"
 	"github.com/securityiq/agent/internal/modules/telemetry"
+	"github.com/securityiq/agent/internal/modules/webfilter"
 )
 
 // laneModules lists the capability modules built by the lanes. The core lane
@@ -26,5 +28,7 @@ func laneModules() []module.Module {
 		patch.New(),     // patch lane
 		software.New(),  // patch lane
 		collect.New(),   // collect lane
+		access.New(),    // ztna lane (decision 14)
+		webfilter.New(), // ztna lane (decision 14)
 	}
 }

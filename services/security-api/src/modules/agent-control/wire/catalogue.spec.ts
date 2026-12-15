@@ -96,6 +96,20 @@ describe('agent operations in the server catalogue', () => {
   });
 });
 
+describe('DNS filter commands (decision 14)', () => {
+  it('take no parameters and no approval, and are not response actions', () => {
+    for (const t of ['APPLY_DNS_FILTER', 'REMOVE_DNS_FILTER'] as const) {
+      expect(AGENT_COMMAND_CATALOGUE[t].needsApproval).toBe(false);
+      expect(AGENT_COMMAND_CATALOGUE[t].params).toEqual([]);
+      expect(AGENT_RESPONSE_ACTIONS).not.toContain(t);
+      expect(AGENT_GATED_OPERATIONS).not.toContain(t);
+      expect(validateAgentParams(t, {})).toEqual([]);
+      expect(validateAgentParams(t, { listen: '1.2.3.4:53' })).toEqual(['undeclared parameter "listen"']);
+    }
+    expect(AGENT_COMMAND_CATALOGUE.APPLY_DNS_FILTER.reversedBy).toBe('REMOVE_DNS_FILTER');
+  });
+});
+
 describe('parameter validation mirrors the agent', () => {
   it('accepts well-formed params', () => {
     expect(validateAgentParams('QUARANTINE_FILE', { path: 'C:\\Users\\x\\évil.exe', sha256: 'ab'.repeat(32) })).toEqual([]);

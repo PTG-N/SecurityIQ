@@ -14,6 +14,7 @@ import (
 
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
@@ -22,6 +23,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/respond"
 	"github.com/securityiq/agent/internal/modules/software"
 	"github.com/securityiq/agent/internal/modules/telemetry"
+	"github.com/securityiq/agent/internal/modules/webfilter"
 )
 
 func contractsDoc(t *testing.T) string {
@@ -103,6 +105,8 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"patch":     patch.Config{},
 		"software":  software.Config{},
 		"collect":   collect.Policy{},
+		"access":    access.Config{},
+		"webfilter": webfilter.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
@@ -163,6 +167,8 @@ var commandSupport = map[command.Type]struct {
 	command.RunApprovedQuery:  {"collect", all},
 	command.CollectArtefact:   {"collect", all},
 	command.RefreshPolicy:     {"agent", all},
+	command.ApplyDNSFilter:    {"webfilter", all},
+	command.RemoveDNSFilter:   {"webfilter", all},
 }
 
 var (

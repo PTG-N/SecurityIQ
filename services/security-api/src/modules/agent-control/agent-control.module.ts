@@ -36,6 +36,8 @@ import { CommandKeyService } from './keys/command-key.service';
 import { AgentKeyRotationService } from './agent-key-rotation.service';
 import { AgentKeyResignService } from './agent-key-resign.service';
 import { DeviceCaService } from './keys/device-ca.service';
+import { AccessAdminController, AccessGatewayController } from './access/access.controller';
+import { AccessService } from './access/access.service';
 
 /**
  * The in-house endpoint agent's control plane (docs/agent/WIRE.md).
@@ -56,7 +58,8 @@ import { DeviceCaService } from './keys/device-ca.service';
     DetectionModule,
     DataSecurityModule,
   ],
-  controllers: [AgentControlController, AgentControlAdminController, AgentFleetController],
+  // Access*: private access and web filtering (decision 14, access/).
+  controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -81,6 +84,7 @@ import { DeviceCaService } from './keys/device-ca.service';
     // modules keep the common AuditService.
     SerialisedAuditService,
     { provide: AuditService, useExisting: SerialisedAuditService },
+    AccessService,
     AgentArtefactUploadService,
     AgentArtifactReleaseService,
     AgentAuditService,

@@ -195,7 +195,15 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 14: the network scanner (network-scan module; its scanner routes are agent-control routes).
   { name: '1736010000000-NetworkScan', marker: `to_regclass('public.network_scan_job') IS NOT NULL AND ${col('vulnerability', 'finding_type')}` },
   { name: '1736014000000-VulnIntel', marker: `to_regclass('public.vuln_finding') IS NOT NULL AND to_regclass('public.vuln_inventory_part') IS NOT NULL` },
+  { name: '1736015000000-AgentWebCategoriesKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_WEB_CATEGORIES') },
+  { name: '1736020000000-AgentDnsFilterCommands', marker: checkMentions('agent_command', 'APPLY_DNS_FILTER') },
+  { name: '1736030000000-AccessZtna', marker: `to_regclass('public.access_gateway') IS NOT NULL AND to_regclass('public.access_rule') IS NOT NULL` },
 ];
+
+/** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */
+function checkMentions(table: string, value: string): string {
+  return `EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.${table}') AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%${value}%')`;
+}
 
 function col(table: string, column: string): string {
   return `EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.${table}') AND attname = '${column}' AND NOT attisdropped)`;

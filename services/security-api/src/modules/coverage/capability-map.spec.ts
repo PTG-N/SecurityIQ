@@ -18,17 +18,23 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
       .toEqual(new Set(['CrowdStrike Falcon', 'Zscaler', 'ManageEngine Endpoint Central']));
   });
 
-  it('keeps ZTNA/SWG as a gap with a decision pending', () => {
-    expect(find('Platform Bundle (ZIA + ZPA)').status).toBe('gap');
-    expect(find('Platform Bundle (ZIA + ZPA)').decisionPending).toBe(true);
-  });
-
   it('marks vulnerability management covered by CVE matching plus the network scanner, with the honest gaps', () => {
     expect(find('Falcon Spotlight')).toMatchObject({ status: 'covered', decisionPending: false });
     expect(find('Falcon Spotlight').securityIq).toMatch(/CVE matching/);
     expect(find('Falcon Spotlight').securityIq).toMatch(/Network scanner/);
     expect(find('Falcon Spotlight').shortfall).toMatch(/TCP only/);
     expect(find('Falcon Spotlight').shortfall).toMatch(/not .*run on real fleet machines/);
+  });
+
+  it('claims ZTNA/SWG only as partial, naming what the incumbent does that we do not (decision 14)', () => {
+    const z = find('Platform Bundle (ZIA + ZPA)');
+    expect(z.status).toBe('partial');
+    expect(z.decisionPending).toBe(false);
+    expect(z.agentModules).toEqual(['access', 'webfilter']);
+    for (const gap of [/PoP/, /no TLS/, /DLP/, /CASB/, /Managed devices only/, /relay is phase 2/]) expect(z.shortfall).toMatch(gap);
+    expect(find('Cyber Threat Protection').status).toBe('partial');
+    expect(find('Cyber Threat Protection').shortfall).toMatch(/No file sandbox and no IPS/);
+    expect(find('Browser Isolation').status).toBe('gap');
   });
 
   it('does not claim NGAV or EDR coverage beyond partial', () => {
@@ -38,7 +44,8 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
   });
 
   it('only names agent modules that exist', () => {
-    const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent']);
+    const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
+      'access', 'webfilter']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

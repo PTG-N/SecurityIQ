@@ -2,6 +2,8 @@ package events
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +44,9 @@ func TestValidateRejects(t *testing.T) {
 		"automatic, bare prefix": func(e *Event) {
 			e.Type, e.Automatic, e.CommandID = ResponseAction, true, AutoCommandPrefix
 		},
-		"auto id without automatic": func(e *Event) { e.Type, e.CommandID = ResponseAction, "auto-q1" },
+		"auto id without automatic":     func(e *Event) { e.Type, e.CommandID = ResponseAction, "auto-q1" },
+		"access_connection, no network": func(e *Event) { e.Type = AccessConnection },
+		"web_block, no network":         func(e *Event) { e.Type = WebBlock },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -110,5 +114,37 @@ func TestIDsAreSortableAndUnique(t *testing.T) {
 	}
 	if NewID(time.Unix(1, 0)) == a {
 		t.Fatal("ids collide for the same instant")
+	}
+}
+
+// Decision 14: the private-access and web-filter types need a network payload.
+func TestAccessAndWebBlockTypes(t *testing.T) {
+	for _, typ := range []Type{AccessConnection, WebBlock} {
+		e := valid()
+		e.Type, e.Process = typ, nil
+		e.Network = &Network{Protocol: "tcp", Domain: "wiki.corp.test", DstPort: 443}
+		if err := e.Validate(); err != nil {
+			t.Errorf("%s: %v", typ, err)
+		}
+	}
+}
+
+// The schema version is the one CONTRACTS.md states (2.3.0: access_connection
+// and web_block, after 2.2.0's inventory_snapshot).
+func TestSchemaVersionDocumented(t *testing.T) {
+	if SchemaVersion != "2.3.0" {
+		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
+	}
+	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock} {
+		if !Known(typ) {
+			t.Errorf("%s is not a known type", typ)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docs", "agent", "CONTRACTS.md"))
+	if err != nil {
+		t.Skip("CONTRACTS.md not found")
+	}
+	if !strings.Contains(string(raw), "Version: event schema "+SchemaVersion) {
+		t.Errorf("CONTRACTS.md does not state event schema %s", SchemaVersion)
 	}
 }

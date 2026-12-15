@@ -20,6 +20,9 @@ export const ARTIFACT_KINDS = [
   // securityiq-artifact-v1 bytes like kinds 1-5; modules read it through
   // module.VerifiedArtefacts.
   'ARTIFACT_KIND_HASH_SET',
+  // Proto 9 (decision 14, batch Z): webfilter category lists, format
+  // securityiq.web-categories/v1; pushed and signed like kind 8.
+  'ARTIFACT_KIND_WEB_CATEGORIES',
 ] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
@@ -32,6 +35,7 @@ export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 export const PUSHED_ARTIFACT_KINDS = [
   'ARTIFACT_KIND_AGENT_BINARY', 'ARTIFACT_KIND_RULE_BUNDLE', 'ARTIFACT_KIND_YARA_SET',
   'ARTIFACT_KIND_PATCH_CATALOGUE', 'ARTIFACT_KIND_QUERY_CATALOGUE', 'ARTIFACT_KIND_HASH_SET',
+  'ARTIFACT_KIND_WEB_CATEGORIES',
 ] as const satisfies readonly ArtifactKind[];
 export type PushedArtifactKind = (typeof PUSHED_ARTIFACT_KINDS)[number];
 
@@ -63,6 +67,7 @@ export const ARTIFACT_MAX_BYTES: Record<ArtifactKind, number> = {
   ARTIFACT_KIND_SOFTWARE_PACKAGE: DEFAULT_MAX_PACKAGE_BYTES,
   ARTIFACT_KIND_SOFTWARE_MANIFEST: 64 * 1024,
   ARTIFACT_KIND_HASH_SET: 50 * 1024 * 1024,
+  ARTIFACT_KIND_WEB_CATEGORIES: 50 * 1024 * 1024,
 };
 
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
