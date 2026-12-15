@@ -19,6 +19,7 @@ code wins and this file is the bug.
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
 | `access` | ztna | Private access (ZPA replacement, decision 14): loopback HTTP/CONNECT proxy with PAC, SOCKS5 and per-app forwards; each connection is one HTTP/2 stream to an access gateway over mTLS (`ZTNA-SWG-DESIGN.md`) | — |
 | `webfilter` | ztna | Web filtering (ZIA replacement, decision 14): loopback DNS resolver with block and allow lists, signed categories, safe search and CNAME-cloaking checks; optional SNI-checking CONNECT proxy; no TLS interception | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` |
+| `config` | cfgenf | Configuration enforcement (decision 14, batch F3; `CONFIG-ENFORCEMENT.md`): applies, verifies (by re-running the posture check) and reverts items of the fixed remediation catalogue below; re-applies `enforce_continuous` items on drift, rate-limited; records the previous value before every change | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -261,6 +262,7 @@ and fails if a key is missing from the table of its section below.
 | `collect` | collect lane | **refused** | `collect-policy-and-catalogue.md` |
 | `access` | ztna lane | ignored | `ztna-contracts.md` |
 | `webfilter` | ztna lane | ignored | `ztna-contracts.md` |
+| `config` | cfgenf lane | ignored | `cfgenf-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -612,6 +614,70 @@ names are answered locally whatever the upstreams do (also while
 isolated). The category list is re-read every 5 minutes; one that fails
 to verify or parse is refused, the previous stays (health `degraded`).
 `web_block` at most once per name, method and reason per minute.
+
+
+### `config`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `true` | `false`: `APPLY_CONFIG_BASELINE` fails and drift is not checked (health `disabled`); `REVERT_CONFIG` still works |
+| `drift_check_seconds` | 300 | Clamped to 15–86400; jittered ±10 %; each sweep checks every item of the last baseline and is skipped while over budget |
+| `max_reapply_per_hour` | 4 | Clamped to 1–60; re-applies of one `enforce_continuous` item in any rolling hour. Beyond it: one `config_drift` with `reason: rate_limited` per window, health `degraded` |
+
+The baseline itself is not policy: it arrives only in the signed
+`APPLY_CONFIG_BASELINE` (the device's whole baseline; it replaces the
+previous one). State is `config-state.json` under the module StateDir:
+the intents (items, their command id and approval reference) and the
+records (the value found before the first change of each remediation,
+written and fsynced before the change; kept across re-applies, removed by a
+successful revert). A corrupt state file makes the module `failed` and
+every command fails without changing anything.
+
+#### Configuration remediation catalogue
+
+Closed and fixed in code (`internal/modules/config/catalogue.go`); each
+entry is verified by its posture check (`rules/baseline.json`). Parameters
+are bounded integers; defaults in parentheses. Item outcomes: `applied`,
+`compliant` (check passes and the value already is the target),
+`audit_pass`, `audit_fail`, `failed` (with `rolled_back` when the change
+was undone because the check did not pass), `not_applicable`,
+`unsupported` (id unknown to this agent), `reverted`, `nothing_to_revert`.
+An item out of bounds, with an undeclared parameter, or a report-only item
+in an enforce mode refuses the whole command; so does a **high** item in an
+enforce mode without `approval_ref`.
+
+| Remediation | Check | OS | Impact | Parameters | Change |
+| --- | --- | --- | --- | --- | --- |
+| `win.firewall.profiles` | EP-FW-002 | windows | low | — | Domain, Private and Public profiles on (`netsh advfirewall set <profile> state on`); refused when a profile blocks outbound by default |
+| `win.smb1.disabled` | EP-CFG-W-SMB1 | windows | low | — | `LanmanServer\Parameters\SMB1 = 0` |
+| `win.lsa.protection` | EP-CFG-W-LSA | windows | **high** | — | `Control\Lsa\RunAsPPL = 1` (reboot) |
+| `win.screen_lock.timeout` | EP-CFG-W-LOCK | windows | low | `seconds` 60–900 (600) | `Policies\System\InactivityTimeoutSecs` |
+| `win.defender.realtime` | EP-CFG-W-DEFENDER | windows | low | — | Removes `DisableRealtimeMonitoring` policy; not applicable without an active Defender |
+| `win.rdp.nla` | EP-CFG-W-RDPNLA | windows | **high** | — | `RDP-Tcp\UserAuthentication = 1` |
+| `win.guest.disabled` | EP-CFG-W-GUEST | windows | low | — | Disables the RID 501 account (not on domain controllers) |
+| `win.account_policy.password` | EP-CFG-W-PWD | windows | low | `min_length` 8–14 (12), `history` 0–24 (10), `max_age_days` 0 or 30–365 (0) | `NetUserModalsSet` level 0 (not on domain controllers) |
+| `win.account_policy.lockout` | EP-CFG-W-LOCKOUT | windows | **high** | `threshold` 5–50 (10), `duration_minutes` 15–1440 (15), `window_minutes` 15–1440 (15), window ≤ duration | `NetUserModalsSet` level 3 (not on domain controllers) |
+| `win.audit_policy.baseline` | EP-CFG-W-AUDIT | windows | low | — | Success and failure for the 12 subcategories in `cfgfacts.AuditBaseline` (`AuditSetSystemPolicy`) |
+| `win.bitlocker.status` | EP-ENC-001-WIN | windows | low | — | Report only (`audit`) |
+| `linux.sshd.permit_root_login` | EP-CFG-L-SSHROOT | linux | **high** | — | Drop-in `00-securityiq-permitrootlogin.conf`, `sshd -t`, `systemctl try-reload-or-restart`; refused when root is the only admin with a shell |
+| `linux.sshd.password_auth` | EP-CFG-L-SSHPWD | linux | **high** | — | Drop-in `00-securityiq-passwordauth.conf`, same checks; refused when no admin has an `authorized_keys` |
+| `linux.unattended_upgrades` | EP-CFG-L-AUTOUPD | linux | low | — | `/etc/apt/apt.conf.d/90securityiq-unattended-upgrades`, or `systemctl enable --now dnf-automatic-install.timer` |
+| `linux.auditd.enabled` | EP-CFG-L-AUDITD | linux | low | — | `systemctl enable --now auditd.service` |
+| `linux.sysctl.send_redirects` | EP-CFG-L-SYSCTL-SR | linux | low | — | `net.ipv4.conf.all.send_redirects = 0` now and in `/etc/sysctl.d/90-securityiq-send-redirects.conf` |
+| `linux.sysctl.accept_redirects` | EP-CFG-L-SYSCTL-AR | linux | low | — | `net.ipv4.conf.all.accept_redirects = 0` now and in `/etc/sysctl.d/90-securityiq-accept-redirects.conf` |
+| `linux.sysctl.accept_source_route` | EP-CFG-L-SYSCTL-SRR | linux | low | — | `net.ipv4.conf.all.accept_source_route = 0` now and in `/etc/sysctl.d/90-securityiq-accept-source-route.conf` |
+| `linux.sysctl.tcp_syncookies` | EP-CFG-L-SYSCTL-SYN | linux | low | — | `net.ipv4.tcp_syncookies = 1` now and in `/etc/sysctl.d/90-securityiq-tcp-syncookies.conf` |
+| `linux.sysctl.icmp_echo_ignore_broadcasts` | EP-CFG-L-SYSCTL-ICMPB | linux | low | — | `net.ipv4.icmp_echo_ignore_broadcasts = 1` now and in `/etc/sysctl.d/90-securityiq-icmp-echo-ignore-broadcasts.conf` |
+| `linux.sysctl.log_martians` | EP-CFG-L-SYSCTL-MART | linux | low | — | `net.ipv4.conf.all.log_martians = 1` now and in `/etc/sysctl.d/90-securityiq-log-martians.conf` |
+| `linux.sysctl.kptr_restrict` | EP-CFG-L-SYSCTL-KPTR | linux | low | — | `kernel.kptr_restrict = 1` now and in `/etc/sysctl.d/90-securityiq-kptr-restrict.conf` |
+| `linux.sysctl.dmesg_restrict` | EP-CFG-L-SYSCTL-DMESG | linux | low | — | `kernel.dmesg_restrict = 1` now and in `/etc/sysctl.d/90-securityiq-dmesg-restrict.conf` |
+| `linux.sysctl.randomize_va_space` | EP-CFG-L-SYSCTL-ASLR | linux | low | — | `kernel.randomize_va_space = 2` now and in `/etc/sysctl.d/90-securityiq-randomize-va-space.conf` |
+| `linux.sysctl.protected_hardlinks` | EP-CFG-L-SYSCTL-HLINK | linux | low | — | `fs.protected_hardlinks = 1` now and in `/etc/sysctl.d/90-securityiq-protected-hardlinks.conf` |
+| `linux.sysctl.protected_symlinks` | EP-CFG-L-SYSCTL-SLINK | linux | low | — | `fs.protected_symlinks = 1` now and in `/etc/sysctl.d/90-securityiq-protected-symlinks.conf` |
+| `mac.firewall.enabled` | EP-FW-002 | darwin | low | — | `socketfilterfw --setglobalstate on` |
+| `mac.gatekeeper.enabled` | EP-CFG-M-GATEKEEPER | darwin | low | — | `spctl --global-enable` (`--master-enable` before macOS 15) |
+| `mac.auto_updates` | EP-CFG-M-AUTOUPD | darwin | low | — | `com.apple.SoftwareUpdate` `AutomaticCheckEnabled`, `AutomaticDownload`, `CriticalUpdateInstall` = true |
+| `mac.screen_lock` | EP-LOCK-006 | darwin | low | — | Report only (`audit`): needs a configuration profile |
 
 ## Command support by OS
 

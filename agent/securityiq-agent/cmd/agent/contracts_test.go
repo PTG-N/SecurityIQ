@@ -16,6 +16,7 @@ import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
+	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/posture"
@@ -107,6 +108,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"collect":   collect.Policy{},
 		"access":    access.Config{},
 		"webfilter": webfilter.Config{},
+		"config":    cfgmod.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {

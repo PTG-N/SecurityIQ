@@ -33,6 +33,7 @@ var processSpawners = map[string]struct {
 	"internal/sensors/linux/isolate_linux.go":       {2, "nft with a generated ruleset of validated prefixes (Linux isolation)"},
 	"internal/modules/webfilter/system_linux.go":    {1, "systemctl try-reload-or-restart systemd-resolved.service, fixed arguments (APPLY_DNS_FILTER)"},
 	"internal/modules/webfilter/system_darwin.go":   {1, "/usr/sbin/networksetup -listallnetworkservices / -getdnsservers / -setdnsservers with service names from its own output (APPLY_DNS_FILTER)"},
+	"internal/modules/config/runner.go":             {1, "fixed absolute paths only (systemctl, sshd -t; netsh advfirewall set <profile> state; socketfilterfw, spctl, defaults), argument lists built from constants and bounded integers (APPLY_CONFIG_BASELINE, REVERT_CONFIG)"},
 }
 
 // spawnCalls are selector calls that start a process without os/exec.

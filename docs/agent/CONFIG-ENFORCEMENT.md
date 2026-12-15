@@ -205,8 +205,9 @@ re-apply):
 3. **Safety check** (section 5). If it refuses, the item is `failed` with
    reason `unsafe` and nothing is changed.
 4. **Record the previous value.** Unless a record for this remediation
-   already exists, the current value is written to
-   `<StateDir>/records/<id>.json`, fsynced, **before** any change. An
+   already exists, the current value is written to the module's state file
+   `<StateDir>/config-state.json` (temporary file, fsync, rename), **before**
+   any change. An
    existing record is kept, so revert always restores what was there before
    SecurityIQ first changed it, not an intermediate value.
 5. **Apply** with the fixed code and the item's parameters.

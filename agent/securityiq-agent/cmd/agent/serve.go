@@ -18,6 +18,7 @@ import (
 	"github.com/securityiq/agent/internal/config"
 	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/module"
+	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/posture"
 	"github.com/securityiq/agent/internal/rules"
 	"github.com/securityiq/agent/internal/supervisor"
@@ -58,30 +59,38 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 		return fmt.Errorf("posture supervisor: %w", err)
 	}
 	var a *agent.Agent // set below, before any module starts
-	mods := []module.Module{
-		&posture.Module{
-			// A signed bundle pushed by the control plane wins over the
-			// bundle shipped with the installer. It is re-verified with the
-			// command key on every sweep (SR-06); one that does not verify is
-			// an error, never silently replaced.
-			Bundle: func() (*rules.Bundle, error) {
-				data, _, err := a.ReadVerifiedArtefact(module.ArtefactRuleBundle)
-				switch {
-				case err == nil:
-					return rules.ParseBundle(data)
-				case errors.Is(err, module.ErrNoArtefact):
-					return rules.LoadBundle(cfg.RuleBundlePath)
-				default:
-					return nil, fmt.Errorf("pushed rule bundle refused: %w", err)
-				}
-			},
-			Deliver: func(snap *collect.Snapshot, results []rules.Result) error {
-				_, err := sup.Deliver(snap, results)
-				return err
-			},
+	// A signed bundle pushed by the control plane wins over the bundle
+	// shipped with the installer. It is re-verified with the command key on
+	// every sweep (SR-06); one that does not verify is an error, never
+	// silently replaced.
+	bundle := func() (*rules.Bundle, error) {
+		data, _, err := a.ReadVerifiedArtefact(module.ArtefactRuleBundle)
+		switch {
+		case err == nil:
+			return rules.ParseBundle(data)
+		case errors.Is(err, module.ErrNoArtefact):
+			return rules.LoadBundle(cfg.RuleBundlePath)
+		default:
+			return nil, fmt.Errorf("pushed rule bundle refused: %w", err)
+		}
+	}
+	post := &posture.Module{
+		Bundle: bundle,
+		Deliver: func(snap *collect.Snapshot, results []rules.Result) error {
+			_, err := sup.Deliver(snap, results)
+			return err
 		},
 	}
+	mods := []module.Module{post}
 	mods = append(mods, laneModules()...)
+	for _, m := range mods {
+		// Batch F3: the config module verifies each change with the same
+		// posture rules, and a verified change triggers a full posture sweep
+		// so compliance moves only from a real measurement.
+		if c, ok := m.(*cfgmod.Module); ok {
+			c.Bundle, c.AfterChange = bundle, post.Trigger
+		}
+	}
 
 	a, err = agent.New(agent.Config{
 		OnStarted:       notifyReady,
