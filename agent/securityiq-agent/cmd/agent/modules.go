@@ -4,6 +4,7 @@ import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
+	"github.com/securityiq/agent/internal/modules/firewall"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/prevent"
@@ -30,5 +31,6 @@ func laneModules() []module.Module {
 		collect.New(),   // collect lane
 		access.New(),    // ztna lane (decision 14)
 		webfilter.New(), // ztna lane (decision 14)
+		firewall.New(),  // hostfw lane (decision 14, batch F2)
 	}
 }

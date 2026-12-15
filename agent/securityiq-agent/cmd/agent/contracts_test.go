@@ -16,6 +16,7 @@ import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
+	"github.com/securityiq/agent/internal/modules/firewall"
 	"github.com/securityiq/agent/internal/modules/inventory"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/posture"
@@ -107,6 +108,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"collect":   collect.Policy{},
 		"access":    access.Config{},
 		"webfilter": webfilter.Config{},
+		"firewall":  firewall.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
@@ -151,24 +153,26 @@ var commandSupport = map[command.Type]struct {
 	module string
 	os     map[string]bool
 }{
-	command.TerminateProcess:  {"respond", all},
-	command.BlockProcess:      {"respond", all},
-	command.UnblockProcess:    {"respond", all},
-	command.BlockHash:         {"respond", all},
-	command.UnblockHash:       {"respond", all},
-	command.QuarantineFile:    {"respond", all},
-	command.RestoreFile:       {"respond", all},
-	command.IsolateEndpoint:   {"respond", all},
-	command.ReleaseIsolation:  {"respond", all},
-	command.ScanPath:          {"prevent", all},
-	command.InstallPatches:    {"patch", all},
-	command.InstallSoftware:   {"software", windowsOnly},
-	command.UninstallSoftware: {"software", windowsOnly},
-	command.RunApprovedQuery:  {"collect", all},
-	command.CollectArtefact:   {"collect", all},
-	command.RefreshPolicy:     {"agent", all},
-	command.ApplyDNSFilter:    {"webfilter", all},
-	command.RemoveDNSFilter:   {"webfilter", all},
+	command.TerminateProcess:     {"respond", all},
+	command.BlockProcess:         {"respond", all},
+	command.UnblockProcess:       {"respond", all},
+	command.BlockHash:            {"respond", all},
+	command.UnblockHash:          {"respond", all},
+	command.QuarantineFile:       {"respond", all},
+	command.RestoreFile:          {"respond", all},
+	command.IsolateEndpoint:      {"respond", all},
+	command.ReleaseIsolation:     {"respond", all},
+	command.ScanPath:             {"prevent", all},
+	command.InstallPatches:       {"patch", all},
+	command.InstallSoftware:      {"software", windowsOnly},
+	command.UninstallSoftware:    {"software", windowsOnly},
+	command.RunApprovedQuery:     {"collect", all},
+	command.CollectArtefact:      {"collect", all},
+	command.RefreshPolicy:        {"agent", all},
+	command.ApplyDNSFilter:       {"webfilter", all},
+	command.RemoveDNSFilter:      {"webfilter", all},
+	command.ApplyFirewallPolicy:  {"firewall", all},
+	command.RemoveFirewallPolicy: {"firewall", all},
 }
 
 var (
