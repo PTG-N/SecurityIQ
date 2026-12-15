@@ -15,6 +15,7 @@ import (
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
+	"github.com/securityiq/agent/internal/modules/assist"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
@@ -113,6 +114,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"devicecontrol": devicecontrol.Config{},
 		"config":        cfgmod.Config{},
 		"firewall":      firewall.Config{},
+		"assist":        assist.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
