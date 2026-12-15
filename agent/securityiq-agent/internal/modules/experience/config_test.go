@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +138,31 @@ func TestTargetsKeyChangesWithTargets(t *testing.T) {
 	c, _ := parseConfig(json.RawMessage(`{"targets":[{"id":"a","url":"https://b.example/"}]}`))
 	if a.targetsKey != b.targetsKey || a.targetsKey == c.targetsKey {
 		t.Fatalf("targetsKey: %q %q %q", a.targetsKey, b.targetsKey, c.targetsKey)
+	}
+}
+
+// The control plane validates the same cases (experience.spec.ts reads this
+// file), so neither side signs or accepts what the other refuses.
+func TestSharedPolicyCases(t *testing.T) {
+	raw, err := os.ReadFile("testdata/policy-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases struct {
+		Accept []json.RawMessage `json:"accept"`
+		Refuse []json.RawMessage `json:"refuse"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases.Accept {
+		if _, err := parseConfig(c); err != nil {
+			t.Errorf("refused %s: %v", c, err)
+		}
+	}
+	for _, c := range cases.Refuse {
+		if _, err := parseConfig(c); err == nil {
+			t.Errorf("accepted %s", c)
+		}
 	}
 }

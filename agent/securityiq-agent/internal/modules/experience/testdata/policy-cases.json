@@ -1,0 +1,40 @@
+{
+  "comment": "Shared by the agent (config_test.go) and the control plane (experience.spec.ts): both must accept and refuse exactly these experience sections.",
+  "accept": [
+    null,
+    {},
+    {"enabled": true},
+    {"enabled": true, "sample_interval": "30s", "report_interval": "2m", "probe_interval": "1m", "probe_timeout": "5s",
+     "collect_network": false, "collect_crashes": true, "collect_boot": false, "access_proxy": "127.0.0.1:3128",
+     "targets": [{"id": "intranet", "name": "Intranet", "url": "https://intranet.quest.example/health?x=1", "slow_ms": 800},
+                 {"id": "erp.gw", "url": "https://erp.internal:8443", "method": "HEAD", "via_access": true, "expect_status": [200, 401], "max_body_bytes": 0}]},
+    {"access_proxy": "[::1]:3128"},
+    {"report_interval": "1h", "sample_interval": "5m"}
+  ],
+  "refuse": [
+    {"enabled": true, "interval": "5m"},
+    {"targets": [{"id": "a", "url": "https://a.example/", "headers": {"Cookie": "x"}}]},
+    {"targets": [{"id": "a", "url": "https://a.example/", "command": "curl"}]},
+    {"targets": [{"id": "a", "url": "http://a.example/"}]},
+    {"targets": [{"id": "a", "url": "https://u:p@a.example/"}]},
+    {"targets": [{"id": "a", "url": "https://a.example/#x"}]},
+    {"targets": [{"id": "a", "url": "file:///etc/passwd"}]},
+    {"targets": [{"id": "a", "url": "https://a.example/ x"}]},
+    {"targets": [{"id": "a", "url": "https://a.example/", "method": "POST"}]},
+    {"targets": [{"id": "A b", "url": "https://a.example/"}]},
+    {"targets": [{"id": "a", "url": "https://a.example/"}, {"id": "a", "url": "https://b.example/"}]},
+    {"targets": [{"id": "a", "url": "https://a.example/", "slow_ms": 10}]},
+    {"targets": [{"id": "a", "url": "https://a.example/", "max_body_bytes": 2000000}]},
+    {"targets": [{"id": "a", "url": "https://a.example/", "expect_status": [42]}]},
+    {"targets": [{"id": "a"}]},
+    {"access_proxy": "10.0.0.1:3128"},
+    {"access_proxy": "localhost:3128"},
+    {"sample_interval": "1s"},
+    {"sample_interval": "5m", "report_interval": "1m"},
+    {"probe_interval": "2h"},
+    {"probe_timeout": "5m"},
+    {"probe_interval": "soon"},
+    {"ca_certificates_pem": "hello"},
+    {"insecure_skip_verify": true}
+  ]
+}
