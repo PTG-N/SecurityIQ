@@ -23,7 +23,9 @@ export interface WirePolicy {
  */
 export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'inventory', 'patch', 'software', 'collect', 'agent',
   // Decision 14 (batch Z): private access and web filtering.
-  'access', 'webfilter'];
+  'access', 'webfilter',
+  // Decision 14 (batch F2): managed host firewall (docs/agent/HOST-FIREWALL.md).
+  'firewall'];
 const MAX_POLICY_BYTES = 256 * 1024;
 /** Re-signed policies kept per (tenant, version, key) so a rotation does not re-sign per poll. */
 const RESIGNED_CACHE_MAX = 1000;

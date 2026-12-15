@@ -257,6 +257,7 @@ and fails if a key is missing from the table of its section below.
 | `collect` | collect lane | **refused** | `collect-policy-and-catalogue.md` |
 | `access` | ztna lane | ignored | `ztna-contracts.md` |
 | `webfilter` | ztna lane | ignored | `ztna-contracts.md` |
+| `firewall` | hostfw lane | **refused** | `hostfw-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -608,6 +609,64 @@ names are answered locally whatever the upstreams do (also while
 isolated). The category list is re-read every 5 minutes; one that fails
 to verify or parse is refused, the previous stays (health `degraded`).
 `web_block` at most once per name, method and reason per minute.
+
+### `firewall`
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | `false` (or no section): `APPLY_FIREWALL_POLICY` fails; the rule set in force, if any, stays until `REMOVE_FIREWALL_POLICY` |
+| `mode` | `audit` | `enforce` or `audit`. Audit blocks nothing and reports would-be blocks (`firewall_block`, `response_status: detected`) |
+| `default_inbound` | `allow` | `allow` or `block`: inbound traffic no rule matched. Outbound default is always allow |
+| `rollback_window` | `5m` | 1m–60m. After every apply the module probes the control plane (TCP) every 10 s and rolls back if it is unreachable for `unreachable_grace`, or never reached, within the window |
+| `unreachable_grace` | `90s` | 30s–10m and shorter than `rollback_window` |
+| `log_blocked` | `true` | Emit `firewall_block` events (Linux: NFLOG group 7713; Windows and macOS: simulated in audit mode only) |
+| `log_rate_per_second` | 5 | 1–100: kernel log limit per rule (Linux) and event cap per second |
+| `groups` | `[]` | ≤ 64 named rule groups, evaluated in order before `rules` |
+| `groups.id` | — | `[a-z0-9][a-z0-9._-]{0,63}`, unique |
+| `groups.name` | `""` | ≤ 128 printable characters |
+| `groups.enabled` | `true` | `false` keeps the group but enforces none of its rules |
+| `groups.rules` | `[]` | The group's ordered rules (keys as `rules` below) |
+| `groups.rules.id` | — | Required. `[a-z0-9][a-z0-9._-]{0,63}`, unique across the document (groups included); `default_inbound` is reserved |
+| `groups.rules.name` | `""` | ≤ 128 printable characters |
+| `groups.rules.enabled` | `true` | `false` keeps the rule in the document but does not enforce it |
+| `groups.rules.direction` | — | Required. `inbound` or `outbound` |
+| `groups.rules.action` | — | Required. `allow` or `block` |
+| `groups.rules.protocol` | `any` | `any`, `tcp`, `udp`, `icmp` (IPv4) or `icmpv6` |
+| `groups.rules.local_ports` | any | ≤ 32 entries: a number or `"a-b"` (1–65535); needs `tcp` or `udp` |
+| `groups.rules.remote_ports` | any | Same |
+| `groups.rules.remote_addresses` | any | ≤ 256 IPv4/IPv6 addresses or CIDR blocks; no zones, no `/0` (leave empty for any), no names |
+| `groups.rules.application` | none | Narrows the rule to one program; needs `path` or `publisher` |
+| `groups.rules.application.path` | — | Absolute local path (`pathsafe.LocalAbs`), ≤ 1024 characters. Windows only (WFP `ALE_APP_ID`; a missing executable skips the rule); skipped on Linux and macOS |
+| `groups.rules.application.publisher` | — | Signer CN, ≤ 256 printable characters, no outer spaces. Validated, **not enforced** in this version: the rule is skipped and reported |
+| `groups.rules.profiles` | all three | `domain`, `private`, `public` (Windows `CURRENT_PROFILE_ID`). Linux and macOS: a profile-limited `block` applies on every network, a profile-limited `allow` is skipped |
+| `rules` | `[]` | Ordered rules after every group. At most 512 rules in the document in total |
+| `rules.id` | — | Required. `[a-z0-9][a-z0-9._-]{0,63}`, unique across the document (groups included); `default_inbound` is reserved |
+| `rules.name` | `""` | ≤ 128 printable characters |
+| `rules.enabled` | `true` | `false` keeps the rule in the document but does not enforce it |
+| `rules.direction` | — | Required. `inbound` or `outbound` |
+| `rules.action` | — | Required. `allow` or `block` |
+| `rules.protocol` | `any` | `any`, `tcp`, `udp`, `icmp` (IPv4) or `icmpv6` |
+| `rules.local_ports` | any | ≤ 32 entries: a number or `"a-b"` (1–65535); needs `tcp` or `udp` |
+| `rules.remote_ports` | any | Same |
+| `rules.remote_addresses` | any | ≤ 256 IPv4/IPv6 addresses or CIDR blocks; no zones, no `/0` (leave empty for any), no names |
+| `rules.application` | none | Narrows the rule to one program; needs `path` or `publisher` |
+| `rules.application.path` | — | Absolute local path (`pathsafe.LocalAbs`), ≤ 1024 characters. Windows only (WFP `ALE_APP_ID`; a missing executable skips the rule); skipped on Linux and macOS |
+| `rules.application.publisher` | — | Signer CN, ≤ 256 printable characters, no outer spaces. Validated, **not enforced** in this version: the rule is skipped and reported |
+| `rules.profiles` | all three | `domain`, `private`, `public` (Windows `CURRENT_PROFILE_ID`). Linux and macOS: a profile-limited `block` applies on every network, a profile-limited `allow` is skipped |
+
+First match wins. Every OS gets fixed core permits in front of the managed
+rules: loopback, replies to permitted connections (stateful), DHCP and
+DHCPv6 client traffic, ICMPv6 neighbour discovery, and outbound TCP to the
+control-plane endpoints (`module.ControlPlaneEndpoints`). A policy with a
+rule that could block the control-plane connection is refused, naming the
+rule and the endpoint; so is any apply when the endpoints cannot be
+resolved. The section only becomes the candidate: the device changes only
+through `APPLY_FIREWALL_POLICY` (for this section's SHA-256),
+`REMOVE_FIREWALL_POLICY`, the start-up re-apply of the record a command
+applied, and the automatic rollback. Drift (the table, anchor or filters
+removed or edited) is reported every 60 s as `firewall_status` `drift` and
+never repaired without a command. Mechanisms, isolation precedence and
+limits: `HOST-FIREWALL.md`.
 
 ## Command support by OS
 
