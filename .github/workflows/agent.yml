@@ -154,6 +154,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
+        with:
+          github_token: ${{ github.token }}
       - run: buf lint
       - name: breaking changes against main
         if: github.ref != 'refs/heads/main'
