@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { hostFirewall } from './hostfw-e2e.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
 const WEB = process.env.SIQ_WEB || 'http://127.0.0.1:3100';
@@ -342,7 +343,7 @@ async function consoleOnAgent(admin, dev) {
 /** The rewritten console pages and every script they load contain no open-source tool name. */
 async function consolePagesClean(dev) {
   const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
-    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access'];
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/firewall'];
   const scripts = new Set();
   const bad = [];
   for (const path of pages) {
@@ -458,6 +459,9 @@ async function main() {
 
   // 2b. Private access and web filtering (decision 14).
   await accessAndWebFilter(admin, dev);
+
+  // 2c. Host firewall (decision 14, batch F2): deploy/local-pilot/ci/hostfw-e2e.mjs.
+  await hostFirewall({ call, until, inNs, prove, log, fail, sleep, commands, device, admin, dev, API, ADMIN, NETNS, CA, PROXY });
 
   // 3. ISOLATE through the response flow and its gates.
   if (!reachFromAgentNs(OUTSIDE).ok) fail(`before isolation the namespace cannot reach ${OUTSIDE}`);
