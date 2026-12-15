@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SIGNING_DOMAINS, hasSigningDomain } from '../wire/canonical';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -19,6 +20,9 @@ describe('relay document signing (Go assistwire)', () => {
   it('matches the golden vector pinned in Go', () => {
     const g = GOLDEN_RELAY;
     expect(relaySigningBytes(g.gatewayId, g.version, g.issuedAt, g.expiresAt, g.document).toString('utf8')).toBe(GOLDEN_RELAY_BYTES);
+    // The command key signs it only because its domain is on the closed list.
+    expect(SIGNING_DOMAINS).toContain('securityiq-assist-relay-v1');
+    expect(hasSigningDomain(relaySigningBytes(g.gatewayId, g.version, g.issuedAt, g.expiresAt, g.document))).toBe(true);
     const go = repoFile('agent/securityiq-agent/internal/assistwire/session.go');
     if (go) expect(readFileSync(go, 'utf8')).toContain(createHash('sha256').update(g.document).digest('hex'));
   });

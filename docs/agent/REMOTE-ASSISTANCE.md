@@ -332,7 +332,9 @@ section `assist`.
 - Routes: operator side `/api/v1/assist/*`; relay side
   `POST /api/v1/agent-control/assist-relay/session` (agent-authenticated:
   the relay is an enrolled gateway device), which returns the signed relay
-  document and takes the relay's per-session counters.
+  document and takes the relay's per-session counters. Its signing domain
+  `securityiq-assist-relay-v1` is on the server's closed list of domains the
+  command key may sign (`wire/canonical.ts` `SIGNING_DOMAINS`).
 - A sweep every 15 s reconciles sessions from the device's events and the
   command results, issues END at `ends_at`, marks sessions whose START was
   never answered as failed, and clears viewer tokens of ended sessions.

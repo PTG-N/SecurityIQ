@@ -321,7 +321,7 @@ export class AssistService {
       await this.audit.append(m, { tenantId, actor, action: 'assist.session_consent', targetType: 'assist_session', targetId: row.id,
         payload: { ...base, consent: u.consent, at: u.consent_at } });
     }
-    if (u.status === 'active') {
+    if (u.started_at) {
       await this.audit.append(m, { tenantId, actor, action: 'assist.session_started', targetType: 'assist_session', targetId: row.id,
         payload: { ...base, at: u.started_at } });
     }
