@@ -23,6 +23,8 @@ describe('the catalogue is a closed set', () => {
       'CREATE_INCIDENT', 'REQUEST_HUMAN_APPROVAL',
       // Agent operations (approved 9 Dec 2026)
       'COLLECT_ARTEFACT', 'INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE',
+      // Configuration enforcement (decision 14, batch F3)
+      'APPLY_CONFIG_BASELINE',
     ].sort());
   });
 
@@ -153,7 +155,14 @@ describe('agent operations (software, patches, artefact collection)', () => {
 
   it('are exactly the agent_operation actions, device-scoped, irreversible, response:execute, one-click at most', () => {
     const ops = Object.values(ACTION_CATALOGUE).filter((a) => a.mode === 'agent_operation').map((a) => a.type).sort();
-    expect(ops).toEqual([...OPS].sort());
+    // Batch F3 adds APPLY_CONFIG_BASELINE (reversible through REVERT_CONFIG; checked below).
+    expect(ops).toEqual([...OPS, 'APPLY_CONFIG_BASELINE'].sort());
+    expect(ACTION_CATALOGUE.APPLY_CONFIG_BASELINE).toMatchObject({
+      mode: 'agent_operation', capability: 'response:execute', blastRadius: 'device', maxAutomationLevel: 'one_click_approve', reversible: true,
+    });
+    expect(validateAction('APPLY_CONFIG_BASELINE', { items: 'win.account_policy.lockout=enforce_once,threshold:10' }).valid).toBe(true);
+    expect(validateAction('APPLY_CONFIG_BASELINE', { items: 'x=enforce_once,path:/etc/shadow' }).valid).toBe(false);
+    expect(validateAction('APPLY_CONFIG_BASELINE', { items: 'x=enforce_once', command: 'reg add' }).valid).toBe(false);
     for (const t of OPS) {
       expect(ACTION_CATALOGUE[t]).toMatchObject({
         type: t, mode: 'agent_operation', capability: 'response:execute', blastRadius: 'device',

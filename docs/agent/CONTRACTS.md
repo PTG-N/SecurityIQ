@@ -191,7 +191,18 @@ pressure, and has its own rate limits.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
-  `APPLY_DNS_FILTER` and `REMOVE_DNS_FILTER` do not.
+  `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` and `REVERT_CONFIG` do not.
+  `APPLY_CONFIG_BASELINE` needs it only when it enforces a high-impact
+  remediation ("Configuration remediation catalogue"): the Verifier accepts
+  it either way, the config module refuses such an item without one, and
+  the server signs one only from an approved response action whose
+  parameters are exactly the command's.
+- `APPLY_CONFIG_BASELINE.items` has kind `config_items`
+  (`command.KindConfigItems`, `command.ParseConfigItems`): `id=mode[,name:value]*`
+  joined by `;`; 1–64 items, ≤ 4096 bytes, unique catalogue ids, mode
+  `audit` \| `enforce_once` \| `enforce_continuous`, ≤ 8 parameters per item
+  named `[a-z][a-z0-9_]{0,31}` with values of 1–9 decimal digits. The
+  server mirror is `parseConfigItems` in `wire/catalogue.ts`.
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
@@ -624,6 +635,7 @@ statically.
 | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` | collect | yes | yes | yes |
 | `REFRESH_POLICY` | agent | yes | yes | yes |
 | `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER` | webfilter | yes (NRPT registry rule) | yes (systemd-resolved drop-in; `failed` without systemd-resolved) | yes (`networksetup` per network service) |
+| `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` | config | yes (registry, netsh, NetUserModalsSet, AuditSetSystemPolicy) | yes (files under /etc, /proc/sys, systemctl) | yes (socketfilterfw, spctl, defaults) |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

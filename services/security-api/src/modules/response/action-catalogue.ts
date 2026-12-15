@@ -36,7 +36,9 @@ export type ActionType =
   | 'INSTALL_SOFTWARE'
   | 'UNINSTALL_SOFTWARE'
   | 'INSTALL_PATCHES'
-  | 'COLLECT_ARTEFACT';
+  | 'COLLECT_ARTEFACT'
+  // ── Configuration enforcement (decision 14, batch F3) ─────────────────────
+  | 'APPLY_CONFIG_BASELINE';
 
 export type ExecutionMode =
   | 'mdm_delegate' | 'edr_delegate' | 'network_delegate'
@@ -59,7 +61,9 @@ export interface ParameterSpec {
     /** An id from an approved catalogue (agent KindCatalogID). Never a path or URL. */
     | 'catalog_id'
     /** Comma-separated catalogue ids (agent KindIDList), e.g. patch ids. */
-    | 'catalog_id_list';
+    | 'catalog_id_list'
+    /** Configuration baseline items (agent KindConfigItems): `id=mode[,name:value]*` joined by ';'. */
+    | 'config_items';
   required: boolean;
   description: string;
 }
@@ -443,6 +447,30 @@ export const ACTION_CATALOGUE: Record<ActionType, ActionSpec> = {
     ],
     userImpact: 'Usually none visible. Data from the device, which may include personal data, is copied to SecurityIQ.',
   },
+
+  // Batch F3 (docs/agent/CONFIG-ENFORCEMENT.md 6.2): the response-action
+  // route is used for baselines that enforce a HIGH-IMPACT remediation
+  // (lockout policy, LSA protection, RDP NLA, sshd root login and password
+  // authentication), so a second person approves exactly those items and the
+  // eight gates run. Low-impact items are dispatched by the Configuration
+  // service without this route. Reversible: REVERT_CONFIG restores the
+  // values the agent recorded before the change.
+  APPLY_CONFIG_BASELINE: {
+    type: 'APPLY_CONFIG_BASELINE',
+    label: 'Enforce configuration baseline items',
+    description: 'Apply items from the fixed configuration remediation catalogue on one endpoint, verified by their posture checks.',
+    mode: 'agent_operation',
+    capability: 'response:execute',
+    reversible: true,
+    blastRadius: 'device',
+    maxAutomationLevel: 'one_click_approve',
+    parameters: [
+      { name: 'items', type: 'config_items', required: true, description: 'Baseline items: catalogue id, mode and bounded integer parameters' },
+      { name: 'baselineId', type: 'catalog_id', required: false, description: 'Baseline key (reporting only)' },
+      { name: 'baselineVersion', type: 'catalog_id', required: false, description: 'Baseline version (reporting only)' },
+    ],
+    userImpact: 'Security settings change (for example account lockout, LSA protection, RDP or SSH sign-in rules). Users or admins relying on the old setting may be unable to sign in the old way.',
+  },
 };
 
 export function isKnownAction(value: string): value is ActionType {
@@ -462,6 +490,8 @@ const CATALOG_ID = '[a-z0-9][a-z0-9._-]{0,127}';
 const PATTERNS: Record<string, RegExp> = {
   catalog_id: new RegExp(`^${CATALOG_ID}$`),
   catalog_id_list: new RegExp(`^${CATALOG_ID}(,${CATALOG_ID})*$`),
+  // Syntax of agent KindConfigItems; the agent catalogue mirror re-checks limits.
+  config_items: new RegExp(`^${CATALOG_ID}=(audit|enforce_once|enforce_continuous)(,[a-z][a-z0-9_]{0,31}:[0-9]{1,9}){0,8}(;${CATALOG_ID}=(audit|enforce_once|enforce_continuous)(,[a-z][a-z0-9_]{0,31}:[0-9]{1,9}){0,8}){0,63}$`),
   hash: /^[a-fA-F0-9]{64}$/,
   ip: /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+$/,
   domain: /^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/,
@@ -503,7 +533,7 @@ export function validateAction(
       if (Number.isNaN(Number(value))) errors.push(`Parameter '${p.name}' must be a number.`);
       continue;
     }
-    if ((p.type === 'catalog_id' || p.type === 'catalog_id_list') && typeof value !== 'string') {
+    if ((p.type === 'catalog_id' || p.type === 'catalog_id_list' || p.type === 'config_items') && typeof value !== 'string') {
       // String(['a','b']) would read as "a,b" here and reach the agent as JSON.
       errors.push(`Parameter '${p.name}' must be a string.`);
       continue;

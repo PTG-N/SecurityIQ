@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { ACTION_CATALOGUE } from '../../response/action-catalogue';
 import {
-  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, GATED_OPERATION_MODULE, LONG_RUNNING_DEADLINE_SECONDS,
+  AGENT_COMMAND_CATALOGUE, AGENT_CONDITIONALLY_GATED, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, GATED_OPERATION_MODULE,
+  HIGH_IMPACT_REMEDIATIONS, LONG_RUNNING_DEADLINE_SECONDS, commandNeedsApproval, formatConfigItems, parseConfigItems,
   toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
@@ -81,7 +82,8 @@ describe('agent operations in the server catalogue', () => {
     for (const type of AGENT_GATED_OPERATIONS) {
       const server = (ACTION_CATALOGUE as any)[type];
       const agent = AGENT_COMMAND_CATALOGUE[type];
-      expect(agent.needsApproval).toBe(true);
+      // APPLY_CONFIG_BASELINE: approval depends on its items (commandNeedsApproval).
+      expect(agent.needsApproval || AGENT_CONDITIONALLY_GATED.includes(type)).toBe(true);
       expect(server.reversible).toBe(agent.reversible);
       expect(server.parameters.map((p: any) => [p.name, p.type, p.required]))
         .toEqual(agent.params.map((p) => [p.name, p.kind, p.required]));
@@ -92,6 +94,7 @@ describe('agent operations in the server catalogue', () => {
     expect(Object.keys(GATED_OPERATION_MODULE).sort()).toEqual([...AGENT_GATED_OPERATIONS].sort());
     expect(GATED_OPERATION_MODULE).toEqual({
       INSTALL_SOFTWARE: 'software', UNINSTALL_SOFTWARE: 'software', INSTALL_PATCHES: 'patch', COLLECT_ARTEFACT: 'collect',
+      APPLY_CONFIG_BASELINE: 'config',
     });
   });
 });
@@ -107,6 +110,50 @@ describe('DNS filter commands (decision 14)', () => {
       expect(validateAgentParams(t, { listen: '1.2.3.4:53' })).toEqual(['undeclared parameter "listen"']);
     }
     expect(AGENT_COMMAND_CATALOGUE.APPLY_DNS_FILTER.reversedBy).toBe('REMOVE_DNS_FILTER');
+  });
+});
+
+describe('configuration enforcement commands (batch F3)', () => {
+  const goSrc = (rel: string) => { const p = repoFile(rel); return p && existsSync(p) ? readFileSync(p, 'utf8') : null; };
+
+  it('validate config_items exactly like command.ParseConfigItems', () => {
+    expect(validateAgentParams('APPLY_CONFIG_BASELINE', { items: 'linux.sysctl.send_redirects=enforce_continuous' })).toEqual([]);
+    expect(validateAgentParams('APPLY_CONFIG_BASELINE', {
+      items: 'win.screen_lock.timeout=enforce_once,seconds:600;win.bitlocker.status=audit', baselineId: 'corp-baseline', baselineVersion: '3' })).toEqual([]);
+    for (const bad of ['', 'x=enforce', 'Upper=audit', 'a=audit;a=audit', 'a=audit,seconds:-1', 'a=audit,path:/etc/shadow',
+      'a=audit,x:1;rm -rf /', 'a=audit,s:1,s:2', 'a=audit;', 'a=audit,cmd:1234567890', 'a=audit;'.repeat(70) + 'b=audit']) {
+      expect([bad, validateAgentParams('APPLY_CONFIG_BASELINE', { items: bad }).length > 0]).toEqual([bad, true]);
+    }
+    expect(validateAgentParams('APPLY_CONFIG_BASELINE', { items: 'a=audit', script: 'x' })).toEqual(['undeclared parameter "script"']);
+    expect(validateAgentParams('REVERT_CONFIG', {})).toEqual([]);
+    expect(validateAgentParams('REVERT_CONFIG', { remediationIds: 'linux.sysctl.send_redirects' })).toEqual([]);
+  });
+
+  it('format items canonically (sorted ids and parameter names) and parse them back', () => {
+    const s = formatConfigItems([{ id: 'win.z', mode: 'audit', params: {} }, { id: 'win.a', mode: 'enforce_once', params: { b: 2, a: 1 } }]);
+    expect(s).toBe('win.a=enforce_once,a:1,b:2;win.z=audit');
+    expect(parseConfigItems(s)).toEqual([{ id: 'win.a', mode: 'enforce_once', params: { a: 1, b: 2 } }, { id: 'win.z', mode: 'audit', params: {} }]);
+  });
+
+  it('need approval only when a high-impact item is enforced', () => {
+    expect(commandNeedsApproval('APPLY_CONFIG_BASELINE', { items: 'linux.sysctl.send_redirects=enforce_once' })).toBe(false);
+    expect(commandNeedsApproval('APPLY_CONFIG_BASELINE', { items: 'win.account_policy.lockout=audit' })).toBe(false);
+    expect(commandNeedsApproval('APPLY_CONFIG_BASELINE', { items: 'win.account_policy.lockout=enforce_once,threshold:10' })).toBe(true);
+    expect(commandNeedsApproval('APPLY_CONFIG_BASELINE', { items: 'not valid' })).toBe(true);
+    expect(commandNeedsApproval('REVERT_CONFIG', {})).toBe(false);
+    expect(commandNeedsApproval('ISOLATE_ENDPOINT', {})).toBe(true);
+  });
+
+  it('list the same high-impact remediations as the agent catalogue', () => {
+    const src = goSrc('agent/securityiq-agent/internal/modules/config/catalogue.go');
+    if (!src) return; // the module lands in a later commit of the same batch
+    const ids = [...src.matchAll(/ID:\s*"([^"]+)"[^\n]*Impact:\s*High/g)].map((m) => m[1]).sort();
+    expect(ids).toEqual([...HIGH_IMPACT_REMEDIATIONS].sort());
+  });
+
+  it('are not operator commands or response actions', () => {
+    for (const t of ['APPLY_CONFIG_BASELINE', 'REVERT_CONFIG'] as const) expect(AGENT_RESPONSE_ACTIONS).not.toContain(t);
+    expect(AGENT_COMMAND_CATALOGUE.APPLY_CONFIG_BASELINE.reversedBy).toBe('REVERT_CONFIG');
   });
 });
 

@@ -25,7 +25,7 @@ import { AUTO_QUARANTINE_ITEM_SQL, OPEN_OR_DONE_RESTORE_SQL } from './wire/auto-
 import { NEWER_SAME_COMMAND_SQL, OPEN_OR_DONE_REVERSAL_SQL, REVERSAL_TYPES, SUPERSEDED_BY_KEY, planReversal } from './wire/reversal';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import {
-  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, AgentCommandType, GATED_OPERATION_MODULE,
+  AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, commandNeedsApproval, AGENT_RESPONSE_ACTIONS, AgentCommandType, GATED_OPERATION_MODULE,
   MAX_COMMAND_LIFETIME_SECONDS,
   isAgentCommandType, toAgentParams, validateAgentParams,
 } from './wire/catalogue';
@@ -169,7 +169,9 @@ export class AgentCommandService {
     let approval: { responseActionId: string } | null = null;
     if (reversal) {
       if (!UUID_RE.test(approvalRef)) throw new CommandRefusedError(`${type} requires the original action's approval reference.`);
-    } else if (spec.needsApproval) {
+    } else if (spec.needsApproval || commandNeedsApproval(type, params)) {
+      // Batch F3: APPLY_CONFIG_BASELINE with a high-impact item needs the
+      // same approval as a gated operation, bound to exactly its items.
       // SR-02 / SR-17: every approval-needing command (gated operation or
       // edr_delegate response action) needs a passed, recent evaluation of a
       // response action of THIS type for THIS device, with exactly these
@@ -940,6 +942,11 @@ export class AgentCommandService {
       throw new BadRequestException(
         `${input.type} needs decision-gate approval. Propose it as a response action; it is issued only after the eight gates pass.`,
       );
+    }
+    if (input.type === 'APPLY_CONFIG_BASELINE' || input.type === 'REVERT_CONFIG') {
+      // Batch F3: configuration changes go through the Configuration API
+      // (config:write, audited, assignment approval), never this route.
+      throw new BadRequestException(`${input.type} is issued by the Configuration service (baselines, assignments, revert), not as an operator command.`);
     }
     try {
       return await this.issue(manager, input);

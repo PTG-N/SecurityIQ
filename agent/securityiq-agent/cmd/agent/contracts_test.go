@@ -169,6 +169,9 @@ var commandSupport = map[command.Type]struct {
 	command.RefreshPolicy:     {"agent", all},
 	command.ApplyDNSFilter:    {"webfilter", all},
 	command.RemoveDNSFilter:   {"webfilter", all},
+	// Batch F3: configuration enforcement (CONFIG-ENFORCEMENT.md).
+	command.ApplyConfigBaseline: {"config", all},
+	command.RevertConfig:        {"config", all},
 }
 
 var (

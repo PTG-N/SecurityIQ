@@ -215,6 +215,9 @@ enum CommandType {
   UNINSTALL_SOFTWARE = 16;
   APPLY_DNS_FILTER = 17;   // webfilter: point the OS DNS client at the local filter (decision 14)
   REMOVE_DNS_FILTER = 18;  // webfilter: undo APPLY_DNS_FILTER
+  // 19-22 left for the parallel device-control and host-firewall batches (decision 14).
+  APPLY_CONFIG_BASELINE = 23;  // config: enforce baseline items from the fixed remediation catalogue (batch F3)
+  REVERT_CONFIG = 24;          // config: restore the values recorded before APPLY_CONFIG_BASELINE changed them
 }
 
 message Command {
