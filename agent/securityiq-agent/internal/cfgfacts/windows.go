@@ -370,17 +370,30 @@ func WriteAuditBaseline(vals []uint32) error {
 	if err := enableSecurityPrivilege(); err != nil {
 		return err
 	}
-	infos := make([]auditPolicyInformation, len(vals))
-	for i, s := range AuditBaseline {
-		v := vals[i] & (AuditSuccess | AuditFailure)
-		if v == 0 {
-			v = 0x4 // POLICY_AUDIT_EVENT_NONE: clears both
+	// Setting success or failure ADDS to what is there (seen on the Windows
+	// CI VM: restoring "success" left "success and failure"). So clear each
+	// subcategory (POLICY_AUDIT_EVENT_NONE) and then set exactly vals.
+	set := func(info func(i int) uint32) error {
+		infos := make([]auditPolicyInformation, 0, len(vals))
+		for i, s := range AuditBaseline {
+			if v := info(i); v != 0 {
+				infos = append(infos, auditPolicyInformation{Subcategory: s.GUID, Info: v})
+			}
 		}
-		infos[i] = auditPolicyInformation{Subcategory: s.GUID, Info: v}
+		if len(infos) == 0 {
+			return nil
+		}
+		r, _, err := procAuditSetSystem.Call(uintptr(unsafe.Pointer(&infos[0])), uintptr(len(infos)))
+		if r == 0 {
+			return fmt.Errorf("AuditSetSystemPolicy: %w", err)
+		}
+		return nil
 	}
-	r, _, err := procAuditSetSystem.Call(uintptr(unsafe.Pointer(&infos[0])), uintptr(len(infos)))
-	if r == 0 {
-		return fmt.Errorf("AuditSetSystemPolicy: %w", err)
+	if err := set(func(int) uint32 { return auditNone }); err != nil {
+		return err
 	}
-	return nil
+	return set(func(i int) uint32 { return vals[i] & (AuditSuccess | AuditFailure) })
 }
+
+// auditNone is POLICY_AUDIT_EVENT_NONE.
+const auditNone = 0x4
