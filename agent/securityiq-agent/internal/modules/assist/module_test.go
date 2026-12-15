@@ -484,3 +484,24 @@ func TestFixtureNotInReleaseBuilds(t *testing.T) {
 		t.Fatalf("Supported %v on a platform desktop %v", m.Supported(), platformDesktop())
 	}
 }
+
+// The relay learns a session from its next signed document; a user who
+// accepts before that still gets a session (the device retries).
+func TestStreamWaitsForTheRelayDocument(t *testing.T) {
+	w := newWorld(t)
+	w.put("consent", "accept")
+	ends := time.Now().Add(10 * time.Minute)
+	res := w.mod.Execute(context.Background(), command.Command{ID: "cmd-s-late", Type: command.StartAssistSession, DeviceID: testDevice,
+		Params: map[string]string{"sessionId": "s-late", "relayId": "gw-1", "technician": "pilot-admin@securityiq.dev",
+			"reason": "late document", "endsAt": strconv.FormatInt(ends.Unix(), 10)}})
+	if res.Status != command.Accepted {
+		t.Fatal(res)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	w.allow("s-late", ends)
+	w.wait("frames after the document arrived", 20, func() bool { return w.relay.Stats()["s-late"].Frames >= 1 })
+	w.put("stop", "")
+	if r := w.completed("s-late"); r.Output["end_reason"] != assistwire.EndUserStop {
+		t.Fatalf("%+v", r)
+	}
+}

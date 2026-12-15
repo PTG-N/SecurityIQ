@@ -425,7 +425,22 @@ func (m *Module) run(ctx context.Context, c command.Command, s *session, prompt 
 		return
 	}
 
-	rs, err := openStream(ctx, dialer, relay, s.id)
+	// The relay learns the session from its next signed document (every
+	// few seconds), so a quick Yes may reach it first: retry briefly.
+	var rs *relayStream
+	for deadline := m.now().Add(20 * time.Second); ; {
+		rs, err = openStream(ctx, dialer, relay, s.id)
+		if err == nil || !m.now().Before(deadline) {
+			break
+		}
+		select {
+		case <-time.After(2 * time.Second):
+			continue
+		case <-ctx.Done():
+		case <-ps.Stopped():
+		}
+		break
+	}
 	if err != nil {
 		reason, errText = assistwire.EndError, err.Error()
 		m.emit(s, events.AssistSessionEnd, events.RespFailed, map[string]interface{}{"reason": reason, "error": errText,
