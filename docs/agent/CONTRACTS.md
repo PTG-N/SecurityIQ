@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.3.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`) · proto `securityiq.agent.v1`
+Version: event schema 2.4.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added `firewall_block` and `firewall_status`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -112,6 +112,8 @@ use is one chunk whatever the size.
 | `inventory_snapshot` | — (`raw_event` as in "Software inventory snapshot" below; severity `info`) | inventory |
 | `access_connection` | `network` (the target: `domain` or `destination_ip`, `destination_port`, `protocol: tcp`) | access, accessgw (one per connection; `response_status` `allowed` \| `blocked`; `raw_event.decision`, `reason`, `app_id`, `gateway_id`, `rule_id`, `bytes_up`, `bytes_down`, `duration_ms`; the gateway adds `decided_by: "gateway"` and `client_device_id`) |
 | `web_block` | `network` (`domain` the blocked name, `protocol` `dns` \| `tls`) | webfilter (`response_status` `blocked`; `raw_event.method` `dns` \| `sni` \| `connect`, `reason` `block_list` \| `category` \| `cname`, `category`, `qtype`; at most one per name and reason per minute) |
+| `firewall_block` | `network` (`direction`, `protocol`, remote and local address and port) | firewall (`response_status` `blocked`, or `detected` for a would-be block in audit mode; `rule.rule_id` the matching rule or `default_inbound`; `raw_event.mode` `enforce` \| `audit`, `source` `nflog` \| `simulated`; at most one per rule, direction, remote address and local port per minute, and `log_rate_per_second`) |
+| `firewall_status` | — (`raw_event.state` `applied` \| `removed` \| `rolled_back` \| `drift` \| `refused` \| `failed`, `policy_sha256`, `mode`, `method`, `rules_total`, `rules_applied`, `rules_skipped`, `default_inbound`, `command_id`, `reason`, `drift`, `guard_until`; severity `high` for `drift`, `rolled_back` and `failed`) | firewall (on every change and hourly while applied; HOST-FIREWALL.md section 7) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,

@@ -47,6 +47,7 @@ func TestValidateRejects(t *testing.T) {
 		"auto id without automatic":     func(e *Event) { e.Type, e.CommandID = ResponseAction, "auto-q1" },
 		"access_connection, no network": func(e *Event) { e.Type = AccessConnection },
 		"web_block, no network":         func(e *Event) { e.Type = WebBlock },
+		"firewall_block, no network":    func(e *Event) { e.Type = FirewallBlock },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -129,13 +130,29 @@ func TestAccessAndWebBlockTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.3.0: access_connection
-// and web_block, after 2.2.0's inventory_snapshot).
+// Batch F2: firewall_block needs a network payload; firewall_status does not.
+func TestFirewallTypes(t *testing.T) {
+	e := valid()
+	e.Type, e.Process = FirewallBlock, nil
+	e.Network = &Network{Protocol: "tcp", Direction: "inbound", SrcIP: "10.0.0.9", DstPort: 445}
+	if err := e.Validate(); err != nil {
+		t.Errorf("firewall_block: %v", err)
+	}
+	s := valid()
+	s.Type, s.Process = FirewallStatus, nil
+	s.Raw = map[string]interface{}{"state": "applied"}
+	if err := s.Validate(); err != nil {
+		t.Errorf("firewall_status: %v", err)
+	}
+}
+
+// The schema version is the one CONTRACTS.md states (2.4.0: firewall_block
+// and firewall_status, after 2.3.0's access_connection and web_block).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.3.0" {
+	if SchemaVersion != "2.4.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
-	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock} {
+	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, FirewallBlock, FirewallStatus} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}

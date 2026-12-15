@@ -49,6 +49,7 @@ describe('validateEvent mirrors events.Event.Validate', () => {
     [{ event_type: 'dns_query' }, /requires network/],
     [{ event_type: 'access_connection', process: undefined }, /access_connection requires network/],
     [{ event_type: 'web_block', process: undefined }, /web_block requires network/],
+    [{ event_type: 'firewall_block', process: undefined }, /firewall_block requires network/],
     [{ event_type: 'registry_set', registry: {} }, /registry\.registry_key/],
     [{ event_type: 'response_action' }, /command_id/],
     [{ rule: { mitre_technique: 'T59' } }, /mitre_technique/],
@@ -66,6 +67,17 @@ describe('access_connection and web_block (decision 14)', () => {
       raw_event: { decision: 'deny', reason: 'device_isolated' } }, DEV)).toEqual([]);
     expect(validateEvent({ ...base, process: undefined, event_type: 'web_block', module: 'webfilter',
       response_status: 'blocked', network: { protocol: 'dns', domain: 'casino.example' } }, DEV)).toEqual([]);
+  });
+});
+
+describe('firewall_block and firewall_status (decision 14, batch F2)', () => {
+  it('firewall_block needs a network payload; firewall_status does not', () => {
+    expect(validateEvent({ ...base, process: undefined, event_type: 'firewall_block', module: 'firewall',
+      response_status: 'blocked', rule: { rule_id: 'smb-others' },
+      network: { protocol: 'tcp', direction: 'inbound', source_ip: '10.0.0.9', destination_port: 445 },
+      raw_event: { mode: 'enforce', source: 'nflog' } }, DEV)).toEqual([]);
+    expect(validateEvent({ ...base, process: undefined, event_type: 'firewall_status', module: 'firewall',
+      response_status: 'allowed', raw_event: { state: 'applied', policy_sha256: 'ab'.repeat(32) } }, DEV)).toEqual([]);
   });
 });
 

@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.3.0"
+const SchemaVersion = "2.4.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -85,6 +85,13 @@ const (
 	AccessConnection Type = "access_connection"
 	WebBlock         Type = "web_block"
 
+	// Host firewall management (decision 14, batch F2;
+	// docs/agent/HOST-FIREWALL.md). firewall_block requires network: the
+	// blocked (or, in audit mode, would-be blocked) connection.
+	// firewall_status reports the managed rule set's state changes.
+	FirewallBlock  Type = "firewall_block"
+	FirewallStatus Type = "firewall_status"
+
 	// Agent self-reporting
 	AgentHealth Type = "agent_health"
 	AgentTamper Type = "agent_tamper"
@@ -100,6 +107,7 @@ var knownTypes = map[Type]bool{
 	Detection: true, ScanResult: true, ResponseAction: true, PatchStatus: true, PolicyDrift: true,
 	InventoryChange: true, InventorySnapshot: true,
 	AccessConnection: true, WebBlock: true,
+	FirewallBlock: true, FirewallStatus: true,
 	AgentHealth: true, AgentTamper: true,
 }
 
@@ -286,7 +294,7 @@ func (e *Event) Validate() error {
 		if e.File == nil || e.File.Path == "" {
 			errs = append(errs, string(e.Type)+" requires file.file_path")
 		}
-	case NetConnect, NetListen, DNSQuery, AccessConnection, WebBlock:
+	case NetConnect, NetListen, DNSQuery, AccessConnection, WebBlock, FirewallBlock:
 		if e.Network == nil {
 			errs = append(errs, string(e.Type)+" requires network")
 		}
