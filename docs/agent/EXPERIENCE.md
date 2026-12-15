@@ -43,7 +43,8 @@ Only the aggregates leave the device.
 
 | Field | Meaning | Windows | Linux | macOS |
 | --- | --- | --- | --- | --- |
-| `cpu_avg_pct`, `cpu_max_pct` | Whole-machine CPU busy % (average and highest reading) | GetSystemTimes | `/proc/stat` | load average ÷ CPUs (approximation, `cpu_source: loadavg`) |
+| `window_start`, `window_end`, `samples`, `skipped_budget` | The interval, the number of readings taken, and readings skipped because the agent was over its resource budget | | | |
+| `cpu_avg_pct`, `cpu_max_pct`, `cpu_source` | Whole-machine CPU busy % (average and highest reading), and how it was measured | GetSystemTimes | `/proc/stat` | load average ÷ CPUs (approximation, `cpu_source: loadavg`) |
 | `mem_avg_pct`, `mem_max_pct`, `mem_total_mb` | Memory in use % | GlobalMemoryStatusEx | `/proc/meminfo` (MemTotal − MemAvailable) | `kern.memorystatus_level`, `hw.memsize` |
 | `disk_used_pct`, `disk_free_mb` | System volume use | GetDiskFreeSpaceEx (system drive) | statfs `/` | statfs `/` |
 | `disk_queue_avg`, `disk_queue_max` | Disk queue length | IOCTL_DISK_PERFORMANCE QueueDepth, physical drive 0 | `/proc/diskstats` weighted I/O time ÷ elapsed time, whole disks | not collected |
