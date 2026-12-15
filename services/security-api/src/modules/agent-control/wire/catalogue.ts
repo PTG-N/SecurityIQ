@@ -18,7 +18,8 @@ export type AgentCommandType =
   | 'RUN_APPROVED_QUERY' | 'COLLECT_ARTEFACT' | 'SCAN_PATH' | 'INSTALL_PATCHES' | 'REFRESH_POLICY'
   | 'INSTALL_SOFTWARE' | 'UNINSTALL_SOFTWARE'
   | 'APPLY_DNS_FILTER' | 'REMOVE_DNS_FILTER'
-  | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION';
+  | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION'
+  | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -33,7 +34,13 @@ export type ParamKind =
   /** Unix seconds, 1_000_000_000..9_999_999_999 (e.g. a block's expiry; decision 1). */
   | 'unix_time'
   /** "vvvv:pppp" or "vvvv:pppp:serial" (Go KindUSBDevice; device control, decision 14 F1). */
-  | 'usb_device_id';
+  | 'usb_device_id'
+  /**
+   * Configuration baseline items (Go KindConfigItems, batch F3):
+   * `id=mode[,name:value]*` joined by ';'. Syntax only; the agent's config
+   * module resolves ids against its fixed catalogue (CONFIG-ENFORCEMENT.md 4).
+   */
+  | 'config_items';
 
 export interface AgentParamSpec {
   name: string;
@@ -109,7 +116,89 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
     params: [p('device', 'usb_device_id', true), p('expiresAt', 'unix_time', true)] },
   REVOKE_DEVICE_EXCEPTION: { type: 'REVOKE_DEVICE_EXCEPTION', needsApproval: false, reversible: false,
     params: [p('device', 'usb_device_id', true)] },
+  // Batch F3: the device's whole configuration baseline. Approval only for
+  // high-impact items (commandNeedsApproval below); low-impact items need none.
+  APPLY_CONFIG_BASELINE: { type: 'APPLY_CONFIG_BASELINE', needsApproval: false, reversible: true, reversedBy: 'REVERT_CONFIG',
+    params: [p('items', 'config_items', true), p('baselineId', 'catalog_id', false), p('baselineVersion', 'catalog_id', false)] },
+  REVERT_CONFIG: { type: 'REVERT_CONFIG', needsApproval: false, reversible: false,
+    params: [p('remediationIds', 'catalog_id_list', false)] },
 };
+
+/**
+ * Remediations of the agent's config module that change something which can
+ * lock people out (internal/modules/config/catalogue.go, Impact "high"). An
+ * APPLY_CONFIG_BASELINE that enforces one of them needs a passed decision-gate
+ * approval of exactly its parameters (two-person: proposer != approver), like
+ * a gated operation; the agent refuses it without approval_ref. A spec checks
+ * this list against catalogue.go.
+ */
+export const HIGH_IMPACT_REMEDIATIONS: readonly string[] = [
+  'win.lsa.protection', 'win.rdp.nla', 'win.account_policy.lockout',
+  'linux.sshd.permit_root_login', 'linux.sshd.password_auth',
+];
+
+/** Types whose approval depends on their parameters (see commandNeedsApproval). */
+export const AGENT_CONDITIONALLY_GATED: AgentCommandType[] = ['APPLY_CONFIG_BASELINE'];
+
+export interface ConfigItem { id: string; mode: 'audit' | 'enforce_once' | 'enforce_continuous'; params: Record<string, number> }
+
+const CONFIG_MODE_RE = /^(audit|enforce_once|enforce_continuous)$/;
+const CONFIG_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;
+const CONFIG_VALUE_RE = /^[0-9]{1,9}$/;
+export const MAX_CONFIG_ITEMS = 64;
+export const MAX_CONFIG_ITEM_PARAMS = 8;
+export const MAX_CONFIG_ITEMS_LENGTH = 4096;
+
+/** Mirrors Go command.ParseConfigItems: an error string, or the items. */
+export function parseConfigItems(v: string): ConfigItem[] | string {
+  if (!v || Buffer.byteLength(v) > MAX_CONFIG_ITEMS_LENGTH) return `must be 1-${MAX_CONFIG_ITEMS_LENGTH} bytes of baseline items`;
+  const parts = v.split(';');
+  if (parts.length > MAX_CONFIG_ITEMS) return `at most ${MAX_CONFIG_ITEMS} items`;
+  const seen = new Set<string>();
+  const out: ConfigItem[] = [];
+  for (const part of parts) {
+    const fields = part.split(',');
+    const eq = fields[0].indexOf('=');
+    const id = eq < 0 ? '' : fields[0].slice(0, eq);
+    const mode = eq < 0 ? '' : fields[0].slice(eq + 1);
+    if (!CATALOG_ID_RE.test(id) || !CONFIG_MODE_RE.test(mode)) return `item "${fields[0]}" must be <catalogue id>=audit|enforce_once|enforce_continuous`;
+    if (seen.has(id)) return `item "${id}" appears twice`;
+    seen.add(id);
+    if (fields.length - 1 > MAX_CONFIG_ITEM_PARAMS) return `item "${id}": at most ${MAX_CONFIG_ITEM_PARAMS} parameters`;
+    const params: Record<string, number> = {};
+    for (const f of fields.slice(1)) {
+      const c = f.indexOf(':');
+      const name = c < 0 ? '' : f.slice(0, c);
+      const value = c < 0 ? '' : f.slice(c + 1);
+      if (!CONFIG_NAME_RE.test(name) || !CONFIG_VALUE_RE.test(value)) return `item "${id}": parameter "${f}" must be <name>:<decimal integer>`;
+      if (Object.prototype.hasOwnProperty.call(params, name)) return `item "${id}": parameter "${name}" appears twice`;
+      params[name] = Number(value);
+    }
+    out.push({ id, mode: mode as ConfigItem['mode'], params });
+  }
+  return out;
+}
+
+/** Canonical items string: items sorted by id, parameters by name. */
+export function formatConfigItems(items: ConfigItem[]): string {
+  return [...items].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((i) => [`${i.id}=${i.mode}`, ...Object.keys(i.params).sort().map((k) => `${k}:${i.params[k]}`)].join(','))
+    .join(';');
+}
+
+/**
+ * Does this command need a decision-gate approval? The catalogue flag, or for
+ * APPLY_CONFIG_BASELINE any high-impact remediation in an enforce mode.
+ * An unparsable items value is treated as needing approval (fail closed;
+ * validateAgentParams refuses it anyway).
+ */
+export function commandNeedsApproval(type: AgentCommandType, params: Record<string, string>): boolean {
+  if (AGENT_COMMAND_CATALOGUE[type].needsApproval) return true;
+  if (type !== 'APPLY_CONFIG_BASELINE') return false;
+  const items = parseConfigItems(params.items ?? '');
+  if (typeof items === 'string') return true;
+  return items.some((i) => i.mode !== 'audit' && HIGH_IMPACT_REMEDIATIONS.includes(i.id));
+}
 
 /**
  * Commands that need decision-gate approval but are NOT containment: the
@@ -124,6 +213,8 @@ export const AGENT_GATED_OPERATIONS: AgentCommandType[] = [
   'COLLECT_ARTEFACT', 'INSTALL_PATCHES', 'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE',
   // Decision 14 F1: a temporary device-control exception (two people, single use).
   'ALLOW_DEVICE_TEMPORARILY',
+  // Batch F3: gated only when it enforces a high-impact item (commandNeedsApproval).
+  'APPLY_CONFIG_BASELINE',
 ];
 
 /**
@@ -139,6 +230,7 @@ export const GATED_OPERATION_MODULE: Record<string, string> = {
   INSTALL_PATCHES: 'patch',
   COLLECT_ARTEFACT: 'collect',
   ALLOW_DEVICE_TEMPORARILY: 'devicecontrol',
+  APPLY_CONFIG_BASELINE: 'config',
 };
 
 /**
@@ -210,6 +302,10 @@ export function checkKind(kind: ParamKind, v: string, goos?: string): string | n
         if (!CATALOG_ID_RE.test(id)) return `"${id}" is not a catalogue id`;
       }
       return null;
+    case 'config_items': {
+      const r = parseConfigItems(v);
+      return typeof r === 'string' ? r : null;
+    }
     case 'unix_time': {
       // Go: strconv.ParseInt(v, 10, 64), 1_000_000_000 <= n <= 9_999_999_999.
       // ParseInt takes a sign; "+1765195200" is accepted there, so here too.

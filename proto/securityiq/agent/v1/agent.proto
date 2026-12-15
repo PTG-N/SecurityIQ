@@ -219,6 +219,8 @@ enum CommandType {
   REMOVE_DEVICE_CONTROL = 20;     // devicecontrol: undo all enforcement (break glass)
   ALLOW_DEVICE_TEMPORARILY = 21;  // devicecontrol: two-person-approved, expiring allow for one device
   REVOKE_DEVICE_EXCEPTION = 22;   // devicecontrol: end that allow early
+  APPLY_CONFIG_BASELINE = 23;  // config: enforce baseline items from the fixed remediation catalogue (batch F3)
+  REVERT_CONFIG = 24;          // config: restore the values recorded before APPLY_CONFIG_BASELINE changed them
 }
 
 message Command {
@@ -360,7 +362,7 @@ message Rule {
 
 message Event {
   string event_key = 1;
-  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot)
+  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift)
   string severity = 3;
   google.protobuf.Timestamp occurred_at = 4;
   string device_id = 5;

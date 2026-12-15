@@ -120,6 +120,9 @@ func TestParamKinds(t *testing.T) {
 		KindIDList:    {"kb1,kb2"},
 		KindUnixTime:  {"1765195200"},
 		KindUSBDevice: {"0781:5581", "0781:5581:4C530001", "0951:1666:AA.b-c_9"},
+		KindConfigItems: {"linux.sysctl.send_redirects=enforce_continuous",
+			"win.screen_lock.timeout=enforce_once,seconds:600;win.bitlocker.status=audit",
+			"win.account_policy.lockout=enforce_once,threshold:10,duration_minutes:15,window_minutes:15"},
 	}
 	bad := map[ParamKind][]string{
 		KindLocalPath: {"relative/x", `C:\a\..\windows\x`, "/tmp/../etc/shadow", `\\srv\share\x.dll`,
@@ -129,6 +132,9 @@ func TestParamKinds(t *testing.T) {
 		KindIDList:    {"kb1,;rm -rf /"},
 		KindUnixTime:  {"1765195200000", "-1", "soon"},
 		KindUSBDevice: {"0781", "0781:5581:", "0781:55AB", "781:5581", "0781:5581:a b", "0781:5581:x;rm", "0781:5581:" + strings.Repeat("a", 65)},
+		KindConfigItems: {"", "x=enforce", "Upper=audit", "a=audit;a=audit", "a=audit,seconds:-1", "a=audit,seconds:1e3",
+			"a=audit,path:/etc/shadow", `a=audit,x:1;rm -rf /`, "a=audit,s:1,s:2", "a=audit,Name:1", "a=audit;",
+			"a=audit,cmd:1234567890", strings.Repeat("a=audit;", 70) + "b=audit"},
 	}
 	// A Unix absolute path is absolute only on a Unix agent; a Windows agent
 	// rightly refuses it.
@@ -182,7 +188,8 @@ func TestNoGenericExecution(t *testing.T) {
 			s, _ := Lookup(typ)
 			for _, p := range s.Params {
 				if p.Kind != KindPID && p.Kind != KindName && p.Kind != KindLocalPath && p.Kind != KindSHA256 &&
-					p.Kind != KindCatalogID && p.Kind != KindIDList && p.Kind != KindUnixTime && p.Kind != KindUSBDevice {
+					p.Kind != KindCatalogID && p.Kind != KindIDList && p.Kind != KindUnixTime && p.Kind != KindConfigItems &&
+					p.Kind != KindUSBDevice {
 					t.Errorf("%s.%s has kind %q; only the closed kinds are allowed", typ, p.Name, p.Kind)
 				}
 			}
@@ -250,5 +257,22 @@ func TestDeviceControlSpecs(t *testing.T) {
 	}
 	if err := checkParams(a, map[string]string{"device": "0781:5581"}); err == nil {
 		t.Error("missing expiresAt accepted")
+	}
+}
+
+// Batch F3: the parsed form the config module acts on.
+func TestParseConfigItems(t *testing.T) {
+	items, err := ParseConfigItems("win.screen_lock.timeout=enforce_once,seconds:600;linux.sysctl.send_redirects=enforce_continuous")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("%v %v", items, err)
+	}
+	if items[0].ID != "win.screen_lock.timeout" || items[0].Mode != "enforce_once" || items[0].Params["seconds"] != 600 {
+		t.Errorf("item 0: %+v", items[0])
+	}
+	if items[1].Mode != "enforce_continuous" || len(items[1].Params) != 0 {
+		t.Errorf("item 1: %+v", items[1])
+	}
+	if _, err := ParseConfigItems(strings.Repeat("x", MaxConfigItemsLength+1)); err == nil {
+		t.Error("over-long value accepted")
 	}
 }

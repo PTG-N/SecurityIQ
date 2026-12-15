@@ -265,6 +265,93 @@ async function accessAfterRelease() {
   prove('after release: the internal app is reachable again through the gateway');
 }
 
+// ── Configuration enforcement (decision 14, batch F3) ────────────────────────
+
+const CONFIG = `${ADMIN}/config`;
+const SYSCTL_PROC = '/proc/sys/net/ipv4/conf/all/send_redirects';
+const SYSCTL_DROPIN = '/etc/sysctl.d/90-securityiq-send-redirects.conf';
+
+/** The running value of net.ipv4.conf.all.send_redirects in the agent's namespace. */
+function sendRedirects() { return inNs('cat', [SYSCTL_PROC]).out; }
+function setSendRedirects(v) {
+  const r = inNs('sh', ['-c', `echo ${Number(v)} > ${SYSCTL_PROC}`]);
+  if (!r.ok) fail(`could not set send_redirects in the namespace: ${r.err}`);
+}
+
+async function configItem(t, dev, id) {
+  const { data } = await call('GET', `${CONFIG}/devices/${encodeURIComponent(dev)}`, { token: t });
+  return { view: data, item: (data.items ?? []).find((i) => i.id === id) };
+}
+
+/**
+ * Apply a baseline item through the Configuration API (baseline, assignment,
+ * signed APPLY_CONFIG_BASELINE), see its posture check pass, cause a drift
+ * and see it re-enforced, then REVERT_CONFIG and get the original value back.
+ * The item is a per-namespace sysctl, so the CI runner itself is untouched.
+ */
+async function configEnforcement(admin, approver, dev) {
+  const ID = 'linux.sysctl.send_redirects';
+  // A fresh namespace has the kernel default 1; make sure the test starts non-compliant.
+  if (sendRedirects() !== '1') setSendRedirects(1);
+  const original = sendRedirects();
+  if (existsSync(SYSCTL_DROPIN)) fail(`${SYSCTL_DROPIN} exists before the test`);
+
+  // Editing baselines needs config:write: the approver (CISO) is refused.
+  const baseline = { baseline_key: 'pilot-hardening', name: 'Local pilot hardening', items: [{ id: ID, mode: 'enforce_continuous' }] };
+  await call('POST', `${CONFIG}/baselines`, { token: approver, json: baseline, ok: [403] });
+  const { data: b } = await call('POST', `${CONFIG}/baselines`, { token: admin, json: baseline });
+  const { data: asg } = await call('POST', `${CONFIG}/assignments`, { token: admin, json: { device_group: 'local-pilot', baseline_key: 'pilot-hardening' } });
+  const sent = (asg.dispatched ?? []).find((d) => d.device_id === dev);
+  if (asg.approval !== 'not_required' || !sent?.command_id) fail(`assignment did not dispatch to ${dev}: ${JSON.stringify(asg)}`);
+  const applied = await waitCommand(admin, dev, sent.command_id, 180);
+  const res = (applied.result?.output?.items ?? []).find((i) => i.remediation_id === ID);
+  if (res?.outcome !== 'applied' || res.post_check !== 'pass' || res.check_id !== 'EP-CFG-L-SYSCTL-SR') fail(`apply result: ${JSON.stringify(applied.result)}`);
+  if (sendRedirects() !== '0') fail(`after APPLY_CONFIG_BASELINE send_redirects is ${sendRedirects()}`);
+  if (!readFileSync(SYSCTL_DROPIN, 'utf8').includes('net.ipv4.conf.all.send_redirects = 0')) fail('persistence drop-in missing');
+  const compliant = await until('the item to be compliant from the agent post-check', 120, async () => {
+    const { item } = await configItem(admin, dev, ID);
+    return item?.status === 'compliant' ? item : null;
+  });
+  prove(`configuration: baseline pilot-hardening v${b.version} assigned to local-pilot; APPLY_CONFIG_BASELINE ${sent.command_id} set `
+    + `send_redirects ${original} -> 0 (persisted in ${SYSCTL_DROPIN}); posture check ${compliant.check_id} passed on the agent `
+    + `(${compliant.last_result.outcome}, post-check ${compliant.last_result.post_check}) and the item is compliant; the approver may not edit baselines (403)`);
+
+  // Drift: something sets it back; enforce_continuous re-applies it at the next drift check.
+  setSendRedirects(1);
+  const drift = await until('the drift to be re-enforced', 150, async () => {
+    if (sendRedirects() !== '0') return null;
+    const { data } = await call('GET', `${CONFIG}/drift?device_id=${encodeURIComponent(dev)}&limit=20`, { token: admin });
+    return (data.items ?? []).find((e) => e.raw_event?.remediation_id === ID && e.raw_event?.reapplied === true && e.raw_event?.outcome === 'applied') ?? null;
+  }, 5000);
+  prove(`configuration drift: send_redirects set back to 1 in the namespace was re-enforced to 0 by the agent (config_drift ${drift.event_key}, `
+    + `reapplied, check ${drift.rule_id})`);
+
+  // High impact: never dispatched directly; the device view asks for an approved response action.
+  await call('POST', `${CONFIG}/baselines`, { token: admin, json: { ...baseline,
+    items: [...baseline.items, { id: 'linux.sshd.password_auth', mode: 'enforce_once' }] } });
+  const { view } = await configItem(admin, dev, ID);
+  if (view.plan?.action !== 'needs_approval' || view.approval_request?.actionType !== 'APPLY_CONFIG_BASELINE') fail(`high impact plan: ${JSON.stringify(view.plan)}`);
+  const open = (await commands(admin, dev)).filter((c) => c.type === 'APPLY_CONFIG_BASELINE' && c.params?.items?.includes('sshd'));
+  if (open.length) fail('a baseline with a high-impact item was dispatched without approval');
+  prove('configuration: a baseline with a high-impact item (sshd password authentication) is not dispatched; the console offers it as a response action for a second person');
+
+  // Revert: the original value is back and the drop-in is gone.
+  await call('POST', `${CONFIG}/devices/${encodeURIComponent(dev)}/revert`, { token: admin, json: { reason: '' }, ok: [400] });
+  const { data: rv } = await call('POST', `${CONFIG}/devices/${encodeURIComponent(dev)}/revert`, { token: admin,
+    json: { reason: 'local pilot CI: restore the original value', remediation_ids: [ID] } });
+  const reverted = await waitCommand(admin, dev, rv.command_id, 180);
+  const rres = (reverted.result?.output?.items ?? []).find((i) => i.remediation_id === ID);
+  if (rres?.outcome !== 'reverted') fail(`revert result: ${JSON.stringify(reverted.result)}`);
+  if (sendRedirects() !== original) fail(`after REVERT_CONFIG send_redirects is ${sendRedirects()}, original ${original}`);
+  if (existsSync(SYSCTL_DROPIN)) fail(`${SYSCTL_DROPIN} still exists after revert`);
+  await sleep(40_000); // longer than one drift check: nothing re-applies after a revert
+  if (sendRedirects() !== original) fail('the agent re-applied the item after REVERT_CONFIG');
+  await call('DELETE', `${CONFIG}/assignments/local-pilot`, { token: admin });
+  writeFileSync(join(OUT, 'config-enforcement.json'), JSON.stringify({ apply: applied.result, drift, revert: reverted.result }, null, 2));
+  prove(`configuration revert: REVERT_CONFIG ${rv.command_id} (reason required) restored send_redirects to ${original} and removed the drop-in; `
+    + 'no re-apply at the next drift check');
+}
+
 // ── Device control (decision 14, batch F1) ───────────────────────────────────
 //
 // The CI agent is built with the devctlfixture tag and reads its "attached"
@@ -441,7 +528,7 @@ async function consoleOnAgent(admin, dev) {
 /** The rewritten console pages and every script they load contain no open-source tool name. */
 async function consolePagesClean(dev) {
   const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
-    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control'];
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration'];
   const scripts = new Set();
   const bad = [];
   for (const path of pages) {
@@ -561,6 +648,9 @@ async function main() {
   // 2c. Device control with a simulated USB device (decision 14, batch F1).
   await deviceControl(admin, approver, dev);
 
+  // 2d. Configuration enforcement (decision 14, batch F3).
+  await configEnforcement(admin, approver, dev);
+
   // 3. ISOLATE through the response flow and its gates.
   if (!reachFromAgentNs(OUTSIDE).ok) fail(`before isolation the namespace cannot reach ${OUTSIDE}`);
   const iso = await responseAction(admin, approver, dev, 'ISOLATE_ENDPOINT', {});
@@ -673,7 +763,7 @@ async function main() {
   await consolePagesClean(dev);
 
   // 7. Console pages over HTTP.
-  for (const [path, text] of [['/agent-fleet', 'Agent Fleet'], [`/agent-fleet/devices/${dev}`, 'Agent Fleet · Device'], ['/login', 'pilot-admin@securityiq.dev'], ['/access', 'Access']]) {
+  for (const [path, text] of [['/agent-fleet', 'Agent Fleet'], [`/agent-fleet/devices/${dev}`, 'Agent Fleet · Device'], ['/login', 'pilot-admin@securityiq.dev'], ['/access', 'Access'], ['/configuration', 'Configuration']]) {
     const res = await fetch(`${WEB}${path}`);
     const html = await res.text();
     if (res.status !== 200 || !html.includes(text)) fail(`console ${path}: HTTP ${res.status}, "${text}" ${html.includes(text) ? 'found' : 'missing'}`);

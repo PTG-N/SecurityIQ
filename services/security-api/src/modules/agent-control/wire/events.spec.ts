@@ -49,6 +49,8 @@ describe('validateEvent mirrors events.Event.Validate', () => {
     [{ event_type: 'dns_query' }, /requires network/],
     [{ event_type: 'access_connection', process: undefined }, /access_connection requires network/],
     [{ event_type: 'web_block', process: undefined }, /web_block requires network/],
+    [{ event_type: 'config_change', process: undefined }, /config_change requires rule\.rule_id/],
+    [{ event_type: 'config_drift', process: undefined, rule: { rule_id: '' } }, /config_drift requires rule\.rule_id/],
     [{ event_type: 'registry_set', registry: {} }, /registry\.registry_key/],
     [{ event_type: 'response_action' }, /command_id/],
     [{ rule: { mitre_technique: 'T59' } }, /mitre_technique/],
@@ -93,6 +95,16 @@ describe('device events (schema 2.4.0, decision 14 batch F1)', () => {
   it('keep the device in metadata.agent', () => {
     const row = toSecurityEventRow(ev({ event_type: 'device_blocked', device }) as any, { tenantId: 't', schemaVersion: '2.4.0', agentVersion: 'v' });
     expect((row.metadata as any).agent.device).toEqual(device);
+  });
+});
+
+describe('config_change and config_drift (batch F3)', () => {
+  it('are accepted with the posture check as rule_id', () => {
+    for (const t of ['config_change', 'config_drift']) {
+      expect(validateEvent({ ...base, process: undefined, event_type: t, module: 'config',
+        rule: { rule_id: 'EP-CFG-L-SYSCTL-SR' },
+        raw_event: { remediation_id: 'linux.sysctl.send_redirects', outcome: 'applied', post_check: 'pass' } }, DEV)).toEqual([]);
+    }
   });
 });
 

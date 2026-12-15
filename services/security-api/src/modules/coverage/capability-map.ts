@@ -28,7 +28,10 @@ export type AgentModule =
   // Decision 14 (batch Z): private access and web filtering.
   | 'access' | 'webfilter'
   // Decision 14 (batch F1): device control.
-  | 'devicecontrol';
+  | 'devicecontrol'
+
+  // Decision 14 (batch F3): configuration enforcement.
+  | 'config';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -197,7 +200,8 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     securityIq: 'patch: assessment and INSTALL_PATCHES in maintenance windows (Windows Update Agent, apt, dnf, softwareupdate). '
       + 'software: allow/deny drift, approved install and uninstall from the signed package catalogue. collect: installed software.',
     agentModules: ['patch', 'software', 'collect'], status: 'partial', decisionPending: false,
-    shortfall: 'Software install and uninstall are MSI only on Windows and refused on Linux and macOS. No configuration management. '
+    shortfall: 'Software install and uninstall are MSI only on Windows and refused on Linux and macOS. Configuration is enforced only '
+      + 'for the fixed catalogue (see Configuration Management). '
       + 'Windows Update and softwareupdate have not run on a VM.',
     dimension: 'D5',
   },
@@ -206,7 +210,8 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     monitoringFunction: 'Server patch and configuration lifecycle',
     securityIq: 'patch on Linux servers (apt, dnf) with maintenance windows, auto-approval rules and dry run; gated installs.',
     agentModules: ['patch'], status: 'partial', decisionPending: false,
-    shortfall: 'No configuration management or server provisioning. apt checked read-only in the sandbox; dnf in fixture tests only.',
+    shortfall: 'No server provisioning; configuration enforcement only for the fixed catalogue (sshd, sysctl, auditd, automatic updates). '
+      + 'apt checked read-only in the sandbox; dnf in fixture tests only.',
     dimension: 'D5',
   },
   {
@@ -218,6 +223,23 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     shortfall: 'Same limits as Falcon Device Control above (no macOS pre-mount block, user mode only, no file shadowing). No '
       + 'end-user self-service request portal: exceptions are requested by an operator in the console. Not run on real machines.',
     dimension: 'D2',
+  },
+  {
+    // Decision 14, batch F3 (docs/agent/CONFIG-ENFORCEMENT.md).
+    domain: 'patch_asset_management', incumbent: 'ManageEngine Endpoint Central', module: 'Configuration Management',
+    monitoringFunction: 'Security configuration baselines enforced on endpoints, with drift correction and rollback',
+    securityIq: 'config: a fixed catalogue of 30 remediations, each tied to a posture check: Windows firewall profiles, SMBv1, '
+      + 'LSA protection, inactivity lock, Defender real-time, RDP NLA, Guest account, password, lockout and audit policy, BitLocker report; '
+      + 'Linux sshd root login and passwords, automatic updates, auditd, 11 sysctl keys; macOS firewall, Gatekeeper, automatic updates. '
+      + 'Signed APPLY_CONFIG_BASELINE and REVERT_CONFIG; audit, enforce-once and enforce-continuously modes; every change verified '
+      + 'by re-running its posture check and rolled back if the check fails; previous values recorded so revert restores them; '
+      + 'baselines per device group, a second person for large rollouts and for high-impact items.',
+    agentModules: ['config', 'posture'], status: 'partial', decisionPending: false,
+    shortfall: 'A fixed catalogue of 30 settings, not arbitrary configuration templates, registry keys or scripts (by design: no '
+      + 'generic execution). Group Policy and MDM profiles win over the agent (the change fails its check and is rolled back). '
+      + 'macOS screen lock and BitLocker are report-only. Windows remediations have run on a CI Windows Server VM only, macOS '
+      + 'remediations not as root on any Mac, Linux end to end only on the CI runner; no fleet laptop yet.',
+    dimension: 'D1',
   },
   {
     domain: 'patch_asset_management', incumbent: 'ManageEngine Endpoint Central', module: 'Administrator Licenses (RBAC)',

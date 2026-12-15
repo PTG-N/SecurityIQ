@@ -26,7 +26,9 @@ export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'i
   // Decision 14 (batch Z): private access and web filtering.
   'access', 'webfilter',
   // Decision 14 (batch F1): device control.
-  'devicecontrol'];
+  'devicecontrol',
+  // Decision 14 (batch F3): configuration enforcement settings (the baseline itself is a command).
+  'config'];
 const MAX_POLICY_BYTES = 256 * 1024;
 /** Re-signed policies kept per (tenant, version, key) so a rotation does not re-sign per poll. */
 const RESIGNED_CACHE_MAX = 1000;

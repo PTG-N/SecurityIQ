@@ -72,6 +72,11 @@ const (
 	RemoveDeviceControl    Type = "REMOVE_DEVICE_CONTROL"
 	AllowDeviceTemporarily Type = "ALLOW_DEVICE_TEMPORARILY"
 	RevokeDeviceException  Type = "REVOKE_DEVICE_EXCEPTION"
+	// Enforce a configuration baseline from the fixed remediation catalogue
+	// of the config module, and restore what was there before (decision 14,
+	// batch F3; docs/agent/CONFIG-ENFORCEMENT.md).
+	ApplyConfigBaseline Type = "APPLY_CONFIG_BASELINE"
+	RevertConfig        Type = "REVERT_CONFIG"
 )
 
 // ParamKind constrains a parameter value.
@@ -94,6 +99,12 @@ const (
 	// product id (lowercase hex) and an optional serial of
 	// [A-Za-z0-9._-]{1,64}.
 	KindUSBDevice ParamKind = "usb_device_id"
+	// KindConfigItems is a list of configuration baseline items:
+	// `id=mode[,name:value]*` joined by ';' (CONFIG-ENFORCEMENT.md section 4).
+	// Only the syntax is checked here: ids are catalogue ids resolved by the
+	// config module against its fixed catalogue, values are bounded decimal
+	// integers. No path, name of a setting or command can be expressed.
+	KindConfigItems ParamKind = "config_items"
 )
 
 // Param declares one parameter.
@@ -162,6 +173,16 @@ var catalogue = map[Type]Spec{
 		Params: []Param{{"device", KindUSBDevice, true}, {"expiresAt", KindUnixTime, true}}},
 	// Ending an exception early only tightens, so no approval.
 	RevokeDeviceException: {Type: RevokeDeviceException, Params: []Param{{"device", KindUSBDevice, true}}},
+	// The device's whole baseline. Not NeedsApproval for the type: low-impact
+	// items need none. High-impact items need approval_ref (a passed
+	// decision-gate evaluation of exactly these params); the config module
+	// refuses them without one and the server issues them only from an
+	// approved response action. Reversible through REVERT_CONFIG, which
+	// restores the values the agent recorded before changing them.
+	ApplyConfigBaseline: {Type: ApplyConfigBaseline, Reversible: true, ReversedBy: RevertConfig,
+		Params: []Param{{"items", KindConfigItems, true}, {"baselineId", KindCatalogID, false}, {"baselineVersion", KindCatalogID, false}}},
+	// remediationIds empty: every change the agent recorded.
+	RevertConfig: {Type: RevertConfig, Params: []Param{{"remediationIds", KindIDList, false}}},
 }
 
 // Lookup returns the spec for t.
@@ -400,10 +421,81 @@ func checkKind(k ParamKind, v string) error {
 		if !usbDeviceRe.MatchString(v) {
 			return errors.New("must be vvvv:pppp or vvvv:pppp:serial")
 		}
+	case KindConfigItems:
+		if err := checkConfigItems(v); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unknown parameter kind %q", k)
 	}
 	return nil
+}
+
+// Limits of KindConfigItems (mirrored in the server's wire/catalogue.ts).
+const (
+	MaxConfigItems       = 64
+	MaxConfigItemParams  = 8
+	MaxConfigItemsLength = 4096
+)
+
+var (
+	configModeRe  = regexp.MustCompile(`^(audit|enforce_once|enforce_continuous)$`)
+	configNameRe  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	configValueRe = regexp.MustCompile(`^[0-9]{1,9}$`)
+)
+
+// ConfigItem is one parsed baseline item.
+type ConfigItem struct {
+	ID     string
+	Mode   string
+	Params map[string]int
+}
+
+// ParseConfigItems parses a KindConfigItems value. The config module uses it
+// on verified commands; checkKind uses it to verify them.
+func ParseConfigItems(v string) ([]ConfigItem, error) {
+	if v == "" || len(v) > MaxConfigItemsLength {
+		return nil, fmt.Errorf("must be 1-%d bytes of baseline items", MaxConfigItemsLength)
+	}
+	parts := strings.Split(v, ";")
+	if len(parts) > MaxConfigItems {
+		return nil, fmt.Errorf("at most %d items", MaxConfigItems)
+	}
+	seen := map[string]bool{}
+	out := make([]ConfigItem, 0, len(parts))
+	for _, part := range parts {
+		fields := strings.Split(part, ",")
+		head := strings.SplitN(fields[0], "=", 2)
+		if len(head) != 2 || !catalogIDRe.MatchString(head[0]) || !configModeRe.MatchString(head[1]) {
+			return nil, fmt.Errorf("item %q must be <catalogue id>=audit|enforce_once|enforce_continuous", fields[0])
+		}
+		if seen[head[0]] {
+			return nil, fmt.Errorf("item %q appears twice", head[0])
+		}
+		seen[head[0]] = true
+		if len(fields)-1 > MaxConfigItemParams {
+			return nil, fmt.Errorf("item %q: at most %d parameters", head[0], MaxConfigItemParams)
+		}
+		it := ConfigItem{ID: head[0], Mode: head[1], Params: map[string]int{}}
+		for _, f := range fields[1:] {
+			kv := strings.SplitN(f, ":", 2)
+			if len(kv) != 2 || !configNameRe.MatchString(kv[0]) || !configValueRe.MatchString(kv[1]) {
+				return nil, fmt.Errorf("item %q: parameter %q must be <name>:<decimal integer>", head[0], f)
+			}
+			if _, dup := it.Params[kv[0]]; dup {
+				return nil, fmt.Errorf("item %q: parameter %q appears twice", head[0], kv[0])
+			}
+			n, _ := strconv.Atoi(kv[1])
+			it.Params[kv[0]] = n
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+func checkConfigItems(v string) error {
+	_, err := ParseConfigItems(v)
+	return err
 }
 
 // checkLocalPath is pathsafe.Local; a variable so tests can check Windows

@@ -47,6 +47,8 @@ func TestValidateRejects(t *testing.T) {
 		"auto id without automatic":     func(e *Event) { e.Type, e.CommandID = ResponseAction, "auto-q1" },
 		"access_connection, no network": func(e *Event) { e.Type = AccessConnection },
 		"web_block, no network":         func(e *Event) { e.Type = WebBlock },
+		"config_change, no rule":        func(e *Event) { e.Type, e.Rule = ConfigChange, nil },
+		"config_drift, empty rule id":   func(e *Event) { e.Type, e.Rule = ConfigDrift, &Rule{} },
 		"device_blocked, no device":     func(e *Event) { e.Type = DeviceBlocked },
 		"device_disconnect, no device":  func(e *Event) { e.Type = DeviceDisconnect },
 		"device, bad vendor":            func(e *Event) { e.Type, e.Device = DeviceConnect, &Device{VendorID: "0781X", Class: "hid", Bus: "usb"} },
@@ -153,13 +155,14 @@ func TestDeviceTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.4.0: device payload
-// and device_disconnect, after 2.3.0's access_connection and web_block).
+// The schema version is the one CONTRACTS.md states (2.5.0: config_change
+// and config_drift, after 2.4.0's device payload and device_disconnect and
+// 2.3.0's access_connection and web_block).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.4.0" {
+	if SchemaVersion != "2.5.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
-	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect} {
+	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}
@@ -170,5 +173,18 @@ func TestSchemaVersionDocumented(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "Version: event schema "+SchemaVersion) {
 		t.Errorf("CONTRACTS.md does not state event schema %s", SchemaVersion)
+	}
+}
+
+// Batch F3: configuration enforcement events name the posture check.
+func TestConfigEventTypes(t *testing.T) {
+	for _, typ := range []Type{ConfigChange, ConfigDrift} {
+		e := valid()
+		e.Type, e.Process = typ, nil
+		e.Rule = &Rule{ID: "EP-CFG-L-SYSCTL-SR"}
+		e.Raw = map[string]interface{}{"remediation_id": "linux.sysctl.send_redirects", "outcome": "applied", "post_check": "pass"}
+		if err := e.Validate(); err != nil {
+			t.Errorf("%s: %v", typ, err)
+		}
 	}
 }

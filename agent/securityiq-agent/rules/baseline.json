@@ -1,6 +1,6 @@
 {
   "bundle_id": "securityiq-baseline",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "created_at": "2026-01-01T00:00:00Z",
   "rules": [
     {
@@ -239,6 +239,537 @@
       ],
       "references": { "frameworks": ["ISO27001-A.8.2"] },
       "remediation": { "mode": "recommend", "reversible": true, "requires_approval": true, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-SMB1",
+      "name": "SMBv1 server is disabled",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "The SMBv1 server protocol is obsolete and exploitable (EternalBlue); it must be off.",
+      "assert": [
+        {
+          "table": "windows_hardening",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "smb1_server_disabled", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-SMB1", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-LSA",
+      "name": "LSA protection is on",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "LSA runs as a protected process, so credential theft tools cannot read its memory.",
+      "assert": [
+        {
+          "table": "windows_hardening",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "lsa_protection", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-LSA", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-LOCK",
+      "name": "Machine inactivity limit is at most 15 minutes",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "An unattended session locks itself within 15 minutes.",
+      "assert": [
+        {
+          "table": "windows_hardening",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "inactivity_timeout_secs", "op": "gte", "value": 1 }, { "field": "inactivity_timeout_secs", "op": "lte", "value": 900 }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-LOCK", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-DEFENDER",
+      "name": "Defender real-time protection is not turned off by policy",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "Where Microsoft Defender is the antivirus, no policy may switch its real-time protection off.",
+      "assert": [
+        {
+          "table": "defender_settings",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "realtime_policy_disabled", "op": "eq", "value": false }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-DEFENDER", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-RDPNLA",
+      "name": "Remote Desktop requires Network Level Authentication",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "RDP sessions authenticate before a session is created, which closes pre-authentication attacks.",
+      "assert": [
+        {
+          "table": "windows_hardening",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "rdp_nla_required", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-RDPNLA", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-GUEST",
+      "name": "Built-in Guest account is disabled",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "The Guest account allows anonymous local sign-in and must be disabled.",
+      "assert": [
+        {
+          "table": "windows_hardening",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "guest_disabled", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-GUEST", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-PWD",
+      "name": "Local password policy requires at least 8 characters",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "Local accounts need passwords of at least 8 characters.",
+      "assert": [
+        {
+          "table": "account_policy",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "min_password_length", "op": "gte", "value": 8 }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-PWD", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-LOCKOUT",
+      "name": "Local account lockout is configured",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "Repeated wrong passwords lock the account (threshold 1-50, at least 15 minutes), which slows password guessing.",
+      "assert": [
+        {
+          "table": "account_policy",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "lockout_threshold", "op": "gte", "value": 1 }, { "field": "lockout_threshold", "op": "lte", "value": 50 }, { "field": "lockout_duration_minutes", "op": "gte", "value": 15 }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-LOCKOUT", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-W-AUDIT",
+      "name": "Security audit subcategories record success and failure",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["windows"],
+      "explanation": "Logon, account, policy-change, privilege-use and process-creation auditing is on, so investigations have evidence.",
+      "assert": [
+        {
+          "table": "audit_policy",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "success", "op": "eq", "value": true }, { "field": "failure", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-W-AUDIT", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SSHROOT",
+      "name": "SSH does not allow root login",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Administrators sign in as themselves and elevate; direct root login over SSH is off.",
+      "assert": [
+        {
+          "table": "ssh_config",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "permit_root_login", "op": "eq", "value": "no" }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SSHROOT", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SSHPWD",
+      "name": "SSH does not accept passwords",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "SSH accepts keys only, which removes password guessing over the network.",
+      "assert": [
+        {
+          "table": "ssh_config",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "password_authentication", "op": "eq", "value": "no" }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SSHPWD", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-AUTOUPD",
+      "name": "Automatic security updates are on",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Security updates install unattended (unattended-upgrades or dnf-automatic).",
+      "assert": [
+        {
+          "table": "auto_updates",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "enabled", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-AUTOUPD", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-AUDITD",
+      "name": "Linux audit daemon is enabled and running",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "auditd records security-relevant kernel events for investigation.",
+      "assert": [
+        {
+          "table": "auditd",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "enabled", "op": "eq", "value": true }, { "field": "active", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-AUDITD", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-M-GATEKEEPER",
+      "name": "Gatekeeper is on",
+      "version": "1.0",
+      "status": "active",
+      "severity": "high",
+      "domain": "D1",
+      "platforms": ["darwin"],
+      "explanation": "Gatekeeper refuses unsigned and unnotarised apps.",
+      "assert": [
+        {
+          "table": "system_integrity",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "gatekeeper_enabled", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-M-GATEKEEPER", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-M-AUTOUPD",
+      "name": "Automatic macOS updates are on",
+      "version": "1.0",
+      "status": "active",
+      "severity": "medium",
+      "domain": "D1",
+      "platforms": ["darwin"],
+      "explanation": "macOS checks for, downloads and installs critical updates automatically.",
+      "assert": [
+        {
+          "table": "auto_updates",
+          "require": "all",
+          "when_empty": "error",
+          "conditions": [{ "field": "enabled", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-M-AUTOUPD", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-SR",
+      "name": "Kernel setting net.ipv4.conf.all.send_redirects = 0",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting net.ipv4.conf.all.send_redirects must be 0.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "send_redirects" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-SR", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-AR",
+      "name": "Kernel setting net.ipv4.conf.all.accept_redirects = 0",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting net.ipv4.conf.all.accept_redirects must be 0.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "accept_redirects" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-AR", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-SRR",
+      "name": "Kernel setting net.ipv4.conf.all.accept_source_route = 0",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting net.ipv4.conf.all.accept_source_route must be 0.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "accept_source_route" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-SRR", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-SYN",
+      "name": "Kernel setting net.ipv4.tcp_syncookies = 1",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting net.ipv4.tcp_syncookies must be 1.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "tcp_syncookies" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-SYN", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-ICMPB",
+      "name": "Kernel setting net.ipv4.icmp_echo_ignore_broadcasts = 1",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting net.ipv4.icmp_echo_ignore_broadcasts must be 1.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "icmp_echo_ignore_broadcasts" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-ICMPB", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-MART",
+      "name": "Kernel setting net.ipv4.conf.all.log_martians = 1",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting net.ipv4.conf.all.log_martians must be 1.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "log_martians" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-MART", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-KPTR",
+      "name": "Kernel setting kernel.kptr_restrict = 1",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting kernel.kptr_restrict must be 1.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "kptr_restrict" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-KPTR", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-DMESG",
+      "name": "Kernel setting kernel.dmesg_restrict = 1",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting kernel.dmesg_restrict must be 1.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "dmesg_restrict" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-DMESG", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-ASLR",
+      "name": "Kernel setting kernel.randomize_va_space = 2",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting kernel.randomize_va_space must be 2.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "randomize_va_space" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-ASLR", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-HLINK",
+      "name": "Kernel setting fs.protected_hardlinks = 1",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting fs.protected_hardlinks must be 1.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "protected_hardlinks" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-HLINK", "reversible": true, "requires_approval": false, "blast_radius": "device" }
+    },
+    {
+      "rule_id": "EP-CFG-L-SYSCTL-SLINK",
+      "name": "Kernel setting fs.protected_symlinks = 1",
+      "version": "1.0",
+      "status": "active",
+      "severity": "low",
+      "domain": "D1",
+      "platforms": ["linux"],
+      "explanation": "Hardened kernel setting fs.protected_symlinks must be 1.",
+      "assert": [
+        {
+          "table": "sysctl_hardening",
+          "where": { "name": "protected_symlinks" },
+          "require": "all",
+          "when_empty": "not_applicable",
+          "conditions": [{ "field": "hardened", "op": "eq", "value": true }]
+        }
+      ],
+      "references": { "frameworks": ["CIS"] },
+      "remediation": { "mode": "agent_config", "policy_ref": "config:EP-CFG-L-SYSCTL-SLINK", "reversible": true, "requires_approval": false, "blast_radius": "device" }
     }
   ]
 }

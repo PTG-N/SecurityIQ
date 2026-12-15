@@ -73,5 +73,11 @@ export const PILOT_POLICY_TEMPLATE: Record<string, unknown> = {
     "allowed_publishers": [
       "CHANGE-ME exact signer CN of an approved vendor"
     ]
+  },
+  "_config": "Configuration enforcement (batch F3, docs/agent/CONFIG-ENFORCEMENT.md). The baseline itself comes only in signed APPLY_CONFIG_BASELINE commands; this sets how often items are checked for drift during the pilot (default 300 s).",
+  "config": {
+    "enabled": true,
+    "drift_check_seconds": 30,
+    "max_reapply_per_hour": 4
   }
 };

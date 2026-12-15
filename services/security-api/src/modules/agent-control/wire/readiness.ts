@@ -201,6 +201,9 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 14 F1: device control.
   { name: '1736040000000-AgentDeviceControlCommands', marker: `${checkMentions('agent_command', 'APPLY_DEVICE_CONTROL')} AND ${checkMentions('response_action', 'ALLOW_DEVICE_TEMPORARILY')}` },
   { name: '1736050000000-DeviceControl', marker: `to_regclass('public.device_control_policy') IS NOT NULL` },
+  // Decision 14, batch F3: configuration enforcement.
+  { name: '1736062000000-AgentConfigCommands', marker: `${checkMentions('agent_command', 'APPLY_CONFIG_BASELINE')} AND ${checkMentions('response_action', 'APPLY_CONFIG_BASELINE')}` },
+  { name: '1736063000000-ConfigEnforcement', marker: `to_regclass('public.config_baseline') IS NOT NULL AND to_regclass('public.config_assignment') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

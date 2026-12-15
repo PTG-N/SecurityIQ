@@ -22,6 +22,8 @@ func platformCollectors() []Collector {
 		collector("listening_ports", winListeningPorts),
 	}
 	// EDR telemetry feeding D2 (behaviour) and D4 (communications).
+	// Configuration settings graded by the EP-CFG-* rules (batch F3).
+	base = append(base, configCollectors()...)
 	return append(base, edrCollectors()...)
 }
 
