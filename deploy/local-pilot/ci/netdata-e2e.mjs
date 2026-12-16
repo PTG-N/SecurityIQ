@@ -169,8 +169,13 @@ print(len(c))`]);
     json: { reason: 'local pilot CI: DLP block test file' } });
   await waitCommand(admin, dev, rs.id, 120);
   if (readFileSync(blockedPath, 'utf8') !== CARDS) fail('the restored file differs');
+  // The agent sees the restored copy on its next sweep and leaves it: an operator released it.
+  const rel = await until('the restored copy to be reported as released', 90, async () => events('dlp/events',
+    (e) => e.file_path === blockedPath && e.raw_event?.released_by_restore === true));
+  if (!existsSync(blockedPath)) fail('the restored copy was blocked again');
   prove(`DLP block: APPLY_DLP_POLICY ${armCmd.command_id} for section ${pubBlock.version} (${armed.result.detail}); the next copy to the stick was moved `
-    + `into the agent quarantine (${bl.raw_event.quarantine_id}, detection ${q.detection?.name} by ${q.detection?.module}) and RESTORE_FILE ${rs.id} brought it back intact`);
+    + `into the agent quarantine (${bl.raw_event.quarantine_id}, detection ${q.detection?.name} by ${q.detection?.module}) and RESTORE_FILE ${rs.id} brought it back intact; `
+    + `the next sweep left the restored copy in place (released_by_restore, action ${rel.raw_event.action})`);
 
   // Disarm and clean up.
   const { data: disarm } = await call('POST', `${I}/dlp/enforcement`, { token: admin, json: { action: 'remove', device_group: GROUP, reason: 'netdata e2e cleanup' } });

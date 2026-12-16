@@ -38,6 +38,7 @@ const (
 	maxQueue         = 5000
 	maxMemo          = 100000
 	maxMounts        = 32
+	maxReleased      = 1000
 	enforcementFile  = "dlp-enforcement.json"
 )
 
@@ -57,6 +58,10 @@ type notice struct {
 	mountRemove string
 	instance    string
 	file        string
+	// restored: RESTORE_FILE put this file (path, SHA-256) back; an
+	// operator decided it may stay, so it is not blocked again.
+	restored    string
+	restoredSHA string
 }
 
 // enforcement is the record APPLY_DLP_POLICY writes under StateDir.
@@ -101,6 +106,7 @@ type Module struct {
 	queue      []job
 	queued     map[string]bool
 	lastSweep  map[string]time.Time
+	released   map[string]string // path -> SHA-256 restored by RESTORE_FILE
 	winStart   time.Time
 	winCount   int
 	activeMnts int
@@ -119,9 +125,11 @@ func (m *Module) Handles() []command.Type {
 	return []command.Type{command.ApplyDLPPolicy, command.RemoveDLPPolicy}
 }
 
-// Observes: devicecontrol's mounts and telemetry's file events.
+// Observes: devicecontrol's mounts, telemetry's file events, and respond's
+// RESTORE_FILE results (a restored copy is not blocked again).
 func (m *Module) Observes() []events.Type {
-	return []events.Type{events.DeviceConnect, events.DeviceDisconnect, events.FileCreate, events.FileModify, events.FileRename}
+	return []events.Type{events.DeviceConnect, events.DeviceDisconnect, events.FileCreate, events.FileModify, events.FileRename,
+		events.ResponseAction}
 }
 
 func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
@@ -143,6 +151,7 @@ func (m *Module) initLocked(ctx context.Context, rt module.Runtime) {
 	m.done = make(chan struct{})
 	m.mounts, m.instances, m.baselined = map[string]string{}, map[string]string{}, map[string]bool{}
 	m.memo, m.queued, m.lastSweep = map[string]stamp{}, map[string]bool{}, map[string]time.Time{}
+	m.released = map[string]string{}
 	m.loadEnforcementLocked()
 	m.started = true
 }
@@ -316,6 +325,12 @@ func (m *Module) Observe(e events.Event) {
 			return
 		}
 		n = notice{mountRemove: e.Device.MountPoint, instance: e.Device.InstanceID}
+	case events.ResponseAction:
+		if e.Raw == nil || e.Raw["action"] != string(command.RestoreFile) || e.ResponseStatus != events.RespAllowed ||
+			e.File == nil || e.File.Path == "" || e.File.SHA256 == "" {
+			return
+		}
+		n = notice{restored: e.File.Path, restoredSHA: e.File.SHA256}
 	default:
 		if e.File == nil || e.File.Path == "" {
 			return
@@ -364,6 +379,11 @@ func (m *Module) snapshot() (*compiled, module.Runtime) {
 
 func (m *Module) handleNotice(n notice) {
 	switch {
+	case n.restored != "":
+		if len(m.released) >= maxReleased {
+			m.released = map[string]string{}
+		}
+		m.released[filepath.Clean(n.restored)] = n.restoredSHA
 	case n.mountAdd != "":
 		if pathsafe.LocalAbs(n.mountAdd) != nil || len(m.mounts) >= maxMounts {
 			return
@@ -618,6 +638,11 @@ func (m *Module) block(ctx context.Context, rt module.Runtime, j job, detector s
 		return
 	}
 	ev.File.SHA256 = sum
+	if m.released[j.path] == sum {
+		// An operator restored exactly this file here with RESTORE_FILE.
+		ev.Raw["action"], ev.Raw["released_by_restore"] = ActionAudit, true
+		return
+	}
 	id, err := lq.QuarantineDetected(ctx, j.path, sum, module.Detection{Name: "dlp." + detector, Severity: events.SevHigh, EventKey: ev.ID})
 	if err != nil {
 		fail(err.Error())

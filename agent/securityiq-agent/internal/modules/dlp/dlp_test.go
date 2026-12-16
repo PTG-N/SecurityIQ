@@ -291,9 +291,23 @@ func TestBlockOnlyWhileApplyHoldsForThisSection(t *testing.T) {
 	if _, err := os.Stat(p); !os.IsNotExist(err) || len(q.calls) != 1 || !strings.HasSuffix(q.calls[0], "|dlp.card_number|dlp") {
 		t.Fatalf("quarantine calls %v", q.calls)
 	}
-	// Watched folders are never blocked.
 	if !m.armedLocked() {
 		t.Fatal("not armed")
+	}
+	// RESTORE_FILE puts the copy back: the same file is not blocked again.
+	os.WriteFile(p, []byte("4111 1111 1111 1111"), 0o600)
+	sum, _ := hashFile(p)
+	m.Observe(events.Event{Type: events.ResponseAction, CommandID: "r1", ResponseStatus: events.RespAllowed,
+		File: &events.File{Path: p, SHA256: sum}, Raw: map[string]interface{}{"action": "RESTORE_FILE", "quarantine_id": "q-1"}})
+	m.handleNotice(<-m.notices)
+	c.t = c.t.Add(15 * time.Second)
+	m.round(context.Background())
+	evs = dlpEvents(rt)
+	if last := evs[len(evs)-1]; len(evs) != 2 || last.Raw["released_by_restore"] != true || last.Raw["action"] != "audit" || len(q.calls) != 1 {
+		t.Fatalf("restored copy: %d events, %+v, %d quarantines", len(evs), last.Raw, len(q.calls))
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("restored copy was removed again")
 	}
 
 	// A new section (even only a detector change) disarms until a new APPLY.

@@ -126,7 +126,7 @@ use is one chunk whatever the size.
 | `firewall_status` | — (`raw_event.state` `applied` \| `removed` \| `rolled_back` \| `drift` \| `refused` \| `failed`, `policy_sha256`, `mode`, `method`, `rules_total`, `rules_applied`, `rules_skipped`, `default_inbound`, `command_id`, `reason`, `drift`, `guard_until`; severity `high` for `drift`, `rolled_back` and `failed`) | firewall (on every change and hourly while applied; HOST-FIREWALL.md section 7) |
 | `experience_sample` | — (`raw_event`: the device-health and network aggregate of one report interval, keys in `EXPERIENCE.md` sections 1.2 and 1.4; severity `info`; `user_name` never set) | experience (one per report interval; the server stores it as rollups, never in `security_event`) |
 | `experience_probe` | — (`raw_event.results`: one entry per policy target, keys in `EXPERIENCE.md` section 1.5; `round_id`, `started_at`, `skipped_budget`; severity `info`) | experience (one per probe round) |
-| `dlp_match` | `file.file_path` (the inspected file; `file_size`; `file_hash` only when blocked) | dlp (decision 15; one per inspected file with at least one detector at or above its `min_matches`. `raw_event`: `channel` `removable` \| `watched_folder`, `detectors` (detector id → match count), `total_matches`, `bytes_scanned`, `truncated`, `extractor` `text` \| `ooxml`, `action` `audit` \| `blocked` \| `block_failed`, `quarantine_id` (blocked), `error` (block_failed), `policy_sha256`, `mount_point` (removable). `response_status` `detected`, `quarantined` or `failed`. Never content, a matched value or a snippet) |
+| `dlp_match` | `file.file_path` (the inspected file; `file_size`; `file_hash` only when blocked) | dlp (decision 15; one per inspected file with at least one detector at or above its `min_matches`. `raw_event`: `channel` `removable` \| `watched_folder`, `detectors` (detector id → match count), `total_matches`, `bytes_scanned`, `truncated`, `extractor` `text` \| `ooxml`, `action` `audit` \| `blocked` \| `block_failed`, `quarantine_id` (blocked), `error` (block_failed), `released_by_restore` (true when an armed block was skipped because `RESTORE_FILE` put exactly this file back here), `policy_sha256`, `mount_point` (removable). `response_status` `detected`, `quarantined` or `failed`. Never content, a matched value or a snippet) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
@@ -880,7 +880,7 @@ class `mass_storage` with a `mount_point`; files already on the device when
 it is first seen are recorded, not reported. A blocked copy is moved into
 the agent quarantine through `module.LocalQuarantine` (restorable with
 `RESTORE_FILE`), after the copy: there is no pre-write block in user mode.
-Watched folders are never blocked. Text and OOXML (`docx`, `xlsx`, `pptx`,
+Watched folders are never blocked. A file that `RESTORE_FILE` put back (the module observes respond's `response_action` for it: same path and SHA-256) is not blocked again; it is reported with `released_by_restore`. Text and OOXML (`docx`, `xlsx`, `pptx`,
 macro variants) are read; anything with a NUL byte in its first 8 KiB is
 skipped. Events carry counts only.
 
