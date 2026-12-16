@@ -18,9 +18,11 @@ import (
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
+	"github.com/securityiq/agent/internal/modules/dlp"
 	"github.com/securityiq/agent/internal/modules/experience"
 	"github.com/securityiq/agent/internal/modules/firewall"
 	"github.com/securityiq/agent/internal/modules/inventory"
+	"github.com/securityiq/agent/internal/modules/netdetect"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/posture"
 	"github.com/securityiq/agent/internal/modules/prevent"
@@ -115,6 +117,8 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"config":        cfgmod.Config{},
 		"firewall":      firewall.Config{},
 		"experience":    experience.Config{},
+		"netdetect":     netdetect.Config{},
+		"dlp":           dlp.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {

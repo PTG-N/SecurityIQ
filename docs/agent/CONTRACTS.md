@@ -302,6 +302,8 @@ and fails if a key is missing from the table of its section below.
 | `config` | cfgenf lane | ignored | `cfgenf-contracts.md` |
 | `firewall` | hostfw lane | **refused** | `hostfw-contracts.md` |
 | `experience` | dem lane | **refused** | `dem-contracts.md` |
+| `netdetect` | netdata lane | **refused** | `netdata-contracts.md` |
+| `dlp` | netdata lane | **refused** | `netdata-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -837,6 +839,73 @@ Probes never use the environment's proxy settings, send a fixed
 redirects only to `https` on the same host and port (at most 3), and are
 skipped while `Budget().Allow()` is false. A section whose targets differ
 from the previous one runs a probe round at once.
+
+### `netdetect`
+
+Observation only (decision 15): the section says which typed detectors run
+over other modules' `network_connect` and `dns_query` events. Nothing in it
+is executed; there is no rule language. Memory is bounded (4096 tracked keys
+per detector, least recently seen dropped). Each detection is one
+`detection` event (`rule.rule_id` `netdetect.<detector>`, `raw_event.basis`
+"endpoint connection metadata (no packet inspection)"), at most once per
+detector and key per `cooldown`.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | Off (or no section): nothing tracked, health `disabled` |
+| `port_scan.enabled` | `true` | Port-scan behaviour (T1046): outbound to many ports of one host (`vertical`), many hosts on one port (`horizontal`), inbound from one host to many local ports (`inbound_ports`) |
+| `port_scan.window` | `60s` | 10s-10m |
+| `port_scan.distinct_ports` | 25 | 5-1000 distinct ports in the window |
+| `port_scan.distinct_hosts` | 20 | 5-1000 distinct hosts in the window |
+| `beaconing.enabled` | `true` | Regular repeated connections to one destination `ip:port` (T1071) |
+| `beaconing.min_connections` | 8 | 4-64: the last N connections are measured |
+| `beaconing.max_jitter_pct` | 10 | 1-50: mean absolute deviation of the intervals, in percent of the mean |
+| `beaconing.min_interval` | `10s` | 1s-1h: shortest mean interval that counts |
+| `beaconing.max_interval` | `1h` | 1s-24h and at least `min_interval` |
+| `indicators.ips` | `[]` | ≤ 10,000 IP addresses or CIDR blocks (not `/0`): `netdetect.indicator_ip`, severity high |
+| `indicators.domains` | `[]` | ≤ 10,000 domains (a leading `*.` is accepted; each covers its subdomains), matched against `dns_query` names and `network.domain`: `netdetect.indicator_domain`, severity high |
+| `unusual_ports.enabled` | `false` | Outbound to a listed port (T1571), severity low |
+| `unusual_ports.ports` | 23, 1337, 2323, 4444, 5555, 6667, 6697, 9001, 9050, 31337 when enabled and empty | ≤ 64 ports 1-65535 |
+| `ignore_destinations` | `[]` | ≤ 256 IP addresses or CIDR blocks never tracked (e.g. scanners, backup servers) |
+| `cooldown` | `10m` | 1m-24h per detector and key |
+
+### `dlp`
+
+Policy alone only audits (decision 15): the removable-media block is armed
+only while `APPLY_DLP_POLICY` names this exact section's SHA-256 (record
+`dlp-enforcement.json` under the module StateDir; a newer section disarms it
+until its own `APPLY_DLP_POLICY`; `REMOVE_DLP_POLICY` deletes the record).
+Removable roots come only from `devicecontrol` `device_connect` events of
+class `mass_storage` with a `mount_point`; files already on the device when
+it is first seen are recorded, not reported. A blocked copy is moved into
+the agent quarantine through `module.LocalQuarantine` (restorable with
+`RESTORE_FILE`), after the copy: there is no pre-write block in user mode.
+Watched folders are never blocked. Text and OOXML (`docx`, `xlsx`, `pptx`,
+macro variants) are read; anything with a NUL byte in its first 8 KiB is
+skipped. Events carry counts only.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | Off (or no section): nothing scanned, health `disabled` |
+| `detectors` | `[]` | ≤ 64 typed detectors (none: health `degraded`) |
+| `detectors.id` | — | `[a-z0-9][a-z0-9._-]{0,63}`, unique |
+| `detectors.name` | `""` | ≤ 128 characters |
+| `detectors.kind` | — | `builtin`, `keywords` or `regex` |
+| `detectors.builtin` | — | `card_number` (13-19 digits, Luhn), `aadhaar` (12 digits, Verhoeff), `pan_india`, `iban` (mod-97, country length), `email`, `secret_key` (cloud access keys, tokens, private-key headers) |
+| `detectors.keywords` | — | 1-256 keywords of 1-128 characters; occurrences are counted |
+| `detectors.pattern` | — | One RE2 expression, ≤ 512 characters, compiled program ≤ 20,000 instructions; backreferences and lookaround do not exist in RE2 and are refused. Linear-time matching |
+| `detectors.case_sensitive` | `false` | Keywords and pattern |
+| `detectors.min_matches` | 1 | 1-1000: matches in one file before it is reported |
+| `detectors.severity` | `medium` | `low`, `medium`, `high`, `critical` |
+| `watched_folders` | `[]` | ≤ 32 absolute local paths (`pathsafe.LocalAbs`; `pathsafe.Local` before use) |
+| `watch_interval` | `60s` | 10s-1h between walks of each watched folder (modification time and size decide what is new) |
+| `extensions` | `txt csv tsv json xml md log yaml yml ini conf sql html htm rtf eml docx xlsx pptx` | ≤ 64 lowercase extensions without the dot |
+| `max_file_bytes` | 10485760 | 1024-52428800: text beyond it is not read (`truncated`); an OOXML file over it is skipped |
+| `max_files_per_minute` | 120 | 1-1200 |
+| `max_depth` | 8 | 1-16 directory levels per walk |
+| `max_files_per_sweep` | 10000 | 100-100000 files considered per walk |
+| `removable_media.enabled` | `true` | Inspect files copied to removable media |
+| `removable_media.action` | `audit` | `audit` or `block` (blocking needs `APPLY_DLP_POLICY`, above) |
 
 ## Command support by OS
 
