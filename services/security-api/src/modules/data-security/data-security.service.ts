@@ -7,6 +7,7 @@ import { TenantContext } from '../../common/tenancy/tenant-context';
 import { ConnectionEvent, DataAsset, Endpoint, PolicyDecision, RuleResult } from '../../entities';
 import { Classification, PolicyEvaluation, PolicyRequest, TrustState } from '../policy-engine/decision';
 import { PolicyEngine } from '../policy-engine/policy.engine';
+import { DLP_ASSETS_SQL, DLP_TOTALS_SQL } from '../perimeter/perimeter-sql';
 
 /**
  * Data Security, built on existing telemetry.
@@ -246,19 +247,32 @@ export class DataSecurityService {
     return { items: await qb.getMany() };
   }
 
+  /**
+   * Discovered data assets. Decision 15: the locations where the agent's
+   * DLP module found sensitive data (watched folders and removable media,
+   * from dlp_match events: detector ids and counts, never content), plus
+   * any data_asset rows (nothing in SecurityIQ writes those today).
+   */
   async assets(principal: Principal) {
+    const dlp = (await this.ctx.manager.query(DLP_ASSETS_SQL, [principal.tenantId])) ?? [];
+    const recorded = await this.ctx.manager.find(DataAsset, {
+      where: { tenantId: principal.tenantId },
+      order: { classification: 'ASC', lastSeenAt: 'DESC' },
+      take: 200,
+    });
     return {
-      items: await this.ctx.manager.find(DataAsset, {
-        where: { tenantId: principal.tenantId },
-        order: { classification: 'ASC', lastSeenAt: 'DESC' },
-        take: 200,
-      }),
+      items: recorded,
+      discovered: dlp.map((r: any) => ({
+        source: 'securityiq-agent/dlp', deviceId: r.device_id, hostname: r.hostname, channel: r.channel, location: r.location,
+        files: r.files, eventsReported: r.matches_reported, detectors: r.detectors, critical: !!r.has_critical, lastSeenAt: r.last_seen,
+      })),
+      note: dlp.length ? undefined : 'No sensitive data reported by the agent DLP module yet (it needs detectors and watched folders or removable media in the dlp policy).',
     };
   }
 
   /** Data movement summary for the Data Security panel. */
   async movement(principal: Principal) {
-    return this.ctx.manager.query(
+    const rows = await this.ctx.manager.query(
       `SELECT destination, trust_state, outcome,
               COUNT(*)::int AS connections,
               COUNT(DISTINCT device_id)::int AS devices,
@@ -271,6 +285,20 @@ export class DataSecurityService {
         LIMIT 100`,
       [principal.tenantId],
     );
+    // Decision 15: copies of sensitive files to removable media (agent DLP).
+    const [dlp] = (await this.ctx.manager.query(
+      `SELECT count(*)::int AS copies, count(DISTINCT device_id)::int AS devices,
+              count(*) FILTER (WHERE raw_event ->> 'action' = 'blocked')::int AS blocked, max(occurred_at) AS last_seen
+         FROM security_event
+        WHERE tenant_id = $1 AND source = 'AGENT' AND event_type = 'dlp_match' AND raw_event ->> 'channel' = 'removable'`,
+      [principal.tenantId],
+    )) ?? [];
+    if (dlp && dlp.copies > 0) {
+      rows.push({ destination: 'removable media', trust_state: 'UNVERIFIED', outcome: dlp.blocked > 0 ? 'block' : 'allow_monitor',
+        connections: dlp.copies, devices: dlp.devices, bytes_sent: null, last_seen: dlp.last_seen, source: 'securityiq-agent/dlp',
+        sensitive_copies_blocked: dlp.blocked });
+    }
+    return rows;
   }
 
   async summary(principal: Principal) {
@@ -288,6 +316,8 @@ export class DataSecurityService {
          FROM connection_event WHERE tenant_id = $1`,
       [principal.tenantId],
     );
-    return { decisions, destinations };
+    // Decision 15: endpoint DLP (dlp_match events from the agent).
+    const [dlp] = (await this.ctx.manager.query(DLP_TOTALS_SQL, [principal.tenantId])) ?? [{}];
+    return { decisions, destinations, dlp: dlp ?? {} };
   }
 }

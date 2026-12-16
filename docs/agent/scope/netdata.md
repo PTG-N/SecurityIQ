@@ -1,6 +1,6 @@
 # Scope lane `netdata`: perimeter (Zscaler side) and data protection
 
-Decision 15. Rows with `lane=netdata` in `endpoints.tsv` (40). Every
+Decision 15. Rows with `lane=netdata` in `endpoints.tsv` (39). Every
 endpoint reads SecurityIQ data only: agent events in `security_event`,
 agent-control tables (access, firewall, policies, heartbeats) and the new
 tables below. No proxy, resolver, IDS or DLP product sits behind any of them.

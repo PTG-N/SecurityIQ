@@ -11,6 +11,7 @@ import { CommonModule } from './common/common.module';
 import { RequestIdMiddleware } from './common/request-id.middleware';
 import { TenancyModule } from './common/tenancy/tenancy.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { PerimeterModule } from './modules/perimeter/perimeter.module';
 import { AgentsModule } from './modules/agents/agents.module';
 import { AgentControlModule } from './modules/agent-control/agent-control.module';
 import { CoverageModule } from './modules/coverage/coverage.module';
@@ -80,6 +81,8 @@ import { VulnIntelModule } from './modules/vuln-intel/vuln-intel.module';
     VulnIntelModule,
     ReportingModule,
     AdminModule,
+    // Decision 15: perimeter and endpoint DLP (docs/agent/scope/netdata.md).
+    PerimeterModule,
   ],
   controllers: [HealthController],
 })

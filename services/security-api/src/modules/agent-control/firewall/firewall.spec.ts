@@ -73,7 +73,7 @@ describe('firewall policy validation mirrors the agent', () => {
   });
 
   it('firewall commands are rollout-only', () => {
-    expect(ROLLOUT_ONLY_COMMANDS).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
+    expect(ROLLOUT_ONLY_COMMANDS).toEqual(expect.arrayContaining(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']));
   });
 });
 

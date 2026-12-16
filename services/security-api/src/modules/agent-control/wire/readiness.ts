@@ -209,6 +209,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736082000000-Experience', marker: `to_regclass('public.experience_sample') IS NOT NULL AND to_regclass('public.experience_alert') IS NOT NULL` },
   // Decision 15: endpoint DLP commands and the perimeter and DLP tables.
   { name: '1736086000000-AgentDlpCommands', marker: checkMentions('agent_command', 'APPLY_DLP_POLICY') },
+  { name: '1736087000000-PerimeterDlp', marker: `to_regclass('public.perimeter_rule') IS NOT NULL AND to_regclass('public.dlp_rollout') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

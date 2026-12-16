@@ -82,8 +82,13 @@ export const BODY_ROUTES: BodyRoute[] = [
   },
 ];
 
-/** Every agent-control route except `enrol` and `admin/*`: read by AgentRequestGuard after authentication. */
-const AGENT_GUARDED_PATH = /^\/api\/v1\/agent-control\/(?!admin(\/|$))/i;
+/**
+ * Every agent-control route except `enrol` and `admin/*`, and the two
+ * gateway-authenticated perimeter routes (decision 15: an access gateway's
+ * access-log ingest and ACL question): read by AgentRequestGuard after
+ * authentication.
+ */
+const AGENT_GUARDED_PATH = /^\/api\/v1\/(agent-control\/(?!admin(\/|$))|integrations\/web-gateway\/(ingest\/access-log|gateway\/acl-check)\/?$)/i;
 
 export function pathOf(url: unknown): string {
   const s = typeof url === 'string' ? url : '';
