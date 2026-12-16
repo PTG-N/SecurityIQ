@@ -20,7 +20,8 @@ export type AgentCommandType =
   | 'APPLY_DNS_FILTER' | 'REMOVE_DNS_FILTER'
   | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION'
   | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG'
-  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY';
+  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY'
+  | 'APPLY_DLP_POLICY' | 'REMOVE_DLP_POLICY';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -131,10 +132,20 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   APPLY_FIREWALL_POLICY: { type: 'APPLY_FIREWALL_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_FIREWALL_POLICY',
     params: [p('policySha256', 'sha256', true)] },
   REMOVE_FIREWALL_POLICY: { type: 'REMOVE_FIREWALL_POLICY', needsApproval: false, reversible: false, params: [] },
+
+  // Decision 15 (docs/agent/scope/netdata.md): arm endpoint-DLP blocking for
+  // the signed `dlp` section whose SHA-256 is policySha256, and disarm it.
+  // Issued only by the DLP enforcement rollout (perimeter/dlp.service.ts),
+  // which needs a second person for more than one device.
+  APPLY_DLP_POLICY: { type: 'APPLY_DLP_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_DLP_POLICY',
+    params: [p('policySha256', 'sha256', true)] },
+  REMOVE_DLP_POLICY: { type: 'REMOVE_DLP_POLICY', needsApproval: false, reversible: false, params: [] },
 };
 
 /** Issued only by a firewall rollout (firewall.service.ts), never on the generic command route. */
-export const ROLLOUT_ONLY_COMMANDS: AgentCommandType[] = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
+export const ROLLOUT_ONLY_COMMANDS: AgentCommandType[] = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY',
+  // Decision 15: issued only by a DLP enforcement rollout.
+  'APPLY_DLP_POLICY', 'REMOVE_DLP_POLICY'];
 
 /**
  * Remediations of the agent's config module that change something which can

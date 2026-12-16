@@ -223,6 +223,9 @@ enum CommandType {
   REVERT_CONFIG = 24;          // config: restore the values recorded before APPLY_CONFIG_BASELINE changed them
   APPLY_FIREWALL_POLICY = 25;   // firewall: enforce the signed `firewall` section with params.policySha256 (decision 14, batch F2)
   REMOVE_FIREWALL_POLICY = 26;  // firewall: remove the managed rule set
+  // 27 and 28 are remote assistance's (lane/rassist, batch D2).
+  APPLY_DLP_POLICY = 29;   // dlp: arm removable-media blocking for the signed `dlp` section with params.policySha256 (decision 15)
+  REMOVE_DLP_POLICY = 30;  // dlp: disarm it (audit only again)
 }
 
 message Command {

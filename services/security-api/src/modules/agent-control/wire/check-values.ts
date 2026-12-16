@@ -27,3 +27,14 @@ export const ALL_AGENT_COMMAND_TYPES = [
   'APPLY_CONFIG_BASELINE', 'REVERT_CONFIG',
   ...FIREWALL_COMMAND_TYPES,
 ];
+
+/** The command types migration 1736086000000 adds (endpoint DLP, decision 15). */
+export const DLP_COMMAND_TYPES = ['APPLY_DLP_POLICY', 'REMOVE_DLP_POLICY'];
+
+/**
+ * Every agent command type known when migration 1736086000000 was written:
+ * its CHECK holds all of these plus whatever the constraint already allowed
+ * (remote assistance's, if merged first). ALL_AGENT_COMMAND_TYPES above
+ * stays as 1736064000000 wrote it.
+ */
+export const ALL_AGENT_COMMAND_TYPES_DLP = [...ALL_AGENT_COMMAND_TYPES, ...DLP_COMMAND_TYPES];

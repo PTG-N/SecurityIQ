@@ -23,6 +23,8 @@ code wins and this file is the bug.
 | `config` | cfgenf | Configuration enforcement (decision 14, batch F3; `CONFIG-ENFORCEMENT.md`): applies, verifies (by re-running the posture check) and reverts items of the fixed remediation catalogue below; re-applies `enforce_continuous` items on drift, rate-limited; records the previous value before every change | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` |
 | `firewall` | hostfw | Managed host firewall (Falcon Firewall Management and ManageEngine firewall policy replacement, decision 14): ordered rules and rule groups from the `firewall` section, enforced only by command in SecurityIQ-owned objects (WFP provider and sublayer, nft table `inet securityiq_firewall`, pf anchor `com.apple/010.com.securityiq.firewall`); automatic rollback, audit mode, drift and blocked-connection events (`HOST-FIREWALL.md`) | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` |
 | `experience` | dem | Digital experience monitoring (ZDX and Endpoint Central performance replacement, decision 14 batch D1; `EXPERIENCE.md`): device-health and network aggregates and synthetic https probes to policy-listed targets; read-only, runs no program | — |
+| `netdetect` | netdata | Network threat detection on the endpoint (decision 15; `scope/netdata.md`): typed detectors (port scan, beaconing, indicator IPs and domains, unusual ports) over other modules' `network_connect` and `dns_query` events; emits `detection` with `rule.rule_id` `netdetect.<detector>`. No packet capture, no rule language, never changes the device; not a network IDS appliance | — |
+| `dlp` | netdata | Endpoint data loss prevention (decision 15; `scope/netdata.md`): typed detectors (built-in classifiers, keyword lists, bounded RE2 expressions) over files copied to removable media (mount points from `devicecontrol`) and files in policy-listed watched folders; `dlp_match` with counts only. Audit by default; removable-media blocking (moving the copy into the agent quarantine) only while `APPLY_DLP_POLICY` holds for the exact section | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -861,6 +863,7 @@ statically.
 | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` | devicecontrol | yes (device-installation and removable-storage policies, device node disable) | yes (USB sysfs `authorized`, `BLKROSET`, read-only remount) | yes, monitoring plus eject or read-only remount of a mounted disk **after** mount; other classes cannot be blocked (no Endpoint Security extension) |
 | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` | config | yes (registry, netsh, NetUserModalsSet, AuditSetSystemPolicy) | yes (files under /etc, /proc/sys, systemctl) | yes (socketfilterfw, spctl, defaults) |
 | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` | firewall | yes (WFP provider and sublayer; not run on a VM) | yes (nftables table) | yes (pf anchor; not run on a Mac) |
+| `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` | dlp | yes (user mode; not run on a VM) | yes | yes (not run on a Mac) |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

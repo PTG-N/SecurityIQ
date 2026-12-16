@@ -17,3 +17,8 @@ Applied in separate commits on `lane/netdata`; numbers taken after
 3. **Policy sections `netdetect` and `dlp`** (unknown keys refused), and the
    two module names. `netdetect` only observes events and emits
    `detection`; it handles no command and never changes the device.
+
+The module table and the command-support row in CONTRACTS.md, and the
+`commandSupport` entries in `cmd/agent/contracts_test.go`, land with item 2;
+`TestCommandSupportByOS` passes once the `dlp` module is registered (next
+commits on the lane).

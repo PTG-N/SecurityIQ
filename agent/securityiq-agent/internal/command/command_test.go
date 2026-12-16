@@ -306,3 +306,27 @@ func TestFirewallCommandSpecs(t *testing.T) {
 		t.Error("REMOVE_FIREWALL_POLICY accepted a parameter")
 	}
 }
+
+// Decision 15: the DLP commands mirror the firewall ones: exactly the
+// section hash, no approval at the agent, nothing else.
+func TestDLPCommandSpecs(t *testing.T) {
+	apply, ok := Lookup(ApplyDLPPolicy)
+	if !ok || apply.NeedsApproval || !apply.Reversible || apply.ReversedBy != RemoveDLPPolicy {
+		t.Fatalf("APPLY_DLP_POLICY spec: %+v", apply)
+	}
+	good := strings.Repeat("cd", 32)
+	if err := checkParams(apply, map[string]string{"policySha256": good}); err != nil {
+		t.Errorf("valid hash refused: %v", err)
+	}
+	for name, params := range map[string]map[string]string{
+		"missing": {}, "short": {"policySha256": "abcd"}, "extra": {"policySha256": good, "pattern": ".*"},
+	} {
+		if err := checkParams(apply, params); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	rm, ok := Lookup(RemoveDLPPolicy)
+	if !ok || rm.NeedsApproval || len(rm.Params) != 0 {
+		t.Fatalf("REMOVE_DLP_POLICY spec: %+v", rm)
+	}
+}

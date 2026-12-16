@@ -83,6 +83,12 @@ const (
 	// (decision 14, batch F2; rule 7: firewall changes only in a command).
 	ApplyFirewallPolicy  Type = "APPLY_FIREWALL_POLICY"
 	RemoveFirewallPolicy Type = "REMOVE_FIREWALL_POLICY"
+
+	// Arm and disarm endpoint DLP blocking for the signed `dlp` section whose
+	// SHA-256 the command names (decision 15, docs/agent/scope/netdata.md;
+	// rule 7: without it the dlp module only audits).
+	ApplyDLPPolicy  Type = "APPLY_DLP_POLICY"
+	RemoveDLPPolicy Type = "REMOVE_DLP_POLICY"
 )
 
 // ParamKind constrains a parameter value.
@@ -199,6 +205,8 @@ var catalogue = map[Type]Spec{
 	// (docs/agent/HOST-FIREWALL.md section 8).
 	ApplyFirewallPolicy:  {Type: ApplyFirewallPolicy, Reversible: true, ReversedBy: RemoveFirewallPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
 	RemoveFirewallPolicy: {Type: RemoveFirewallPolicy},
+	ApplyDLPPolicy:       {Type: ApplyDLPPolicy, Reversible: true, ReversedBy: RemoveDLPPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
+	RemoveDLPPolicy:      {Type: RemoveDLPPolicy},
 }
 
 // Lookup returns the spec for t.

@@ -7,7 +7,7 @@ import {
   ROLLOUT_ONLY_COMMANDS, toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
-import { ALL_AGENT_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, checkValues } from './check-values';
+import { ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_DLP, DLP_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, checkValues } from './check-values';
 
 function repoFile(rel: string): string | null {
   let dir = __dirname;
@@ -208,8 +208,19 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(checkValues(def)).toEqual(['TERMINATE_PROCESS', 'APPLY_DNS_FILTER', 'SOME_OTHER_LANE']);
     expect(checkValues("CHECK (type IN ('A_B', 'C'))")).toEqual(['A_B', 'C']);
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
-    // The migration lists every catalogue type (device control's included).
-    expect([...ALL_AGENT_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    // 1736064000000 listed every type known then; 1736086000000 lists every catalogue type.
+    expect(ALL_AGENT_COMMAND_TYPES).not.toContain('APPLY_DLP_POLICY');
+    expect([...ALL_AGENT_COMMAND_TYPES_DLP].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+  });
+
+  it('DLP commands (decision 15): only the section hash, rollout only', () => {
+    expect(DLP_COMMAND_TYPES).toEqual(['APPLY_DLP_POLICY', 'REMOVE_DLP_POLICY']);
+    expect(validateAgentParams('APPLY_DLP_POLICY', { policySha256: 'ab'.repeat(32) })).toEqual([]);
+    expect(validateAgentParams('APPLY_DLP_POLICY', { policySha256: 'ab'.repeat(32), pattern: '.*' }))
+      .toEqual(['undeclared parameter "pattern"']);
+    expect(validateAgentParams('REMOVE_DLP_POLICY', {})).toEqual([]);
+    expect(AGENT_COMMAND_CATALOGUE.APPLY_DLP_POLICY.needsApproval).toBe(false);
+    expect(ROLLOUT_ONLY_COMMANDS).toEqual(expect.arrayContaining(DLP_COMMAND_TYPES));
   });
 });
 

@@ -187,6 +187,9 @@ var commandSupport = map[command.Type]struct {
 	command.RevertConfig:         {"config", all},
 	command.ApplyFirewallPolicy:  {"firewall", all},
 	command.RemoveFirewallPolicy: {"firewall", all},
+	// Decision 15: endpoint DLP blocking (user mode).
+	command.ApplyDLPPolicy:  {"dlp", all},
+	command.RemoveDLPPolicy: {"dlp", all},
 }
 
 var (
