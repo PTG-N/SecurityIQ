@@ -53,6 +53,8 @@ export const V1_AGENT_REPORT_LIMIT_BYTES = 5 * 1024 * 1024;
 /** Signed policy is capped at 256 KiB of section text; sections sent as JSON strings are escaped, so allow 4x. */
 export const POLICY_PUBLISH_LIMIT_BYTES = 1024 * 1024;
 export const AGENT_ENROL_LIMIT_BYTES = 64 * 1024;
+/** Decision 15 (detect lane): up to 8 uploaded files of 4 MiB, base64 in JSON. */
+export const MALWARE_UPLOAD_LIMIT_BYTES = 8 * 1024 * 1024;
 
 /**
  * Routes that do not use the default. Order matters: the first match wins.
@@ -71,6 +73,20 @@ export const BODY_ROUTES: BodyRoute[] = [
     method: 'POST',
     path: /^\/api\/v1\/agent-control\/admin\/policies\/?$/i,
     plan: () => ({ parse: 'json', limitBytes: POLICY_PUBLISH_LIMIT_BYTES, keepRaw: false }),
+  },
+  {
+    route: 'POST /api/v1/endpoint-security/malware/scans',
+    method: 'POST',
+    path: /^\/api\/v1\/endpoint-security\/malware\/scans\/?$/i,
+    plan: () => ({ parse: 'json', limitBytes: MALWARE_UPLOAD_LIMIT_BYTES, keepRaw: false }),
+  },
+  {
+    // Decision 15: the scoped name of agent-control/events; AgentRequestGuard
+    // reads the body after authentication, like every agent-control route.
+    route: 'POST /api/v1/agent/telemetry',
+    method: 'POST',
+    path: /^\/api\/v1\/agent\/telemetry\/?$/i,
+    plan: () => ({ parse: 'none', why: 'read by AgentRequestGuard after authentication, with the route\'s @AgentJsonBody cap' }),
   },
   {
     route: 'POST /api/v1/agent/report',

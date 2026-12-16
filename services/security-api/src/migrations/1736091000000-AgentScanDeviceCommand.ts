@@ -1,16 +1,17 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { ALL_AGENT_COMMAND_TYPES_D2, CONTAINER_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
+import { ALL_AGENT_COMMAND_TYPES_D2, SCAN_DEVICE_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
 
 /**
- * Decision 15 (lane vulnmgmt): COLLECT_CONTAINER_IMAGES joins the closed
- * agent command catalogue (containers module; read-only, no approval).
+ * Decision 15 (detect lane, docs/agent/scope/detect.md): SCAN_DEVICE joins
+ * the closed agent command catalogue (prevent module; on-demand quick or
+ * full scan whose roots the device chooses; no approval, read-only).
  *
- * ADDITIVE ONLY: the type CHECK is WIDENED to every known type plus the
+ * ADDITIVE ONLY: the type CHECK is WIDENED with every known type plus the
  * constraint's CURRENT values (other lanes widen it in parallel). Still no
  * RUN_COMMAND.
  */
-export class AgentContainerCommands1736091000000 implements MigrationInterface {
-  name = 'AgentContainerCommands1736091000000';
+export class AgentScanDeviceCommand1736091000000 implements MigrationInterface {
+  name = 'AgentScanDeviceCommand1736091000000';
 
   private async current(q: QueryRunner): Promise<string[]> {
     const rows = await q.query(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
@@ -30,12 +31,12 @@ export class AgentContainerCommands1736091000000 implements MigrationInterface {
 
   public async up(q: QueryRunner): Promise<void> {
     const values = await this.current(q);
-    const all = [...new Set([...ALL_AGENT_COMMAND_TYPES_D2, ...CONTAINER_COMMAND_TYPES])];
-    await this.set(q, [...all, ...values.filter((v) => !all.includes(v))]);
+    const want = [...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES];
+    await this.set(q, [...want, ...values.filter((v) => !want.includes(v))]);
   }
 
   public async down(q: QueryRunner): Promise<void> {
     const values = await this.current(q);
-    await this.set(q, values.filter((v) => !CONTAINER_COMMAND_TYPES.includes(v)));
+    await this.set(q, values.filter((v) => !SCAN_DEVICE_COMMAND_TYPES.includes(v)));
   }
 }

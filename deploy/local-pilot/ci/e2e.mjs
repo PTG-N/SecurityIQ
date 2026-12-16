@@ -19,6 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { hostFirewall } from './hostfw-e2e.mjs';
 import { experienceMonitoring } from './experience-e2e.mjs';
+import { scopeDetect } from './scope-detect.mjs';
 import { remoteAssistance } from './assist-e2e.mjs';
 import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
 
@@ -790,6 +791,9 @@ async function main() {
   await cveMatching(admin, dev);
   // Decision 15, lane vulnmgmt: deploy/local-pilot/ci/scope-vulnmgmt.mjs (after the CVE fixture finding).
   await scopeVulnmgmtAgent({ call, until, prove, log, fail, admin, approver, dev, API, OUT });
+
+  // 7c. Decision 15, detect lane: deploy/local-pilot/ci/scope-detect.mjs.
+  await scopeDetect({ call, until, prove, log, fail, admin, approver, dev, API, ADMIN, OUT });
 
   // 8. Revoke.
   {

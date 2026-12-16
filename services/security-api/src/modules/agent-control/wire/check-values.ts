@@ -13,7 +13,7 @@ export function checkValues(def: string): string[] {
 /** The command types migration 1736064000000 adds (host firewall, batch F2). */
 export const FIREWALL_COMMAND_TYPES = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
 
-/** The command type migration 1736091000000 adds (container images, decision 15). */
+/** The command type migration 1736093000000 adds (container images, decision 15). */
 export const CONTAINER_COMMAND_TYPES = ['COLLECT_CONTAINER_IMAGES'];
 
 /**
@@ -59,3 +59,6 @@ export const ALL_RESPONSE_ACTION_TYPES_D2 = [
   'APPLY_CONFIG_BASELINE',
   ...ASSIST_COMMAND_TYPES,
 ];
+
+/** The command type migration 1736091000000 adds (decision 15, detect lane). */
+export const SCAN_DEVICE_COMMAND_TYPES = ['SCAN_DEVICE'];

@@ -115,7 +115,7 @@ with no body sent and no credentials, and there is a fixed list of paths.
 
 - **Agent:** new module `containers` (Linux), command
   `COLLECT_CONTAINER_IMAGES` (no approval: read-only, like `SCAN_PATH`;
-  parameter `scanId`), event `container_inventory` (schema 2.8.0). It reads,
+  parameter `scanId`), event `container_inventory` (schema 2.9.0; proto CommandType 30). It reads,
   without running any tool and without talking to a daemon:
   - the Docker overlay2 image store
     (`/var/lib/docker/image/overlay2/{repositories.json,imagedb,layerdb}`,
