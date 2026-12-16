@@ -11,6 +11,7 @@ import (
 func platformCollectors() []Collector {
 	base := []Collector{
 		collector("system_info", winSystemInfo),
+		collector("hardware", hardwareInfo),
 		collector("disk_encryption", winDiskEncryption),
 		collector("firewall", winFirewall),
 		collector("system_integrity", winIntegrity),

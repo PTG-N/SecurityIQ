@@ -1,5 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { ALL_AGENT_COMMAND_TYPES_D2, CONTAINER_COMMAND_TYPES, SCAN_DEVICE_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
+import { ALL_AGENT_COMMAND_TYPES_ITOPS, CONTAINER_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
 
 /**
  * Decision 15 (lane vulnmgmt): COLLECT_CONTAINER_IMAGES joins the closed
@@ -7,10 +7,10 @@ import { ALL_AGENT_COMMAND_TYPES_D2, CONTAINER_COMMAND_TYPES, SCAN_DEVICE_COMMAN
  *
  * ADDITIVE ONLY: the type CHECK is WIDENED to every known type plus the
  * constraint's CURRENT values (other lanes widen it in parallel). Still no
- * RUN_COMMAND. Lists every type: runs after detect's 1736091000000 (SCAN_DEVICE).
+ * RUN_COMMAND. Lists every type: runs after detect's 1736091000000 (SCAN_DEVICE) and itops' 1736093000000 (ASSESS_PATCHES).
  */
-export class AgentContainerCommands1736093000000 implements MigrationInterface {
-  name = 'AgentContainerCommands1736093000000';
+export class AgentContainerCommands1736093200000 implements MigrationInterface {
+  name = 'AgentContainerCommands1736093200000';
 
   private async current(q: QueryRunner): Promise<string[]> {
     const rows = await q.query(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
@@ -30,7 +30,7 @@ export class AgentContainerCommands1736093000000 implements MigrationInterface {
 
   public async up(q: QueryRunner): Promise<void> {
     const values = await this.current(q);
-    const all = [...new Set([...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES, ...CONTAINER_COMMAND_TYPES])];
+    const all = [...new Set([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...CONTAINER_COMMAND_TYPES])];
     await this.set(q, [...all, ...values.filter((v) => !all.includes(v))]);
   }
 

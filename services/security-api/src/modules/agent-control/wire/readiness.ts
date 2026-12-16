@@ -215,8 +215,11 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 15, detect lane: SCAN_DEVICE, detect tables and the `cancelled` command status.
   { name: '1736091000000-AgentScanDeviceCommand', marker: checkMentions('agent_command', 'SCAN_DEVICE') },
   { name: '1736092000000-DetectLane', marker: `to_regclass('public.detect_av_scan') IS NOT NULL AND to_regclass('public.detect_telemetry_profile') IS NOT NULL AND ${checkMentions('agent_command', 'cancelled')}` },
+  // Decision 15 (itops): on-demand patch assessment.
+  { name: '1736093000000-AgentAssessPatchesCommand', marker: checkMentions('agent_command', 'ASSESS_PATCHES') },
+  { name: '1736093100000-ItOps', marker: `to_regclass('public.itops_patch_rollout') IS NOT NULL AND to_regclass('public.itops_assessment') IS NOT NULL` },
   // Decision 15, lane vulnmgmt: COLLECT_CONTAINER_IMAGES.
-  { name: '1736093000000-AgentContainerCommands', marker: checkMentions('agent_command', 'COLLECT_CONTAINER_IMAGES') },
+  { name: '1736093200000-AgentContainerCommands', marker: checkMentions('agent_command', 'COLLECT_CONTAINER_IMAGES') },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

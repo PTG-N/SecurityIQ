@@ -186,7 +186,7 @@ func eventsOfKind(rt *moduletest.Runtime, kind string) []events.Event {
 
 func TestModuleContract(t *testing.T) {
 	m := New()
-	if m.Name() != "patch" || len(m.Handles()) != 1 || m.Handles()[0] != command.InstallPatches {
+	if m.Name() != "patch" || len(m.Handles()) != 2 || m.Handles()[0] != command.InstallPatches || m.Handles()[1] != command.AssessPatches {
 		t.Fatal("name/handles")
 	}
 	r := module.NewRegistry(nil)
@@ -617,5 +617,79 @@ func TestUnsupportedWithoutProvider(t *testing.T) {
 	m := &Module{Providers: []Provider{}}
 	if m.Supported() == nil {
 		t.Fatal("supported with no provider")
+	}
+}
+
+// Decision 15: ASSESS_PATCHES runs one assessment now, reports it as
+// patch_status reason on_demand, completes with the counts, and installs
+// nothing.
+func TestAssessPatchesOnDemand(t *testing.T) {
+	fp := &fakeProvider{missing: sampleUpdates(), pending: true}
+	m, rt := newModule(t, fp, windowPolicy+`}`, inWindowTime)
+	c := command.Command{ID: "assess-1", Type: command.AssessPatches}
+	res := m.Execute(context.Background(), c)
+	if res.Status != command.Accepted || res.Output["state"] != "running" {
+		t.Fatalf("%+v", res)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(rt.Completed()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	done := rt.Completed()
+	if len(done) != 1 {
+		t.Fatal("no completion")
+	}
+	r := done[0]
+	if r.CommandID != "assess-1" || r.Type != command.AssessPatches || r.Status != command.Succeeded ||
+		r.Output["missing_total"] != 3 || r.Output["eligible_total"] != 2 || r.Output["reboot_pending"] != true {
+		t.Fatalf("completion %+v", r)
+	}
+	var onDemand []events.Event
+	for _, e := range eventsOfKind(rt, "assessment") {
+		if e.Raw["reason"] == "on_demand" {
+			onDemand = append(onDemand, e)
+		}
+	}
+	if len(onDemand) != 1 || len(fp.installs) != 0 || fp.dryRuns != 0 || fp.reboots != 0 {
+		t.Fatalf("on-demand events %d, installs %v", len(onDemand), fp.installs)
+	}
+	noInvalid(t, rt)
+	// A parameter is refused (the Verifier refuses it first; the module too).
+	bad := m.Execute(context.Background(), command.Command{ID: "assess-2", Type: command.AssessPatches, Params: map[string]string{"patchIds": "kb1"}})
+	if bad.Status != command.Failed {
+		t.Fatalf("%+v", bad)
+	}
+}
+
+func TestAssessPatchesRefusedWhileInstalling(t *testing.T) {
+	fp := &fakeProvider{missing: sampleUpdates(), block: make(chan struct{})}
+	m, rt := newModule(t, fp, windowPolicy+`}`, inWindowTime)
+	_, _ = m.Assess(context.Background(), "scheduled")
+	if res := m.Execute(context.Background(), installCmd("kb5032190")); res.Status != command.Accepted {
+		t.Fatalf("%+v", res)
+	}
+	res := m.Execute(context.Background(), command.Command{ID: "assess-1", Type: command.AssessPatches})
+	if res.Status != command.Failed || res.Output["reason"] != "busy" {
+		t.Fatalf("%+v", res)
+	}
+	close(fp.block)
+	waitCompleted(t, rt, 0)
+}
+
+func TestAssessPatchesFailureCompletesFailed(t *testing.T) {
+	fp := &fakeProvider{assessErr: errors.New("0x8024402C")}
+	m, rt := newModule(t, fp, `{}`, inWindowTime)
+	if res := m.Execute(context.Background(), command.Command{ID: "assess-1", Type: command.AssessPatches}); res.Status != command.Accepted {
+		t.Fatalf("%+v", res)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(rt.Completed()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if done := rt.Completed(); len(done) != 1 || done[0].Status != command.Failed || !strings.Contains(done[0].Detail, "0x8024402C") {
+		t.Fatalf("%+v", done)
+	}
+	if len(eventsOfKind(rt, "assessment_failed")) != 1 {
+		t.Fatal("no assessment_failed event")
 	}
 }

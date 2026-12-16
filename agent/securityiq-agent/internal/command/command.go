@@ -98,6 +98,10 @@ const (
 	// consent on the device; there is no input, file or command path.
 	StartAssistSession Type = "START_ASSIST_SESSION"
 	EndAssistSession   Type = "END_ASSIST_SESSION"
+	// Run one patch assessment now instead of waiting for the schedule
+	// (decision 15, scope lane itops): read-only, no parameters; the result
+	// is a patch_status assessment with reason "on_demand".
+	AssessPatches Type = "ASSESS_PATCHES"
 	// Read the container images stored on a Linux host (docker overlay2 and
 	// containers-storage image stores) and report their OS packages for
 	// CVE matching (decision 15; docs/agent/CONTRACTS.md "Container image
@@ -250,6 +254,10 @@ var catalogue = map[Type]Spec{
 			{"reason", KindDisplayText, true}, {"ticket", KindDisplayText, false}, {"endsAt", KindUnixTime, true}}},
 	// Ending a session only removes access, so no approval.
 	EndAssistSession: {Type: EndAssistSession, Params: []Param{{"sessionId", KindCatalogID, true}}},
+	// Read-only: lists missing updates, installs nothing, changes nothing on
+	// the device, so no approval (like SCAN_PATH). No parameters: which
+	// package manager is asked is the patch module's own choice.
+	AssessPatches: {Type: AssessPatches},
 	// scanId is the server's container scan key (cis-<24 hex>); it only
 	// correlates the reported inventory. No path, image name or command is
 	// ever sent: the module reads its fixed store locations. No approval:

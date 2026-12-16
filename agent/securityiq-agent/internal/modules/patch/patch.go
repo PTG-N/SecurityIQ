@@ -79,6 +79,7 @@ type Module struct {
 
 	opMu       sync.Mutex // serialises provider operations (package managers lock)
 	installing atomic.Bool
+	assessing  atomic.Bool // an on-demand ASSESS_PATCHES is running
 	jobs       sync.WaitGroup
 	job        *installJob // the running install, if any (under mu)
 	stopLoop   context.CancelFunc
@@ -472,7 +473,9 @@ func (m *Module) loadState(rt module.Runtime) {
 }
 
 // Handles implements module.CommandHandler.
-func (m *Module) Handles() []command.Type { return []command.Type{command.InstallPatches} }
+func (m *Module) Handles() []command.Type {
+	return []command.Type{command.InstallPatches, command.AssessPatches}
+}
 
 // parseIDs splits and re-validates the patchIds parameter.
 func parseIDs(s string) ([]string, error) {
@@ -502,6 +505,9 @@ func (m *Module) Execute(ctx context.Context, c command.Command) command.Result 
 	fail := func(detail string, out map[string]interface{}) command.Result {
 		res.Status, res.Detail, res.Output, res.FinishedAt = command.Failed, detail, out, time.Now().UTC()
 		return res
+	}
+	if c.Type == command.AssessPatches {
+		return m.executeAssess(c)
 	}
 	if c.Type != command.InstallPatches {
 		res.Status, res.Detail, res.FinishedAt = command.Unsupported, "patch module does not handle "+string(c.Type), time.Now().UTC()
@@ -788,4 +794,72 @@ func outcomesRaw(list []Outcome) []interface{} {
 		out = append(out, r)
 	}
 	return out
+}
+
+// executeAssess handles ASSESS_PATCHES (decision 15): one read-only
+// assessment now, on the module's context (a Windows Update search may
+// outlive the command's own deadline). It answers accepted at once and
+// completes through CompleteCommand with the counts; the assessment itself
+// is the usual patch_status event with reason "on_demand". Refused while an
+// install or another on-demand assessment runs, and when over budget.
+func (m *Module) executeAssess(c command.Command) command.Result {
+	res := command.Result{CommandID: c.ID, Type: c.Type, Module: m.Name()}
+	fail := func(detail string, out map[string]interface{}) command.Result {
+		res.Status, res.Detail, res.Output, res.FinishedAt = command.Failed, detail, out, time.Now().UTC()
+		return res
+	}
+	if len(c.Params) != 0 {
+		return fail("ASSESS_PATCHES takes no parameters", nil)
+	}
+	m.mu.Lock()
+	prov, rt, mctx := m.provider, m.rt, m.ctx
+	m.mu.Unlock()
+	if prov == nil || rt == nil {
+		return fail("patch module is not running", nil)
+	}
+	if m.installing.Load() {
+		return fail("an INSTALL_PATCHES is running on this device; it re-assesses when it finishes", map[string]interface{}{"reason": "busy"})
+	}
+	if !rt.Budget().Allow() {
+		return fail("the agent is over its resource budget; the scheduled assessment will run later", map[string]interface{}{"reason": "budget"})
+	}
+	if !m.assessing.CompareAndSwap(false, true) {
+		return fail("an on-demand assessment is already running", map[string]interface{}{"reason": "busy"})
+	}
+	if mctx == nil {
+		mctx = context.Background()
+	}
+	m.jobs.Add(1)
+	go func() {
+		defer m.jobs.Done()
+		defer m.assessing.Store(false)
+		final := command.Result{CommandID: c.ID, Type: c.Type, Module: m.Name()}
+		a, err := m.Assess(mctx, "on_demand")
+		if err != nil {
+			final.Status, final.Detail = command.Failed, "assessment failed: "+err.Error()
+			final.Output = map[string]interface{}{"provider": prov.Name()}
+		} else {
+			bySev := map[string]interface{}{}
+			pol := m.policy()
+			eligible := 0
+			for _, u := range a.Updates {
+				bySev[string(u.Severity)] = intOf(bySev[string(u.Severity)]) + 1
+				if ok, _ := pol.approve(u); ok {
+					eligible++
+				}
+			}
+			final.Status = command.Succeeded
+			final.Detail = fmt.Sprintf("%d update(s) missing, %d eligible", len(a.Updates), eligible)
+			final.Output = map[string]interface{}{
+				"provider": a.Provider, "assessed_at": a.AssessedAt.Format(time.RFC3339),
+				"missing_total": len(a.Updates), "eligible_total": eligible, "by_severity": bySev,
+				"reboot_pending": a.RebootPending,
+			}
+		}
+		final.FinishedAt = time.Now().UTC()
+		rt.CompleteCommand(final)
+	}()
+	res.Status, res.Detail, res.FinishedAt = command.Accepted, "assessment started; the result follows with this command id", time.Now().UTC()
+	res.Output = map[string]interface{}{"state": "running", "provider": prov.Name()}
+	return res
 }

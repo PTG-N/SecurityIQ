@@ -23,6 +23,7 @@ export type AgentCommandType =
   | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY'
   | 'START_ASSIST_SESSION' | 'END_ASSIST_SESSION'
   | 'SCAN_DEVICE'
+  | 'ASSESS_PATCHES'
   | 'COLLECT_CONTAINER_IMAGES';
 
 export type ParamKind =
@@ -154,6 +155,9 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   // from its signed prevent policy. scope is one of SCAN_DEVICE_SCOPES.
   SCAN_DEVICE: { type: 'SCAN_DEVICE', needsApproval: false, reversible: false,
     params: [p('scope', 'catalog_id', true)] },
+  // Decision 15 (scope lane itops): one patch assessment now. Read-only, no
+  // parameters, no approval; long-running (accepted, then the counts).
+  ASSESS_PATCHES: { type: 'ASSESS_PATCHES', needsApproval: false, reversible: false, params: [] },
   // Decision 15: read-only container image inventory (containers module,
   // Linux). scanId is the container scan key; no path or image name is sent.
   COLLECT_CONTAINER_IMAGES: { type: 'COLLECT_CONTAINER_IMAGES', needsApproval: false, reversible: false,
@@ -297,6 +301,8 @@ export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, num
   // root is done; the whole scan is bounded by prevent's limits.max_duration
   // (at most 2 h by default), plus slack for a busy device.
   SCAN_DEVICE: 3 * 3600,
+  // A Windows Update search can take many minutes on a slow link.
+  ASSESS_PATCHES: 3600,
 };
 
 /** Decision 15: the scopes SCAN_DEVICE accepts (Go command.ScanScopes). */

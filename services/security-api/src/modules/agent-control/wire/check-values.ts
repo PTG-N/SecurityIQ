@@ -13,7 +13,7 @@ export function checkValues(def: string): string[] {
 /** The command types migration 1736064000000 adds (host firewall, batch F2). */
 export const FIREWALL_COMMAND_TYPES = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
 
-/** The command type migration 1736093000000 adds (container images, decision 15). */
+/** The command type migration 1736093200000 adds (container images, decision 15). */
 export const CONTAINER_COMMAND_TYPES = ['COLLECT_CONTAINER_IMAGES'];
 
 /**
@@ -62,3 +62,13 @@ export const ALL_RESPONSE_ACTION_TYPES_D2 = [
 
 /** The command type migration 1736091000000 adds (decision 15, detect lane). */
 export const SCAN_DEVICE_COMMAND_TYPES = ['SCAN_DEVICE'];
+
+/** The command type migration 1736093000000 adds (on-demand patch assessment, decision 15, itops). */
+export const ITOPS_COMMAND_TYPES = ['ASSESS_PATCHES'];
+
+/**
+ * Every agent command type this branch knows when migration 1736093000000 was
+ * written: its CHECK holds all of these plus whatever the constraint already
+ * allowed (types of lanes merged before or after keep theirs).
+ */
+export const ALL_AGENT_COMMAND_TYPES_ITOPS = [...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES];
