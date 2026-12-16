@@ -27,3 +27,6 @@ export const ALL_AGENT_COMMAND_TYPES = [
   'APPLY_CONFIG_BASELINE', 'REVERT_CONFIG',
   ...FIREWALL_COMMAND_TYPES,
 ];
+
+/** The command type migration 1736091000000 adds (decision 15, detect lane). */
+export const SCAN_DEVICE_COMMAND_TYPES = ['SCAN_DEVICE'];

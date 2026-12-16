@@ -169,6 +169,7 @@ var commandSupport = map[command.Type]struct {
 	command.IsolateEndpoint:   {"respond", all},
 	command.ReleaseIsolation:  {"respond", all},
 	command.ScanPath:          {"prevent", all},
+	command.ScanDevice:        {"prevent", all},
 	command.InstallPatches:    {"patch", all},
 	command.InstallSoftware:   {"software", windowsOnly},
 	command.UninstallSoftware: {"software", windowsOnly},

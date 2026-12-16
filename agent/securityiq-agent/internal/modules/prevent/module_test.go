@@ -125,7 +125,7 @@ func TestModuleContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := New()
-	if m.Name() != "prevent" || m.Supported() != nil || len(m.Handles()) != 1 || m.Handles()[0] != command.ScanPath {
+	if m.Name() != "prevent" || m.Supported() != nil || len(m.Handles()) != 2 || m.Handles()[0] != command.ScanPath || m.Handles()[1] != command.ScanDevice {
 		t.Fatal("contract")
 	}
 }

@@ -223,6 +223,8 @@ enum CommandType {
   REVERT_CONFIG = 24;          // config: restore the values recorded before APPLY_CONFIG_BASELINE changed them
   APPLY_FIREWALL_POLICY = 25;   // firewall: enforce the signed `firewall` section with params.policySha256 (decision 14, batch F2)
   REMOVE_FIREWALL_POLICY = 26;  // firewall: remove the managed rule set
+  // 27 and 28 are reserved for remote assistance (lane/rassist, decision 14 batch D2).
+  SCAN_DEVICE = 29;             // prevent: on-demand quick or full scan, params.scope quick|full; roots chosen on the device (decision 15)
 }
 
 message Command {

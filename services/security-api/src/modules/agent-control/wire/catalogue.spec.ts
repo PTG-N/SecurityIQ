@@ -4,10 +4,10 @@ import { ACTION_CATALOGUE } from '../../response/action-catalogue';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_CONDITIONALLY_GATED, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, GATED_OPERATION_MODULE,
   HIGH_IMPACT_REMEDIATIONS, LONG_RUNNING_DEADLINE_SECONDS, commandNeedsApproval, formatConfigItems, parseConfigItems,
-  ROLLOUT_ONLY_COMMANDS, toAgentParams, validateAgentParams,
+  ROLLOUT_ONLY_COMMANDS, SCAN_DEVICE_SCOPES, toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
-import { ALL_AGENT_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, checkValues } from './check-values';
+import { ALL_AGENT_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, SCAN_DEVICE_COMMAND_TYPES, checkValues } from './check-values';
 
 function repoFile(rel: string): string | null {
   let dir = __dirname;
@@ -209,7 +209,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(checkValues("CHECK (type IN ('A_B', 'C'))")).toEqual(['A_B', 'C']);
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
     // The migration lists every catalogue type (device control's included).
-    expect([...ALL_AGENT_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES, ...SCAN_DEVICE_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
 });
 
@@ -308,5 +308,19 @@ describe('parameter validation mirrors the agent', () => {
 
   it('converts numeric response parameters to strings and drops empty optionals', () => {
     expect(toAgentParams({ pid: 4242, processName: 'evil.exe', sha256: '' })).toEqual({ pid: '4242', processName: 'evil.exe' });
+  });
+});
+
+describe('SCAN_DEVICE (decision 15, detect lane)', () => {
+  it('takes only a quick or full scope, needs no approval and is not a response action', () => {
+    expect(AGENT_COMMAND_CATALOGUE.SCAN_DEVICE.params).toEqual([{ name: 'scope', kind: 'catalog_id', required: true }]);
+    expect(AGENT_COMMAND_CATALOGUE.SCAN_DEVICE.needsApproval).toBe(false);
+    expect(AGENT_RESPONSE_ACTIONS).not.toContain('SCAN_DEVICE');
+    expect(AGENT_GATED_OPERATIONS).not.toContain('SCAN_DEVICE');
+    for (const scope of SCAN_DEVICE_SCOPES) expect(validateAgentParams('SCAN_DEVICE', { scope })).toEqual([]);
+    expect(validateAgentParams('SCAN_DEVICE', {})).toEqual(['missing parameter "scope"']);
+    expect(validateAgentParams('SCAN_DEVICE', { scope: 'everything' })).toEqual(['parameter "scope": must be one of quick, full']);
+    expect(validateAgentParams('SCAN_DEVICE', { scope: 'full', path: '/etc' })).toEqual(['undeclared parameter "path"']);
+    expect(SCAN_DEVICE_COMMAND_TYPES).toEqual(['SCAN_DEVICE']);
   });
 });

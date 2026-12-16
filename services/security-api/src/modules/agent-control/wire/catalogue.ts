@@ -20,7 +20,8 @@ export type AgentCommandType =
   | 'APPLY_DNS_FILTER' | 'REMOVE_DNS_FILTER'
   | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION'
   | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG'
-  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY';
+  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY'
+  | 'SCAN_DEVICE';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -131,6 +132,10 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   APPLY_FIREWALL_POLICY: { type: 'APPLY_FIREWALL_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_FIREWALL_POLICY',
     params: [p('policySha256', 'sha256', true)] },
   REMOVE_FIREWALL_POLICY: { type: 'REMOVE_FIREWALL_POLICY', needsApproval: false, reversible: false, params: [] },
+  // Decision 15: on-demand quick or full scan; the device chooses the roots
+  // from its signed prevent policy. scope is one of SCAN_DEVICE_SCOPES.
+  SCAN_DEVICE: { type: 'SCAN_DEVICE', needsApproval: false, reversible: false,
+    params: [p('scope', 'catalog_id', true)] },
 };
 
 /** Issued only by a firewall rollout (firewall.service.ts), never on the generic command route. */
@@ -260,7 +265,14 @@ export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, num
   // The agent answers `accepted` when the policy carrying the named section
   // has not reached it yet, and completes when it arrives (30 min on the agent).
   APPLY_DEVICE_CONTROL: 3600,
+  // Decision 15: prevent answers `accepted` and reports the totals when every
+  // root is done; the whole scan is bounded by prevent's limits.max_duration
+  // (at most 2 h by default), plus slack for a busy device.
+  SCAN_DEVICE: 3 * 3600,
 };
+
+/** Decision 15: the scopes SCAN_DEVICE accepts (Go command.ScanScopes). */
+export const SCAN_DEVICE_SCOPES = ['quick', 'full'] as const;
 
 /** The response actions the dispatcher may hand to an agent (server mode edr_delegate). */
 export const AGENT_RESPONSE_ACTIONS: AgentCommandType[] = [
@@ -355,6 +367,10 @@ export function validateAgentParams(type: string, params: Record<string, unknown
   }
   for (const name of Object.keys(params)) {
     if (!declared.has(name)) errors.push(`undeclared parameter "${name}"`);
+  }
+  if (type === 'SCAN_DEVICE' && typeof params.scope === 'string' && params.scope !== ''
+    && !(SCAN_DEVICE_SCOPES as readonly string[]).includes(params.scope)) {
+    errors.push(`parameter "scope": must be one of ${SCAN_DEVICE_SCOPES.join(', ')}`);
   }
   return errors;
 }
