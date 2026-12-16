@@ -4,7 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
 import {
-  bundlePath, DEFAULT_OSV_ECOSYSTEMS, defaultFetcher, Feed, FEEDS, FeedFile, Fetcher, fetchKev, fetchMsrc, fetchNvd, fetchOsv,
+  bundlePath, DEFAULT_OSV_ECOSYSTEMS, defaultFetcher, Feed, FEEDS, FeedFile, Fetcher, fetchEpss, fetchKev, fetchMsrc, fetchNvd, fetchOsv,
   listBundles,
 } from './feeds/sources';
 import { importBundle, ImportOutcome, runFeedImport } from './feeds/importer';
@@ -12,7 +12,7 @@ import { latestAssessment, VulnMatcher } from './matching/matcher';
 import { CatalogPackage, remediationFor } from './remediation';
 
 /** Hours after which a feed's last successful import counts as stale. */
-export const STALE_HOURS: Record<Feed, number> = { osv: 48, nvd: 48, kev: 48, msrc: 24 * 35 };
+export const STALE_HOURS: Record<Feed, number> = { osv: 48, nvd: 48, kev: 48, msrc: 24 * 35, epss: 72 };
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'none', 'unknown'];
 const STATES = ['open', 'fixed', 'accepted'];
@@ -108,6 +108,10 @@ export class VulnIntelService implements OnModuleDestroy {
           case 'kev':
             source = 'online: CISA KEV';
             acquire = () => fetchKev(this.fetcher);
+            break;
+          case 'epss':
+            source = 'online: FIRST EPSS daily scores';
+            acquire = () => fetchEpss(this.fetcher);
             break;
           case 'msrc': {
             const last = await this.lastSuccess('msrc');
@@ -238,7 +242,8 @@ export class VulnIntelService implements OnModuleDestroy {
          FROM vuln_feed_import WHERE status = 'succeeded' ORDER BY feed, id DESC`);
     const counts: any = (await this.ds.query(
       `SELECT (SELECT count(*) FROM vuln_cve) AS nvd, (SELECT count(*) FROM vuln_osv_affected) AS osv,
-              (SELECT count(*) FROM vuln_msrc_fix) AS msrc, (SELECT count(*) FROM vuln_kev) AS kev`))[0];
+              (SELECT count(*) FROM vuln_msrc_fix) AS msrc, (SELECT count(*) FROM vuln_kev) AS kev,
+              (SELECT count(*) FROM vuln_epss) AS epss`))[0];
     const now = Date.now();
     const feeds = FEEDS.map((feed) => {
       const last = rows.find((r) => r.feed === feed);
