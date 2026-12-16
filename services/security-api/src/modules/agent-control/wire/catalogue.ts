@@ -20,7 +20,8 @@ export type AgentCommandType =
   | 'APPLY_DNS_FILTER' | 'REMOVE_DNS_FILTER'
   | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION'
   | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG'
-  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY';
+  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY'
+  | 'COLLECT_CONTAINER_IMAGES';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -131,6 +132,11 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   APPLY_FIREWALL_POLICY: { type: 'APPLY_FIREWALL_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_FIREWALL_POLICY',
     params: [p('policySha256', 'sha256', true)] },
   REMOVE_FIREWALL_POLICY: { type: 'REMOVE_FIREWALL_POLICY', needsApproval: false, reversible: false, params: [] },
+
+  // Decision 15: read-only container image inventory (containers module,
+  // Linux). scanId is the container scan key; no path or image name is sent.
+  COLLECT_CONTAINER_IMAGES: { type: 'COLLECT_CONTAINER_IMAGES', needsApproval: false, reversible: false,
+    params: [p('scanId', 'catalog_id', true)] },
 };
 
 /** Issued only by a firewall rollout (firewall.service.ts), never on the generic command route. */

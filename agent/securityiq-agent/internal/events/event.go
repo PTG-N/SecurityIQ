@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.7.0"
+const SchemaVersion = "2.8.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -113,6 +113,13 @@ const (
 	ExperienceSample Type = "experience_sample"
 	ExperienceProbe  Type = "experience_probe"
 
+	// ContainerInventory (schema 2.8.0, decision 15): one part of the
+	// container-image inventory a COLLECT_CONTAINER_IMAGES command produced
+	// (raw_event.kind image or summary; docs/agent/CONTRACTS.md "Container
+	// image inventory"). Not telemetry: the server stores it for CVE
+	// matching, never in security_event.
+	ContainerInventory Type = "container_inventory"
+
 	// Agent self-reporting
 	AgentHealth Type = "agent_health"
 	AgentTamper Type = "agent_tamper"
@@ -131,7 +138,8 @@ var knownTypes = map[Type]bool{
 	ConfigChange: true, ConfigDrift: true,
 	FirewallBlock: true, FirewallStatus: true,
 	ExperienceSample: true, ExperienceProbe: true,
-	AgentHealth: true, AgentTamper: true,
+	ContainerInventory: true,
+	AgentHealth:        true, AgentTamper: true,
 }
 
 // Known reports whether t is part of the contract.

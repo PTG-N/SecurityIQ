@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.7.0';
+export const EVENT_SCHEMA_VERSION = '2.8.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -35,6 +35,8 @@ export const EVENT_TYPES = [
   'firewall_block', 'firewall_status',
   // Digital experience monitoring (decision 14, batch D1, docs/agent/EXPERIENCE.md).
   'experience_sample', 'experience_probe',
+  // Container image inventory (decision 15, docs/agent/scope/vulnmgmt.md; schema 2.8.0).
+  'container_inventory',
   'agent_health', 'agent_tamper',
 ] as const;
 
@@ -279,6 +281,15 @@ export function isInventorySnapshot(eventType: unknown): boolean {
  */
 export function isExperience(eventType: unknown): boolean {
   return eventType === 'experience_sample' || eventType === 'experience_probe';
+}
+
+/**
+ * `container_inventory` (decision 15): one part of a container-image
+ * inventory (COLLECT_CONTAINER_IMAGES). Not telemetry: the parts go to the
+ * vuln-mgmt container store, never to security_event.
+ */
+export function isContainerInventory(eventType: unknown): boolean {
+  return eventType === 'container_inventory';
 }
 
 const INVENTORY_CHANGES = new Set(['added', 'removed', 'changed', 'truncated']);

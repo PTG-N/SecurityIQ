@@ -83,6 +83,12 @@ const (
 	// (decision 14, batch F2; rule 7: firewall changes only in a command).
 	ApplyFirewallPolicy  Type = "APPLY_FIREWALL_POLICY"
 	RemoveFirewallPolicy Type = "REMOVE_FIREWALL_POLICY"
+
+	// Read the container images stored on a Linux host (docker overlay2 and
+	// containers-storage image stores) and report their OS packages for
+	// CVE matching (decision 15; docs/agent/CONTRACTS.md "Container image
+	// inventory"). Read-only: no daemon is contacted, nothing is run.
+	CollectContainerImages Type = "COLLECT_CONTAINER_IMAGES"
 )
 
 // ParamKind constrains a parameter value.
@@ -199,6 +205,12 @@ var catalogue = map[Type]Spec{
 	// (docs/agent/HOST-FIREWALL.md section 8).
 	ApplyFirewallPolicy:  {Type: ApplyFirewallPolicy, Reversible: true, ReversedBy: RemoveFirewallPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
 	RemoveFirewallPolicy: {Type: RemoveFirewallPolicy},
+
+	// scanId is the server's container scan key (cis-<24 hex>); it only
+	// correlates the reported inventory. No path, image name or command is
+	// ever sent: the module reads its fixed store locations. No approval:
+	// read-only, like SCAN_PATH.
+	CollectContainerImages: {Type: CollectContainerImages, Params: []Param{{"scanId", KindCatalogID, true}}},
 }
 
 // Lookup returns the spec for t.
