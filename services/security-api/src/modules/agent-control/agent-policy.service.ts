@@ -33,7 +33,9 @@ export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'i
   // Decision 14 (batch F2): managed host firewall (docs/agent/HOST-FIREWALL.md).
   'firewall',
   // Decision 14 (batch D1): digital experience monitoring (docs/agent/EXPERIENCE.md).
-  'experience'];
+  'experience',
+  // Decision 14 (batch D2): remote assistance, view only (docs/agent/REMOTE-ASSISTANCE.md).
+  'assist'];
 const MAX_POLICY_BYTES = 256 * 1024;
 /** Re-signed policies kept per (tenant, version, key) so a rotation does not re-sign per poll. */
 const RESIGNED_CACHE_MAX = 1000;

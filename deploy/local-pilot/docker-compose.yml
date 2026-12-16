@@ -266,6 +266,10 @@ services:
       - ${SIQ_GATEWAY_ID:-gw-pilot}
       - -names
       - ${SIQ_GATEWAY_NAMES:-localhost}
+      # Decision 14 D2: also the remote-assistance relay; the control plane
+      # fetches frames here (security-api reaches access-gateway:8445).
+      - -assist-viewer-listen
+      - :8445
     environment:
       SECURITYIQ_ENROLMENT_SECRET: ${SIQ_GATEWAY_TOKEN:-}
       SECURITYIQ_GATEWAY_CODE: ${SIQ_GATEWAY_CODE:-}

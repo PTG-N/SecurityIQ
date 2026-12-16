@@ -24,6 +24,7 @@ import (
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/config"
 	"github.com/securityiq/agent/internal/identity"
+	"github.com/securityiq/agent/internal/modules/assist/helper"
 	"github.com/securityiq/agent/internal/rules"
 	"github.com/securityiq/agent/internal/supervisor"
 	"github.com/securityiq/agent/internal/transport"
@@ -45,6 +46,9 @@ Commands:
   status      Show this device's identity confidence and compliance from the server
   tables      List the fact tables this platform can collect
   version     Print version information
+  assist-helper  Internal: started by the agent service in the logged-in
+              user's session for view-only remote assistance (consent
+              prompt, sharing bar, screen capture); speaks only on stdin/stdout
 
 Flags:
   --config <path>    JSON config file
@@ -67,6 +71,11 @@ func main() {
 		os.Exit(2)
 	}
 	command := os.Args[1]
+	if command == "assist-helper" {
+		// No flags, no config: everything the helper shows comes from the
+		// service over the pipe (REMOTE-ASSISTANCE.md 8.1).
+		os.Exit(helper.Run(os.Stdin, os.Stdout))
+	}
 
 	fs := flag.NewFlagSet(command, flag.ExitOnError)
 	configPath := fs.String("config", "", "config file path")
