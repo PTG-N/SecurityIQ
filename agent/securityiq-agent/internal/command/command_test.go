@@ -123,6 +123,8 @@ func TestParamKinds(t *testing.T) {
 		KindConfigItems: {"linux.sysctl.send_redirects=enforce_continuous",
 			"win.screen_lock.timeout=enforce_once,seconds:600;win.bitlocker.status=audit",
 			"win.account_policy.lockout=enforce_once,threshold:10,duration_minutes:15,window_minutes:15"},
+		KindPrincipal:   {"pilot-admin@securityiq.dev", "a.b+c@corp.example"},
+		KindDisplayText: {"INC0012345", "Printer queue stuck: user cannot print (2nd floor)", "Café, Zürich – Ticket #42", strings.Repeat("x", 200)},
 	}
 	bad := map[ParamKind][]string{
 		KindLocalPath: {"relative/x", `C:\a\..\windows\x`, "/tmp/../etc/shadow", `\\srv\share\x.dll`,
@@ -135,6 +137,9 @@ func TestParamKinds(t *testing.T) {
 		KindConfigItems: {"", "x=enforce", "Upper=audit", "a=audit;a=audit", "a=audit,seconds:-1", "a=audit,seconds:1e3",
 			"a=audit,path:/etc/shadow", `a=audit,x:1;rm -rf /`, "a=audit,s:1,s:2", "a=audit,Name:1", "a=audit;",
 			"a=audit,cmd:1234567890", strings.Repeat("a=audit;", 70) + "b=audit"},
+		KindPrincipal: {"", "admin", "a b@corp", "x@", "@corp.example", "a@b@c", "a@corp<script>"},
+		KindDisplayText: {"", "   ", "line\nbreak", "tab\there", "rtl \u202e override", "zero\u200bwidth", "a<b>", "semi`back",
+			strings.Repeat("x", 201), "bad\xff"},
 	}
 	// A Unix absolute path is absolute only on a Unix agent; a Windows agent
 	// rightly refuses it.
@@ -189,7 +194,7 @@ func TestNoGenericExecution(t *testing.T) {
 			for _, p := range s.Params {
 				if p.Kind != KindPID && p.Kind != KindName && p.Kind != KindLocalPath && p.Kind != KindSHA256 &&
 					p.Kind != KindCatalogID && p.Kind != KindIDList && p.Kind != KindUnixTime && p.Kind != KindConfigItems &&
-					p.Kind != KindUSBDevice {
+					p.Kind != KindUSBDevice && p.Kind != KindPrincipal && p.Kind != KindDisplayText {
 					t.Errorf("%s.%s has kind %q; only the closed kinds are allowed", typ, p.Name, p.Kind)
 				}
 			}
@@ -304,6 +309,43 @@ func TestFirewallCommandSpecs(t *testing.T) {
 	}
 	if err := checkParams(rm, map[string]string{"policySha256": good}); err == nil {
 		t.Error("REMOVE_FIREWALL_POLICY accepted a parameter")
+	}
+}
+
+// Remote assistance (decision 14 batch D2): START binds session, relay,
+// technician, reason and the hard end; END only ends; neither needs a
+// decision-gate approval at the agent (the user's consent is the gate).
+func TestAssistSpecs(t *testing.T) {
+	st, _ := Lookup(StartAssistSession)
+	if st.NeedsApproval || !st.Reversible || st.ReversedBy != EndAssistSession || len(st.Params) != 6 {
+		t.Fatalf("START_ASSIST_SESSION spec: %+v", st)
+	}
+	ok := map[string]string{"sessionId": "5f0c8e7a-1b2c-4d3e-8f90-123456789abc", "relayId": "gw-pilot",
+		"technician": "pilot-admin@securityiq.dev", "reason": "Outlook crashes on start", "endsAt": "1765195200"}
+	if err := checkParams(st, ok); err != nil {
+		t.Fatal(err)
+	}
+	for _, missing := range []string{"sessionId", "relayId", "technician", "reason", "endsAt"} {
+		p := map[string]string{}
+		for k, v := range ok {
+			if k != missing {
+				p[k] = v
+			}
+		}
+		if checkParams(st, p) == nil {
+			t.Errorf("START without %s accepted", missing)
+		}
+	}
+	extra := map[string]string{"mode": "control"}
+	for k, v := range ok {
+		extra[k] = v
+	}
+	if checkParams(st, extra) == nil {
+		t.Error("an undeclared mode parameter was accepted (remote control is not built)")
+	}
+	end, _ := Lookup(EndAssistSession)
+	if end.NeedsApproval || len(end.Params) != 1 {
+		t.Fatalf("END_ASSIST_SESSION spec: %+v", end)
 	}
 }
 

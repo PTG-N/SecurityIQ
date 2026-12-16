@@ -19,6 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { hostFirewall } from './hostfw-e2e.mjs';
 import { experienceMonitoring } from './experience-e2e.mjs';
+import { remoteAssistance } from './assist-e2e.mjs';
 import { scopeItops } from './scope-itops.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
@@ -533,7 +534,7 @@ async function consoleOnAgent(admin, dev) {
 /** The rewritten console pages and every script they load contain no open-source tool name. */
 async function consolePagesClean(dev) {
   const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
-    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration', '/firewall', '/experience',
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration', '/firewall', '/experience', '/assist',
     '/it-ops', `/it-ops/${encodeURIComponent(dev)}`];
   const scripts = new Set();
   const bad = [];
@@ -650,6 +651,10 @@ async function main() {
 
   // 2b. Private access and web filtering (decision 14).
   await accessAndWebFilter(admin, dev);
+
+  // 2b2. View-only remote assistance through the gateway's relay (decision 14,
+  // batch D2): deploy/local-pilot/ci/assist-e2e.mjs.
+  await remoteAssistance({ call, until, prove, log, fail, sleep, commands, device, admin, approver, dev, API, OUT });
 
   // 2c. Device control with a simulated USB device (decision 14, batch F1).
   await deviceControl(admin, approver, dev);

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,6 +53,10 @@ type Server struct {
 	// DialTimeout bounds the connection to the target (default 10 s).
 	DialTimeout time.Duration
 	Now         func() time.Time
+	// Assist, when set, serves the remote-assistance relay's device
+	// streams (paths under /v1/assist/) on the same mTLS listener
+	// (decision 14 batch D2, internal/assistrelay).
+	Assist http.Handler
 
 	policy atomic.Pointer[accesspolicy.Policy]
 	mu     sync.Mutex
@@ -179,8 +184,12 @@ func (s *Server) count(f func(*Stats)) {
 	s.mu.Unlock()
 }
 
-// ServeHTTP handles POST /v1/tunnel.
+// ServeHTTP handles POST /v1/tunnel (and /v1/assist/ when Assist is set).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.Assist != nil && strings.HasPrefix(r.URL.Path, "/v1/assist/") {
+		s.Assist.ServeHTTP(w, r)
+		return
+	}
 	if r.URL.Path != accesspolicy.TunnelPath || r.Method != http.MethodPost {
 		http.NotFound(w, r)
 		return

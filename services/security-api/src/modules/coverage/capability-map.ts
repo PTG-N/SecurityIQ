@@ -35,7 +35,9 @@ export type AgentModule =
   // Decision 14 (batch F2): managed host firewall.
   | 'firewall'
   // Decision 14 (batch D1): digital experience monitoring.
-  | 'experience';
+  | 'experience'
+  // Decision 14 (batch D2): view-only remote assistance.
+  | 'assist';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -246,6 +248,21 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     shortfall: 'Same limits as Falcon Device Control above (no macOS pre-mount block, user mode only, no file shadowing). No '
       + 'end-user self-service request portal: exceptions are requested by an operator in the console. Not run on real machines.',
     dimension: 'D2',
+  },
+  {
+    // Decision 14, batch D2 (docs/agent/REMOTE-ASSISTANCE.md).
+    domain: 'patch_asset_management', incumbent: 'ManageEngine Endpoint Central', module: 'Remote Control',
+    monitoringFunction: 'Remote assistance: see and control a user\'s desktop to help them',
+    securityIq: 'The assist module: VIEW-ONLY screen sharing. The logged-in user accepts a prompt naming the technician and reason '
+      + '(default No); an always-on-top bar with Stop sharing shows while sharing; changed screen tiles go outbound to a relay in the '
+      + 'access gateway over TLS 1.3 with a pinned certificate (no inbound port). Optional second approver, signed single-use START '
+      + 'bound to device, technician, relay and end time, and every step in the audit chain.',
+    agentModules: ['assist'], status: 'partial', decisionPending: true,
+    shortfall: 'View only: no remote control (keyboard and mouse), which needs an architect decision that does not exist; no remote '
+      + 'shell, file transfer or scripts (out of scope by rule). No unattended access. Windows only: macOS and Linux desktops are '
+      + 'not supported. No recording, chat or clipboard. Low frame rate (up to 5 per second). Real capture, bar and prompt ran on a '
+      + 'CI Windows runner only; the helper started from the agent service in a user session has not run on a real laptop.',
+    dimension: 'D5',
   },
   {
     // Decision 14, batch F3 (docs/agent/CONFIG-ENFORCEMENT.md).

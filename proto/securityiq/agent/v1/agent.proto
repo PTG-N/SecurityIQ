@@ -223,7 +223,8 @@ enum CommandType {
   REVERT_CONFIG = 24;          // config: restore the values recorded before APPLY_CONFIG_BASELINE changed them
   APPLY_FIREWALL_POLICY = 25;   // firewall: enforce the signed `firewall` section with params.policySha256 (decision 14, batch F2)
   REMOVE_FIREWALL_POLICY = 26;  // firewall: remove the managed rule set
-  // 27 and 28 are taken by START_ASSIST_SESSION / END_ASSIST_SESSION (lane/rassist).
+  START_ASSIST_SESSION = 27;    // assist: ask the user to share their screen, view only, until params.endsAt (decision 14, batch D2)
+  END_ASSIST_SESSION = 28;      // assist: end that session
   ASSESS_PATCHES = 29;          // patch: one assessment now, read-only, no parameters (decision 15, itops)
 }
 
@@ -366,7 +367,7 @@ message Rule {
 
 message Event {
   string event_key = 1;
-  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift; 2.7.0 experience_sample, experience_probe)
+  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift; 2.7.0 experience_sample, experience_probe; 2.8.0 assist_session_consent, _start, _end)
   string severity = 3;
   google.protobuf.Timestamp occurred_at = 4;
   string device_id = 5;

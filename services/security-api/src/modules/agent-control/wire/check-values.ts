@@ -28,6 +28,31 @@ export const ALL_AGENT_COMMAND_TYPES = [
   ...FIREWALL_COMMAND_TYPES,
 ];
 
+/** The command types migration 1736083000000 adds (remote assistance, batch D2). */
+export const ASSIST_COMMAND_TYPES = ['START_ASSIST_SESSION', 'END_ASSIST_SESSION'];
+
+/**
+ * Every agent command type known when migration 1736083000000 was written:
+ * its CHECK holds all of these plus whatever the constraint already allowed.
+ * (ALL_AGENT_COMMAND_TYPES above stays as 1736064000000 wrote it.)
+ */
+export const ALL_AGENT_COMMAND_TYPES_D2 = [...ALL_AGENT_COMMAND_TYPES, ...ASSIST_COMMAND_TYPES];
+
+/**
+ * Every response_action type known when migration 1736083000000 was written.
+ * The two assist types are listed so the closed set names every agent
+ * command a person can cause; the assist service records its own approval
+ * (assist_session) and does not dispatch through the response pipeline.
+ */
+export const ALL_RESPONSE_ACTION_TYPES_D2 = [
+  'BLOCK_PROCESS', 'TERMINATE_PROCESS', 'QUARANTINE_FILE', 'BLOCK_HASH',
+  'BLOCK_IP', 'BLOCK_DOMAIN', 'ISOLATE_ENDPOINT', 'ENABLE_FIREWALL',
+  'ENABLE_ENCRYPTION', 'RESTORE_CONFIGURATION',
+  'INSTALL_SOFTWARE', 'UNINSTALL_SOFTWARE', 'INSTALL_PATCHES', 'COLLECT_ARTEFACT',
+  'ALLOW_DEVICE_TEMPORARILY',
+  'APPLY_CONFIG_BASELINE',
+  ...ASSIST_COMMAND_TYPES,
+];
 /** The command type migration 1736091300000 adds (on-demand patch assessment, decision 15, itops). */
 export const ITOPS_COMMAND_TYPES = ['ASSESS_PATCHES'];
 
@@ -36,4 +61,4 @@ export const ITOPS_COMMAND_TYPES = ['ASSESS_PATCHES'];
  * written: its CHECK holds all of these plus whatever the constraint already
  * allowed (types of lanes merged before or after keep theirs).
  */
-export const ALL_AGENT_COMMAND_TYPES_ITOPS = [...ALL_AGENT_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES];
+export const ALL_AGENT_COMMAND_TYPES_ITOPS = [...ALL_AGENT_COMMAND_TYPES_D2, ...ITOPS_COMMAND_TYPES];

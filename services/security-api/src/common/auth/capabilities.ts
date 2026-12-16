@@ -106,7 +106,15 @@ export type Capability =
    * and every schedule is approved by another person with
    * `response:approve` before anything reaches a scanner.
    */
-  | 'scan:execute';
+  | 'scan:execute'
+  /**
+   * Request, watch and end a view-only remote-assistance session
+   * (decision 14, batch D2; docs/agent/REMOTE-ASSISTANCE.md). Nothing is
+   * shared unless the logged-in user accepts on the device; when the tenant
+   * requires it, a different person with `response:approve` approves first.
+   * There is no remote control, shell or file access behind it.
+   */
+  | 'assist:request';
 
 export const ROLE_LABELS: Record<string, string> = {
   SOC_ANALYST: 'SOC Analyst',
@@ -145,6 +153,8 @@ export const ROLE_CAPABILITIES: Record<string, Capability[]> = {
     'agent_command:issue', 'agent_policy:publish',
     // Network scans (decision 14): request only; approval is response:approve.
     'scan:execute',
+    // Remote assistance, view only (decision 14, batch D2).
+    'assist:request',
   ],
   IDENTITY_TEAM: [
     'endpoint:read', 'behavior:read', 'agent:read', 'risk:read', 'case:read',
@@ -160,6 +170,8 @@ export const ROLE_CAPABILITIES: Record<string, Capability[]> = {
     // IT Operations owns endpoint deployment and agent rollout — that is the
     // function whose job this actually is.
     'endpoint:agent_manage',
+    // The help desk: view-only remote assistance (decision 14, batch D2).
+    'assist:request',
   ],
 
   // ── Strategic / approval ─────────────────────────────────────────────────
