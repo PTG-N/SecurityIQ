@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.7.0';
+export const EVENT_SCHEMA_VERSION = '2.8.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -35,6 +35,8 @@ export const EVENT_TYPES = [
   'firewall_block', 'firewall_status',
   // Digital experience monitoring (decision 14, batch D1, docs/agent/EXPERIENCE.md).
   'experience_sample', 'experience_probe',
+  // Remote assistance, view only (decision 14, batch D2, docs/agent/REMOTE-ASSISTANCE.md; schema 2.8.0).
+  'assist_session_consent', 'assist_session_start', 'assist_session_end',
   'agent_health', 'agent_tamper',
 ] as const;
 
@@ -131,6 +133,9 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
   if (proc && str(proc.process_sha256) && !SHA256_RE.test(proc.process_sha256)) errs.push('process_sha256 must be lowercase hex SHA-256');
   if (rule && str(rule.mitre_technique) && !TECHNIQUE_RE.test(rule.mitre_technique)) errs.push('mitre_technique must look like T1059 or T1059.001');
   if (e.event_type === 'response_action' && !str(e.command_id)) errs.push('response_action events must carry command_id');
+  if (String(e.event_type).startsWith('assist_session_') && (!str(e.command_id) || String(e.command_id).startsWith('auto-'))) {
+    errs.push(`${e.event_type} events must carry the START_ASSIST_SESSION command_id`);
+  }
   errs.push(...validateAutomatic(e));
   if (e.response_status !== undefined && e.response_status !== '' && !RESPONSE_STATUSES.has(str(e.response_status))) {
     errs.push(`invalid response_status "${str(e.response_status)}"`);

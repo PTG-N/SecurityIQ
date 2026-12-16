@@ -8,7 +8,9 @@
 //	                   registration code
 //	accessgw serve     poll the control plane for the signed access policy
 //	                   (outbound mTLS only), accept device tunnels, upload
-//	                   access_connection events
+//	                   access_connection events; with -assist-viewer-listen
+//	                   also relay view-only remote-assistance streams
+//	                   (decision 14 batch D2, internal/assistrelay)
 //
 // Standard library only. Phase 1 is direct mode: devices dial the
 // gateway's listen address on the corporate network or VPN. The relay
@@ -42,6 +44,8 @@ import (
 	"github.com/securityiq/agent/internal/accessgw"
 	"github.com/securityiq/agent/internal/accesspolicy"
 	"github.com/securityiq/agent/internal/agent"
+	"github.com/securityiq/agent/internal/assistrelay"
+	"github.com/securityiq/agent/internal/assistwire"
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/events"
@@ -54,13 +58,15 @@ Usage:
   accessgw register -server https://cp:8443 -ca ca.pem -state /var/lib/accessgw \
       -gateway-id gw-1 -names gw.corp.example,10.0.0.5
   accessgw serve -server https://cp:8443 -ca ca.pem -state /var/lib/accessgw [-listen :8444]
-      [-register-if-needed -gateway-id ... -names ...]
+      [-register-if-needed -gateway-id ... -names ...] [-assist-viewer-listen :8445]
 `
 
 // Control-plane routes (under /api/v1/agent-control/).
 const (
 	registerPath = "access-gateway/register"
 	sessionPath  = "access-gateway/session"
+	// Remote assistance relay (decision 14 batch D2).
+	assistSessionPath = "assist-relay/session"
 )
 
 func main() {
@@ -289,6 +295,7 @@ func cmdServe(ctx context.Context, args []string, logger *log.Logger) error {
 	listen := fs.String("listen", ":8444", "address devices connect to")
 	registerIfNeeded := fs.Bool("register-if-needed", false, "run register first when the state directory has no gateway")
 	poll := fs.Duration("poll", 10*time.Second, "policy poll interval")
+	assistListen := fs.String("assist-viewer-listen", "", "also run the remote-assistance relay; the control plane fetches frames here (TLS, viewer token)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -323,6 +330,21 @@ func cmdServe(ctx context.Context, args []string, logger *log.Logger) error {
 		GatewayID: st.GatewayID, DeviceID: a.DeviceID(), Hostname: hostname, Certificate: cert, ClientCAs: pool,
 		Emit: up.add, Log: logger,
 	}
+	if *assistListen != "" {
+		relay := &assistrelay.Relay{GatewayID: st.GatewayID, Log: logger}
+		vl, err := net.Listen("tcp", *assistListen)
+		if err != nil {
+			return err
+		}
+		srv.Assist = relay
+		go func() {
+			if err := relay.ServeViewer(ctx, vl, cert); err != nil {
+				logger.Printf("assist viewer listener: %v", err)
+			}
+		}()
+		go assistLoop(ctx, a, relay, st.GatewayID, logger)
+		logger.Printf("remote-assistance relay on: device streams on the gateway listener, viewer on %s", vl.Addr())
+	}
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -331,6 +353,48 @@ func cmdServe(ctx context.Context, args []string, logger *log.Logger) error {
 	go up.run(ctx)
 	go policyLoop(ctx, a, srv, st.GatewayID, *poll, logger)
 	return srv.Serve(ctx, l)
+}
+
+// assistLoop polls for the signed relay document (which sessions this
+// relay may carry), reporting what the relay saw per session, every 5 s;
+// it re-checks open streams every 2 s, so a document that expires (the
+// control plane is unreachable) drops every session.
+func assistLoop(ctx context.Context, a *agent.Agent, relay *assistrelay.Relay, gatewayID string, logger *log.Logger) {
+	check := time.NewTicker(2 * time.Second)
+	defer check.Stop()
+	next := time.After(0)
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-check.C:
+			relay.Recheck()
+		case <-next:
+			wait := 5 * time.Second
+			var env assistwire.RelayEnvelope
+			req := map[string]interface{}{"gateway_id": gatewayID, "sessions": relay.Stats(), "version": collect.AgentVersion}
+			err := a.Call(ctx, assistSessionPath, req, &env, 30*time.Second)
+			if err == nil {
+				var d *assistwire.RelayDocument
+				if d, err = assistwire.VerifyRelay(env, a.CommandKeys(), gatewayID, time.Now()); err == nil {
+					relay.SetDocument(d)
+					if env.PollAfterSeconds > 0 && env.PollAfterSeconds <= 60 {
+						wait = time.Duration(env.PollAfterSeconds) * time.Second
+					}
+				}
+			}
+			if err != nil {
+				failures++
+				if failures == 1 || failures%30 == 0 {
+					logger.Printf("assist relay document: %v (sessions drop when the last one expires)", err)
+				}
+			} else {
+				failures = 0
+			}
+			next = time.After(wait)
+		}
+	}
 }
 
 // policyLoop polls for the signed access policy, re-checks open

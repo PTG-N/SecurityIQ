@@ -165,6 +165,8 @@ export const SIGNING_DOMAINS = [
   'securityiq-access-policy-v1',
   // Decision 14: network-scanner jobs (network-scan/wire/scan-job.ts; WIRE.md "Scan job signature").
   'securityiq-scan-job-v1',
+  // Decision 14 D2: the remote-assistance relay document (assist/assist-wire.ts, Go internal/assistwire).
+  'securityiq-assist-relay-v1',
 ] as const;
 
 export function hasSigningDomain(data: Buffer): boolean {
