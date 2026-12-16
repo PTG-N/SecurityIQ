@@ -1,0 +1,323 @@
+method	path	capability	incumbent	lane	status	neutral_path_if_renamed
+GET	/api/v1/endpoint-security/clamav/detections	ClamAV - Detections and Remediation State	CrowdStrike Falcon	detect	build	/api/v1/endpoint-security/av/detections
+GET	/api/v1/endpoint-security/clamav/endpoints	ClamAV - Per-Endpoint Status (Install, Signature Age, Last Scan)	CrowdStrike Falcon	detect	build	/api/v1/endpoint-security/av/endpoints
+GET	/api/v1/endpoint-security/clamav/overview	ClamAV - Service Health and Coverage Overview	CrowdStrike Falcon	detect	build	/api/v1/endpoint-security/av/overview
+GET	/api/v1/endpoint-security/clamav/scans	ClamAV - Endpoint Scan History	CrowdStrike Falcon	detect	build	/api/v1/endpoint-security/av/scans
+POST	/api/v1/endpoint-security/clamav/scans	ClamAV - Queue Quick, Full or Custom Endpoint Scan	CrowdStrike Falcon	detect	build	/api/v1/endpoint-security/av/scans
+GET	/api/v1/endpoint-security/clamav/scans/:scanId	ClamAV - Endpoint Scan Detail	CrowdStrike Falcon	detect	build	/api/v1/endpoint-security/av/scans/:scanId
+POST	/api/v1/endpoint-security/clamav/scans/:scanId/cancel	ClamAV - Cancel Pending Endpoint Scan	CrowdStrike Falcon	detect	build	/api/v1/endpoint-security/av/scans/:scanId/cancel
+POST	/api/v1/endpoint-security/clamav/status-checks	ClamAV - Request Endpoint Status Check	CrowdStrike Falcon	detect	build	/api/v1/endpoint-security/av/status-checks
+GET	/api/v1/endpoint-security/exploit-protection	Exploit Protection - Script/LOLBin Detections and ASR State	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/malware	Malware Protection - Scan Verdicts	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/malware/scan-config	Malware Scanning - Approved Scan Locations and Limits	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/malware/scans	Malware Scanning - Scan Run History	CrowdStrike Falcon	detect	build	
+POST	/api/v1/endpoint-security/malware/scans	Malware Scanning - Scan Uploaded Files or Approved Directory (ClamAV)	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/malware/scans/:runKey	Malware Scanning - Scan Run Detail with Per-File Verdicts	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/malware/status	Malware Protection - Scanner Availability Status	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/ngav	NGAV - Protection Overview (Scanner, IOC and Behavioural Detections)	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/protection-status	Endpoint Protection - Per-Device Antivirus and Sensor Status	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/ransomware	Ransomware - Monitoring and Detection Posture	CrowdStrike Falcon; ManageEngine Endpoint Central	detect	build	
+GET	/api/v1/integrations/threat-intel/feeds	Threat Intelligence - Feed Health and Last Sync	CrowdStrike Falcon	soc	build	
+GET	/api/v1/integrations/threat-intel/malwarebazaar/lookup	Threat Intelligence - MalwareBazaar Hash Lookup	CrowdStrike Falcon	soc	build	/api/v1/integrations/threat-intel/hash-lookup
+GET	/api/v1/integrations/threat-intel/reputation	Threat Intelligence - Indicator Reputation Lookup	CrowdStrike Falcon	soc	build	
+GET	/api/v1/integrations/threat-intel/status	Threat Intelligence - Feed and Integration Status	CrowdStrike Falcon	soc	build	
+POST	/api/v1/integrations/threat-intel/sync	Threat Intelligence - Sync Indicators from Feeds and MISP	CrowdStrike Falcon	soc	build	
+GET	/api/v1/rules	Detection Rules - List Rules	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/rules/:ruleKey/shadow-metrics	Detection Rules - Shadow-Mode Metrics	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+POST	/api/v1/rules/:ruleKey/transition/:to	Detection Rules - Lifecycle Transition (Draft to Active)	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/rules/bundle	Detection Rules - Signed Rule Bundle for Agents	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/endpoint-security/threat-intel	IOC Matching - Indicator Summary and Retro-Hunt Status	CrowdStrike Falcon	soc	build	
+GET	/api/v1/endpoint-security/threat-intel/indicators	IOC Matching - Search Active Indicators	CrowdStrike Falcon	soc	build	
+GET	/api/v1/endpoint-security/threat-intel/indicators/:id	IOC Matching - Indicator Detail and Provenance	CrowdStrike Falcon	soc	build	
+GET	/api/v1/endpoint-security/detections/:detectionKey/context	Detection Investigation - Full Context for a Detection	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/endpoint-security/endpoints/:deviceId/process-tree	Investigation - Endpoint Process Tree	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+POST	/api/v1/endpoint-security/ngav/ioc-retro-hunt	IOC Matching - Retro-Hunt File Hashes	CrowdStrike Falcon	soc	build	
+GET	/api/v1/integrations/wazuh/intake	Wazuh Alert Intake - Sync Statistics	CrowdStrike Falcon	other	drop: plumbing for an external tool console	
+POST	/api/v1/agent/telemetry	Endpoint Telemetry - Windows Event Ingest (Sysmon, Defender, Security)	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoints/:deviceId/sysmon	Sysmon - Endpoint State vs Active Configuration	CrowdStrike Falcon	detect	build	/api/v1/endpoints/:deviceId/telemetry-profile
+POST	/api/v1/endpoints/:deviceId/sysmon/apply	Sysmon - Install and Apply Configuration on Endpoint	CrowdStrike Falcon	detect	build	/api/v1/endpoints/:deviceId/telemetry-profile/apply
+POST	/api/v1/endpoints/:deviceId/sysmon/check	Sysmon - Request Endpoint Status Check	CrowdStrike Falcon	detect	build	/api/v1/endpoints/:deviceId/telemetry-profile/check
+GET	/api/v1/sysmon/configs	Sysmon - List Configuration Versions	CrowdStrike Falcon	detect	build	/api/v1/telemetry-profiles/configs
+POST	/api/v1/sysmon/configs	Sysmon - Publish New Configuration	CrowdStrike Falcon	detect	build	/api/v1/telemetry-profiles/configs
+GET	/api/v1/sysmon/configs/:version	Sysmon - View Configuration Version	CrowdStrike Falcon	detect	build	/api/v1/telemetry-profiles/configs/:version
+POST	/api/v1/sysmon/configs/:version/activate	Sysmon - Roll Back Configuration	CrowdStrike Falcon	detect	build	/api/v1/telemetry-profiles/configs/:version/activate
+GET	/api/v1/sysmon/devices	Sysmon - Fleet Compliance and Drift	CrowdStrike Falcon	detect	build	/api/v1/telemetry-profiles/devices
+GET	/api/v1/alerts	Alerts - List Alerts (All Sources)	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/alerts/:id	Alerts - Alert Detail	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+POST	/api/v1/alerts/:id/assign	Alerts - Assign Alert	CrowdStrike Falcon	soc	build	
+GET	/api/v1/alerts/:id/events	Alerts - Source Events for an Alert	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+POST	/api/v1/alerts/:id/status	Alerts - Change Alert Status	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+POST	/api/v1/alerts/assign	Alerts - Bulk Assign	CrowdStrike Falcon	soc	build	
+GET	/api/v1/alerts/assignees	Alerts - List Assignable Users	CrowdStrike Falcon	soc	build	
+GET	/api/v1/alerts/generation	Alerts - Alert Generation Status	CrowdStrike Falcon	soc	build	
+POST	/api/v1/alerts/generation/disable	Alerts - Disable Alert Generation	CrowdStrike Falcon	soc	build	
+POST	/api/v1/alerts/generation/enable	Alerts - Enable Alert Generation	CrowdStrike Falcon	soc	build	
+GET	/api/v1/alerts/generation/suppressed	Alerts - Suppressed Alerts	CrowdStrike Falcon	soc	build	
+GET	/api/v1/alerts/groups	Alerts - Grouped by Rule	CrowdStrike Falcon	soc	build	
+POST	/api/v1/alerts/groups/acknowledge	Alerts - Acknowledge Alert Group	CrowdStrike Falcon	soc	build	
+GET	/api/v1/alerts/hosts	Alerts - Grouped by Host	CrowdStrike Falcon	soc	build	
+GET	/api/v1/alerts/insights	Alerts - Queue Trends and Time to Acknowledge	CrowdStrike Falcon	soc	build	
+GET	/api/v1/alerts/summary	Alerts - Severity and Status Summary	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/alerts/triage	Alerts - Triage Queue and SLA Health	CrowdStrike Falcon	soc	build	
+GET	/api/v1/detections	Detections - List Detections	CrowdStrike Falcon; ManageEngine Endpoint Central	soc	exists: verify it reads agent data	
+POST	/api/v1/detections/:detectionKey/status	Detections - Triage Detection Status	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/detections/attack-matrix	Detections - MITRE ATT&CK Coverage Matrix	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/detections/rules	Detections - Rule Catalogue	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+POST	/api/v1/agent/report	Endpoint Agent - Posture and Rule-Result Reporting	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/endpoints/:deviceId/detections	Endpoint Investigation - Detections and Correlated Alerts	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoints/:deviceId/events	Endpoint Investigation - Security Event Timeline	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoints/:deviceId/iocs	Endpoint Investigation - Observed IOCs and Threat-Intel Matches	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoints/:deviceId/malware	Endpoint Investigation - Malware Verdicts	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoints/:deviceId/mitre	Endpoint Investigation - MITRE ATT&CK Techniques	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoints/:deviceId/network	Endpoint Investigation - Network Activity and DNS	CrowdStrike Falcon; ManageEngine Endpoint Central	detect	build	
+GET	/api/v1/endpoints/:deviceId/persistence	Endpoint Investigation - Persistence Mechanisms	CrowdStrike Falcon; ManageEngine Endpoint Central	detect	build	
+GET	/api/v1/endpoints/:deviceId/processes	Endpoint Investigation - Running Processes	CrowdStrike Falcon; ManageEngine Endpoint Central	detect	build	
+GET	/api/v1/endpoints/:deviceId/timeline	Endpoint Investigation - Unified Timeline	CrowdStrike Falcon; ManageEngine Endpoint Central	detect	build	
+GET	/api/v1/endpoints/:deviceId/users	Endpoint Investigation - Users and Authentication History	CrowdStrike Falcon	detect	build	
+GET	/api/v1/correlation/device/:deviceId	Correlation - Cross-Source Evidence Timeline for a Device	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/endpoints/:deviceId/export	Forensics - Export Endpoint Logs (ZIP)	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoints/:deviceId/response-capabilities	Response - Enforceable Actions for an Endpoint	CrowdStrike Falcon	detect	build	
+GET	/api/v1/integrations/velociraptor/clients	Forensics - List Velociraptor Clients	CrowdStrike Falcon	other	drop: plumbing for an external tool console	
+ALL	/api/v1/integrations/velociraptor/proxy/*	Forensics - Velociraptor Console Access (SSO Proxy)	CrowdStrike Falcon	other	drop: plumbing for an external tool console	
+GET	/api/v1/incidents	Incidents - List Incidents	CrowdStrike Falcon	soc	build	
+POST	/api/v1/incidents	Incidents - Create Incident from Alerts	CrowdStrike Falcon	soc	build	
+GET	/api/v1/incidents/:key	Incidents - Incident Detail	CrowdStrike Falcon	soc	build	
+POST	/api/v1/incidents/:key/alerts	Incidents - Add Alerts	CrowdStrike Falcon	soc	build	
+POST	/api/v1/incidents/:key/alerts/remove	Incidents - Remove Alerts	CrowdStrike Falcon	soc	build	
+POST	/api/v1/incidents/:key/assign	Incidents - Assign	CrowdStrike Falcon	soc	build	
+POST	/api/v1/incidents/:key/notes	Incidents - Add Analyst Note	CrowdStrike Falcon	soc	build	
+POST	/api/v1/incidents/:key/status	Incidents - Change Status	CrowdStrike Falcon	soc	build	
+POST	/api/v1/incidents/:key/tags	Incidents - Set Tags	CrowdStrike Falcon	soc	build	
+GET	/api/v1/incidents/metrics	Incidents - Response Metrics (MTTA, MTTC, MTTR)	CrowdStrike Falcon	soc	build	
+GET	/api/v1/endpoint-security/live-query	Live Query - Recent Runs	CrowdStrike Falcon	detect	build	
+POST	/api/v1/endpoint-security/live-query	Live Query - Run Approved Query on Endpoint	CrowdStrike Falcon	detect	build	
+GET	/api/v1/endpoint-security/live-query/:runKey	Live Query - Run Results	CrowdStrike Falcon	detect	build	
+POST	/api/v1/endpoint-security/live-query/:runKey/refresh	Live Query - Collect Velociraptor Results	CrowdStrike Falcon	detect	drop: plumbing for an external tool console	
+GET	/api/v1/endpoint-security/queries	Live Query - Approved Query Catalogue	CrowdStrike Falcon	detect	build	
+GET	/api/v1/correlation/multi-source	Correlation - Multi-Source Corroborated Devices	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/response/actions	Response - List Actions	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+POST	/api/v1/response/actions	Response - Propose Action	CrowdStrike Falcon; ManageEngine Endpoint Central	detect	exists: verify it reads agent data	
+POST	/api/v1/response/actions/:actionKey/approve	Response - Approve Action	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+POST	/api/v1/response/actions/:actionKey/cancel	Response - Cancel Executing Action	CrowdStrike Falcon	detect	build	
+POST	/api/v1/response/actions/:actionKey/dispatch/resolve	Response - Resolve Unknown Dispatch Outcome	CrowdStrike Falcon	detect	build	
+POST	/api/v1/response/actions/:actionKey/execute	Response - Execute Approved Action	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/response/actions/:actionKey/preflight	Response - Decision-Gate Preflight	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+POST	/api/v1/response/actions/:actionKey/reject	Response - Reject Action	CrowdStrike Falcon	detect	build	
+GET	/api/v1/response/catalogue	Response - Action Catalogue	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/response/job-templates	Response - AWX Job Templates (Execution Allow-List)	CrowdStrike Falcon	detect	drop: plumbing for an external tool console	
+POST	/api/v1/risk/assess/:deviceId	Risk Cases - Assess Endpoint Risk	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/risk/cases	Risk Cases - List by Priority	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/risk/cases/:caseKey	Risk Cases - Case Detail and Score Breakdown	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+POST	/api/v1/risk/cases/:caseKey/acknowledge	Risk Cases - Acknowledge Case	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/endpoint-security/agents	Endpoint Security - Wazuh Agent Inventory	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/endpoint-security/capability	Endpoint Security - EDR and NGAV Capability Scorecard	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/endpoint-security/overview	Endpoint Security - Posture and Detection Overview	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/endpoint-security/response-capability	Response - Enforceable Actions in this Deployment	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/endpoint-security/sensor-integrity	Endpoint Security - Sensor Integrity (Silence Detection)	CrowdStrike Falcon	detect	build	
+GET	/api/v1/hunt	Threat Hunting - Search Events, Alerts, Vulnerabilities and Assets	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/hunt/asset/:deviceId	Threat Hunting - Asset Pivot	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/hunt/facets	Threat Hunting - Search Filter Values	CrowdStrike Falcon	soc	exists: verify it reads agent data	
+GET	/api/v1/it-hygiene/assets	Asset Inventory - Device Inventory (Hardware, Agent, Risk)	CrowdStrike Falcon; ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/it-hygiene/assets/:deviceId	Asset Inventory - Device Detail with Software Hygiene	CrowdStrike Falcon	itops	build	
+GET	/api/v1/it-hygiene/lifecycle	Software Lifecycle - End-of-Life Feed Status	CrowdStrike Falcon	itops	build	
+POST	/api/v1/it-hygiene/lifecycle/sync	Software Lifecycle - Sync End-of-Life Dates	CrowdStrike Falcon	itops	build	
+GET	/api/v1/it-hygiene/overview	IT Hygiene - Fleet KPI Overview	CrowdStrike Falcon	itops	build	
+GET	/api/v1/it-hygiene/software	Software Inventory - Aggregated by Product and Version	CrowdStrike Falcon; ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/it-hygiene/users	User Inventory - Logged-In Users and Local Administrators	CrowdStrike Falcon	itops	build	
+GET	/api/v1/endpoint-management/anomalies	Endpoint Management - Agent Anomalies	CrowdStrike Falcon	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoint-management/endpoints	Endpoint Management - Managed Endpoint Table	CrowdStrike Falcon; ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoint-management/endpoints/:deviceId	Endpoint Management - Endpoint Detail	CrowdStrike Falcon	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoint-management/facets	Endpoint Management - Filter Values	CrowdStrike Falcon	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoint-management/overview	Endpoint Management - Fleet Overview	CrowdStrike Falcon	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoint-posture/fleet-coverage	Endpoint Posture - Fleet Enrolment and Check-In Coverage	CrowdStrike Falcon	itops	build	
+GET	/api/v1/endpoints	Endpoint Inventory - List by Identity Confidence	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/endpoints/:deviceId	Endpoint Inventory - Identity Profile and Rule Results	CrowdStrike Falcon	detect	exists: verify it reads agent data	
+GET	/api/v1/endpoints/:deviceId/360	Endpoint 360 - Aggregated Profile	CrowdStrike Falcon	itops	build	
+GET	/api/v1/endpoints/:deviceId/software	Software Inventory - Installed Software per Endpoint	CrowdStrike Falcon; ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoints/:deviceId/vulnerabilities	Vulnerability Management - Vulnerabilities per Endpoint	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/vulnerability	Vulnerability Management - Findings Ranked by CVSS	CrowdStrike Falcon; ManageEngine Endpoint Central	vulnmgmt	exists: verify it reads agent data	
+GET	/api/v1/vulnerability/greenbone/credentials	Vulnerability Scanning - List Greenbone Credentials	CrowdStrike Falcon	vulnmgmt	drop: plumbing for an external tool console	
+POST	/api/v1/vulnerability/greenbone/credentials	Vulnerability Scanning - Create Greenbone Credential	CrowdStrike Falcon	vulnmgmt	drop: plumbing for an external tool console	
+POST	/api/v1/vulnerability/greenbone/credentials/:credentialId/deactivate	Vulnerability Scanning - Deactivate Greenbone Credential	CrowdStrike Falcon	vulnmgmt	drop: plumbing for an external tool console	
+POST	/api/v1/vulnerability/greenbone/scans	Vulnerability Scanning - Start Per-Endpoint Greenbone Scans	CrowdStrike Falcon	vulnmgmt	build	/api/v1/vulnerability/scans/per-endpoint
+POST	/api/v1/vulnerability/greenbone/targets/resolve	Vulnerability Scanning - Resolve Endpoints to Greenbone Targets	CrowdStrike Falcon	vulnmgmt	drop: plumbing for an external tool console	
+GET	/api/v1/vulnerability/scans	Vulnerability Scanning - List Scan Requests	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/vulnerability/scans	Vulnerability Scanning - Request Scan	CrowdStrike Falcon; ManageEngine Endpoint Central	vulnmgmt	build	
+GET	/api/v1/vulnerability/scans/:requestKey	Vulnerability Scanning - Scan Report and Findings	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/vulnerability/scans/:requestKey/cancel	Vulnerability Scanning - Cancel Scan	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/vulnerability/scans/:requestKey/poll	Vulnerability Scanning - Poll Progress and Ingest Findings	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/vulnerability/scans/:requestKey/start	Vulnerability Scanning - Start Scan Task	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/vulnerability/score	Vulnerability Management - Recompute Explainable Risk	CrowdStrike Falcon; ManageEngine Endpoint Central	vulnmgmt	exists: verify it reads agent data	
+GET	/api/v1/vulnerability/summary	Vulnerability Management - Posture and Scan Coverage Summary	CrowdStrike Falcon; ManageEngine Endpoint Central	vulnmgmt	exists: verify it reads agent data	
+GET	/api/v1/vulnerability/validation-sla	Vulnerability Management - Remediation-Validation SLA	CrowdStrike Falcon	vulnmgmt	build	
+PUT	/api/v1/vulnerability/validation-sla	Vulnerability Management - Set Remediation-Validation SLA	CrowdStrike Falcon	vulnmgmt	build	
+ALL	/api/v1/integrations/gvm/proxy/*	Vulnerability Scanning - Greenbone Console Proxy	CrowdStrike Falcon	other	drop: plumbing for an external tool console	
+ALL	/api/v1/integrations/gvm/proxy/gmp	Vulnerability Scanning - Greenbone GMP Proxy	CrowdStrike Falcon	other	drop: plumbing for an external tool console	
+GET	/api/v1/integrations/gvm/proxy/sso	Vulnerability Scanning - Greenbone Console SSO Bootstrap	CrowdStrike Falcon	other	drop: plumbing for an external tool console	
+POST	/api/v1/vulnerability/nuclei/scans	Vulnerability Scanning - Nuclei Web Scan	CrowdStrike Falcon	vulnmgmt	build	/api/v1/vulnerability/web-scans
+GET	/api/v1/vulnerability/trivy/images/:deviceId	Vulnerability Scanning - Discovered Container Images	CrowdStrike Falcon	vulnmgmt	build	/api/v1/vulnerability/container-images/images/:deviceId
+POST	/api/v1/vulnerability/trivy/scans	Vulnerability Scanning - Trivy Container-Image Scan	CrowdStrike Falcon	vulnmgmt	build	/api/v1/vulnerability/container-images/scans
+POST	/api/v1/vulnerability/trivy/scans/:requestKey/cancel	Vulnerability Scanning - Cancel Trivy Scan	CrowdStrike Falcon	vulnmgmt	build	/api/v1/vulnerability/container-images/scans/:requestKey/cancel
+GET	/api/v1/findings/:findingKey	Vulnerability Management - Finding Detail	CrowdStrike Falcon	vulnmgmt	build	
+PATCH	/api/v1/findings/:findingKey/disposition	Vulnerability Management - Set Finding Disposition	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/findings/:findingKey/dispositions	Vulnerability Management - Finding Disposition History	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/findings/:findingKey/observations	Vulnerability Management - Finding Observation History	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/findings/scan-runs	Vulnerability Scanning - Scan Run Completeness	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/findings/scan-runs/:id	Vulnerability Scanning - Scan Run Detail	CrowdStrike Falcon	vulnmgmt	build	
+PATCH	/api/v1/endpoint-management/endpoints/:deviceId/scan-target	Vulnerability Scanning - Set Endpoint Scan Target	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/endpoint-scan-schedules	Scan Schedules - Per-Endpoint Schedules	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/scan-schedules	Scan Schedules - List	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/scan-schedules	Scan Schedules - Create	CrowdStrike Falcon	vulnmgmt	build	
+DELETE	/api/v1/scan-schedules/:id	Scan Schedules - Delete	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/scan-schedules/:id	Scan Schedules - Schedule Detail and Runs	CrowdStrike Falcon	vulnmgmt	build	
+PATCH	/api/v1/scan-schedules/:id	Scan Schedules - Edit	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/scan-schedules/:id/pause	Scan Schedules - Pause	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/scan-schedules/:id/resume	Scan Schedules - Resume	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/scan-schedules/:id/run	Scan Schedules - Run Now	CrowdStrike Falcon	vulnmgmt	build	
+GET	/api/v1/vulnerability/software-cve	Vulnerability Management - Software CVE Feed Status	CrowdStrike Falcon	vulnmgmt	build	
+POST	/api/v1/vulnerability/software-cve/sync	Vulnerability Management - Sync NVD, CISA KEV and EPSS Feeds	CrowdStrike Falcon; ManageEngine Endpoint Central	vulnmgmt	build	
+GET	/api/v1/endpoints/firewall-status	Firewall Management - Per-Device Host Firewall State	CrowdStrike Falcon	itops	build	
+GET	/api/v1/endpoint-security/endpoints/:deviceId/usb-history	Device Control - USB and External Device History	CrowdStrike Falcon	itops	build	
+POST	/api/v1/endpoint-posture/deploy	Patch Management - Propose Patch Deployment	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-posture/endpoints/:deviceId/patch-recommendations	Patch Management - Patch Recommendations for Endpoint	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-posture/endpoints/:deviceId/patches	Patch Management - Per-Endpoint Patch State	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-posture/patches	Patch Management - Patch Catalogue	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/endpoint-posture/patches	Patch Management - Add Patch to Catalogue	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/endpoint-posture/patches/:id/deploy-bulk	Patch Management - Propose Bulk Patch Deployment	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/endpoint-posture/patches/:id/deploy-plan	Patch Management - Bulk Deployment Dry Run	ManageEngine Endpoint Central	itops	build	
+PUT	/api/v1/endpoint-posture/patches/:id/required-baseline	Patch Management - Mark Patch as Required Baseline	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-posture/rollouts	Patch Management - Staged Rollouts	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/endpoint-posture/rollouts/:id/halt	Patch Management - Halt Rollout	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/endpoint-posture/rollouts/:id/release	Patch Management - Release Rollout Wave	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/integrations/awx/inventory/plan	Patch Management - AWX Inventory Sync Plan	ManageEngine Endpoint Central	other	drop: plumbing for an external tool console	
+POST	/api/v1/integrations/awx/inventory/sync	Patch Management - AWX Inventory Sync	ManageEngine Endpoint Central	other	drop: plumbing for an external tool console	
+GET	/api/v1/response/maintenance-windows	Patch Management - List Maintenance Windows	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/response/maintenance-windows	Patch Management - Propose Maintenance Window	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/response/maintenance-windows/:id/approve	Patch Management - Approve Maintenance Window	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/response/maintenance-windows/:id/revoke	Patch Management - Revoke Maintenance Window	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-management/deployment/capabilities	Software Deployment - Deployment Platform Capabilities	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-management/deployment/package	Software Deployment - Agent Enrolment Package	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-management/deployment/tools	Software Deployment - Deployable Tool Catalogue	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-management/deployment/tools/:tool/package	Software Deployment - Tool Deployment Package	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/sensor-rollout/candidates	Sensor Rollout - Eligible Candidate Devices	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/sensor-rollout/pilot	Sensor Rollout - Request Pilot Installs	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/sensor-rollout/pilot/:deviceId/retry	Sensor Rollout - Retry Failed Pilot Install	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/sensor-rollout/prerequisites	Sensor Rollout - Prerequisite Readiness Check	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/sensor-rollout/scope	Sensor Rollout - Pilot Scope	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/sensor-rollout/status	Sensor Rollout - Pilot Status	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/software-deployment/catalog	Software Deployment - Software Catalogue	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/software-deployment/catalog	Software Deployment - Add Catalogue Entry	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/software-deployment/catalog/:id/deactivate	Software Deployment - Deactivate Catalogue Entry	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/software-deployment/deploy	Software Deployment - Propose Software Deployment	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/software-deployment/deployments	Software Deployment - Deployment Requests	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/software-deployment/deployments/funnel	Software Deployment - Deployment Funnel	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/software-deployment/plan	Software Deployment - Deployment Dry Run	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/software-deployment/providers	Software Deployment - Provider Readiness	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-management/policy	Configuration Management - Endpoint Policy and Agent Groups	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoint-management/policy/coverage	Configuration Management - Policy Coverage by Signal	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoints/config-baselines	Configuration Management - Baseline Compliance	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/it-hygiene/assess	IT Hygiene - Run Assessment Pipeline	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/it-hygiene/policies	Software Control - List Software Policies	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/it-hygiene/policies	Software Control - Declare Software Approved or Unauthorized	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/it-hygiene/policies/:id/deactivate	Software Control - Deactivate Policy	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/it-hygiene/policies/baseline	Software Control - Apply CIS/NIST Unauthorized-Software Baseline	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-posture/dashboard	Endpoint Posture - Fleet Summary	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-posture/endpoints/:deviceId	Endpoint Posture - Endpoint Snapshot	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-posture/endpoints/:deviceId/history	Endpoint Posture - Score History	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/endpoint-management/endpoints-owners	Asset Management - Device Owner Lookup	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/endpoint-management/endpoints/:deviceId/owner	Asset Management - Assign Device Owner	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+POST	/api/v1/endpoint-management/refresh-lifecycle	Asset Management - Recompute Agent Lifecycle	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/endpoint-management/sync	Asset Management - Sync Agent State to Inventory	ManageEngine Endpoint Central	itops	build	
+POST	/api/v1/endpoint-posture/endpoints/:deviceId/scan	Patch Management - Scan Endpoint for Pending Updates	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/integrations/policies	Private Access - Unified ZTNA Policy and Posture View	ManageEngine Endpoint Central; Zscaler	netdata	build	
+GET	/api/v1/data-security/assets	Data Security - Discovered Data Assets	ManageEngine Endpoint Central; Zscaler	netdata	exists: verify it reads agent data	
+GET	/api/v1/data-security/movement	Data Security - Data Movement by Destination	ManageEngine Endpoint Central; Zscaler	netdata	exists: verify it reads agent data	
+GET	/api/v1/endpoint-management/reports	Reporting - Endpoint Report Catalogue	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoint-management/reports/:key	Reporting - Run Endpoint Report	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/endpoints/fleet-compliance	Compliance Reporting - Fleet Per-Rule Compliance	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/reporting/audit-integrity	Reporting - Audit Chain Integrity Check	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/reporting/coverage	Reporting - Tool Coverage vs Estate	ManageEngine Endpoint Central	itops	build	
+GET	/api/v1/reporting/risk-posture	Reporting - Executive Risk Posture	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/reporting/scorecard	Reporting - KPI Scorecard	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/admin/audit	Auditing - Hash-Chained Audit Trail	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+GET	/api/v1/admin/audit/verify	Auditing - Verify Audit Chain	ManageEngine Endpoint Central	itops	exists: verify it reads agent data	
+POST	/api/v1/integrations/web-gateway/acl-check	Web Gateway (Squid) - Allow/Deny Decision (ACL Callback)	Zscaler	netdata	build	
+GET	/api/v1/integrations/web-gateway/events	Web Gateway (Squid) - Recent Events	Zscaler	netdata	build	
+POST	/api/v1/integrations/web-gateway/ingest/access-log	Web Gateway (Squid) - Ingest Access Log	Zscaler	netdata	build	
+GET	/api/v1/integrations/web-gateway/rules	Web Gateway (Squid) - List URL and Domain Rules	Zscaler	netdata	build	
+POST	/api/v1/integrations/web-gateway/rules	Web Gateway (Squid) - Create Rule	Zscaler	netdata	build	
+DELETE	/api/v1/integrations/web-gateway/rules/:id	Web Gateway (Squid) - Delete Rule	Zscaler	netdata	build	
+PATCH	/api/v1/integrations/web-gateway/rules/:id	Web Gateway (Squid) - Enable or Disable Rule	Zscaler	netdata	build	
+GET	/api/v1/integrations/web-gateway/status	Web Gateway (Squid) - Health and Rule Counts	Zscaler	netdata	build	
+GET	/api/v1/integrations/perimeter/summary	Perimeter Security - 24h Inspected and Blocked Summary	Zscaler	netdata	build	
+GET	/api/v1/integrations/dns-security/events	DNS Security (Unbound) - Recent Events	Zscaler	netdata	build	
+POST	/api/v1/integrations/dns-security/ingest/query-log	DNS Security (Unbound) - Ingest Query Log	Zscaler	netdata	build	
+GET	/api/v1/integrations/dns-security/rpz-zone	DNS Security (Unbound) - RPZ Blocking Zone	Zscaler	netdata	build	
+GET	/api/v1/integrations/dns-security/rules	DNS Security (Unbound) - List Allow and Block Rules	Zscaler	netdata	build	
+POST	/api/v1/integrations/dns-security/rules	DNS Security (Unbound) - Create Rule	Zscaler	netdata	build	
+DELETE	/api/v1/integrations/dns-security/rules/:id	DNS Security (Unbound) - Delete Rule	Zscaler	netdata	build	
+PATCH	/api/v1/integrations/dns-security/rules/:id	DNS Security (Unbound) - Enable or Disable Rule	Zscaler	netdata	build	
+GET	/api/v1/integrations/dns-security/status	DNS Security (Unbound) - Health and Rule Counts	Zscaler	netdata	build	
+POST	/api/v1/integrations/network-security/apply	Network Security (nftables) - Apply Ruleset to Enforcement Agent	Zscaler	netdata	build	
+GET	/api/v1/integrations/network-security/events	Network Security (Suricata) - Recent IDS Alerts	Zscaler	netdata	build	
+POST	/api/v1/integrations/network-security/ingest/suricata-alerts	Network Security (Suricata) - Ingest Alerts	Zscaler	netdata	build	
+GET	/api/v1/integrations/network-security/rules	Network Security (nftables) - List Firewall Rules	Zscaler	netdata	build	
+POST	/api/v1/integrations/network-security/rules	Network Security (nftables) - Create Firewall Rule	Zscaler	netdata	build	
+DELETE	/api/v1/integrations/network-security/rules/:id	Network Security (nftables) - Delete Rule	Zscaler	netdata	build	
+PATCH	/api/v1/integrations/network-security/rules/:id	Network Security (nftables) - Enable or Disable Rule	Zscaler	netdata	build	
+GET	/api/v1/integrations/network-security/ruleset-preview	Network Security (nftables) - Ruleset Preview	Zscaler	netdata	build	
+GET	/api/v1/integrations/network-security/status	Network Security (nftables, Suricata) - Health and Rule Counts	Zscaler	netdata	build	
+GET	/api/v1/integrations/dlp/events	Data Loss Prevention - Recent Events	Zscaler	netdata	build	
+GET	/api/v1/integrations/dlp/rules	Data Loss Prevention - List Detectors	Zscaler	netdata	build	
+POST	/api/v1/integrations/dlp/rules	Data Loss Prevention - Configure Detector	Zscaler	netdata	build	
+DELETE	/api/v1/integrations/dlp/rules/:id	Data Loss Prevention - Delete Detector	Zscaler	netdata	build	
+PATCH	/api/v1/integrations/dlp/rules/:id	Data Loss Prevention - Enable or Disable Detector	Zscaler	netdata	build	
+GET	/api/v1/integrations/dlp/status	Data Loss Prevention - Health and Rule Counts	Zscaler	netdata	build	
+POST	/api/v1/integrations/dlp/test	Data Loss Prevention - Test Detection on Sample Text	Zscaler	netdata	build	
+GET	/api/v1/data-security/decisions	Data Security - Policy Decisions	Zscaler	netdata	exists: verify it reads agent data	
+GET	/api/v1/data-security/policy-rules	Data Security - Policy Rule Catalogue	Zscaler	netdata	exists: verify it reads agent data	
+GET	/api/v1/data-security/summary	Data Security - Posture Summary	Zscaler	netdata	exists: verify it reads agent data	
+GET	/api/v1/integrations/dashboards	Unified Console - Tool Console Links and SSO Status	Zscaler	other	drop: plumbing for an external tool console	
+GET	/api/v1/integrations/dashboards/:key/open	Unified Console - Open Tool Console (SSO)	Zscaler	other	drop: plumbing for an external tool console	
+GET	/api/v1/integrations/gateway/status	Unified Console - Tool Access Status	Zscaler	other	drop: plumbing for an external tool console	
+GET	/api/v1/integrations/zscaler/status	Zscaler ZIA Integration - Health and Capability Status	Unmapped	other	drop: plumbing for an external tool console	
+POST	/api/v1/integrations/zscaler/sync	Zscaler ZIA Integration - Sync Organisation Inventory	Unmapped	other	drop: plumbing for an external tool console	
+POST	/api/v1/integrations/zscaler/test-connection	Zscaler ZIA Integration - Test Credentials	Unmapped	other	drop: plumbing for an external tool console	
+GET	/api/v1/endpoint-security/native-controls	Endpoint Hardening - Native OS Protection Monitoring	Unmapped	detect	exists: verify it reads agent data	
+GET	/api/v1/agent-jobs/:jobKey	Agent Jobs - Job Result	Unmapped	itops	build	
+POST	/api/v1/agent-jobs/:jobKey/cancel	Agent Jobs - Cancel Pending Job	Unmapped	itops	build	
+GET	/api/v1/agent-jobs/catalogue	Agent Jobs - Approved Job Catalogue	Unmapped	itops	build	
+GET	/api/v1/endpoints/:deviceId/agent-jobs	Agent Jobs - Device Job History	Unmapped	detect	build	
+POST	/api/v1/endpoints/:deviceId/agent-jobs	Agent Jobs - Queue Read-Only Job	Unmapped	detect	build	
+POST	/api/v1/agent/enrol	Agent Enrolment - Register Device Agent	Unmapped	detect	exists: verify it reads agent data	
+GET	/api/v1/agent/status/:deviceId	Agent Enrolment - Device Self-Assessment Status	Unmapped	detect	exists: verify it reads agent data	
+POST	/api/v1/alerts/reconcile	Alerts - Raise Missing Alerts for Detections	Unmapped	soc	exists: verify it reads agent data	
+GET	/api/v1/integrations/threat-intel/campaigns	Threat Intelligence - Campaigns	Unmapped	soc	build	
+POST	/api/v1/integrations/threat-intel/campaigns	Threat Intelligence - Add Campaign	Unmapped	soc	build	
+GET	/api/v1/integrations/threat-intel/campaigns/:id	Threat Intelligence - Campaign Detail	Unmapped	soc	build	
+GET	/api/v1/integrations/threat-intel/threat-actors	Threat Intelligence - Threat Actors	Unmapped	soc	build	
+POST	/api/v1/integrations/threat-intel/threat-actors	Threat Intelligence - Add Threat Actor	Unmapped	soc	build	
+GET	/api/v1/integrations/threat-intel/threat-actors/:id	Threat Intelligence - Threat Actor Detail	Unmapped	soc	build	
+GET	/api/v1/integrations/threat-intel/tlp-clearance	Threat Intelligence - View TLP Clearance	Unmapped	soc	build	
+PUT	/api/v1/integrations/threat-intel/tlp-clearance	Threat Intelligence - Set TLP Clearance	Unmapped	soc	build	
+GET	/api/v1/graph/detections/:detectionKey/story	Attack Path - Detection Story Graph	Unmapped	soc	build	
+GET	/api/v1/graph/endpoints/:deviceId/blast-radius	Attack Path - Endpoint Blast Radius	Unmapped	soc	exists: verify it reads agent data	
+GET	/api/v1/graph/paths	Attack Path - Shortest Attack and Impact Paths	Unmapped	soc	build	
+GET	/api/v1/agents	AI Agent Governance - Agent Inventory by Risk	Unmapped	platform	exists: verify it reads agent data	
+GET	/api/v1/agents/:agentKey	AI Agent Governance - Agent Passport and Intent Verification	Unmapped	platform	exists: verify it reads agent data	
+POST	/api/v1/agents/:agentKey/rescore	AI Agent Governance - Rescore Agent Risk	Unmapped	platform	exists: verify it reads agent data	
+GET	/api/v1/agents/inventory	AI Agent Governance - Inventory Counts	Unmapped	platform	exists: verify it reads agent data	
+POST	/api/v1/agents/register	AI Agent Governance - Register Agent	Unmapped	platform	exists: verify it reads agent data	
+POST	/api/v1/ai-security/:agentKey/reevaluate	AI Security - Re-evaluate Agent Actions	Unmapped	platform	exists: verify it reads agent data	
+GET	/api/v1/ai-security/data-access	AI Security - Sensitive Data Access by Agents	Unmapped	platform	exists: verify it reads agent data	
+GET	/api/v1/ai-security/posture	AI Security - Posture Across Agent Estate	Unmapped	platform	exists: verify it reads agent data	
+GET	/api/v1/integrations/coverage	Coverage - Incumbent-to-Open-Source Map	Unmapped	itops	build	
+GET	/api/v1/endpoints/:deviceId/coverage	Endpoint Posture - Security Tool Coverage	Unmapped	detect	build	
+GET	/api/v1/endpoints/:deviceId/posture	Endpoint Posture - Security and Patch Posture	Unmapped	detect	build	
+GET	/api/v1/endpoints/:deviceId/risk	Endpoint Posture - Risk Score and Drivers	Unmapped	detect	build	
+GET	/api/v1/security/endpoints/:deviceId	Security Overview - Unified Endpoint Risk	Unmapped	soc	build	
+GET	/api/v1/security/feature-map	Security Overview - Falcon Feature Map	Unmapped	soc	build	
+GET	/api/v1/security/overview	Security Overview - Unified Domain View	Unmapped	soc	build	
+GET	/api/v1/security/workflows	Security Overview - Pipeline Workflow Traces	Unmapped	soc	build	
+GET	/api/v1/alerts/vulnerability-policy	Vulnerability Alerting - View Alert Policy	Unmapped	soc	build	
+PUT	/api/v1/alerts/vulnerability-policy	Vulnerability Alerting - Set Alert Policy	Unmapped	soc	build	
