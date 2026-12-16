@@ -80,7 +80,9 @@ export async function remoteAssistance(h) {
     if (!dp.text.includes(want)) fail(`the prompt does not say ${want}: ${dp.text}`);
   }
   await sleep(3000);
-  const before = (await frames(d.id, admin, [200, 503])).data ?? { tiles: [] };
+  // 503 while the relay has not yet polled the document that names the session: nothing to show either way.
+  const beforeRes = await frames(d.id, admin, [200, 503]);
+  const before = beforeRes.status === 200 ? beforeRes.data : { tiles: [], relay: beforeRes.status };
   if (before.tiles.length || captures() !== capturesAtStart) fail(`frames before consent: ${JSON.stringify(before).slice(0, 300)}, captures ${captures()}`);
   put('consent', 'decline');
   const declined = await waitStatus(d.id, ['declined', 'failed', 'ended']);
