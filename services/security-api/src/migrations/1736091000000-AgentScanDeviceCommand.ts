@@ -1,5 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { ALL_AGENT_COMMAND_TYPES, SCAN_DEVICE_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
+import { ALL_AGENT_COMMAND_TYPES_D2, SCAN_DEVICE_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
 
 /**
  * Decision 15 (detect lane, docs/agent/scope/detect.md): SCAN_DEVICE joins
@@ -31,7 +31,7 @@ export class AgentScanDeviceCommand1736091000000 implements MigrationInterface {
 
   public async up(q: QueryRunner): Promise<void> {
     const values = await this.current(q);
-    const want = [...ALL_AGENT_COMMAND_TYPES, ...SCAN_DEVICE_COMMAND_TYPES];
+    const want = [...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES];
     await this.set(q, [...want, ...values.filter((v) => !want.includes(v))]);
   }
 

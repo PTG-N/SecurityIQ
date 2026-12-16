@@ -65,6 +65,16 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     for (const gap of [/no FQDN rules/, /publisher rules not enforced/, /Linux only/, /macOS pf not run/]) expect(f.shortfall).toMatch(gap);
   });
 
+  it('claims remote control only as partial: view only, Windows only, control awaits a decision (batch D2)', () => {
+    const r = find('Remote Control');
+    expect(r).toMatchObject({ status: 'partial', decisionPending: true, incumbent: 'ManageEngine Endpoint Central' });
+    expect(r.agentModules).toEqual(['assist']);
+    expect(r.securityIq).toMatch(/VIEW-ONLY/);
+    for (const gap of [/no remote control/, /architect decision/, /No unattended access/, /Windows only/, /No recording/, /CI Windows runner only/]) {
+      expect(r.shortfall).toMatch(gap);
+    }
+  });
+
   it('does not claim NGAV or EDR coverage beyond partial', () => {
     expect(find('Falcon Prevent (NGAV)').status).toBe('partial');
     expect(find('Falcon Prevent (NGAV)').shortfall).toMatch(/machine-learning/);
@@ -80,7 +90,7 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
 
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience']);
+      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience', 'assist']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

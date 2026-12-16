@@ -18,7 +18,7 @@ export const COMMAND_MODULE: Record<string, string> = {
   REFRESH_POLICY: 'agent', APPLY_DNS_FILTER: 'webfilter', REMOVE_DNS_FILTER: 'webfilter',
   APPLY_DEVICE_CONTROL: 'devicecontrol', REMOVE_DEVICE_CONTROL: 'devicecontrol', ALLOW_DEVICE_TEMPORARILY: 'devicecontrol',
   REVOKE_DEVICE_EXCEPTION: 'devicecontrol', APPLY_CONFIG_BASELINE: 'config', REVERT_CONFIG: 'config',
-  APPLY_FIREWALL_POLICY: 'firewall', REMOVE_FIREWALL_POLICY: 'firewall',
+  APPLY_FIREWALL_POLICY: 'firewall', REMOVE_FIREWALL_POLICY: 'firewall', START_ASSIST_SESSION: 'assist', END_ASSIST_SESSION: 'assist',
 };
 /** Modules a fully protected device runs. */
 export const EXPECTED_MODULES = ['telemetry', 'prevent', 'respond', 'collect', 'inventory', 'posture', 'patch'];
