@@ -45,7 +45,7 @@ function shape(name, obj, keys, fail) {
 }
 
 export async function socScope(h) {
-  const { call, until, prove, log, fail, API, admin, approver, dev, login, ADMIN, waitCommand, MARKER_DIR } = h;
+  const { call, until, prove, log, fail, API, admin, approver, dev, login, ADMIN, waitCommand, MARKER_DIR, WEB } = h;
   const V1 = `${API}/api/v1`;
   const get = async (path, token = admin, ok = [200]) => (await call('GET', `${V1}${path}`, { token, ok })).data;
   const post = async (path, json, token = admin, ok = [200, 201]) => (await call('POST', `${V1}${path}`, { token, json, ok })).data;
@@ -324,6 +324,17 @@ export async function socScope(h) {
   const wf = shape('GET security/workflows', await get('/security/workflows'), ['pipeline', 'items'], fail);
   if (dev && !wf.items.some((i) => i.rule_id === 'SIQ_Test_Marker' && i.reached.includes('alert'))) fail('workflow trace of the marker has no alert stage');
   hit('GET', '/api/v1/security/workflows');
+
+  // ── 8. Console pages ──────────────────────────────────────────────────────
+  if (WEB) {
+    for (const [path, text] of [['/soc', '>SOC<'], ['/soc/alerts', '>Alerts<'], ['/soc/incidents', '>Incidents<'], ['/soc/threat-intel', '>Threat intelligence<'], ['/soc/attack-paths', '>Attack paths<']]) {
+      const res = await fetch(`${WEB}${path}`);
+      const html = await res.text();
+      if (res.status !== 200 || !html.includes(text)) fail(`console ${path}: HTTP ${res.status}, "${text}" ${html.includes(text) ? 'found' : 'missing'}`);
+      if (/wazuh|greenbone|openvas|velociraptor|osquery|clamav|netbird|openziti/i.test(html)) fail(`console ${path} names an open-source tool`);
+    }
+    prove('console SOC pages (/soc, alerts, incidents, threat intelligence, attack paths) answer 200 and name no open-source tool');
+  }
 
   const missing = socRows().filter((r) => !covered.has(r));
   if (missing.length) fail(`soc scope rows not exercised: ${missing.join(', ')}`);

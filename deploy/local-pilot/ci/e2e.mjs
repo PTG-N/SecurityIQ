@@ -783,7 +783,7 @@ async function main() {
   await cveMatching(admin, dev);
 
   // 7c. Decision 15, soc lane: every SOC endpoint, with the agent's marker detection (scope-soc.mjs).
-  await socScope({ call, until, prove, log, fail, API, ADMIN, admin, approver, dev, login, waitCommand, MARKER_DIR });
+  await socScope({ call, until, prove, log, fail, API, ADMIN, WEB, admin, approver, dev, login, waitCommand, MARKER_DIR });
 
   // 8. Revoke.
   {
