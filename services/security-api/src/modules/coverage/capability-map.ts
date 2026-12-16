@@ -35,7 +35,9 @@ export type AgentModule =
   // Decision 14 (batch F2): managed host firewall.
   | 'firewall'
   // Decision 14 (batch D1): digital experience monitoring.
-  | 'experience';
+  | 'experience'
+  // Decision 15 (lane vulnmgmt): container image inventory.
+  | 'containers';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -110,11 +112,14 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       + 'and CISA KEV, with findings fixed only when a later inventory proves it. patch reports missing OS updates. '
       + 'Network scanner (batch V2): SecurityIQ scanner nodes probe approved internal ranges with signed, approved jobs '
       + '(discovery, TCP ports, service fingerprints with CPEs matched to CVEs, TLS, HTTP and weak-configuration checks), '
-      + 'so devices without the agent are assessed too; findings are validated closed by rescan.',
-    agentModules: ['inventory', 'patch'], status: 'covered', decisionPending: false,
+      + 'so devices without the agent are assessed too; findings are validated closed by rescan. '
+      + 'Decision 15: web scans (non-destructive HTTP checks), container images on Linux hosts (containers module, dpkg and apk '
+      + 'images matched against OSV), dispositions with expiry, observation history, EPSS in the risk score and a validation SLA.',
+    agentModules: ['inventory', 'patch', 'containers'], status: 'covered', decisionPending: false,
     shortfall: 'Third-party applications match on NVD version ranges (medium confidence); Linux distributions other than Debian, '
       + 'Ubuntu and the RHEL family are not matched. The scanner is TCP only (no UDP services) and fingerprints versions from '
-      + 'banners only. Neither has run on real fleet machines or the internal network yet (CI only).',
+      + 'banners only. Container images: rpm-based images and containerd-only stores are not inventoried. '
+      + 'None of it has run on real fleet machines or the internal network yet (CI only).',
     dimension: 'D5',
   },
   {

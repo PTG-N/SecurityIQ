@@ -19,6 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { hostFirewall } from './hostfw-e2e.mjs';
 import { experienceMonitoring } from './experience-e2e.mjs';
+import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
 const WEB = process.env.SIQ_WEB || 'http://127.0.0.1:3100';
@@ -780,6 +781,8 @@ async function main() {
 
   // 7b. Decision 14 (batch V1): CVE matching from the agent's inventory.
   await cveMatching(admin, dev);
+  // Decision 15, lane vulnmgmt: deploy/local-pilot/ci/scope-vulnmgmt.mjs (after the CVE fixture finding).
+  await scopeVulnmgmtAgent({ call, until, prove, log, fail, admin, approver, dev, API, OUT });
 
   // 8. Revoke.
   {
