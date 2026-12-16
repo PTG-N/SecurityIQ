@@ -207,6 +207,9 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736064000000-AgentFirewallCommands', marker: checkMentions('agent_command', 'APPLY_FIREWALL_POLICY') },
   { name: '1736066000000-HostFirewall', marker: `to_regclass('public.firewall_policy') IS NOT NULL AND to_regclass('public.firewall_rollout') IS NOT NULL` },
   { name: '1736082000000-Experience', marker: `to_regclass('public.experience_sample') IS NOT NULL AND to_regclass('public.experience_alert') IS NOT NULL` },
+  // Decision 15, lane vulnmgmt: dispositions, observations, SLA, container images; COLLECT_CONTAINER_IMAGES.
+  { name: '1736090000000-VulnMgmt', marker: `to_regclass('public.container_image') IS NOT NULL AND to_regclass('public.vuln_disposition') IS NOT NULL AND to_regclass('public.vuln_epss') IS NOT NULL` },
+  { name: '1736091000000-AgentContainerCommands', marker: checkMentions('agent_command', 'COLLECT_CONTAINER_IMAGES') },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */
