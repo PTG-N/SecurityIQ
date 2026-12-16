@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
+	"github.com/securityiq/agent/internal/modules/assist"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
@@ -42,5 +43,6 @@ func laneModules() []module.Module {
 		experience.New(),    // dem lane (decision 14, batch D1)
 		netdetect.New(),     // netdata lane (decision 15)
 		dlp.New(),           // netdata lane (decision 15)
+		assist.New(),        // rassist lane (decision 14, batch D2): view-only remote assistance
 	}
 }

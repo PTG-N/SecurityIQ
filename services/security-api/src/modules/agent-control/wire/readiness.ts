@@ -207,6 +207,9 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736064000000-AgentFirewallCommands', marker: checkMentions('agent_command', 'APPLY_FIREWALL_POLICY') },
   { name: '1736066000000-HostFirewall', marker: `to_regclass('public.firewall_policy') IS NOT NULL AND to_regclass('public.firewall_rollout') IS NOT NULL` },
   { name: '1736082000000-Experience', marker: `to_regclass('public.experience_sample') IS NOT NULL AND to_regclass('public.experience_alert') IS NOT NULL` },
+  // Decision 14 D2: remote assistance.
+  { name: '1736083000000-AgentAssistCommands', marker: `${checkMentions('agent_command', 'START_ASSIST_SESSION')} AND ${checkMentions('response_action', 'START_ASSIST_SESSION')}` },
+  { name: '1736084000000-AssistSessions', marker: `to_regclass('public.assist_session') IS NOT NULL AND to_regclass('public.assist_relay') IS NOT NULL AND to_regclass('public.assist_setting') IS NOT NULL` },
   // Decision 15: endpoint DLP commands and the perimeter and DLP tables.
   { name: '1736086000000-AgentDlpCommands', marker: checkMentions('agent_command', 'APPLY_DLP_POLICY') },
   { name: '1736087000000-PerimeterDlp', marker: `to_regclass('public.perimeter_rule') IS NOT NULL AND to_regclass('public.dlp_rollout') IS NOT NULL` },

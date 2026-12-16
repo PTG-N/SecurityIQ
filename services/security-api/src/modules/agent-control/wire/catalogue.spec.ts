@@ -4,10 +4,13 @@ import { ACTION_CATALOGUE } from '../../response/action-catalogue';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_CONDITIONALLY_GATED, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, GATED_OPERATION_MODULE,
   HIGH_IMPACT_REMEDIATIONS, LONG_RUNNING_DEADLINE_SECONDS, commandNeedsApproval, formatConfigItems, parseConfigItems,
-  ROLLOUT_ONLY_COMMANDS, toAgentParams, validateAgentParams,
+  ROLLOUT_ONLY_COMMANDS, ASSIST_ONLY_COMMANDS, checkDisplayText, toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
-import { ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_DLP, DLP_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, checkValues } from './check-values';
+import {
+  ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_RESPONSE_ACTION_TYPES_D2, ASSIST_COMMAND_TYPES,
+  DLP_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, checkValues,
+} from './check-values';
 
 function repoFile(rel: string): string | null {
   let dir = __dirname;
@@ -42,6 +45,7 @@ describe('agent command catalogue matches command.go', () => {
     expect(re.catalogIDRe).toBe('^[a-z0-9][a-z0-9._-]{0,127}$');
     expect(re.procNameRe).toBe('^[^/\\\\:*?"<>|\\x00-\\x1f]{1,255}$');
     expect(re.usbDeviceRe).toBe('^[0-9a-f]{4}:[0-9a-f]{4}(:[A-Za-z0-9._-]{1,64})?$');
+    expect(re.principalRe).toBe('^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}$');
   });
 });
 
@@ -221,6 +225,38 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(validateAgentParams('REMOVE_DLP_POLICY', {})).toEqual([]);
     expect(AGENT_COMMAND_CATALOGUE.APPLY_DLP_POLICY.needsApproval).toBe(false);
     expect(ROLLOUT_ONLY_COMMANDS).toEqual(expect.arrayContaining(DLP_COMMAND_TYPES));
+    // 1736083000000 listed every type known then (remote assistance's included, not DLP's).
+    expect(ALL_AGENT_COMMAND_TYPES).not.toContain('START_ASSIST_SESSION');
+    expect(ALL_AGENT_COMMAND_TYPES_D2).toEqual(expect.arrayContaining(ASSIST_COMMAND_TYPES));
+    expect(ALL_AGENT_COMMAND_TYPES_D2).not.toContain('APPLY_DLP_POLICY');
+  });
+});
+
+describe('remote assistance commands (decision 14 D2)', () => {
+  const start = { sessionId: '5f0c8e7a-1b2c-4d3e-8f90-123456789abc', relayId: 'gw-pilot', technician: 'pilot-admin@securityiq.dev',
+    reason: 'Outlook crashes on start', endsAt: '1765195200' };
+  it('START binds session, relay, technician, reason and end; neither needs approval; only the assist service issues them', () => {
+    expect(validateAgentParams('START_ASSIST_SESSION', start)).toEqual([]);
+    expect(validateAgentParams('START_ASSIST_SESSION', { ...start, ticket: 'INC0012345' })).toEqual([]);
+    expect(validateAgentParams('START_ASSIST_SESSION', { ...start, mode: 'control' })).toEqual(['undeclared parameter "mode"']);
+    expect(AGENT_COMMAND_CATALOGUE.START_ASSIST_SESSION.needsApproval).toBe(false);
+    expect(AGENT_COMMAND_CATALOGUE.END_ASSIST_SESSION.needsApproval).toBe(false);
+    expect(AGENT_COMMAND_CATALOGUE.START_ASSIST_SESSION.reversedBy).toBe('END_ASSIST_SESSION');
+    expect(ASSIST_ONLY_COMMANDS).toEqual(ASSIST_COMMAND_TYPES);
+    expect(LONG_RUNNING_DEADLINE_SECONDS.START_ASSIST_SESSION).toBe(5 * 3600);
+    expect(ALL_RESPONSE_ACTION_TYPES_D2).toEqual(expect.arrayContaining(ASSIST_COMMAND_TYPES));
+  });
+  it.each([
+    ['pilot-admin@securityiq.dev', true], ['admin', false], ['a b@corp', false], ['a@corp<x>', false],
+  ])('principal %s -> %s', (technician, ok) => {
+    expect(validateAgentParams('START_ASSIST_SESSION', { ...start, technician }).length === 0).toBe(ok);
+  });
+  it.each([
+    ['Printer queue stuck: user cannot print (2nd floor)', true], ['Café, Zürich – Ticket #42', true], ['x'.repeat(200), true],
+    ['', false], ['   ', false], ['line\nbreak', false], ['rtl \u202e override', false], ['zero\u200bwidth', false], ['a<b>', false],
+    ['x'.repeat(201), false],
+  ])('display_text %j -> %s', (reason, ok) => {
+    expect(checkDisplayText(reason) === null).toBe(ok);
   });
 });
 

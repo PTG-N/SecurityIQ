@@ -24,6 +24,7 @@ const NAV = [
   { href: '/experience', label: 'Experience', capability: 'endpoint:read' },
   { href: '/perimeter', label: 'Perimeter', capability: 'endpoint:read' },
   { href: '/data-protection', label: 'Data Protection', capability: 'endpoint:read' },
+  { href: '/assist', label: 'Remote Assistance', capability: 'endpoint:read' },
   { href: '/agents', label: 'AI Agents', capability: 'agent:read' },
   { href: '/cases', label: 'Risk Cases', capability: 'risk:read' },
   { href: '/vulnerability', label: 'Vulnerability', capability: 'risk:read' },

@@ -172,14 +172,34 @@ func TestDeviceTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.9.0: dlp_match; 2.8.0
-// is remote assistance's; 2.7.0: experience_sample and experience_probe).
+// Batch D2: remote-assistance events must name their START command.
+func TestAssistSessionTypes(t *testing.T) {
+	for _, typ := range []Type{AssistSessionConsent, AssistSessionStart, AssistSessionEnd} {
+		e := valid()
+		e.Type, e.Process, e.CommandID = typ, nil, "5f0c8e7a-1b2c-4d3e-8f90-123456789abc"
+		e.Raw = map[string]interface{}{"session_id": "s1", "outcome": "accepted"}
+		if err := e.Validate(); err != nil {
+			t.Errorf("%s: %v", typ, err)
+		}
+		e.CommandID = ""
+		if e.Validate() == nil {
+			t.Errorf("%s without command_id accepted", typ)
+		}
+		e.CommandID = AutoCommandPrefix + "x"
+		if e.Validate() == nil {
+			t.Errorf("%s with an automatic command id accepted", typ)
+		}
+	}
+}
+
+// The schema version is the one CONTRACTS.md states (2.9.0: dlp_match; 2.8.0:
+// the assist_session_* types; 2.7.0: experience_sample and experience_probe).
 func TestSchemaVersionDocumented(t *testing.T) {
 	if SchemaVersion != "2.9.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
 	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift, FirewallBlock, FirewallStatus,
-		ExperienceSample, ExperienceProbe, DLPMatch} {
+		ExperienceSample, ExperienceProbe, AssistSessionConsent, AssistSessionStart, AssistSessionEnd, DLPMatch} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}

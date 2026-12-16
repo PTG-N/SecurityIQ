@@ -112,6 +112,14 @@ const (
 	// them as rollups, never in security_event.
 	ExperienceSample Type = "experience_sample"
 	ExperienceProbe  Type = "experience_probe"
+	// Remote assistance, view only (decision 14, batch D2;
+	// docs/agent/REMOTE-ASSISTANCE.md). All three require command_id: the
+	// START_ASSIST_SESSION command the session belongs to.
+	// assist_session_consent reports the user's answer, assist_session_start
+	// the stream opening, assist_session_end how and why it ended.
+	AssistSessionConsent Type = "assist_session_consent"
+	AssistSessionStart   Type = "assist_session_start"
+	AssistSessionEnd     Type = "assist_session_end"
 
 	// Endpoint data loss prevention (decision 15; schema 2.9.0,
 	// docs/agent/scope/netdata.md). dlp_match requires file.file_path: the
@@ -138,6 +146,7 @@ var knownTypes = map[Type]bool{
 	ConfigChange: true, ConfigDrift: true,
 	FirewallBlock: true, FirewallStatus: true,
 	ExperienceSample: true, ExperienceProbe: true, DLPMatch: true,
+	AssistSessionConsent: true, AssistSessionStart: true, AssistSessionEnd: true,
 	AgentHealth: true, AgentTamper: true,
 }
 
@@ -331,6 +340,10 @@ func (e *Event) Validate() error {
 	}
 	if e.Type == ResponseAction && e.CommandID == "" {
 		errs = append(errs, "response_action events must carry command_id")
+	}
+	if (e.Type == AssistSessionConsent || e.Type == AssistSessionStart || e.Type == AssistSessionEnd) &&
+		(e.CommandID == "" || strings.HasPrefix(e.CommandID, AutoCommandPrefix)) {
+		errs = append(errs, string(e.Type)+" events must carry the START_ASSIST_SESSION command_id")
 	}
 	if e.Automatic {
 		if e.Type != ResponseAction {

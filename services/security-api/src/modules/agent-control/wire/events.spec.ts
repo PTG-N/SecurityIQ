@@ -141,6 +141,18 @@ describe('dlp_match (decision 15)', () => {
   });
 });
 
+describe('assist_session_* (decision 14, batch D2)', () => {
+  it('needs the START_ASSIST_SESSION command id', () => {
+    for (const event_type of ['assist_session_consent', 'assist_session_start', 'assist_session_end']) {
+      const ev = { ...base, process: undefined, event_type, module: 'assist', command_id: '5f0c8e7a-1b2c-4d3e-8f90-123456789abc',
+        raw_event: { session_id: 's1', outcome: 'accepted' } };
+      expect(validateEvent(ev, DEV)).toEqual([]);
+      expect(validateEvent({ ...ev, command_id: undefined }, DEV).join()).toMatch(/START_ASSIST_SESSION command_id/);
+      expect(validateEvent({ ...ev, command_id: 'auto-1' }, DEV).join()).toMatch(/START_ASSIST_SESSION command_id/);
+    }
+  });
+});
+
 describe('toSecurityEventRow', () => {
   it('maps onto security_event columns without inventing values', () => {
     const row = toSecurityEventRow({

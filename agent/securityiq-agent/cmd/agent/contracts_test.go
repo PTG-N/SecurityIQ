@@ -15,6 +15,7 @@ import (
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
+	"github.com/securityiq/agent/internal/modules/assist"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
@@ -119,6 +120,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"experience":    experience.Config{},
 		"netdetect":     netdetect.Config{},
 		"dlp":           dlp.Config{},
+		"assist":        assist.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
@@ -194,6 +196,9 @@ var commandSupport = map[command.Type]struct {
 	// Decision 15: endpoint DLP blocking (user mode).
 	command.ApplyDLPPolicy:  {"dlp", all},
 	command.RemoveDLPPolicy: {"dlp", all},
+	// Batch D2: view-only remote assistance, Windows only (REMOTE-ASSISTANCE.md 8).
+	command.StartAssistSession: {"assist", windowsOnly},
+	command.EndAssistSession:   {"assist", windowsOnly},
 }
 
 var (

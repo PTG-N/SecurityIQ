@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Type is a command name. Names that exist in the server catalogue keep the
@@ -89,6 +91,13 @@ const (
 	// rule 7: without it the dlp module only audits).
 	ApplyDLPPolicy  Type = "APPLY_DLP_POLICY"
 	RemoveDLPPolicy Type = "REMOVE_DLP_POLICY"
+	// View-only remote assistance (decision 14, batch D2;
+	// docs/agent/REMOTE-ASSISTANCE.md): ask the logged-in user to share
+	// their screen with a named technician through a named relay until
+	// endsAt, and end that session. Nothing is shared without the user's
+	// consent on the device; there is no input, file or command path.
+	StartAssistSession Type = "START_ASSIST_SESSION"
+	EndAssistSession   Type = "END_ASSIST_SESSION"
 )
 
 // ParamKind constrains a parameter value.
@@ -117,7 +126,22 @@ const (
 	// config module against its fixed catalogue, values are bounded decimal
 	// integers. No path, name of a setting or command can be expressed.
 	KindConfigItems ParamKind = "config_items"
+	// KindPrincipal is an account name shown to a user (the technician of
+	// a remote-assistance session): local@domain, ASCII, at most 255 bytes.
+	KindPrincipal ParamKind = "principal"
+	// KindDisplayText is short text shown to a user and never interpreted:
+	// 1-200 code points of letters, marks, numbers, dashes (Pd), spaces
+	// and the punctuation in DisplayTextPunctuation, with at least one non-space.
+	// No control, format (bidirectional override) or other separator
+	// characters, so it cannot reorder or hide text in a prompt.
+	KindDisplayText ParamKind = "display_text"
 )
+
+// DisplayTextPunctuation is the punctuation KindDisplayText allows.
+const DisplayTextPunctuation = ".,:;!?'\"()[]/#&+-_@%*="
+
+// MaxDisplayTextRunes bounds KindDisplayText.
+const MaxDisplayTextRunes = 200
 
 // Param declares one parameter.
 type Param struct {
@@ -207,6 +231,19 @@ var catalogue = map[Type]Spec{
 	RemoveFirewallPolicy: {Type: RemoveFirewallPolicy},
 	ApplyDLPPolicy:       {Type: ApplyDLPPolicy, Reversible: true, ReversedBy: RemoveDLPPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
 	RemoveDLPPolicy:      {Type: RemoveDLPPolicy},
+
+	// The control plane binds the session to the device (device_id), the
+	// technician, the relay (an access gateway named in the signed assist
+	// policy section, whose certificate is pinned) and the hard end. No
+	// decision-gate approval at the agent: the end user's consent on the
+	// device is the gate, and the control plane can require a second
+	// person before it signs. The module answers accepted and completes
+	// when the session ends.
+	StartAssistSession: {Type: StartAssistSession, Reversible: true, ReversedBy: EndAssistSession,
+		Params: []Param{{"sessionId", KindCatalogID, true}, {"relayId", KindCatalogID, true}, {"technician", KindPrincipal, true},
+			{"reason", KindDisplayText, true}, {"ticket", KindDisplayText, false}, {"endsAt", KindUnixTime, true}}},
+	// Ending a session only removes access, so no approval.
+	EndAssistSession: {Type: EndAssistSession, Params: []Param{{"sessionId", KindCatalogID, true}}},
 }
 
 // Lookup returns the spec for t.
@@ -381,6 +418,7 @@ var (
 	catalogIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 	procNameRe  = regexp.MustCompile(`^[^/\\:*?"<>|\x00-\x1f]{1,255}$`)
 	usbDeviceRe = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{4}(:[A-Za-z0-9._-]{1,64})?$`)
+	principalRe = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}$`)
 )
 
 func checkParams(spec Spec, params map[string]string) error {
@@ -449,8 +487,39 @@ func checkKind(k ParamKind, v string) error {
 		if err := checkConfigItems(v); err != nil {
 			return err
 		}
+	case KindPrincipal:
+		if !principalRe.MatchString(v) {
+			return errors.New("must be an account name local@domain")
+		}
+	case KindDisplayText:
+		if err := CheckDisplayText(v); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unknown parameter kind %q", k)
+	}
+	return nil
+}
+
+// CheckDisplayText is the KindDisplayText rule.
+func CheckDisplayText(v string) error {
+	if !utf8.ValidString(v) {
+		return errors.New("must be valid UTF-8")
+	}
+	n, visible := 0, false
+	for _, r := range v {
+		n++
+		switch {
+		case r == ' ':
+		case unicode.IsLetter(r), unicode.IsMark(r), unicode.IsNumber(r), unicode.Is(unicode.Pd, r),
+			strings.ContainsRune(DisplayTextPunctuation, r):
+			visible = true
+		default:
+			return fmt.Errorf("character %U is not allowed in display text", r)
+		}
+	}
+	if n == 0 || n > MaxDisplayTextRunes || !visible {
+		return fmt.Errorf("must be 1-%d characters with at least one that is not a space", MaxDisplayTextRunes)
 	}
 	return nil
 }

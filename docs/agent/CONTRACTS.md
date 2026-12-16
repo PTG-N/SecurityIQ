@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.9.0 (2.9.0 added `dlp_match`; 2.8.0 is remote assistance's; 2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `experience_sample` and `experience_probe`) · proto `securityiq.agent.v1`
+Version: event schema 2.9.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `experience_sample` and `experience_probe`; 2.8.0 added `assist_session_consent`, `assist_session_start` and `assist_session_end`; 2.9.0 added `dlp_match`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -25,6 +25,7 @@ code wins and this file is the bug.
 | `experience` | dem | Digital experience monitoring (ZDX and Endpoint Central performance replacement, decision 14 batch D1; `EXPERIENCE.md`): device-health and network aggregates and synthetic https probes to policy-listed targets; read-only, runs no program | — |
 | `netdetect` | netdata | Network threat detection on the endpoint (decision 15; `scope/netdata.md`): typed detectors (port scan, beaconing, indicator IPs and domains, unusual ports) over other modules' `network_connect` and `dns_query` events; emits `detection` with `rule.rule_id` `netdetect.<detector>`. No packet capture, no rule language, never changes the device; not a network IDS appliance | — |
 | `dlp` | netdata | Endpoint data loss prevention (decision 15; `scope/netdata.md`): typed detectors (built-in classifiers, keyword lists, bounded RE2 expressions) over files copied to removable media (mount points from `devicecontrol`) and files in policy-listed watched folders; `dlp_match` with counts only. Audit by default; removable-media blocking (moving the copy into the agent quarantine) only while `APPLY_DLP_POLICY` holds for the exact section | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` |
+| `assist` | rassist | Remote assistance, **view only** (ManageEngine Endpoint Central Remote Control replacement, decision 14 batch D2; `REMOTE-ASSISTANCE.md`): after the logged-in user accepts a consent prompt, periodic PNG tiles of the changed parts of the screen go outbound to a relay in the access gateway over TLS 1.3 HTTP/2 with a pinned certificate, with an always-on-top indicator and Stop button; no input, files or commands. Windows only (helper started in the user's session) | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -62,7 +63,7 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | `module.ControlPlaneEndpoints` | `ControlPlaneEndpoints(ctx) ([]netip.AddrPort, error)` | `respond` (isolation agent permit, SR2-03) | `agentrt.Host.ControlPlane` → `agentrt.ControlPlaneResolver` for the configured `server_url`: the URL's port (443 when absent); its IP literal, or the addresses the agent resolves for its host (system resolver, cached 5 min; unspecified and multicast addresses dropped). A failed lookup or no usable address is an error, never stale or empty. The agent's transport uses no proxy |
 | `module.VerifiedArtefacts` | `ReadVerifiedArtefact(kind) (data []byte, version string, err error)` | `collect` (query catalogue), `prevent` (YARA and hash sets), `patch` (catalogue) — adoption is up to each lane | `agentrt.Host.Artefacts` → `agent.ReadVerifiedArtifact`: `<kind>/current` must equal a `<kind>/<version>` whose `.sig` verifies with the command-key ring (the enrolment key, or the keys a stored rotation allows now), on every call |
 | `module.LocalQuarantine` | `QuarantineDetected(ctx, path, sha256, module.Detection) (quarantineID, error)` | `prevent` (automatic quarantine, decision 10) | `agentrt.Host.Quarantine` → `module.Registry.QuarantineDetected` → the one registered `module.QuarantineProvider` (`respond`), i.e. the `QUARANTINE_FILE` code path and store. The runtime stamps `Detection.Module` with the calling module; the provider cannot call itself. Refused (`module.ErrNoQuarantine`) when no provider is registered or it is failed, unsupported or disabled. `Detection.Validate`: name 1–128 of `[A-Za-z0-9_.:-]`, severity `high` or `critical`, `sha256` lowercase hex and required: the moved file must still hash to it, otherwise it is put back and the call fails (`module.ErrQuarantineChanged`). The returned id works with `RESTORE_FILE` |
-| `module.GatewayDialer` | `DialGateway(ctx, module.GatewayTarget{Address, ServerName, CertificatePEM}) (*tls.Conn, error)` | `access` (decision 14) | `agentrt.Host.Gateways` → `agent.GatewayTLSConfig` + `DialGatewayTLS`: TLS 1.3 only, ALPN `h2` required (refused otherwise), the device's enrolment certificate chain and key as client certificate (re-read on every dial, so a renewal applies), `CertificatePEM` from signed policy as the **only** root and `ServerName` checked against it. No system roots, no control-plane CA, no `InsecureSkipVerify`. `module.ErrNoGatewayDialer` before enrolment. The module never sees the key |
+| `module.GatewayDialer` | `DialGateway(ctx, module.GatewayTarget{Address, ServerName, CertificatePEM}) (*tls.Conn, error)` | `access` (decision 14), `assist` (the relay stream, batch D2) | `agentrt.Host.Gateways` → `agent.GatewayTLSConfig` + `DialGatewayTLS`: TLS 1.3 only, ALPN `h2` required (refused otherwise), the device's enrolment certificate chain and key as client certificate (re-read on every dial, so a renewal applies), `CertificatePEM` from signed policy as the **only** root and `ServerName` checked against it. No system roots, no control-plane CA, no `InsecureSkipVerify`. `module.ErrNoGatewayDialer` before enrolment. The module never sees the key |
 | `module.IsolationView` | `CurrentIsolation() *module.IsolationStatus` | `access` (refuses tunnels while isolated) | `agentrt.Host.Isolation` → `module.Registry.IsolationStatus`, the merged report the heartbeat carries; nil when no module reports |
 
 
@@ -127,6 +128,7 @@ use is one chunk whatever the size.
 | `experience_sample` | — (`raw_event`: the device-health and network aggregate of one report interval, keys in `EXPERIENCE.md` sections 1.2 and 1.4; severity `info`; `user_name` never set) | experience (one per report interval; the server stores it as rollups, never in `security_event`) |
 | `experience_probe` | — (`raw_event.results`: one entry per policy target, keys in `EXPERIENCE.md` section 1.5; `round_id`, `started_at`, `skipped_budget`; severity `info`) | experience (one per probe round) |
 | `dlp_match` | `file.file_path` (the inspected file; `file_size`; `file_hash` only when blocked) | dlp (decision 15; one per inspected file with at least one detector at or above its `min_matches`. `raw_event`: `channel` `removable` \| `watched_folder`, `detectors` (detector id → match count), `total_matches`, `bytes_scanned`, `truncated`, `extractor` `text` \| `ooxml`, `action` `audit` \| `blocked` \| `block_failed`, `quarantine_id` (blocked), `error` (block_failed), `released_by_restore` (true when an armed block was skipped because `RESTORE_FILE` put exactly this file back here), `policy_sha256`, `mount_point` (removable). `response_status` `detected`, `quarantined` or `failed`. Never content, a matched value or a snippet) |
+| `assist_session_consent`, `assist_session_start`, `assist_session_end` | `command_id` (the `START_ASSIST_SESSION` command; never `auto-`) | assist (remote assistance, view only; `REMOTE-ASSISTANCE.md`). All carry `raw_event.session_id`, `technician`, `relay_id`. Consent: `raw_event.outcome` `accepted` \| `declined` \| `timeout` \| `no_user` \| `error`. End: `raw_event.reason` `user_stop` \| `technician_end` \| `expired` \| `relay_closed` \| `policy_disabled` \| `agent_stop` \| `helper_exited` \| `error`, `duration_ms`, `frames`, `bytes`; `response_status` `allowed` (accepted, started, ended) or `blocked` (declined, timeout, no user) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
@@ -213,7 +215,8 @@ pressure, and has its own rate limits.
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
   `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
-  `APPLY_FIREWALL_POLICY` and `REMOVE_FIREWALL_POLICY` do not (the control
+  `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`
+  and `END_ASSIST_SESSION` do not (the control
   plane requires a second person for a firewall rollout to more than one
   device, and issues the two firewall commands only from a rollout).
   `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
@@ -237,6 +240,23 @@ pressure, and has its own rate limits.
   `audit` \| `enforce_once` \| `enforce_continuous`, ≤ 8 parameters per item
   named `[a-z][a-z0-9_]{0,31}` with values of 1–9 decimal digits. The
   server mirror is `parseConfigItems` in `wire/catalogue.ts`.
+- Remote assistance (decision 14 D2, `REMOTE-ASSISTANCE.md`):
+  `START_ASSIST_SESSION` {`sessionId` catalog_id, `relayId` catalog_id,
+  `technician` principal, `reason` display_text, `ticket` display_text
+  (optional), `endsAt` unix_time} asks the logged-in user to share their
+  screen, **view only**, with that technician through that relay (an access
+  gateway listed in the signed `assist` section, certificate pinned) until
+  `endsAt`. The user's consent on the device is the gate (no `approval_ref`;
+  the control plane may require a second person before signing). The
+  module answers `accepted` and completes when the session ends; a
+  `sessionId` is used once. `END_ASSIST_SESSION` {`sessionId`} ends it.
+  There is no parameter for input, files or commands. Kinds:
+  `principal` (`command.KindPrincipal`): `local@domain`,
+  `^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}$`; `display_text`
+  (`command.KindDisplayText`, `command.CheckDisplayText`): 1–200 code
+  points of letters, marks, numbers, dashes (Pd), spaces and
+  `.,:;!?'"()[]/#&+-_@%*=`, at least one not a space; no control or format
+  characters. The server mirror is `checkDisplayText` in `wire/catalogue.ts`.
 - `APPLY_FIREWALL_POLICY.policySha256` (kind `sha256`) is the SHA-256 of the
   exact `firewall` section bytes the command may enforce; the module
   refuses any other candidate (`HOST-FIREWALL.md` section 3).
@@ -304,6 +324,7 @@ and fails if a key is missing from the table of its section below.
 | `experience` | dem lane | **refused** | `dem-contracts.md` |
 | `netdetect` | netdata lane | **refused** | `netdata-contracts.md` |
 | `dlp` | netdata lane | **refused** | `netdata-contracts.md` |
+| `assist` | rassist lane | **refused** | `rassist-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -906,6 +927,28 @@ skipped. Events carry counts only.
 | `max_files_per_sweep` | 10000 | 100-100000 files considered per walk |
 | `removable_media.enabled` | `true` | Inspect files copied to removable media |
 | `removable_media.action` | `audit` | `audit` or `block` (blocking needs `APPLY_DLP_POLICY`, above) |
+### `assist`
+
+Remote assistance, view only (decision 14, batch D2; `REMOTE-ASSISTANCE.md`).
+Unknown keys are **refused**: in particular there is no key that enables
+remote control, input, files or commands, and an attempt to add one refuses
+the whole section.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | `false`: `START_ASSIST_SESSION` fails ("disabled by policy"); turning it off ends a running session (`policy_disabled`) |
+| `relays` | `[]` | ≤ 8 relays (access gateways running the assist relay); `START_ASSIST_SESSION.relayId` must name one. Each needs all four keys below |
+| `relays.id` | — | `^[a-z0-9][a-z0-9._-]{0,63}$`, unique |
+| `relays.address` | — | `host:port` the device dials (outbound only) |
+| `relays.server_name` | — | DNS name or IP the relay's certificate must hold |
+| `relays.certificate_pem` | — | The relay's own certificate: the **only** trust root for that connection (TLS 1.3, ALPN h2, `module.GatewayDialer`) |
+| `max_fps` | 2 | Frames per second while streaming; 1–5, clamped |
+| `consent_timeout_seconds` | 60 | 15–300, clamped; no answer in time is `timeout` (declined) |
+| `max_session_minutes` | 60 | 1–240, clamped; a START whose `endsAt` is further away is refused |
+
+Only one session runs at a time per device. Nothing is captured before the
+user accepts. The module keeps the session ids it has used under its
+StateDir (a START with a used `sessionId` fails).
 
 ## Command support by OS
 
@@ -933,6 +976,7 @@ statically.
 | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` | config | yes (registry, netsh, NetUserModalsSet, AuditSetSystemPolicy) | yes (files under /etc, /proc/sys, systemctl) | yes (socketfilterfw, spctl, defaults) |
 | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` | firewall | yes (WFP provider and sublayer; not run on a VM) | yes (nftables table) | yes (pf anchor; not run on a Mac) |
 | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` | dlp | yes (user mode; not run on a VM) | yes | yes (not run on a Mac) |
+| `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer
