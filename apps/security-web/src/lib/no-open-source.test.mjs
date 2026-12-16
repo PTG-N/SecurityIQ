@@ -30,7 +30,7 @@ test('no console source names an open-source tool', () => {
 
 test('the console no longer calls the removed integration or scan routes', () => {
   const all = files(SRC).map((f) => readFileSync(f, 'utf8')).join('\n');
-  for (const route of ['/api/v1/integrations', '/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync', '/endpoint-security/live-query']) {
+  for (const route of ['/api/v1/integrations', '/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync']) {
     assert.ok(!all.includes(route), `still calls ${route}`);
   }
 });

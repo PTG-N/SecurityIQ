@@ -19,6 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { hostFirewall } from './hostfw-e2e.mjs';
 import { experienceMonitoring } from './experience-e2e.mjs';
+import { scopeDetect } from './scope-detect.mjs';
 import { remoteAssistance } from './assist-e2e.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
@@ -785,6 +786,9 @@ async function main() {
 
   // 7b. Decision 14 (batch V1): CVE matching from the agent's inventory.
   await cveMatching(admin, dev);
+
+  // 7c. Decision 15, detect lane: deploy/local-pilot/ci/scope-detect.mjs.
+  await scopeDetect({ call, until, prove, log, fail, admin, approver, dev, API, ADMIN, OUT });
 
   // 8. Revoke.
   {

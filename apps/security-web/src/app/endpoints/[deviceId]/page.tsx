@@ -29,6 +29,10 @@ export default function EndpointDetailPage() {
   return (
     <Shell>
       <PageHeader title={endpoint.hostname} subtitle={endpoint.deviceId}>
+        <a href={`/endpoints/${endpoint.deviceId}/investigate`}
+          className="text-sm px-3 py-1.5 rounded border border-slate-300 hover:bg-slate-50 mr-2">
+          Investigate
+        </a>
         <button
           onClick={() => assess.mutate()}
           disabled={assess.isPending}

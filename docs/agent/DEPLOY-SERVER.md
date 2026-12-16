@@ -213,6 +213,7 @@ Nest's own parser off. Larger limits apply only on these routes:
 | --- | --- | --- |
 | `POST /api/v1/agent-control/admin/policies` | 1 MiB | signed policy is capped at 256 KiB of section text; sections sent as JSON strings are escaped |
 | `POST /api/v1/agent/report` | 5 MiB, **only while** `INGEST_V1_AGENT_REPORT_ENABLED=true` | the old agents' posture batch (same cap as `agent-control/posture`) |
+| `POST /api/v1/endpoint-security/malware/scans` | 8 MiB | up to 8 uploaded files of 4 MiB, base64, scanned on the server by `siq-filescan` (decision 15) |
 
 Smaller or different on purpose:
 
@@ -222,7 +223,9 @@ Smaller or different on purpose:
   before authentication: `AgentRequestGuard` reads the body with the route's
   own cap (session, events and posture 5 MiB; renew and upload-complete
   64 KiB; upload chunks 4 MiB raw) after checking the device, its key and
-  certificate and the request signature.
+  certificate and the request signature. `POST /api/v1/agent/telemetry`
+  (decision 15, the same pipeline as `agent-control/events`) is read the
+  same way.
 - Uploads (`admin/software-packages/*`, `admin/artifacts/*`) are streamed as
   `application/octet-stream`; the JSON and form parsers never read them.
 
