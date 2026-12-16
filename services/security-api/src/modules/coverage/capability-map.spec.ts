@@ -71,9 +71,16 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     expect(find('Falcon Insight (EDR)').status).toBe('partial');
   });
 
+  it('claims digital experience monitoring only as partial, naming the gaps (decision 14, batch D1)', () => {
+    const d = find('ZDX Advanced (DEM)');
+    expect(d).toMatchObject({ status: 'partial', decisionPending: false, agentModules: ['experience'] });
+    expect(d.securityIq).toMatch(/no window titles/);
+    for (const gap of [/path trace/, /call-quality/, /macOS/, /not run on real machines/]) expect(d.shortfall).toMatch(gap);
+  });
+
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter', 'devicecontrol', 'config', 'firewall']);
+      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

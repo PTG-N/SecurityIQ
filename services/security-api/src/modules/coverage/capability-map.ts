@@ -33,7 +33,9 @@ export type AgentModule =
   // Decision 14 (batch F3): configuration enforcement.
   | 'config'
   // Decision 14 (batch F2): managed host firewall.
-  | 'firewall';
+  | 'firewall'
+  // Decision 14 (batch D1): digital experience monitoring.
+  | 'experience';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -183,9 +185,19 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
   {
     domain: 'network_web_security', incumbent: 'Zscaler', module: 'ZDX Advanced (DEM)',
     monitoringFunction: 'End-to-end user experience monitoring',
-    securityIq: 'None. The heartbeat reports only the agent\'s own CPU and memory use.',
-    agentModules: [], status: 'gap', decisionPending: false,
-    shortfall: 'No device-to-SaaS experience monitoring.',
+    securityIq: 'Decision 14, batch D1 (docs/agent/EXPERIENCE.md). experience module: device health aggregates (CPU, memory, '
+      + 'disk use and queue, battery, boot and logon time, crash and hang counts per application name), network experience '
+      + '(gateway round trip and loss, DNS time, Wi-Fi signal and link rate) and synthetic https probes to up to 32 '
+      + 'policy-listed internal and SaaS targets (DNS, connect, TLS, time to first byte, status), directly or through the '
+      + 'SecurityIQ access gateway. A 0-100 score per device from documented components, fleet views by site, network, '
+      + 'application and OS build, and alerts when a probe or a group score degrades. Aggregates only: no window titles, '
+      + 'browsed URLs, keystrokes, screenshots, file names or per-user usage. Console: Experience.',
+    agentModules: ['experience'], status: 'partial', decisionPending: false,
+    shortfall: 'No hop-by-hop network path trace, no browser page-load or call-quality (voice and video) metrics, no '
+      + 'end-user notifications or self-help. Not collected: battery health on Windows; battery, disk queue, boot time and '
+      + 'Wi-Fi on macOS (macOS CPU is a load-average approximation); logon time on Linux. Probes measure from internal '
+      + 'devices only (no cloud vantage points). Proven end to end on Linux in the local pilot; Windows and macOS collectors '
+      + 'only on CI runners, not run on real machines.',
     dimension: 'D4',
   },
   {

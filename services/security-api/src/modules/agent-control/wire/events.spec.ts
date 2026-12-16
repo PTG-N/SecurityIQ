@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { EVENT_SCHEMA_VERSION, EVENT_TYPES, isInventoryHistory, toChangeEventRow, toSecurityEventRow, validateEvent } from './events';
+import { EVENT_SCHEMA_VERSION, EVENT_TYPES, isExperience, isInventoryHistory, toChangeEventRow, toSecurityEventRow, validateEvent } from './events';
 import { parseGoEventTypes } from './go-sync';
 
 const DEV = 'DEV-0123456789ABCDEF';
@@ -117,6 +117,18 @@ describe('firewall_block and firewall_status (decision 14, batch F2)', () => {
       raw_event: { mode: 'enforce', source: 'nflog' } }, DEV)).toEqual([]);
     expect(validateEvent({ ...base, process: undefined, event_type: 'firewall_status', module: 'firewall',
       response_status: 'allowed', raw_event: { state: 'applied', policy_sha256: 'ab'.repeat(32) } }, DEV)).toEqual([]);
+  });
+});
+
+describe('experience_sample and experience_probe (decision 14, batch D1)', () => {
+  it('need no payload object and are routed away from security_event', () => {
+    expect(validateEvent({ ...base, process: undefined, event_type: 'experience_sample', module: 'experience',
+      raw_event: { window_start: '2026-12-15T10:00:00Z', samples: 5, cpu_avg_pct: 12.5 } }, DEV)).toEqual([]);
+    expect(validateEvent({ ...base, process: undefined, event_type: 'experience_probe', module: 'experience',
+      raw_event: { round_id: 'r1', results: [{ target_id: 'intranet', ok: true, status: 200 }] } }, DEV)).toEqual([]);
+    expect(isExperience('experience_sample')).toBe(true);
+    expect(isExperience('experience_probe')).toBe(true);
+    expect(isExperience('firewall_status')).toBe(false);
   });
 });
 
