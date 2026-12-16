@@ -533,7 +533,8 @@ async function consoleOnAgent(admin, dev) {
 /** The rewritten console pages and every script they load contain no open-source tool name. */
 async function consolePagesClean(dev) {
   const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
-    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration', '/firewall', '/experience'];
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration', '/firewall', '/experience',
+    '/it-ops', `/it-ops/${encodeURIComponent(dev)}`];
   const scripts = new Set();
   const bad = [];
   for (const path of pages) {
