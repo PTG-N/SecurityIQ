@@ -27,3 +27,13 @@ export const ALL_AGENT_COMMAND_TYPES = [
   'APPLY_CONFIG_BASELINE', 'REVERT_CONFIG',
   ...FIREWALL_COMMAND_TYPES,
 ];
+
+/** The command type migration 1736091300000 adds (on-demand patch assessment, decision 15, itops). */
+export const ITOPS_COMMAND_TYPES = ['ASSESS_PATCHES'];
+
+/**
+ * Every agent command type this branch knows when migration 1736091300000 was
+ * written: its CHECK holds all of these plus whatever the constraint already
+ * allowed (types of lanes merged before or after keep theirs).
+ */
+export const ALL_AGENT_COMMAND_TYPES_ITOPS = [...ALL_AGENT_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES];

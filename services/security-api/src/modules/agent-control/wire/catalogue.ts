@@ -20,7 +20,8 @@ export type AgentCommandType =
   | 'APPLY_DNS_FILTER' | 'REMOVE_DNS_FILTER'
   | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION'
   | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG'
-  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY';
+  | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY'
+  | 'ASSESS_PATCHES';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -131,6 +132,10 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   APPLY_FIREWALL_POLICY: { type: 'APPLY_FIREWALL_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_FIREWALL_POLICY',
     params: [p('policySha256', 'sha256', true)] },
   REMOVE_FIREWALL_POLICY: { type: 'REMOVE_FIREWALL_POLICY', needsApproval: false, reversible: false, params: [] },
+
+  // Decision 15 (scope lane itops): one patch assessment now. Read-only, no
+  // parameters, no approval; long-running (accepted, then the counts).
+  ASSESS_PATCHES: { type: 'ASSESS_PATCHES', needsApproval: false, reversible: false, params: [] },
 };
 
 /** Issued only by a firewall rollout (firewall.service.ts), never on the generic command route. */
@@ -260,6 +265,8 @@ export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, num
   // The agent answers `accepted` when the policy carrying the named section
   // has not reached it yet, and completes when it arrives (30 min on the agent).
   APPLY_DEVICE_CONTROL: 3600,
+  // A Windows Update search can take many minutes on a slow link.
+  ASSESS_PATCHES: 3600,
 };
 
 /** The response actions the dispatcher may hand to an agent (server mode edr_delegate). */

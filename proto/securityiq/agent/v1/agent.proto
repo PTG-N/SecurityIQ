@@ -223,6 +223,8 @@ enum CommandType {
   REVERT_CONFIG = 24;          // config: restore the values recorded before APPLY_CONFIG_BASELINE changed them
   APPLY_FIREWALL_POLICY = 25;   // firewall: enforce the signed `firewall` section with params.policySha256 (decision 14, batch F2)
   REMOVE_FIREWALL_POLICY = 26;  // firewall: remove the managed rule set
+  // 27 and 28 are taken by START_ASSIST_SESSION / END_ASSIST_SESSION (lane/rassist).
+  ASSESS_PATCHES = 29;          // patch: one assessment now, read-only, no parameters (decision 15, itops)
 }
 
 message Command {

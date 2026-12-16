@@ -83,6 +83,11 @@ const (
 	// (decision 14, batch F2; rule 7: firewall changes only in a command).
 	ApplyFirewallPolicy  Type = "APPLY_FIREWALL_POLICY"
 	RemoveFirewallPolicy Type = "REMOVE_FIREWALL_POLICY"
+
+	// Run one patch assessment now instead of waiting for the schedule
+	// (decision 15, scope lane itops): read-only, no parameters; the result
+	// is a patch_status assessment with reason "on_demand".
+	AssessPatches Type = "ASSESS_PATCHES"
 )
 
 // ParamKind constrains a parameter value.
@@ -199,6 +204,11 @@ var catalogue = map[Type]Spec{
 	// (docs/agent/HOST-FIREWALL.md section 8).
 	ApplyFirewallPolicy:  {Type: ApplyFirewallPolicy, Reversible: true, ReversedBy: RemoveFirewallPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
 	RemoveFirewallPolicy: {Type: RemoveFirewallPolicy},
+
+	// Read-only: lists missing updates, installs nothing, changes nothing on
+	// the device, so no approval (like SCAN_PATH). No parameters: which
+	// package manager is asked is the patch module's own choice.
+	AssessPatches: {Type: AssessPatches},
 }
 
 // Lookup returns the spec for t.

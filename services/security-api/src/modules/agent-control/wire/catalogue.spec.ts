@@ -7,7 +7,7 @@ import {
   ROLLOUT_ONLY_COMMANDS, toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
-import { ALL_AGENT_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, checkValues } from './check-values';
+import { ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_ITOPS, FIREWALL_COMMAND_TYPES, ITOPS_COMMAND_TYPES, checkValues } from './check-values';
 
 function repoFile(rel: string): string | null {
   let dir = __dirname;
@@ -208,8 +208,21 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(checkValues(def)).toEqual(['TERMINATE_PROCESS', 'APPLY_DNS_FILTER', 'SOME_OTHER_LANE']);
     expect(checkValues("CHECK (type IN ('A_B', 'C'))")).toEqual(['A_B', 'C']);
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
-    // The migration lists every catalogue type (device control's included).
-    expect([...ALL_AGENT_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    // 1736064000000 listed every type known then; 1736091300000 (itops) lists every catalogue type.
+    expect(ALL_AGENT_COMMAND_TYPES).not.toContain('ASSESS_PATCHES');
+    expect([...ALL_AGENT_COMMAND_TYPES_ITOPS].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+  });
+});
+
+describe('ASSESS_PATCHES (decision 15, itops)', () => {
+  it('is read-only: no parameter, no approval, not a gated operation, long-running with a 1-hour deadline', () => {
+    expect(AGENT_COMMAND_CATALOGUE.ASSESS_PATCHES).toEqual({ type: 'ASSESS_PATCHES', needsApproval: false, reversible: false, params: [] });
+    expect(validateAgentParams('ASSESS_PATCHES', {})).toEqual([]);
+    expect(validateAgentParams('ASSESS_PATCHES', { patchIds: 'kb5032190' })).toEqual(['undeclared parameter "patchIds"']);
+    expect(commandNeedsApproval('ASSESS_PATCHES', {})).toBe(false);
+    expect(AGENT_GATED_OPERATIONS).not.toContain('ASSESS_PATCHES');
+    expect(LONG_RUNNING_DEADLINE_SECONDS.ASSESS_PATCHES).toBe(3600);
+    expect(ITOPS_COMMAND_TYPES).toEqual(['ASSESS_PATCHES']);
   });
 });
 

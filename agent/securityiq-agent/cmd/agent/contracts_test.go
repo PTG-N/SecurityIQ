@@ -187,6 +187,8 @@ var commandSupport = map[command.Type]struct {
 	command.RevertConfig:         {"config", all},
 	command.ApplyFirewallPolicy:  {"firewall", all},
 	command.RemoveFirewallPolicy: {"firewall", all},
+	// Decision 15 (itops): on-demand patch assessment.
+	command.AssessPatches: {"patch", all},
 }
 
 var (

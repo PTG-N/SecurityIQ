@@ -306,3 +306,18 @@ func TestFirewallCommandSpecs(t *testing.T) {
 		t.Error("REMOVE_FIREWALL_POLICY accepted a parameter")
 	}
 }
+
+// Decision 15 (itops): ASSESS_PATCHES is read-only, takes nothing and needs
+// no approval; it can never carry a patch id or anything else.
+func TestAssessPatchesSpec(t *testing.T) {
+	s, ok := Lookup(AssessPatches)
+	if !ok || s.NeedsApproval || s.Reversible || len(s.Params) != 0 {
+		t.Fatalf("ASSESS_PATCHES spec: %+v", s)
+	}
+	if err := checkParams(s, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkParams(s, map[string]string{"patchIds": "kb5032190"}); err == nil {
+		t.Error("ASSESS_PATCHES accepted a parameter")
+	}
+}
