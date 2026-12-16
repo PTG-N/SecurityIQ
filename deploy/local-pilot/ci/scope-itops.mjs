@@ -207,7 +207,7 @@ export async function scopeItops(h) {
   const jc = await get('agent-jobs/catalogue', ['items']);
   if (!jc.items.every((j) => j.command === 'RUN_APPROVED_QUERY')) fail('a job that is not a read-only query is in the catalogue');
   await post(`endpoints/${D}/agent-jobs`, { job_id: 'select * from users' }, null, 'endpoints/:deviceId/agent-jobs', { ok: [400] });
-  const job = await post(`endpoints/${D}/agent-jobs`, { job_id: 'logged_in_users' }, ['jobKey', 'state', 'commandId'], 'endpoints/:deviceId/agent-jobs');
+  const job = await post(`endpoints/${D}/agent-jobs`, { job_id: 'processes' }, ['jobKey', 'state', 'commandId'], 'endpoints/:deviceId/agent-jobs');
   const done = await until(`job ${job.jobKey}`, 180, async () => {
     const j = await get(`agent-jobs/${job.jobKey}`, ['jobKey', 'state', 'rows'], 'agent-jobs/:jobKey');
     if (['failed', 'expired', 'cancelled'].includes(j.state)) fail(`job ended ${j.state}: ${j.detail}`);
@@ -218,7 +218,7 @@ export async function scopeItops(h) {
   hit('POST', 'agent-jobs/:jobKey/cancel');
   const hist = await get(`endpoints/${D}/agent-jobs`, ['items'], 'endpoints/:deviceId/agent-jobs');
   if (!hist.items.some((j) => j.jobKey === job.jobKey)) fail('job history lacks the job');
-  prove(`agent jobs: catalogue of ${jc.items.length} read-only queries; a query string is refused; job ${job.jobKey} (logged_in_users) returned ${done.rows.length} row(s); `
+  prove(`agent jobs: catalogue of ${jc.items.length} read-only queries; a query string is refused; job ${job.jobKey} (processes) returned ${done.rows.length} row(s); `
     + `cancel of ${job2.jobKey}: ${cancel.status === 201 ? 'cancelled before delivery' : 'refused, the agent had already received it'}`);
 
   // ── Exists rows: verified on agent data ─────────────────────────────────
