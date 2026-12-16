@@ -514,11 +514,13 @@ async function consoleOnAgent(admin, dev) {
   const { data: vs } = await call('GET', `${API}/api/v1/vulnerability/summary`, { token: admin });
   if (!/CVE matching is built/.test(vs.notice ?? '') || vs.cveMatching?.built !== true) fail(`vulnerability notice: ${vs.notice}`);
   await call('GET', `${API}/api/v1/vulnerability/exposure?deviceId=${encodeURIComponent(dev)}`, { token: admin });
-  await call('GET', `${API}/api/v1/vulnerability/scans`, { token: admin, ok: [404] });
+  // Decision 15: /vulnerability/scans is served again, by the SecurityIQ scanner's jobs (not the old external scanner).
+  const { data: vsc } = await call('GET', `${API}/api/v1/vulnerability/scans`, { token: admin });
+  if (!Array.isArray(vsc.items) || vsc.items.some((j) => !/^nsj-/.test(j.request_key))) fail(`scan requests: ${JSON.stringify(vsc).slice(0, 300)}`);
   // Decision 14, batch F1: device control is partial with the macOS gap named.
   const devctl = (cov.mappings ?? []).find((m) => m.module === 'Falcon Device Control');
   if (devctl?.status !== 'partial' || !/macOS has no pre-mount block/.test(devctl.shortfall ?? '')) fail(`coverage map device control: ${JSON.stringify(devctl)}`);
-  prove('Coverage map is incumbent -> SecurityIQ agent: vulnerability management covered (CVE matching and network scanner, gaps named), ZTNA/SWG partial with its gaps named (decision 14, batch Z); the old scan routes are gone (404)');
+  prove('Coverage map is incumbent -> SecurityIQ agent: vulnerability management covered (CVE matching and network scanner, gaps named), ZTNA/SWG partial with its gaps named (decision 14, batch Z); /vulnerability/scans lists SecurityIQ scanner jobs only (decision 15)');
 
   // Evidence upload directory: readiness has no storage problem.
   const { data: ready } = await call('GET', `${ADMIN}/readiness`, { token: admin });

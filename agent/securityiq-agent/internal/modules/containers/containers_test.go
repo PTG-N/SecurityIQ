@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,6 +184,9 @@ func TestContainersStorageApkAndRpm(t *testing.T) {
 }
 
 func TestCollectEmitsValidPartsAndSummary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Execute answers failed off Linux (TestExecuteOffLinux)")
+	}
 	root := t.TempDir()
 	var status strings.Builder
 	for i := 0; i < 1000; i++ {
@@ -230,7 +234,22 @@ func TestCollectEmitsValidPartsAndSummary(t *testing.T) {
 	}
 }
 
+func TestExecuteOffLinux(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("Linux runs the module")
+	}
+	m := New()
+	_ = m.Start(context.Background(), &moduletest.Runtime{Device: "DEV-0123456789ABCDEF", Module: Name})
+	r := m.Execute(context.Background(), command.Command{ID: "c", Type: command.CollectContainerImages, Params: map[string]string{"scanId": "cis-0123456789abcdef01234567"}})
+	if r.Status != command.Failed || !strings.Contains(r.Detail, "Linux") || m.Supported() == nil {
+		t.Errorf("off Linux: %+v", r)
+	}
+}
+
 func TestExecuteRefusesBadInputAndBudget(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Execute answers failed off Linux (TestExecuteOffLinux)")
+	}
 	rt := &moduletest.Runtime{Device: "DEV-0123456789ABCDEF", Module: Name}
 	m := New()
 	if r := m.Execute(context.Background(), command.Command{ID: "c0", Type: command.CollectContainerImages,
