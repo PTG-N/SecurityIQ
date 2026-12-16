@@ -173,7 +173,7 @@ Every step is an entry in the existing hash-chained audit log
 | `assist.settings_saved`, `assist.relay_saved`, `assist.section_published` | configuration | the values |
 
 The device side reports `assist_session_consent`, `assist_session_start` and
-`assist_session_end` events (schema 2.7.0) with `command_id` = the START
+`assist_session_end` events (schema 2.8.0) with `command_id` = the START
 command, so the same facts are also in the security event store, from the
 device's own view. The relay reports what it saw (frames, bytes, stream
 start and end) with every poll, so a device that lies about having ended is
@@ -318,14 +318,14 @@ Required, all of them:
 
 See `docs/agent/proposals/rassist-contracts.md`. In short: event types
 `assist_session_consent`, `assist_session_start`, `assist_session_end`
-(schema 2.7.0); commands `START_ASSIST_SESSION` (proto 27) and
+(schema 2.8.0); commands `START_ASSIST_SESSION` (proto 27) and
 `END_ASSIST_SESSION` (proto 28) with the parameter kinds `principal` and
 `display_text`; the server capability `assist:request`; the strict policy
 section `assist`.
 
 ## 11. Server
 
-- Tables (`1736074000000-AssistSessions`, forced RLS): `assist_session`,
+- Tables (`1736084000000-AssistSessions`, forced RLS): `assist_session`,
   `assist_relay` (which access gateways act as relays and where the control
   plane reaches their viewer listener), `assist_setting` (per tenant:
   second approver, maximum minutes).

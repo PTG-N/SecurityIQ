@@ -14,7 +14,8 @@ verification is tracked in STATUS.md.
 | Falcon OverWatch | Managed threat hunting | — | People, not software: SOC staffing |
 | Zscaler ZPA | Zero-trust app access | `access` module + `accessgw` gateway, signed per-connection policy (`ZTNA-SWG-DESIGN.md`) | Built on `lane/ztna` (batch Z): direct mode; relay (no inbound port) is phase 2. TCP and proxy-aware clients only; no VM run |
 | Zscaler ZIA | Web filtering / SWG | `webfilter` module: DNS filter, signed categories, safe search, optional SNI check | Built on `lane/ztna` (batch Z). No TLS inspection, DLP or CASB; no VM run |
-| Zscaler ZDX | Digital experience monitoring | — | Planned (batch D) |
+| Zscaler ZDX | Digital experience monitoring | `experience` module: device health, network experience, https probes to signed targets (direct or through the access gateway); server score, fleet views, alerts; Experience console (`EXPERIENCE.md`) | Built on `lane/dem` (batch D1). Proven on Linux in the local pilot; Windows and macOS collectors on CI runners only, no VM. No path trace, page-load or call-quality metrics; macOS collects less |
+| ManageEngine Endpoint Central | Endpoint performance and experience views | `experience` (as Zscaler ZDX) | Built on `lane/dem` (batch D1), same limits |
 | Zscaler Browser Isolation | Remote browser isolation | — | Out of scope for now |
 | ManageEngine Endpoint Central | Patch | patch | Built |
 | ManageEngine Endpoint Central | Software deployment | software | Built |

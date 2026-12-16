@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.7.0';
+export const EVENT_SCHEMA_VERSION = '2.8.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -33,7 +33,9 @@ export const EVENT_TYPES = [
   'config_change', 'config_drift',
   // Host firewall management (decision 14, docs/agent/HOST-FIREWALL.md).
   'firewall_block', 'firewall_status',
-  // Remote assistance, view only (decision 14, batch D2, docs/agent/REMOTE-ASSISTANCE.md; schema 2.7.0).
+  // Digital experience monitoring (decision 14, batch D1, docs/agent/EXPERIENCE.md).
+  'experience_sample', 'experience_probe',
+  // Remote assistance, view only (decision 14, batch D2, docs/agent/REMOTE-ASSISTANCE.md; schema 2.8.0).
   'assist_session_consent', 'assist_session_start', 'assist_session_end',
   'agent_health', 'agent_tamper',
 ] as const;
@@ -272,6 +274,16 @@ export function isInventoryHistory(eventType: unknown): boolean {
  */
 export function isInventorySnapshot(eventType: unknown): boolean {
   return eventType === 'inventory_snapshot';
+}
+
+/**
+ * `experience_sample` and `experience_probe` (decision 14, batch D1;
+ * docs/agent/EXPERIENCE.md): device-experience aggregates. Not security
+ * telemetry: they go to the experience rollup tables, never to
+ * security_event, so no detection or hunt ever sees them.
+ */
+export function isExperience(eventType: unknown): boolean {
+  return eventType === 'experience_sample' || eventType === 'experience_probe';
 }
 
 const INVENTORY_CHANGES = new Set(['added', 'removed', 'changed', 'truncated']);

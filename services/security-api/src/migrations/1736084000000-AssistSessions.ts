@@ -17,8 +17,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * index on security_event for the assist event types. No frame is ever
  * stored.
  */
-export class AssistSessions1736074000000 implements MigrationInterface {
-  name = 'AssistSessions1736074000000';
+export class AssistSessions1736084000000 implements MigrationInterface {
+  name = 'AssistSessions1736084000000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`

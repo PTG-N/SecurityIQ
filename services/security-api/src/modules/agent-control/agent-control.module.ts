@@ -46,6 +46,8 @@ import { DeviceControlController } from './device-control/device-control.control
 import { DeviceControlService } from './device-control/device-control.service';
 import { FirewallAdminController } from './firewall/firewall.controller';
 import { FirewallService } from './firewall/firewall.service';
+import { ExperienceAdminController } from './experience/experience.controller';
+import { ExperienceService } from './experience/experience.service';
 
 /**
  * The in-house endpoint agent's control plane (docs/agent/WIRE.md).
@@ -72,6 +74,8 @@ import { FirewallService } from './firewall/firewall.service';
     DeviceControlController, FirewallAdminController,
     // Configuration enforcement (decision 14, batch F3, config/).
     ConfigAdminController,
+    // Digital experience monitoring (decision 14, batch D1, experience/).
+    ExperienceAdminController,
     // View-only remote assistance (decision 14, batch D2, assist/).
     AssistController, AssistRelayController],
   providers: [
@@ -123,6 +127,7 @@ import { FirewallService } from './firewall/firewall.service';
     CommandKeyService,
     DeviceCaService,
     FirewallService,
+    ExperienceService,
   ],
   // AgentCommandService for the dispatcher. The rest for the network-scan
   // module (decision 14): its scanner routes are agent-control routes

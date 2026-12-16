@@ -3,11 +3,12 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { AgentDeviceContext, withTenant } from './agent-tenancy';
 import {
-  EVENT_SCHEMA_VERSION, MAX_BATCH_BYTES, MAX_EVENTS_PER_BATCH, WireEvent, isInventoryHistory, isInventorySnapshot, toChangeEventRow,
+  EVENT_SCHEMA_VERSION, MAX_BATCH_BYTES, MAX_EVENTS_PER_BATCH, WireEvent, isExperience, isInventoryHistory, isInventorySnapshot, toChangeEventRow,
   toSecurityEventRow, validateEvent,
 } from './wire/events';
 import { parseSnapshotPart } from '../vuln-intel/inventory/snapshot';
 import { StoredPart, storeSnapshotParts } from '../vuln-intel/inventory/store';
+import { PreparedExperience, prepareExperience, storeExperience } from './experience/experience-store';
 import { AUTO_QUARANTINE_COLUMNS, INSERT_AUTO_QUARANTINE_SQL, toAutoQuarantineRow } from './wire/auto-quarantine';
 
 export interface UploadAck {
@@ -55,6 +56,10 @@ const MAX_REASONS = 20;
  * `inventory_snapshot` parts (decision 14, CVE matching) go to the vuln-intel
  * inventory store in the same transaction (never to security_event); a part
  * whose raw_event is malformed is rejected like any invalid event.
+ *
+ * `experience_sample` and `experience_probe` (decision 14, batch D1) go to
+ * the experience tables and their hourly rollups in the same transaction
+ * (experience/experience-store.ts), never to security_event.
  */
 @Injectable()
 export class AgentEventsService {
@@ -73,13 +78,14 @@ export class AgentEventsService {
     const events: unknown[] = Array.isArray(batch.events) ? batch.events : [];
     if (events.length > MAX_EVENTS_PER_BATCH) throw new PayloadTooLargeException(`Batches are limited to ${MAX_EVENTS_PER_BATCH} events.`);
 
-    const { rows, changes, autoQuarantines, snapshots, rejected, reasons } = AgentEventsService.prepare(device, batch, events);
-    if (rows.length || changes.length || snapshots.length) {
+    const { rows, changes, autoQuarantines, snapshots, experience, rejected, reasons } = AgentEventsService.prepare(device, batch, events);
+    if (rows.length || changes.length || snapshots.length || experience.length) {
       await withTenant(this.dataSource, device.tenantId, async (m) => {
         if (rows.length) await this.insert(m, rows);
         if (changes.length) await this.insertChanges(m, changes);
         for (const q of autoQuarantines) await m.query(INSERT_AUTO_QUARANTINE_SQL, AUTO_QUARANTINE_COLUMNS.map((c) => q[c] ?? null));
         if (snapshots.length) await storeSnapshotParts(m, device.tenantId, device.deviceId, snapshots);
+        if (experience.length) await storeExperience(m, device.tenantId, device.deviceId, experience);
       });
     }
     if (autoQuarantines.length) {
@@ -88,7 +94,7 @@ export class AgentEventsService {
     if (rejected || Number(batch.dropped) > 0) {
       this.logger.warn(`device ${device.deviceId}: ${rows.length} accepted, ${rejected} rejected, ${Number(batch.dropped) || 0} dropped on device`);
     }
-    return { accepted: rows.length + changes.length + snapshots.length, rejected, rejection_reasons: reasons };
+    return { accepted: rows.length + changes.length + snapshots.length + experience.length, rejected, rejection_reasons: reasons };
   }
 
   /** Validate and map. Pure apart from the inputs; exposed for specs. */
@@ -97,6 +103,7 @@ export class AgentEventsService {
     const changes: Record<string, unknown>[] = [];
     const autoQuarantines: Record<string, unknown>[] = [];
     const snapshots: StoredPart[] = [];
+    const experience: PreparedExperience[] = [];
     const reasons: string[] = [];
     const seen = new Set<string>();
     let rejected = 0;
@@ -125,12 +132,22 @@ export class AgentEventsService {
         snapshots.push({ part, hostname: typeof ev.hostname === 'string' ? ev.hostname.slice(0, 256) : null, agentVersion: ctx.agentVersion || null });
         return;
       }
+      if (isExperience(ev.event_type)) {
+        const x = prepareExperience(ev);
+        if (typeof x === 'string') {
+          rejected++;
+          if (reasons.length < MAX_REASONS) reasons.push(`event ${i}: ${x}`);
+          return;
+        }
+        experience.push(x);
+        return;
+      }
       if (isInventoryHistory(ev.event_type)) changes.push(toChangeEventRow(ev, ctx));
       else rows.push(toSecurityEventRow(ev, ctx));
       const aq = toAutoQuarantineRow(ev, device.tenantId);
       if (aq) autoQuarantines.push(aq);
     });
-    return { rows, changes, autoQuarantines, snapshots, rejected, reasons };
+    return { rows, changes, autoQuarantines, snapshots, experience, rejected, reasons };
   }
 
   private async insert(manager: EntityManager, rows: Record<string, unknown>[]): Promise<void> {

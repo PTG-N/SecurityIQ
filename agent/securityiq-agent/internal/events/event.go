@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.7.0"
+const SchemaVersion = "2.8.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -104,6 +104,14 @@ const (
 	FirewallBlock  Type = "firewall_block"
 	FirewallStatus Type = "firewall_status"
 
+	// Digital experience monitoring (decision 14, batch D1;
+	// docs/agent/EXPERIENCE.md). experience_sample is one device-health and
+	// network aggregate per report interval; experience_probe is one round
+	// of synthetic probes to the policy-listed targets. Neither needs a
+	// payload object: the aggregates are in raw_event. The server stores
+	// them as rollups, never in security_event.
+	ExperienceSample Type = "experience_sample"
+	ExperienceProbe  Type = "experience_probe"
 	// Remote assistance, view only (decision 14, batch D2;
 	// docs/agent/REMOTE-ASSISTANCE.md). All three require command_id: the
 	// START_ASSIST_SESSION command the session belongs to.
@@ -130,6 +138,7 @@ var knownTypes = map[Type]bool{
 	AccessConnection: true, WebBlock: true,
 	ConfigChange: true, ConfigDrift: true,
 	FirewallBlock: true, FirewallStatus: true,
+	ExperienceSample: true, ExperienceProbe: true,
 	AssistSessionConsent: true, AssistSessionStart: true, AssistSessionEnd: true,
 	AgentHealth: true, AgentTamper: true,
 }

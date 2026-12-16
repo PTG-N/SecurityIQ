@@ -6,7 +6,7 @@ F2, F3) · Design: `docs/agent/REMOTE-ASSISTANCE.md`
 
 Each item lands in its own commit with its proto change, docs and tests.
 
-## 1. Event types (schema 2.7.0)
+## 1. Event types (schema 2.8.0)
 
 | Type | Required payload | Meaning |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ New kinds, both inert text that is displayed and never interpreted:
 
 Long-running: START answers `accepted` and completes when the session ends
 (server deadline 5 hours). Server: `wire/catalogue.ts`; migration
-`1736073000000-AgentAssistCommands` widens `agent_command` and
+`1736083000000-AgentAssistCommands` widens `agent_command` and
 `response_action` type CHECKs listing every type.
 
 ## 3. Capability `assist:request` (server)

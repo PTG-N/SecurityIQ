@@ -211,7 +211,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(checkValues(def)).toEqual(['TERMINATE_PROCESS', 'APPLY_DNS_FILTER', 'SOME_OTHER_LANE']);
     expect(checkValues("CHECK (type IN ('A_B', 'C'))")).toEqual(['A_B', 'C']);
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
-    // 1736064000000 listed every type known then; 1736073000000 lists every catalogue type.
+    // 1736064000000 listed every type known then; 1736083000000 lists every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('START_ASSIST_SESSION');
     expect([...ALL_AGENT_COMMAND_TYPES_D2].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });

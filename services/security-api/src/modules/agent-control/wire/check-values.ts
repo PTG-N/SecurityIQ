@@ -28,18 +28,18 @@ export const ALL_AGENT_COMMAND_TYPES = [
   ...FIREWALL_COMMAND_TYPES,
 ];
 
-/** The command types migration 1736073000000 adds (remote assistance, batch D2). */
+/** The command types migration 1736083000000 adds (remote assistance, batch D2). */
 export const ASSIST_COMMAND_TYPES = ['START_ASSIST_SESSION', 'END_ASSIST_SESSION'];
 
 /**
- * Every agent command type known when migration 1736073000000 was written:
+ * Every agent command type known when migration 1736083000000 was written:
  * its CHECK holds all of these plus whatever the constraint already allowed.
  * (ALL_AGENT_COMMAND_TYPES above stays as 1736064000000 wrote it.)
  */
 export const ALL_AGENT_COMMAND_TYPES_D2 = [...ALL_AGENT_COMMAND_TYPES, ...ASSIST_COMMAND_TYPES];
 
 /**
- * Every response_action type known when migration 1736073000000 was written.
+ * Every response_action type known when migration 1736083000000 was written.
  * The two assist types are listed so the closed set names every agent
  * command a person can cause; the assist service records its own approval
  * (assist_session) and does not dispatch through the response pipeline.

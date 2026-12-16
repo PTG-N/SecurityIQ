@@ -192,14 +192,14 @@ func TestAssistSessionTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.7.0: the
-// assist_session_* types, after 2.6.0's firewall_block and firewall_status).
+// The schema version is the one CONTRACTS.md states (2.8.0: the
+// assist_session_* types, after 2.7.0's experience_sample and experience_probe).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.7.0" {
+	if SchemaVersion != "2.8.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
 	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift, FirewallBlock, FirewallStatus,
-		AssistSessionConsent, AssistSessionStart, AssistSessionEnd} {
+		ExperienceSample, ExperienceProbe, AssistSessionConsent, AssistSessionStart, AssistSessionEnd} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}
@@ -220,6 +220,18 @@ func TestConfigEventTypes(t *testing.T) {
 		e.Type, e.Process = typ, nil
 		e.Rule = &Rule{ID: "EP-CFG-L-SYSCTL-SR"}
 		e.Raw = map[string]interface{}{"remediation_id": "linux.sysctl.send_redirects", "outcome": "applied", "post_check": "pass"}
+		if err := e.Validate(); err != nil {
+			t.Errorf("%s: %v", typ, err)
+		}
+	}
+}
+
+// Batch D1: experience events carry their aggregates in raw_event only.
+func TestExperienceTypes(t *testing.T) {
+	for _, typ := range []Type{ExperienceSample, ExperienceProbe} {
+		e := valid()
+		e.Type, e.Process, e.Severity = typ, nil, SevInfo
+		e.Raw = map[string]interface{}{"window_start": "2026-12-15T10:00:00Z", "samples": 5}
 		if err := e.Validate(); err != nil {
 			t.Errorf("%s: %v", typ, err)
 		}
