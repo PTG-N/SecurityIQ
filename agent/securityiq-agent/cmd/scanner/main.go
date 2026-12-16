@@ -242,7 +242,7 @@ func (n *node) allowStrings() []string {
 func (n *node) run(ctx context.Context) error {
 	host, _ := os.Hostname()
 	reg := registerRequest{Version: Version, Hostname: sanitizeHostname(host), AllowRanges: n.allowStrings(),
-		Profiles: []string{string(netscan.ProfileDiscovery), string(netscan.ProfileStandard), string(netscan.ProfileTLSOnly)}}
+		Profiles: []string{string(netscan.ProfileDiscovery), string(netscan.ProfileStandard), string(netscan.ProfileTLSOnly), string(netscan.ProfileWeb)}}
 	backoff := time.Second
 	for {
 		err := n.api.post(ctx, "register", reg, nil)

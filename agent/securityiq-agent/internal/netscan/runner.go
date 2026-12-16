@@ -189,6 +189,8 @@ func scanHost(ctx context.Context, p *Prober, plan *Plan, h HostAddr, icmp bool)
 		switch plan.Job.Profile {
 		case ProfileStandard:
 			findings = append(findings, standardChecks(ctx, p, plan, h, port, &pr)...)
+		case ProfileWeb:
+			findings = append(findings, webChecks(ctx, p, h, port, &pr)...)
 		case ProfileTLSOnly:
 			if tlsPorts[port] || (!plaintextPorts[port] && !plainHTTPPorts[port]) {
 				if rep, ok := probeTLS(ctx, p, h.Addr, port, h.Name); ok {
@@ -256,6 +258,25 @@ func standardChecks(ctx context.Context, p *Prober, plan *Plan, h HostAddr, port
 		return checkHTTP(ctx, p, h, port, nil, pr)
 	}
 	return nil
+}
+
+// webChecks runs the HTTP checks on one HTTP or HTTPS port (web profile).
+// HTTPS uses the certificate the TLS handshake presented, pinned, exactly as
+// the standard profile does; nothing skips verification.
+func webChecks(ctx context.Context, p *Prober, h HostAddr, port int, pr *PortResult) []Finding {
+	if plainHTTPPorts[port] {
+		return checkHTTP(ctx, p, h, port, nil, pr)
+	}
+	rep, ok := probeTLS(ctx, p, h.Addr, port, h.Name)
+	if !ok || len(rep.Chain) == 0 {
+		return checkHTTP(ctx, p, h, port, nil, pr)
+	}
+	pr.TLS = true
+	cfg := pinnedTLSConfig(rep.Chain[0], h.Name)
+	if cfg == nil {
+		return nil
+	}
+	return checkHTTP(ctx, p, h, port, cfg, pr)
 }
 
 // bannerChecks handles services that greet first.

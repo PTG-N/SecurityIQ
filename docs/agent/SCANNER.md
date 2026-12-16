@@ -115,6 +115,7 @@ The server adds the following:
 | `discovery` | Live hosts and open TCP ports. Discovery is a TCP connect sweep of 12 common ports (a reset counts as alive), plus an unprivileged ICMP echo on Linux when the node's group is in `net.ipv4.ping_group_range`. Then a TCP connect scan of the top N ports. No application payload. |
 | `standard` | Discovery, then for every open port: a service fingerprint with CPE (SSH, HTTP(S), SMTP, FTP, MySQL/MariaDB, PostgreSQL, Redis, MongoDB, LDAP, SMB, RDP). Also TLS, HTTP and weak-configuration checks. The check ports (21, 22, 23, 25, 80, 443, 445, 3389, 3306, 5432, 6379, 27017, 389, 636, 8080, 8443) are always included. |
 | `tls-only` | Discovery, then the TLS checks on every open port that is not a known plain-text protocol. |
+| `web` | Decision 15 (web scans, `POST /api/v1/vulnerability/web-scans`): discovery, then only the HTTP and HTTPS ports (`WebPorts`), and on each the HTTP checks below. HTTPS uses the leaf certificate the handshake presented, pinned. GET only, no body, no credentials, no cookies, a fixed list of paths: no exploits, no fuzzing, no credential guessing. The server banner's CPE goes through the CPE to CVE matcher as for `standard`. |
 
 ### Checks and findings
 
@@ -130,6 +131,12 @@ The server adds the following:
 | `http.default_page` (nginx, Apache, IIS, Tomcat default pages) | exposure | low |
 | `http.exposed_git`, `http.exposed_dotenv`, `http.actuator_env` | exposure | high |
 | `http.server_status`, `http.tomcat_manager`, `http.phpmyadmin` | exposure | medium |
+| `http.directory_listing` (directory index on `/`) | misconfiguration | medium |
+| `http.outdated_server` (nginx < 1.24, Apache httpd < 2.4, IIS < 10, lighttpd < 1.4, Jetty < 10) | misconfiguration | medium |
+| `http.jenkins_script_console` (`/script` without sign-in), `http.jupyter_open` (`/tree` without token) | exposure | critical |
+| `http.actuator_heapdump` (`/actuator` lists `heapdump`; the dump itself is never requested) | exposure | high |
+| `http.jenkins` (`X-Jenkins`), `http.kibana` (`kbn-*` headers), `http.webmin` (`MiniServ`), `http.solr_admin` | exposure | medium |
+| `http.grafana` (`/api/health`), `http.wordpress_login` | exposure | low |
 | `smb.v1_enabled` (SMB1-only NEGOTIATE accepted) | misconfiguration | high |
 | `smb.signing_not_required` | misconfiguration | medium |
 | `rdp.nla_not_required` (TLS without CredSSP; high if standard RDP security is accepted) | misconfiguration | medium / high |
