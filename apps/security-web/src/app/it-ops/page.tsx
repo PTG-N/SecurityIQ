@@ -513,20 +513,20 @@ function JobsTab({ can }: { can: Can }) {
           <div className="md:col-span-2"><label className={labelCls} htmlFor="job-dev">Device id</label><input id="job-dev" className={input} value={device} onChange={(e) => setDevice(e.target.value.trim())} /></div>
           <div><label className={labelCls} htmlFor="job-id">Job</label><select id="job-id" className={input} value={jobId} onChange={(e) => setJobId(e.target.value)}>
             {(cat.data?.items ?? []).map((j: any) => <option key={j.id} value={j.id}>{j.title}</option>)}</select></div>
-          <button className={btnPrimary} disabled={!device || !can(ITOPS_CAP.liveQuery) || act.isPending}
-            onClick={() => act.mutate({ path: `${IT.endpoints}/${encodeURIComponent(device)}/agent-jobs`, body: { job_id: jobId } }, { onSuccess: (d: any) => setJobKey(d.jobKey) })}>Queue job</button>
+          <button className={btnPrimary} disabled={!device || !can('agent_command:issue') || act.isPending}
+            onClick={() => act.mutate({ path: `${IT.endpoints}/${encodeURIComponent(device)}/agent-jobs`, body: { type: 'RUN_APPROVED_QUERY', params: { queryId: jobId } } }, { onSuccess: (d: any) => setJobKey(d.jobId) })}>Queue job</button>
         </div>
-        {!can(ITOPS_CAP.liveQuery) && <p className="text-xs text-slate-500 mt-2">Queuing a job needs endpoint:live_query.</p>}
+        {!can('agent_command:issue') && <p className="text-xs text-slate-500 mt-2">Queuing a job needs agent_command:issue; reading results needs endpoint:live_query.</p>}
         <ErrorText error={act.error} />
       </Card>
       {hist.data && (
         <Card title={`Jobs on ${device}`}>
           {hist.data.items.length === 0 ? <Empty message="No jobs for this device." /> : (
-            <table className="w-full text-sm"><thead><tr className="text-left text-slate-500"><th className={th}>Job</th><th className={th}>State</th><th className={th}>Rows</th><th className={th}>Requested</th><th /></tr></thead>
+            <table className="w-full text-sm"><thead><tr className="text-left text-slate-500"><th className={th}>Job</th><th className={th}>State</th><th className={th}>Detail</th><th className={th}>Issued</th><th /></tr></thead>
               <tbody>{hist.data.items.map((j: any) => (
-                <tr key={j.jobKey} className="border-t border-slate-100"><td className={td}><button className="text-sky-700 hover:underline" onClick={() => setJobKey(j.jobKey)}>{j.jobId}</button>
-                  <div className="mono text-xs text-slate-400">{j.jobKey}</div></td><td className={td}><Pill>{j.state}</Pill></td><td className={td}>{j.rowCount ?? '—'}</td><td className={td}>{fmtTime(j.requestedAt)}</td>
-                  <td className={td}>{j.state === 'pending' && can(ITOPS_CAP.liveQuery) && <button className={btn} onClick={() => act.mutate({ path: `${IT.jobs}/${j.jobKey}/cancel` })}>Cancel</button>}</td></tr>))}</tbody></table>)}
+                <tr key={j.jobId} className="border-t border-slate-100"><td className={td}><button className="text-sky-700 hover:underline" onClick={() => setJobKey(j.jobId)}>{j.params?.queryId ?? j.type}</button>
+                  <div className="mono text-xs text-slate-400">{j.jobId}</div></td><td className={td}><Pill>{j.status}</Pill></td><td className={td}>{j.detail ?? ''}</td><td className={td}>{fmtTime(j.issuedAt)}</td>
+                  <td className={td}>{j.status === 'queued' && can(ITOPS_CAP.liveQuery) && <button className={btn} onClick={() => act.mutate({ path: `${IT.jobs}/${j.jobId}/cancel` })}>Cancel</button>}</td></tr>))}</tbody></table>)}
         </Card>)}
       {result.data && (
         <Card title={`Result ${result.data.jobKey}: ${result.data.state}`}>

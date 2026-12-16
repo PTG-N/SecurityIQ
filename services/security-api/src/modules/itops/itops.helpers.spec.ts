@@ -159,7 +159,7 @@ describe('RBAC: every itops route requires an existing capability; device change
     }
   }
   it('has a capability on every handler', () => {
-    expect(routes.length).toBeGreaterThanOrEqual(63);
+    expect(routes.length).toBeGreaterThanOrEqual(61);
     for (const r of routes) expect([r.name, r.caps.length]).toEqual([r.name, 1]);
   });
   it('deploy routes need response:recommend, approval needs response:approve', () => {
@@ -169,7 +169,7 @@ describe('RBAC: every itops route requires an existing capability; device change
     expect(cap('SoftwareDeploymentController.deploy')).toBe('response:recommend');
     expect(cap('MaintenanceWindowController.approve')).toBe('response:approve');
     expect(cap('EndpointPostureController.scan')).toBe('endpoint:agent_manage');
-    expect(cap('EndpointViewsController.queueJob')).toBe('endpoint:live_query');
+    expect(cap('AgentJobsController.cancel')).toBe('endpoint:live_query');
   });
 });
 

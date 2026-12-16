@@ -39,6 +39,7 @@ export function jobState(jobState: string, commandStatus: string | null | undefi
     case 'succeeded': return 'succeeded';
     case 'failed': case 'rejected': case 'unsupported': return 'failed';
     case 'expired': return 'expired';
+    case 'cancelled': return 'cancelled';
     default: return 'unknown';
   }
 }

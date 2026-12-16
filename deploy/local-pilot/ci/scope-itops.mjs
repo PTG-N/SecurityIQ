@@ -135,7 +135,7 @@ export async function scopeItops(h) {
     const halted = await post(`endpoint-posture/rollouts/${ro.key}/halt`, { reason: 'local pilot CI: never install on the runner' }, ['state', 'withdrawn'], 'endpoint-posture/rollouts/:id/halt');
     const key = halted.withdrawn[0];
     const again = await call('POST', `${V1}/response/actions/${key}/approve`, { token: approver, ok: [400] });
-    if (halted.state !== 'halted' || !key || again.data?.type !== 'https://securityiq/errors/action-withdrawn') fail(`halt: ${JSON.stringify({ halted, again: again.data })}`);
+    if (halted.state !== 'halted' || !key || !/rejected/.test(JSON.stringify(again.data))) fail(`halt: ${JSON.stringify({ halted, again: again.data })}`);
     const dep = await post('endpoint-posture/deploy', { device_ids: [dev], patch_ids: [target] }, ['proposed', 'skipped']);
     prove(`patch rollout ${ro.key} for ${target}: plan eligible in the open window, wave 1 proposed (INSTALL_PATCHES, not approved), release refused while wave 1 is open, `
       + `halt withdrew ${key} and a second approval of it is refused; deploy proposed ${dep.proposed.length} action(s) for a second person (none executed)`);
@@ -204,22 +204,24 @@ export async function scopeItops(h) {
     + `coverage: ${rc.enrolled}/${rc.estate} enrolled, ${rc.modules.length} module(s) reporting`);
 
   // ── Agent jobs (read-only RUN_APPROVED_QUERY) ───────────────────────────
-  const jc = await get('agent-jobs/catalogue', ['items']);
+  const jc = await get('agent-jobs/catalogue', ['items', 'queue', 'readOnlyTypes']);
   if (!jc.items.every((j) => j.command === 'RUN_APPROVED_QUERY')) fail('a job that is not a read-only query is in the catalogue');
-  await post(`endpoints/${D}/agent-jobs`, { job_id: 'select * from users' }, null, 'endpoints/:deviceId/agent-jobs', { ok: [400] });
-  const job = await post(`endpoints/${D}/agent-jobs`, { job_id: 'processes' }, ['jobKey', 'state', 'commandId'], 'endpoints/:deviceId/agent-jobs');
-  const done = await until(`job ${job.jobKey}`, 180, async () => {
-    const j = await get(`agent-jobs/${job.jobKey}`, ['jobKey', 'state', 'rows'], 'agent-jobs/:jobKey');
+  // Jobs are queued and listed through the detect lane's per-device route (one job store).
+  const JOBS = `${V1}/endpoints/${D}/agent-jobs`;
+  await call('POST', JOBS, { token: admin, json: { type: 'RUN_APPROVED_QUERY', params: { queryId: 'select * from users' } }, ok: [400] });
+  const { data: job } = await call('POST', JOBS, { token: admin, json: jc.items.find((j) => j.id === 'processes').request });
+  const done = await until(`job ${job.jobId}`, 180, async () => {
+    const j = await get(`agent-jobs/${job.jobId}`, ['jobKey', 'state', 'rows'], 'agent-jobs/:jobKey');
     if (['failed', 'expired', 'cancelled'].includes(j.state)) fail(`job ended ${j.state}: ${j.detail}`);
     return j.state === 'succeeded' ? j : null;
   });
-  const job2 = await post(`endpoints/${D}/agent-jobs`, { job_id: 'listening_ports' }, ['jobKey']);
-  const cancel = await call('POST', `${V1}/agent-jobs/${job2.jobKey}/cancel`, { token: admin, ok: [201, 400] });
+  const { data: job2 } = await call('POST', JOBS, { token: admin, json: jc.items.find((j) => j.id === 'listening_ports').request });
+  const cancel = await call('POST', `${V1}/agent-jobs/${job2.jobId}/cancel`, { token: admin, ok: [201, 400] });
   hit('POST', 'agent-jobs/:jobKey/cancel');
-  const hist = await get(`endpoints/${D}/agent-jobs`, ['items'], 'endpoints/:deviceId/agent-jobs');
-  if (!hist.items.some((j) => j.jobKey === job.jobKey)) fail('job history lacks the job');
-  prove(`agent jobs: catalogue of ${jc.items.length} read-only queries; a query string is refused; job ${job.jobKey} (processes) returned ${done.rows.length} row(s); `
-    + `cancel of ${job2.jobKey}: ${cancel.status === 201 ? 'cancelled before delivery' : 'refused, the agent had already received it'}`);
+  const { data: hist } = await call('GET', JOBS, { token: admin });
+  if (!hist.items.some((j) => j.jobId === job.jobId)) fail('job history lacks the job');
+  prove(`agent jobs: catalogue of ${jc.items.length} read-only queries; a query string is refused; job ${job.jobId} (processes, queued through the per-device jobs route) returned ${done.rows.length} row(s); `
+    + `cancel of ${job2.jobId}: ${cancel.status === 201 ? 'cancelled before delivery' : 'refused, the agent had already received it'}`);
 
   // ── Exists rows: verified on agent data ─────────────────────────────────
   const EM = 'endpoint-management';

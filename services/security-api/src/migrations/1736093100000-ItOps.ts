@@ -15,7 +15,6 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * - itops_software_policy: software declared approved or unauthorized.
  * - itops_software_catalog: deployable entries over signed software packages.
  * - itops_sensor_rollout: tracked agent install requests (no remote execution).
- * - itops_agent_job: read-only agent jobs, each bound to one signed command.
  * - itops_assessment: IT hygiene assessment runs.
  *
  * ADDITIVE ONLY: new tables, each with FORCED row-level security. No existing
@@ -25,11 +24,11 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 const TABLES = [
   'itops_patch_catalogue', 'itops_patch_rollout', 'itops_maintenance_window', 'itops_eol_product',
   'itops_eol_sync', 'itops_software_policy', 'itops_software_catalog', 'itops_sensor_rollout',
-  'itops_agent_job', 'itops_assessment',
+  'itops_assessment',
 ];
 
-export class ItOps1736091400000 implements MigrationInterface {
-  name = 'ItOps1736091400000';
+export class ItOps1736093100000 implements MigrationInterface {
+  name = 'ItOps1736093100000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`
@@ -202,25 +201,6 @@ export class ItOps1736091400000 implements MigrationInterface {
         CONSTRAINT itops_sensor_rollout_source_ck CHECK (source IN ('network_scan','directory')),
         CONSTRAINT itops_sensor_rollout_size_ck CHECK (length(candidate_key) <= 256 AND length(note) <= 500)
       )`);
-
-    await q.query(`
-      CREATE TABLE itops_agent_job (
-        id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        tenant_id      uuid NOT NULL REFERENCES tenant(id),
-        job_key        text NOT NULL,
-        device_id      text NOT NULL,
-        job_id         text NOT NULL,
-        command_id     uuid,
-        state          text NOT NULL DEFAULT 'issued',
-        requested_by   text NOT NULL,
-        requested_at   timestamptz NOT NULL DEFAULT now(),
-        cancelled_by   text,
-        cancelled_at   timestamptz,
-        CONSTRAINT itops_agent_job_uk UNIQUE (tenant_id, job_key),
-        CONSTRAINT itops_agent_job_id_ck CHECK (job_id ~ '^[a-z0-9][a-z0-9._-]{0,63}$'),
-        CONSTRAINT itops_agent_job_state_ck CHECK (state IN ('issued','cancelled'))
-      )`);
-    await q.query(`CREATE INDEX itops_agent_job_device_ix ON itops_agent_job (tenant_id, device_id, requested_at DESC)`);
 
     await q.query(`
       CREATE TABLE itops_assessment (

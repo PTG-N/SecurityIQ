@@ -34,8 +34,8 @@ async function set(q: QueryRunner, values: string[]): Promise<void> {
 
 const union = (a: string[], b: string[]) => [...a, ...b.filter((v) => !a.includes(v))];
 
-export class AgentAssessPatchesCommand1736091300000 implements MigrationInterface {
-  name = 'AgentAssessPatchesCommand1736091300000';
+export class AgentAssessPatchesCommand1736093000000 implements MigrationInterface {
+  name = 'AgentAssessPatchesCommand1736093000000';
 
   public async up(q: QueryRunner): Promise<void> {
     await set(q, union(ALL_AGENT_COMMAND_TYPES_ITOPS, await current(q)));

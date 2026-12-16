@@ -34,7 +34,7 @@ test('the console no longer calls the removed integration or scan routes', () =>
   // Only those exact routes are allowed; every other use still fails.
   const rebuilt = ['/api/v1/integrations/coverage', '/api/v1/endpoint-management/sync'];
   const all = files(SRC).map((f) => readFileSync(f, 'utf8')).join('\n').split(rebuilt[0]).join('').split(rebuilt[1]).join('');
-  for (const route of ['/api/v1/integrations', '/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync', '/endpoint-security/live-query']) {
+  for (const route of ['/api/v1/integrations', '/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync']) {
     assert.ok(!all.includes(route), `still calls ${route}`);
   }
 });

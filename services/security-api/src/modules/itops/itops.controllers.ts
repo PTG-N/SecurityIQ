@@ -253,8 +253,7 @@ export class SensorRolloutController {
 @ApiTags('endpoints')
 @Controller('api/v1')
 export class EndpointViewsController {
-  constructor(private readonly fleet: FleetOpsService, private readonly hygiene: HygieneService, private readonly jobs: AgentJobsService,
-    private readonly ctx: TenantContext) {}
+  constructor(private readonly fleet: FleetOpsService, private readonly hygiene: HygieneService, private readonly ctx: TenantContext) {}
 
   @Get('endpoints/config-baselines') @Requires('endpoint:read')
   configBaselines(@CurrentUser() p: Principal) { return this.fleet.configBaselines(this.ctx.manager, p.tenantId); }
@@ -267,15 +266,6 @@ export class EndpointViewsController {
 
   @Get('endpoints/:deviceId/360') @Requires('endpoint:read')
   e360(@CurrentUser() p: Principal, @Param('deviceId') id: string) { return this.fleet.endpoint360(this.ctx.manager, p.tenantId, id); }
-
-  @Get('endpoints/:deviceId/agent-jobs') @Requires('endpoint:read')
-  jobHistory(@CurrentUser() p: Principal, @Param('deviceId') id: string, @Query() q: Q) { return this.jobs.history(this.ctx.manager, p.tenantId, id, q); }
-
-  @Post('endpoints/:deviceId/agent-jobs') @Requires('endpoint:live_query')
-  @ApiOperation({ summary: 'Queue a read-only job {job_id} from the catalogue (RUN_APPROVED_QUERY)' })
-  queueJob(@CurrentUser() p: Principal, @Param('deviceId') id: string, @Body() b: unknown) {
-    return this.jobs.queue(this.ctx.manager, p.tenantId, p.userId, id, obj(b));
-  }
 
   @Get('endpoint-security/endpoints/:deviceId/usb-history') @Requires('endpoint:read')
   usb(@CurrentUser() p: Principal, @Param('deviceId') id: string, @Query() q: Q) { return this.fleet.usbHistory(this.ctx.manager, p.tenantId, id, q); }
@@ -297,7 +287,7 @@ export class AgentJobsController {
   catalogue() { return this.svc.catalogue(); }
 
   @Get(':jobKey') @Requires('endpoint:live_query')
-  get(@CurrentUser() p: Principal, @Param('jobKey') key: string) { return this.svc.get(this.ctx.manager, p.tenantId, key, true); }
+  get(@CurrentUser() p: Principal, @Param('jobKey') key: string) { return this.svc.get(this.ctx.manager, p.tenantId, key); }
 
   @Post(':jobKey/cancel') @Requires('endpoint:live_query')
   cancel(@CurrentUser() p: Principal, @Param('jobKey') key: string) { return this.svc.cancel(this.ctx.manager, p.tenantId, p.userId, key); }

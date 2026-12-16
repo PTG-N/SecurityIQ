@@ -12,6 +12,18 @@
 # is baked in.
 
 ARG NODE_IMAGE=node:22-bookworm-slim
+ARG GO_IMAGE=golang:1.24-bookworm
+
+# siq-filescan: the agent's own prevent engine as a fixed-argument CLI, for
+# scanning uploaded files on the server (decision 15, docs/agent/scope/detect.md).
+# Standard-library Go only; no module download.
+FROM ${GO_IMAGE} AS filescan
+WORKDIR /src
+COPY agent/securityiq-agent/go.mod agent/securityiq-agent/go.sum ./
+COPY agent/securityiq-agent/cmd/filescan/ cmd/filescan/
+COPY agent/securityiq-agent/internal/ internal/
+ENV CGO_ENABLED=0 GOFLAGS=-trimpath GOTOOLCHAIN=local
+RUN go build -ldflags "-s -w" -o /out/siq-filescan ./cmd/filescan
 
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
@@ -39,6 +51,7 @@ COPY apps/security-web/package.json apps/security-web/
 RUN npm ci --no-audit --no-fund --omit=dev --workspace @securityiq/api --include-workspace-root \
  && npm cache clean --force
 COPY --from=build /app/services/security-api/dist services/security-api/dist
+COPY --from=filescan /out/siq-filescan /usr/local/bin/siq-filescan
 # Writable data (filesystem storage backend, rotated dev keys) lives in /data.
 RUN mkdir -p /data && chown node:node /data
 USER node

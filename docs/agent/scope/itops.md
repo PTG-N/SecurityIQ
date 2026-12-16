@@ -15,7 +15,7 @@ several controllers). Console: `apps/security-web/src/app/it-ops/`. CI:
 
 | What | Why | Where |
 | --- | --- | --- |
-| Command `ASSESS_PATCHES` (no parameters, no approval, read-only) | "Scan endpoint for pending updates" needs an on-demand assessment; the patch module only assessed on its schedule. It answers `accepted`, runs one assessment (`patch_status` with `reason: "on_demand"`) and completes with the counts. Refused while an install runs. Contract change in its own commit (Go catalogue, proto value 29, CONTRACTS.md, server mirror, CHECK migration). | `internal/command`, `internal/modules/patch` |
+| Command `ASSESS_PATCHES` (no parameters, no approval, read-only) | "Scan endpoint for pending updates" needs an on-demand assessment; the patch module only assessed on its schedule. It answers `accepted`, runs one assessment (`patch_status` with `reason: "on_demand"`) and completes with the counts. Refused while an install runs. Contract change in its own commit (Go catalogue, proto value 30 (29 is SCAN_DEVICE, detect lane), CONTRACTS.md, server mirror, CHECK migration). | `internal/command`, `internal/modules/patch` |
 | Posture table `hardware` | Asset inventory needs manufacturer, model, serial, CPU, cores and memory; `system_info` had only OS facts. Read-only: Windows one fixed CIM query (no input), Linux `/sys/class/dmi/id` and `/proc`, macOS `sysctl`. Sent in the posture snapshot like every other table. | `internal/collect` |
 
 Users and local administrators need no new table: the posture snapshot
@@ -29,8 +29,7 @@ already carries `logged_in_users` and `local_admins` on all three platforms.
 `itops_eol_product` + `itops_eol_sync` (software end-of-life feed),
 `itops_software_policy` (approved / unauthorized declarations),
 `itops_software_catalog` (deployable catalogue entries over signed packages),
-`itops_sensor_rollout` (pilot install requests), `itops_agent_job` (read-only
-agent jobs), `itops_assessment` (last IT hygiene assessment run).
+`itops_sensor_rollout` (pilot install requests), `itops_assessment` (last IT hygiene assessment run).
 
 ## Endpoints
 
@@ -138,21 +137,16 @@ a device that has no agent. Honest design:
 ### Agent jobs (`/api/v1/agent-jobs`)
 
 Typed, read-only jobs mapped onto the `collect` module's `RUN_APPROVED_QUERY`
-(no approval, catalogue ids only, never SQL). The job catalogue is the fixed
-list of query ids (`proposals/collect-policy-and-catalogue.md` §2) with their
-platforms. A job is a row in `itops_agent_job` bound to one signed command.
+(no approval, catalogue ids only, never SQL). One job store: a job is the
+signed `agent_command` row. The detect lane owns
+`GET|POST /api/v1/endpoints/:deviceId/agent-jobs` (queue and device history,
+read-only command types); this lane adds:
 
 | Endpoint | Behaviour |
 | --- | --- |
-| `GET catalogue` | the query ids, title, platforms, default row cap |
-| `POST /api/v1/endpoints/:deviceId/agent-jobs` | queue one job (`endpoint:live_query`); issues the command now (it expires after 15 min if the device stays offline) |
-| `GET /api/v1/endpoints/:deviceId/agent-jobs` | the device's job history |
-| `GET :jobKey` | status and rows from the command result |
-| `POST :jobKey/cancel` | only while the command is still `queued` (not yet delivered): the command is closed as `expired` with "cancelled by operator", atomically |
-
-The two per-device routes are listed under the `detect` lane in
-`endpoints.tsv`; the coordinator assigned the agent-jobs set to this lane.
-The detect lane must not register them a second time.
+| `GET catalogue` | the query ids, title, platforms, row cap, and the exact request body to queue each |
+| `GET :jobKey` | the job (command id): state and rows from the command result |
+| `POST :jobKey/cancel` | only while the command is still `queued` (not delivered): closed as `cancelled`, atomically |
 
 ## Exists rows (verified, not rebuilt)
 

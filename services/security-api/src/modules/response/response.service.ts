@@ -11,6 +11,9 @@ import { ACTION_CATALOGUE, validateAction } from './action-catalogue';
 import { DispatcherService } from './dispatcher.service';
 import { GateContext, evaluateDecisionGates } from './decision-gates';
 
+/** Statuses after which an action never runs (decision 15: reject and cancel). */
+export const CLOSED_STATUSES = ['rejected', 'cancelled'] as const;
+
 @Injectable()
 export class ResponseService {
   constructor(
@@ -92,9 +95,7 @@ export class ResponseService {
   async approve(principal: Principal, actionKey: string): Promise<ResponseAction> {
     return this.ctx.manager.transaction(async (manager) => {
       const action = await this.mustFind(manager, principal, actionKey);
-      // A withdrawn action (e.g. its staged patch rollout was halted) stays
-      // withdrawn: approving it again would undo the halt.
-      ResponseService.refuseRejected(action);
+      this.assertOpen(action);
 
       assertSeparationOfDuties(
         { id: action.actionKey, kind: 'response_action', createdBy: action.requestedBy },
@@ -137,7 +138,7 @@ export class ResponseService {
   async execute(principal: Principal, actionKey: string) {
     return this.ctx.manager.transaction(async (manager) => {
       const action = await this.mustFind(manager, principal, actionKey);
-      ResponseService.refuseRejected(action);
+      this.assertOpen(action);
       const ctx = await this.buildGateContext(principal, action);
       const decision = evaluateDecisionGates(ctx);
 
@@ -253,13 +254,13 @@ export class ResponseService {
     return { ...ctx, requesterCapabilities: [...(ctx.requesterCapabilities ?? [])] };
   }
 
-  /** A rejected (withdrawn) action can be neither approved nor executed; propose a new one instead. */
-  private static refuseRejected(action: ResponseAction): void {
-    if (action.status === 'rejected') {
-      throw new BadRequestException({
-        type: 'https://securityiq/errors/action-withdrawn', title: 'Action withdrawn', status: 400,
-        detail: `Action ${action.actionKey} was withdrawn${action.failureReason ? ` (${action.failureReason})` : ''}; propose a new action instead.`,
-      });
+  /**
+   * Decision 15: a rejected or cancelled action is closed; it cannot be
+   * approved or executed again (propose a new one). The gates are unchanged.
+   */
+  private assertOpen(action: ResponseAction): void {
+    if ((CLOSED_STATUSES as readonly string[]).includes(action.status)) {
+      throw new BadRequestException(`Action ${action.actionKey} is ${action.status}; propose a new action instead.`);
     }
   }
 

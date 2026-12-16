@@ -225,7 +225,8 @@ enum CommandType {
   REMOVE_FIREWALL_POLICY = 26;  // firewall: remove the managed rule set
   START_ASSIST_SESSION = 27;    // assist: ask the user to share their screen, view only, until params.endsAt (decision 14, batch D2)
   END_ASSIST_SESSION = 28;      // assist: end that session
-  ASSESS_PATCHES = 29;          // patch: one assessment now, read-only, no parameters (decision 15, itops)
+  SCAN_DEVICE = 29;             // prevent: on-demand quick or full scan, params.scope quick|full; roots chosen on the device (decision 15)
+  ASSESS_PATCHES = 30;          // patch: one assessment now, read-only, no parameters (decision 15, itops)
 }
 
 message Command {

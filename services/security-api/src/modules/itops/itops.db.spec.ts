@@ -75,7 +75,7 @@ describeDb('itops services (Postgres, forced RLS)', () => {
   const patch = new PatchService(audit, response, commands, policies);
   const windows = new MaintenanceWindowService(audit, policies);
   const software = new SoftwareDeploymentService(audit, response, policies);
-  const jobs = new AgentJobsService(audit, commands);
+  const jobs = new AgentJobsService(audit);
   const fleetOps = new FleetOpsService(audit, hygiene,
     { compliance: async () => [], device: async () => null } as any, { deviceStatus: async () => [] } as any,
     { tenantSigner: async () => ({}) } as any);
@@ -222,15 +222,21 @@ describeDb('itops services (Postgres, forced RLS)', () => {
     expect(st).toMatchObject({ installed: 1, requested: 0 });
   });
 
-  it('agent jobs: queue, cancel only before delivery', async () => {
-    const j = await inTenant(A, (m) => jobs.queue(m, A, 'u-admin', DEV, { job_id: 'processes' }));
-    expect(j.state).toBe('pending');
-    await expect(inTenant(A, (m) => jobs.queue(m, A, 'u-admin', DEV, { job_id: 'select * from users' }))).rejects.toThrow(/Unknown job/);
-    const c = await inTenant(A, (m) => jobs.cancel(m, A, 'u-admin', j.jobKey));
-    expect(c).toMatchObject({ state: 'cancelled', commandStatus: 'expired' });
-    const j2 = await inTenant(A, (m) => jobs.queue(m, A, 'u-admin', DEV, { job_id: 'users' }));
-    await inTenant(A, (m) => m.query(`UPDATE agent_command SET status = 'delivered' WHERE tenant_id = $1 AND id = $2`, [A, j2.commandId]));
-    await expect(inTenant(A, (m) => jobs.cancel(m, A, 'u-admin', j2.jobKey))).rejects.toThrow(/running/);
+  it('agent jobs: result of a read-only command; cancel only before delivery', async () => {
+    const c = await inTenant(A, (m) => commands.issueOperatorCommand(m, { tenantId: A, deviceId: DEV, type: 'RUN_APPROVED_QUERY', params: { queryId: 'processes' }, actor: 'u-admin' })) as any;
+    const j = await inTenant(A, (m) => jobs.get(m, A, c.id));
+    expect(j).toMatchObject({ state: 'pending', type: 'RUN_APPROVED_QUERY', rows: [] });
+    const x = await inTenant(A, (m) => jobs.cancel(m, A, 'u-admin', c.id));
+    expect(x).toMatchObject({ state: 'cancelled', commandStatus: 'cancelled' });
+    const c2 = await inTenant(A, (m) => commands.issueOperatorCommand(m, { tenantId: A, deviceId: DEV, type: 'RUN_APPROVED_QUERY', params: { queryId: 'users' }, actor: 'u-admin' })) as any;
+    await inTenant(A, (m) => m.query(`UPDATE agent_command SET status = 'succeeded', result = $3::jsonb WHERE tenant_id = $1 AND id = $2`,
+      [A, c2.id, JSON.stringify({ detail: 'ok', output: { rows: [{ username: 'alice' }], row_count: 1 } })]));
+    expect(await inTenant(A, (m) => jobs.get(m, A, c2.id))).toMatchObject({ state: 'succeeded', rowCount: 1, rows: [{ username: 'alice' }] });
+    await expect(inTenant(A, (m) => jobs.cancel(m, A, 'u-admin', c2.id))).rejects.toThrow(/succeeded/);
+    // A command that is not a read-only job is not a job.
+    const scan = await inTenant(A, (m) => commands.issueOperatorCommand(m, { tenantId: A, deviceId: DEV, type: 'ASSESS_PATCHES', params: {}, actor: 'u-admin' })) as any;
+    await expect(inTenant(A, (m) => jobs.get(m, A, scan.id))).rejects.toThrow(/No read-only agent job/);
+    await expect(inTenant(B, (m) => jobs.get(m, B, c2.id))).rejects.toThrow(/No read-only agent job/);
   });
 
   it('another tenant sees none of it', async () => {

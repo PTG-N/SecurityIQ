@@ -63,6 +63,10 @@ export class IncidentViewService {
       where: { tenantId: principal.tenantId, detectionKey },
     });
     if (!detection) {
+      // Decision 15: an agent detection (prevent: hash sets, YARA, canaries)
+      // is a security_event, keyed by its event_key.
+      const agentContext = await this.agentDetectionContext(principal, detectionKey);
+      if (agentContext) return agentContext;
       throw new NotFoundException({
         type: 'https://securityiq/errors/unknown-detection',
         title: 'Detection not found', status: 404,
@@ -212,6 +216,57 @@ export class IncidentViewService {
   }
 
   /**
+   * Context for an agent detection (decision 15): the detection event itself,
+   * the device's other agent events in the window, its file, quarantine and
+   * response history, and the ATT&CK mapping the rule carries.
+   */
+  private async agentDetectionContext(principal: Principal, eventKey: string) {
+    const m = this.ctx.manager;
+    const ev = await m.findOne(SecurityEvent, {
+      where: { tenantId: principal.tenantId, eventKey, source: 'AGENT' as any, eventType: 'detection' },
+    });
+    if (!ev || !ev.deviceId) return null;
+    const window = this.windowAround(ev.occurredAt);
+    const [endpoint, events, actions, quarantines] = await Promise.all([
+      m.findOne(Endpoint, { where: { tenantId: principal.tenantId, deviceId: ev.deviceId } }),
+      this.eventsInWindow(principal.tenantId, ev.deviceId, window),
+      m.find(ResponseAction, { where: { tenantId: principal.tenantId, targetId: ev.deviceId }, order: { requestedAt: 'DESC' }, take: 25 }),
+      m.query(`SELECT outcome, quarantine_id, file_path, file_hash, error, occurred_at FROM agent_auto_quarantine
+                WHERE tenant_id = $1 AND device_id = $2 AND detection_event_key = $3`, [principal.tenantId, ev.deviceId, eventKey]),
+    ]);
+    const processes = await this.processesFor(principal.tenantId, ev.deviceId, null);
+    const meta = ((ev.metadata ?? {}) as any).agent ?? {};
+    return {
+      detection: {
+        detectionKey: ev.eventKey, origin: 'agent', module: meta.module ?? null, name: ev.ruleDescription ?? ev.ruleId, ruleId: ev.ruleId,
+        severity: ev.severity, detectedAt: ev.occurredAt, file: ev.filePath ? { path: ev.filePath, sha256: ev.fileHash } : null,
+        process: meta.process ?? null, findings: (ev.rawEvent as any)?.findings ?? [], trigger: (ev.rawEvent as any)?.trigger ?? null,
+        autoQuarantine: (ev.rawEvent as any)?.auto_quarantine ?? null,
+        recommendedAction: (ev.rawEvent as any)?.recommended_action ?? null,
+        confidenceNote: 'An agent detection is a signature, rule or heuristic match on the device; it carries no confidence score.',
+      },
+      endpoint: endpoint ? {
+        deviceId: endpoint.deviceId, hostname: endpoint.hostname, platform: endpoint.platform,
+        osVersion: endpoint.osVersion ?? DATA_NOT_AVAILABLE, businessCriticality: endpoint.businessCriticality,
+        identityConfidence: endpoint.identityConfidence, confidenceBand: endpoint.confidenceBand, lastSeenAt: endpoint.lastSeenAt,
+      } : null,
+      processTree: processes.tree,
+      processNote: processes.note,
+      network: events.filter((e) => e.destinationIp || e.sourceIp).map((e) => ({
+        at: e.occurredAt, process: e.processName ?? DATA_NOT_AVAILABLE, destinationIp: e.destinationIp ?? DATA_NOT_AVAILABLE,
+        destinationPort: e.destinationPort ?? DATA_NOT_AVAILABLE, eventType: e.eventType })),
+      files: events.filter((e) => e.filePath).map((e) => ({ at: e.occurredAt, path: e.filePath, hash: e.fileHash ?? DATA_NOT_AVAILABLE, eventType: e.eventType })),
+      mitre: await this.mitreFor(ev.mitreTechnique),
+      relatedEvents: events.slice(0, 100),
+      quarantines,
+      responseActions: actions.map((a) => ({ actionKey: a.actionKey, actionType: a.actionType, status: a.status, requestedAt: a.requestedAt,
+        executedAt: a.executedAt, outcome: a.outcome })),
+      window: { from: window.from, to: window.to },
+      dataState: 'LIVE',
+    };
+  }
+
+  /**
    * The process tree for one endpoint (Phase 7).
    *
    * Roots are processes whose parent was not itself observed. That is the
@@ -264,6 +319,10 @@ export class IncidentViewService {
     });
 
     if (!rows.length) {
+      // Decision 15: no posture process table yet; build the tree from the
+      // agent's process_start / process_exit telemetry instead.
+      const fromTelemetry = await this.processesFromTelemetry(tenantId, deviceId);
+      if (fromTelemetry.tree.length) return fromTelemetry;
       return {
         tree: [],
         note: processChain?.length
@@ -311,6 +370,40 @@ export class IncidentViewService {
         ? `${orphans} process(es) have a parent that was never observed. Those branches are rooted `
           + 'where collection began, not where execution began.'
         : null,
+    };
+  }
+
+  /** Process tree from the last 24 h of agent process telemetry (still-running processes only). */
+  private async processesFromTelemetry(tenantId: string, deviceId: string): Promise<{ tree: ProcessNode[]; note: string | null }> {
+    const rows: any[] = await this.ctx.manager.query(
+      `SELECT event_type, occurred_at, process_name, process_path, command_line, user_name, file_hash,
+              metadata -> 'agent' -> 'process' AS process
+         FROM security_event WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT'
+          AND event_type IN ('process_start', 'process_exit') AND occurred_at >= now() - interval '24 hours'
+        ORDER BY occurred_at ASC LIMIT 5000`, [tenantId, deviceId]);
+    const nodes = new Map<number, ProcessNode>();
+    for (const r of rows ?? []) {
+      const p = typeof r.process === 'string' ? JSON.parse(r.process) : (r.process ?? {});
+      const pid = Number(p.pid);
+      if (!Number.isInteger(pid)) continue;
+      if (r.event_type === 'process_exit') { nodes.delete(pid); continue; }
+      const at = new Date(r.occurred_at).toISOString();
+      nodes.set(pid, {
+        pid, ppid: Number.isInteger(Number(p.ppid)) ? Number(p.ppid) : null, name: r.process_name ?? String(pid),
+        path: r.process_path ?? DATA_NOT_AVAILABLE, commandLine: r.command_line ?? DATA_NOT_AVAILABLE, user: r.user_name ?? DATA_NOT_AVAILABLE,
+        hash: r.file_hash ?? DATA_NOT_AVAILABLE, startTime: p.process_start_time ?? at, endpoint: deviceId,
+        parentKnown: false, firstObservedAt: at, lastObservedAt: at, children: [],
+      });
+    }
+    const roots: ProcessNode[] = [];
+    for (const node of nodes.values()) {
+      const parent = node.ppid !== null ? nodes.get(node.ppid) : undefined;
+      if (parent && parent.pid !== node.pid) { node.parentKnown = true; parent.children.push(node); } else roots.push(node);
+    }
+    return {
+      tree: roots.sort((a, b) => a.pid - b.pid),
+      note: nodes.size ? 'Built from the agent\'s process_start and process_exit telemetry of the last 24 hours: processes started '
+        + 'earlier are not shown, and roots are where the window begins.' : null,
     };
   }
 

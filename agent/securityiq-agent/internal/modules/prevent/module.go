@@ -112,7 +112,9 @@ func New() *Module {
 func (m *Module) Name() string     { return Name }
 func (m *Module) Supported() error { return nil }
 
-func (m *Module) Handles() []command.Type { return []command.Type{command.ScanPath} }
+func (m *Module) Handles() []command.Type {
+	return []command.Type{command.ScanPath, command.ScanDevice}
+}
 
 // Health reports the module's state.
 func (m *Module) Health() module.Health {
@@ -490,8 +492,11 @@ func (m *Module) runScanOpts(ctx context.Context, root, trigger, commandID strin
 func (m *Module) Execute(ctx context.Context, c command.Command) command.Result {
 	res := command.Result{CommandID: c.ID, Type: c.Type, Module: Name}
 	defer func() { res.FinishedAt = m.now().UTC() }()
+	if c.Type == command.ScanDevice {
+		return m.executeScanDevice(c)
+	}
 	if c.Type != command.ScanPath {
-		res.Status, res.Detail = command.Unsupported, "prevent handles only SCAN_PATH"
+		res.Status, res.Detail = command.Unsupported, "prevent handles only SCAN_PATH and SCAN_DEVICE"
 		return res
 	}
 	m.mu.Lock()

@@ -54,8 +54,13 @@ const (
 	RunApprovedQuery Type = "RUN_APPROVED_QUERY" // query id from the approved catalogue, never SQL text
 	CollectArtefact  Type = "COLLECT_ARTEFACT"   // artefact id from the approved catalogue
 	ScanPath         Type = "SCAN_PATH"
-	InstallPatches   Type = "INSTALL_PATCHES" // patch ids from the approved catalogue
-	RefreshPolicy    Type = "REFRESH_POLICY"
+	// ScanDevice runs an on-demand quick or full scan whose roots the
+	// device chooses from its own signed prevent policy (decision 15):
+	// scope "quick" (drop locations) or "full" (schedule paths, else every
+	// local fixed volume). No path is ever sent.
+	ScanDevice     Type = "SCAN_DEVICE"
+	InstallPatches Type = "INSTALL_PATCHES" // patch ids from the approved catalogue
+	RefreshPolicy  Type = "REFRESH_POLICY"
 
 	// Software from the approved, signed package catalogue (decision 4).
 	InstallSoftware   Type = "INSTALL_SOFTWARE"
@@ -180,8 +185,11 @@ var catalogue = map[Type]Spec{
 	RunApprovedQuery: {Type: RunApprovedQuery, Params: []Param{{"queryId", KindCatalogID, true}}},
 	CollectArtefact:  {Type: CollectArtefact, NeedsApproval: true, Params: []Param{{"artefactId", KindCatalogID, true}}},
 	ScanPath:         {Type: ScanPath, Params: []Param{{"path", KindLocalPath, true}}},
-	InstallPatches:   {Type: InstallPatches, NeedsApproval: true, Params: []Param{{"patchIds", KindIDList, true}}},
-	RefreshPolicy:    {Type: RefreshPolicy},
+	// scope is "quick" or "full" (ScanScopes); prevent refuses anything else.
+	// Read-only like SCAN_PATH, so no approval.
+	ScanDevice:     {Type: ScanDevice, Params: []Param{{"scope", KindCatalogID, true}}},
+	InstallPatches: {Type: InstallPatches, NeedsApproval: true, Params: []Param{{"patchIds", KindIDList, true}}},
+	RefreshPolicy:  {Type: RefreshPolicy},
 
 	// softwareId is a catalogue id; the package itself is a signed artefact.
 	// No installer path, URL or command line is ever sent (rule 1).
@@ -246,6 +254,9 @@ var catalogue = map[Type]Spec{
 	// package manager is asked is the patch module's own choice.
 	AssessPatches: {Type: AssessPatches},
 }
+
+// ScanScopes are the SCAN_DEVICE scopes (decision 15).
+var ScanScopes = []string{"quick", "full"}
 
 // Lookup returns the spec for t.
 func Lookup(t Type) (Spec, bool) {
