@@ -127,7 +127,8 @@ export class PerimeterService {
     const policy = await this.policies.publish(m, tenantId, actor, sections, group);
     await this.audit.append(m, { tenantId, actor, action: 'perimeter.webfilter_published', targetType: 'agent_policy', targetId: String(policy.version),
       payload: { deviceGroup: group, block: lists.block_domains.length, allow: lists.allow_domains.length, categories: lists.blocked_categories.length } });
-    return { version: String(policy.version), device_group: group, webfilter: section };
+    return { version: String(policy.version), device_group: group, webfilter: section,
+      note: 'block_domains, allow_domains and blocked_categories are replaced by the enabled web and DNS rules; every other webfilter key is kept.' };
   }
 
   async rpz(m: EntityManager, tenantId: string) {

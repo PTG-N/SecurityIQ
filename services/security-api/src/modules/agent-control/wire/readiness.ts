@@ -210,9 +210,12 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 14 D2: remote assistance.
   { name: '1736083000000-AgentAssistCommands', marker: `${checkMentions('agent_command', 'START_ASSIST_SESSION')} AND ${checkMentions('response_action', 'START_ASSIST_SESSION')}` },
   { name: '1736084000000-AssistSessions', marker: `to_regclass('public.assist_session') IS NOT NULL AND to_regclass('public.assist_relay') IS NOT NULL AND to_regclass('public.assist_setting') IS NOT NULL` },
+  // Decision 15, detect lane: SCAN_DEVICE, detect tables and the `cancelled` command status.
+  { name: '1736091000000-AgentScanDeviceCommand', marker: checkMentions('agent_command', 'SCAN_DEVICE') },
+  { name: '1736092000000-DetectLane', marker: `to_regclass('public.detect_av_scan') IS NOT NULL AND to_regclass('public.detect_telemetry_profile') IS NOT NULL AND ${checkMentions('agent_command', 'cancelled')}` },
   // Decision 15: endpoint DLP commands and the perimeter and DLP tables.
-  { name: '1736086000000-AgentDlpCommands', marker: checkMentions('agent_command', 'APPLY_DLP_POLICY') },
-  { name: '1736087000000-PerimeterDlp', marker: `to_regclass('public.perimeter_rule') IS NOT NULL AND to_regclass('public.dlp_rollout') IS NOT NULL` },
+  { name: '1736093000000-AgentDlpCommands', marker: checkMentions('agent_command', 'APPLY_DLP_POLICY') },
+  { name: '1736094000000-PerimeterDlp', marker: `to_regclass('public.perimeter_rule') IS NOT NULL AND to_regclass('public.dlp_rollout') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

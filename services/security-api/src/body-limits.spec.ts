@@ -96,11 +96,21 @@ describe('SR-15 body limits: the plan per route', () => {
     expect(bodyPlanFor('GET', '/api/v1/agent-control/admin/policies', OFF)).toMatchObject({ limitBytes: DEFAULT_JSON_LIMIT_BYTES });
     expect(bodyPlanFor('POST', '/api/v1/agent/report', ON)).toMatchObject({ parse: 'json', limitBytes: V1_AGENT_REPORT_LIMIT_BYTES });
     expect(bodyPlanFor('POST', '/api/v1/agent/report', OFF)).toMatchObject({ parse: 'none' });
-    expect(largerLimitRoutes(OFF)).toEqual([{ route: 'POST /api/v1/agent-control/admin/policies', limitBytes: 1024 * 1024 }]);
+    const upload = { route: 'POST /api/v1/endpoint-security/malware/scans', limitBytes: 8 * 1024 * 1024 };
+    expect(largerLimitRoutes(OFF)).toEqual([{ route: 'POST /api/v1/agent-control/admin/policies', limitBytes: 1024 * 1024 }, upload]);
     expect(largerLimitRoutes(ON)).toEqual([
       { route: 'POST /api/v1/agent-control/admin/policies', limitBytes: 1024 * 1024 },
+      upload,
       { route: 'POST /api/v1/agent/report', limitBytes: 5 * 1024 * 1024 },
     ]);
+  });
+
+  it('decision 15: 8 MiB for upload scans; the agent telemetry ingest is read by its guard', () => {
+    expect(bodyPlanFor('POST', '/api/v1/endpoint-security/malware/scans', OFF)).toMatchObject({ parse: 'json', limitBytes: 8 * 1024 * 1024 });
+    expect(bodyPlanFor('GET', '/api/v1/endpoint-security/malware/scans', OFF)).toMatchObject({ limitBytes: DEFAULT_JSON_LIMIT_BYTES });
+    expect(bodyPlanFor('POST', '/api/v1/endpoint-security/av/scans', OFF)).toMatchObject({ limitBytes: DEFAULT_JSON_LIMIT_BYTES });
+    expect(bodyPlanFor('POST', '/api/v1/agent/telemetry', OFF)).toMatchObject({ parse: 'none' });
+    expect(bodyPlanFor('POST', '/api/v1/agent/telemetry', ON)).toMatchObject({ parse: 'none' });
   });
 });
 
@@ -113,7 +123,7 @@ describe('SR-15 body limits: the middleware', () => {
     run(mw, 'POST', '/api/v1/agent-control/admin/policies', '{}');
     expect(built.length).toBe(n);
     expect(built.filter((b) => b.kind === 'json').map((b) => [b.limit, b.raw])).toEqual([
-      [256 * 1024, false], [64 * 1024, true], [1024 * 1024, false], [5 * 1024 * 1024, false],
+      [256 * 1024, false], [64 * 1024, true], [1024 * 1024, false], [8 * 1024 * 1024, false], [5 * 1024 * 1024, false],
     ]);
   });
 

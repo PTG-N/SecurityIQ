@@ -35,6 +35,10 @@ export async function netdataE2E(ctx) {
 
   // ── DNS security: rule -> webfilter -> device ──────────────────────────
   const name = 'netdata-blocked.siq-test.example';
+  // Publishing makes the rule tables the source of the device's lists, so the
+  // pilot's earlier hand-written entry (blocked.siq-test.example, which the
+  // isolation step checks later) becomes a rule first and stays one.
+  await call('POST', `${I}/dns-security/rules`, { token: admin, json: { rule_key: 'pilot-blocked', kind: 'domain', value: 'blocked.siq-test.example', action: 'block' } });
   await call('POST', `${I}/dns-security/rules`, { token: admin, json: { rule_key: 'e2e-dns-block', kind: 'domain', value: name, action: 'block' } });
   const { data: pubDns } = await call('POST', `${I}/dns-security/publish`, { token: admin, json: { device_group: GROUP } });
   await applied(pubDns.version, ['webfilter']);

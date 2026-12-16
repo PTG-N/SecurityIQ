@@ -6,7 +6,7 @@ verification is tracked in STATUS.md.
 | Incumbent | Function | SecurityIQ | Status |
 | --- | --- | --- | --- |
 | Falcon Insight (EDR) | Telemetry, detection, investigation, response | telemetry, prevent, respond, collect | Built |
-| Falcon Prevent (NGAV) | Malware prevention | prevent: signatures, YARA subset, archives, hash sets, auto-quarantine | Built. No ML model; no pre-execution block on macOS without ES |
+| Falcon Prevent (NGAV) | Malware prevention | prevent: signatures, YARA subset, archives, hash sets, auto-quarantine; on-demand quick/full/custom scans (`SCAN_DEVICE`, approved locations) and server-side upload scans with the same engine (decision 15, `scope/detect.md`) | Built. No ML model; no pre-execution block on macOS without ES |
 | Falcon Discover | Asset and app inventory | inventory, collect queries | Built |
 | Falcon Spotlight | Vulnerability management | CVE matching + network scanner | Built: CVE matching (batch V1: agent inventory vs OSV, NVD, MSRC, KEV) and network scanner (batch V2, docs/agent/SCANNER.md) |
 | Falcon Firewall Mgmt | Host firewall policy | `firewall` module: rule groups, default inbound action, audit mode, automatic rollback, drift and blocked-connection events; Host Firewall console with two-person rollouts (`HOST-FIREWALL.md`) | Built on `lane/hostfw` (batch F2). Proven on Linux in the local pilot; WFP on a disposable CI runner only; macOS pf not run. IP/CIDR rules only; program rules Windows only |

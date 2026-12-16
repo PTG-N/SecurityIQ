@@ -20,8 +20,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * never on dlp_settings or dlp_rollout. An index for the dlp_match and
  * netdetect detection queries.
  */
-export class PerimeterDlp1736087000000 implements MigrationInterface {
-  name = 'PerimeterDlp1736087000000';
+export class PerimeterDlp1736094000000 implements MigrationInterface {
+  name = 'PerimeterDlp1736094000000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`

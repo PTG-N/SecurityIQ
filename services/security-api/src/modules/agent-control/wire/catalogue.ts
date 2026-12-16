@@ -22,6 +22,7 @@ export type AgentCommandType =
   | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG'
   | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY'
   | 'START_ASSIST_SESSION' | 'END_ASSIST_SESSION'
+  | 'SCAN_DEVICE'
   | 'APPLY_DLP_POLICY' | 'REMOVE_DLP_POLICY';
 
 export type ParamKind =
@@ -156,6 +157,10 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
     params: [p('sessionId', 'catalog_id', true), p('relayId', 'catalog_id', true), p('technician', 'principal', true),
       p('reason', 'display_text', true), p('ticket', 'display_text', false), p('endsAt', 'unix_time', true)] },
   END_ASSIST_SESSION: { type: 'END_ASSIST_SESSION', needsApproval: false, reversible: false, params: [p('sessionId', 'catalog_id', true)] },
+  // Decision 15: on-demand quick or full scan; the device chooses the roots
+  // from its signed prevent policy. scope is one of SCAN_DEVICE_SCOPES.
+  SCAN_DEVICE: { type: 'SCAN_DEVICE', needsApproval: false, reversible: false,
+    params: [p('scope', 'catalog_id', true)] },
 };
 
 /** Issued only by the remote-assistance service (assist.service.ts), never on the generic command route. */
@@ -293,7 +298,14 @@ export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, num
   // The assist module answers `accepted` and completes when the session
   // ends (consent timeout plus at most 240 minutes of session).
   START_ASSIST_SESSION: 5 * 3600,
+  // Decision 15: prevent answers `accepted` and reports the totals when every
+  // root is done; the whole scan is bounded by prevent's limits.max_duration
+  // (at most 2 h by default), plus slack for a busy device.
+  SCAN_DEVICE: 3 * 3600,
 };
+
+/** Decision 15: the scopes SCAN_DEVICE accepts (Go command.ScanScopes). */
+export const SCAN_DEVICE_SCOPES = ['quick', 'full'] as const;
 
 /** The response actions the dispatcher may hand to an agent (server mode edr_delegate). */
 export const AGENT_RESPONSE_ACTIONS: AgentCommandType[] = [
@@ -408,6 +420,10 @@ export function validateAgentParams(type: string, params: Record<string, unknown
   }
   for (const name of Object.keys(params)) {
     if (!declared.has(name)) errors.push(`undeclared parameter "${name}"`);
+  }
+  if (type === 'SCAN_DEVICE' && typeof params.scope === 'string' && params.scope !== ''
+    && !(SCAN_DEVICE_SCOPES as readonly string[]).includes(params.scope)) {
+    errors.push(`parameter "scope": must be one of ${SCAN_DEVICE_SCOPES.join(', ')}`);
   }
   return errors;
 }

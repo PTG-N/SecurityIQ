@@ -336,6 +336,29 @@ func TestDLPCommandSpecs(t *testing.T) {
 	}
 }
 
+// Decision 15: SCAN_DEVICE takes only a scope id; no path, no approval.
+func TestScanDeviceSpec(t *testing.T) {
+	s, ok := Lookup(ScanDevice)
+	if !ok || s.NeedsApproval || s.Reversible || len(s.Params) != 1 || s.Params[0].Name != "scope" || !s.Params[0].Required {
+		t.Fatalf("SCAN_DEVICE spec: %+v", s)
+	}
+	for _, scope := range ScanScopes {
+		if err := checkParams(s, map[string]string{"scope": scope}); err != nil {
+			t.Errorf("scope %q refused: %v", scope, err)
+		}
+	}
+	for name, params := range map[string]map[string]string{
+		"missing": {},
+		"path":    {"scope": "full", "path": "/etc"},
+		"slash":   {"scope": "/etc"},
+		"space":   {"scope": "full scan"},
+	} {
+		if err := checkParams(s, params); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 // Remote assistance (decision 14 batch D2): START binds session, relay,
 // technician, reason and the hard end; END only ends; neither needs a
 // decision-gate approval at the agent (the user's consent is the gate).

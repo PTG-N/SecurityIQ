@@ -10,7 +10,7 @@ tables below. No proxy, resolver, IDS or DLP product sits behind any of them.
 | Part | Path |
 | --- | --- |
 | Server module (all `integrations/*` routes) | `services/security-api/src/modules/perimeter/` |
-| Migration | `services/security-api/src/migrations/1736090000000-PerimeterDlp.ts` (+ one command-type widening) |
+| Migration | `services/security-api/src/migrations/1736094000000-PerimeterDlp.ts` and `1736093000000-AgentDlpCommands.ts` |
 | Agent: network threat detection | `agent/securityiq-agent/internal/modules/netdetect/` (module `netdetect`) |
 | Agent: endpoint DLP | `agent/securityiq-agent/internal/modules/dlp/` (module `dlp`) |
 | Console | `apps/security-web/src/app/perimeter/`, `apps/security-web/src/app/data-protection/` |
@@ -25,8 +25,8 @@ tables below. No proxy, resolver, IDS or DLP product sits behind any of them.
    `ooxml`), `action` (`audit` | `blocked` | `block_failed`),
    `quarantine_id` (blocked only), `policy_sha256`. Never content, never a
    matched value or a snippet.
-2. Commands `APPLY_DLP_POLICY` (29, `policySha256`) and `REMOVE_DLP_POLICY`
-   (30) owned by `dlp` (rassist holds 27, 28). Policy alone only audits; the
+2. Commands `APPLY_DLP_POLICY` (30, `policySha256`) and `REMOVE_DLP_POLICY`
+   (30) owned by `dlp` (rassist holds 27, 28; detect holds 29). Policy alone only audits; the
    removable-media block is armed only by `APPLY_DLP_POLICY` for the exact
    section hash (the device-control pattern, rule 7). Issued only by the DLP
    enforcement rollout (two-person for more than one device).
@@ -53,7 +53,7 @@ that reason instead of over-blocking.
 | Endpoint | Data source / behaviour |
 | --- | --- |
 | `GET/POST web-gateway/rules`, `PATCH/DELETE web-gateway/rules/:id` | New table `perimeter_rule` (`surface = 'web'`): `domain`, `url` (host only) or `category`, `allow`/`block`, enabled. Audited |
-| `POST web-gateway/publish` (extra) | Compiles enabled web and DNS rules into the group's `webfilter` section (`block_domains`, `allow_domains`, `blocked_categories`), keeps every other key, publishes the next policy version |
+| `POST web-gateway/publish` (extra) | Compiles enabled web and DNS rules into the group's `webfilter` section (`block_domains`, `allow_domains`, `blocked_categories`; these three lists are replaced, so the rule tables are their only source), keeps every other key, publishes the next policy version |
 | `POST web-gateway/acl-check` | Decision for `{host, port, device_id?, user?}`: web rules first (allow wins over block, as on the agent), then the access app catalogue and rules evaluated as the gateway does (priority, groups, users, `require` against the device state). Answers `allow`/`deny` with the reason and rule. The gateway itself still decides locally from its signed document (fail closed when the control plane is unreachable); this route answers the same question on demand for operators and for a gateway device (agent-authenticated twin `POST web-gateway/gateway/acl-check`) |
 | `POST web-gateway/ingest/access-log` | Agent-authenticated, registered gateway devices only. Takes access-log records in the `access_connection` shape and stores them through the agent event pipeline (same validation). An operator token gets 401 |
 | `GET web-gateway/events` | `access_connection` events decided by a gateway plus `web_block` events with method `sni`/`connect` |

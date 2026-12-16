@@ -1,17 +1,17 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { ALL_AGENT_COMMAND_TYPES_DLP, DLP_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
+import { ALL_AGENT_COMMAND_TYPES_D2, SCAN_DEVICE_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
 
 /**
- * Decision 15 (docs/agent/scope/netdata.md): APPLY_DLP_POLICY and
- * REMOVE_DLP_POLICY join the closed agent command catalogue (dlp module; no
- * approval at the agent; issued only by the DLP enforcement rollout).
+ * Decision 15 (detect lane, docs/agent/scope/detect.md): SCAN_DEVICE joins
+ * the closed agent command catalogue (prevent module; on-demand quick or
+ * full scan whose roots the device chooses; no approval, read-only).
  *
- * ADDITIVE ONLY: the type CHECK is WIDENED from its CURRENT values, so a
- * type another lane added in parallel (remote assistance) stays. Still no
+ * ADDITIVE ONLY: the type CHECK is WIDENED with every known type plus the
+ * constraint's CURRENT values (other lanes widen it in parallel). Still no
  * RUN_COMMAND.
  */
-export class AgentDlpCommands1736086000000 implements MigrationInterface {
-  name = 'AgentDlpCommands1736086000000';
+export class AgentScanDeviceCommand1736091000000 implements MigrationInterface {
+  name = 'AgentScanDeviceCommand1736091000000';
 
   private async current(q: QueryRunner): Promise<string[]> {
     const rows = await q.query(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
@@ -31,12 +31,12 @@ export class AgentDlpCommands1736086000000 implements MigrationInterface {
 
   public async up(q: QueryRunner): Promise<void> {
     const values = await this.current(q);
-    await this.set(q, [...ALL_AGENT_COMMAND_TYPES_DLP, ...values.filter((v) => !ALL_AGENT_COMMAND_TYPES_DLP.includes(v))]);
+    const want = [...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES];
+    await this.set(q, [...want, ...values.filter((v) => !want.includes(v))]);
   }
 
   public async down(q: QueryRunner): Promise<void> {
-    // Narrowing back fails while rows use the new types; that is intended.
     const values = await this.current(q);
-    await this.set(q, values.filter((v) => !DLP_COMMAND_TYPES.includes(v)));
+    await this.set(q, values.filter((v) => !SCAN_DEVICE_COMMAND_TYPES.includes(v)));
   }
 }
