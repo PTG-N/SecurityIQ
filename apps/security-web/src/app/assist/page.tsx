@@ -7,6 +7,7 @@ import { Card, Empty, Loading } from '@/components/ui';
 import { useCaps } from '@/components/fleet/FleetShell';
 import { ErrorText, Notice, QueryState, StatusPill, btn, btnDanger, btnPrimary, input, labelCls } from '@/components/fleet/parts';
 import { CAP, formatTime } from '@/lib/fleet-core';
+import { ApiError } from '@/lib/api';
 import { ASSIST, type AssistSession, assist, sessionState, sharedSeconds } from '@/lib/assist';
 
 /**
@@ -151,7 +152,14 @@ function Viewer({ id, onClose }: { id: string; onClose: () => void }) {
           if (f.state === 'ended' || ['ended', 'declined', 'failed', 'cancelled', 'rejected'].includes(f.status)) break;
           setError(null);
         } catch (e) {
-          setError(e);
+          // 503 until the relay has polled the signed document that names
+          // this session (a few seconds after it was issued): not an error.
+          if (e instanceof ApiError && e.status === 503) {
+            setState('waiting for the relay');
+            setError(null);
+          } else {
+            setError(e);
+          }
         }
         await new Promise((r) => setTimeout(r, 700));
       }
