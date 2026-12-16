@@ -187,11 +187,14 @@ var commandSupport = map[command.Type]struct {
 	command.RevertConfig:         {"config", all},
 	command.ApplyFirewallPolicy:  {"firewall", all},
 	command.RemoveFirewallPolicy: {"firewall", all},
+	// Decision 15: container image stores are read on Linux only.
+	command.CollectContainerImages: {"containers", linuxOnly},
 }
 
 var (
 	all         = map[string]bool{"windows": true, "linux": true, "darwin": true}
 	windowsOnly = map[string]bool{"windows": true}
+	linuxOnly   = map[string]bool{"linux": true}
 )
 
 // hostDependent modules need a provider binary on the host (apt-get, dpkg,

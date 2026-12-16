@@ -5,6 +5,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
+	"github.com/securityiq/agent/internal/modules/containers"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/experience"
 	"github.com/securityiq/agent/internal/modules/firewall"
@@ -38,5 +39,6 @@ func laneModules() []module.Module {
 		cfgmod.New(),        // cfgenf lane (decision 14, batch F3); serve.go wires its rule bundle and posture trigger
 		firewall.New(),      // hostfw lane (decision 14, batch F2)
 		experience.New(),    // dem lane (decision 14, batch D1)
+		containers.New(),    // vulnmgmt lane (decision 15): container image inventory, Linux
 	}
 }
