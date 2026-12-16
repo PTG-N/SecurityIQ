@@ -165,6 +165,9 @@ export const SIGNING_DOMAINS = [
   'securityiq-access-policy-v1',
   // Decision 14: network-scanner jobs (network-scan/wire/scan-job.ts; WIRE.md "Scan job signature").
   'securityiq-scan-job-v1',
+  // Decision 15: a telemetry profile version (detect/telemetry-profile.ts);
+  // only the server verifies it, the agent receives the profile inside its signed policy.
+  'securityiq-telemetry-profile-v1',
 ] as const;
 
 export function hasSigningDomain(data: Buffer): boolean {
