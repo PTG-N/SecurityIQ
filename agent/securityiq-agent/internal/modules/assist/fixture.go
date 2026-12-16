@@ -53,8 +53,16 @@ func (f *fixture) path(n string) string { return filepath.Join(f.dir, n) }
 func (f *fixture) writeJSON(name string, v interface{}) {
 	raw, _ := json.MarshalIndent(v, "", "  ")
 	tmp := f.path(name + ".tmp")
-	if os.WriteFile(tmp, raw, 0o644) == nil {
-		_ = os.Rename(tmp, f.path(name))
+	if os.WriteFile(tmp, raw, 0o644) != nil {
+		return
+	}
+	// On Windows a rename over a file that a reader has open fails for a
+	// moment; retry so the state the test reads is never lost.
+	for i := 0; i < 50; i++ {
+		if os.Rename(tmp, f.path(name)) == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
