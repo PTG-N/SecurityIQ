@@ -15,6 +15,7 @@ import (
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
+	"github.com/securityiq/agent/internal/modules/assist"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
@@ -115,6 +116,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"config":        cfgmod.Config{},
 		"firewall":      firewall.Config{},
 		"experience":    experience.Config{},
+		"assist":        assist.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
@@ -187,6 +189,9 @@ var commandSupport = map[command.Type]struct {
 	command.RevertConfig:         {"config", all},
 	command.ApplyFirewallPolicy:  {"firewall", all},
 	command.RemoveFirewallPolicy: {"firewall", all},
+	// Batch D2: view-only remote assistance, Windows only (REMOTE-ASSISTANCE.md 8).
+	command.StartAssistSession: {"assist", windowsOnly},
+	command.EndAssistSession:   {"assist", windowsOnly},
 	// Decision 15: container image stores are read on Linux only.
 	command.CollectContainerImages: {"containers", linuxOnly},
 }

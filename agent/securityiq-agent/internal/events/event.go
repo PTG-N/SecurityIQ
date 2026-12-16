@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.8.0"
+const SchemaVersion = "2.9.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -112,8 +112,16 @@ const (
 	// them as rollups, never in security_event.
 	ExperienceSample Type = "experience_sample"
 	ExperienceProbe  Type = "experience_probe"
+	// Remote assistance, view only (decision 14, batch D2;
+	// docs/agent/REMOTE-ASSISTANCE.md). All three require command_id: the
+	// START_ASSIST_SESSION command the session belongs to.
+	// assist_session_consent reports the user's answer, assist_session_start
+	// the stream opening, assist_session_end how and why it ended.
+	AssistSessionConsent Type = "assist_session_consent"
+	AssistSessionStart   Type = "assist_session_start"
+	AssistSessionEnd     Type = "assist_session_end"
 
-	// ContainerInventory (schema 2.8.0, decision 15): one part of the
+	// ContainerInventory (schema 2.9.0, decision 15): one part of the
 	// container-image inventory a COLLECT_CONTAINER_IMAGES command produced
 	// (raw_event.kind image or summary; docs/agent/CONTRACTS.md "Container
 	// image inventory"). Not telemetry: the server stores it for CVE
@@ -138,6 +146,7 @@ var knownTypes = map[Type]bool{
 	ConfigChange: true, ConfigDrift: true,
 	FirewallBlock: true, FirewallStatus: true,
 	ExperienceSample: true, ExperienceProbe: true,
+	AssistSessionConsent: true, AssistSessionStart: true, AssistSessionEnd: true,
 	ContainerInventory: true,
 	AgentHealth:        true, AgentTamper: true,
 }
@@ -332,6 +341,10 @@ func (e *Event) Validate() error {
 	}
 	if e.Type == ResponseAction && e.CommandID == "" {
 		errs = append(errs, "response_action events must carry command_id")
+	}
+	if (e.Type == AssistSessionConsent || e.Type == AssistSessionStart || e.Type == AssistSessionEnd) &&
+		(e.CommandID == "" || strings.HasPrefix(e.CommandID, AutoCommandPrefix)) {
+		errs = append(errs, string(e.Type)+" events must carry the START_ASSIST_SESSION command_id")
 	}
 	if e.Automatic {
 		if e.Type != ResponseAction {

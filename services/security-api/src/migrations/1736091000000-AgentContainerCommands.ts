@@ -1,5 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { ALL_AGENT_COMMAND_TYPES, CONTAINER_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
+import { ALL_AGENT_COMMAND_TYPES_D2, CONTAINER_COMMAND_TYPES, checkValues } from '../modules/agent-control/wire/check-values';
 
 /**
  * Decision 15 (lane vulnmgmt): COLLECT_CONTAINER_IMAGES joins the closed
@@ -30,7 +30,7 @@ export class AgentContainerCommands1736091000000 implements MigrationInterface {
 
   public async up(q: QueryRunner): Promise<void> {
     const values = await this.current(q);
-    const all = [...new Set([...ALL_AGENT_COMMAND_TYPES, ...CONTAINER_COMMAND_TYPES])];
+    const all = [...new Set([...ALL_AGENT_COMMAND_TYPES_D2, ...CONTAINER_COMMAND_TYPES])];
     await this.set(q, [...all, ...values.filter((v) => !all.includes(v))]);
   }
 

@@ -21,6 +21,7 @@ export type AgentCommandType =
   | 'APPLY_DEVICE_CONTROL' | 'REMOVE_DEVICE_CONTROL' | 'ALLOW_DEVICE_TEMPORARILY' | 'REVOKE_DEVICE_EXCEPTION'
   | 'APPLY_CONFIG_BASELINE' | 'REVERT_CONFIG'
   | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY'
+  | 'START_ASSIST_SESSION' | 'END_ASSIST_SESSION'
   | 'COLLECT_CONTAINER_IMAGES';
 
 export type ParamKind =
@@ -42,7 +43,15 @@ export type ParamKind =
    * `id=mode[,name:value]*` joined by ';'. Syntax only; the agent's config
    * module resolves ids against its fixed catalogue (CONFIG-ENFORCEMENT.md 4).
    */
-  | 'config_items';
+  | 'config_items'
+  /** An account name shown to a user, local@domain (Go KindPrincipal; remote assistance, batch D2). */
+  | 'principal'
+  /**
+   * Short text shown to a user and never interpreted (Go KindDisplayText):
+   * 1-200 code points of letters, marks, numbers, dashes, spaces and
+   * `.,:;!?'"()[]/#&+-_@%*=`, at least one not a space.
+   */
+  | 'display_text';
 
 export interface AgentParamSpec {
   name: string;
@@ -133,11 +142,21 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
     params: [p('policySha256', 'sha256', true)] },
   REMOVE_FIREWALL_POLICY: { type: 'REMOVE_FIREWALL_POLICY', needsApproval: false, reversible: false, params: [] },
 
+  // Decision 14, batch D2 (docs/agent/REMOTE-ASSISTANCE.md): view-only
+  // remote assistance. No approval at the agent (the user's consent on the
+  // device is the gate); the assist service can require a second person.
+  START_ASSIST_SESSION: { type: 'START_ASSIST_SESSION', needsApproval: false, reversible: true, reversedBy: 'END_ASSIST_SESSION',
+    params: [p('sessionId', 'catalog_id', true), p('relayId', 'catalog_id', true), p('technician', 'principal', true),
+      p('reason', 'display_text', true), p('ticket', 'display_text', false), p('endsAt', 'unix_time', true)] },
+  END_ASSIST_SESSION: { type: 'END_ASSIST_SESSION', needsApproval: false, reversible: false, params: [p('sessionId', 'catalog_id', true)] },
   // Decision 15: read-only container image inventory (containers module,
   // Linux). scanId is the container scan key; no path or image name is sent.
   COLLECT_CONTAINER_IMAGES: { type: 'COLLECT_CONTAINER_IMAGES', needsApproval: false, reversible: false,
     params: [p('scanId', 'catalog_id', true)] },
 };
+
+/** Issued only by the remote-assistance service (assist.service.ts), never on the generic command route. */
+export const ASSIST_ONLY_COMMANDS: AgentCommandType[] = ['START_ASSIST_SESSION', 'END_ASSIST_SESSION'];
 
 /** Issued only by a firewall rollout (firewall.service.ts), never on the generic command route. */
 export const ROLLOUT_ONLY_COMMANDS: AgentCommandType[] = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
@@ -266,6 +285,9 @@ export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, num
   // The agent answers `accepted` when the policy carrying the named section
   // has not reached it yet, and completes when it arrives (30 min on the agent).
   APPLY_DEVICE_CONTROL: 3600,
+  // The assist module answers `accepted` and completes when the session
+  // ends (consent timeout plus at most 240 minutes of session).
+  START_ASSIST_SESSION: 5 * 3600,
 };
 
 /** The response actions the dispatcher may hand to an agent (server mode edr_delegate). */
@@ -283,6 +305,22 @@ export function isAgentCommandType(value: string): value is AgentCommandType {
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const CATALOG_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const USB_DEVICE_RE = /^[0-9a-f]{4}:[0-9a-f]{4}(:[A-Za-z0-9._-]{1,64})?$/;
+const PRINCIPAL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}$/;
+/** Go CheckDisplayText: unicode.IsLetter/IsMark/IsNumber, Pd, space and the listed punctuation. */
+const DISPLAY_TEXT_CHAR_RE = /^[\p{L}\p{M}\p{N}\p{Pd} .,:;!?'"()[\]/#&+\-_@%*=]$/u;
+
+/** Mirrors Go command.CheckDisplayText. */
+export function checkDisplayText(v: string): string | null {
+  const chars = Array.from(v);
+  let visible = false;
+  for (const c of chars) {
+    if (c === ' ') continue;
+    if (!DISPLAY_TEXT_CHAR_RE.test(c)) return `character U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')} is not allowed in display text`;
+    visible = true;
+  }
+  if (chars.length === 0 || chars.length > 200 || !visible) return 'must be 1-200 characters with at least one that is not a space';
+  return null;
+}
 // Go: ^[^/\\:*?"<>|\x00-\x1f]{1,255}$ — counted in runes. Array.from counts
 // code points, which matches Go's rune count for valid UTF-8.
 const PROC_NAME_FORBIDDEN_RE = /[/\\:*?"<>|\x00-\x1f]/;
@@ -334,6 +372,10 @@ export function checkKind(kind: ParamKind, v: string, goos?: string): string | n
     }
     case 'usb_device_id':
       return USB_DEVICE_RE.test(v) ? null : 'must be vvvv:pppp or vvvv:pppp:serial';
+    case 'principal':
+      return PRINCIPAL_RE.test(v) ? null : 'must be an account name local@domain';
+    case 'display_text':
+      return checkDisplayText(v);
     default:
       return `unknown parameter kind "${kind as string}"`;
   }

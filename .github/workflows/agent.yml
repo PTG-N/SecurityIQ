@@ -108,6 +108,9 @@ jobs:
         run: go test -count=1 -v -run 'TestWFPEnforcerOnDisposableRunner' ./internal/modules/firewall/
       - name: experience collector readings on this runner (batch D1, read-only)
         run: go test -count=1 -v -run 'TestCollectorLive' ./internal/modules/experience/
+      - name: remote assistance - real GDI capture, sharing bar Stop button and consent timeout on the runner's desktop (batch D2)
+        env: { SIQ_REQUIRE_DESKTOP: "1" }
+        run: go test -count=1 -v -run 'TestWindowsDesktop' ./internal/modules/assist/helper/
 
   windows-scripts:
     # The Windows scripts we ship must parse under Windows PowerShell 5.1,
