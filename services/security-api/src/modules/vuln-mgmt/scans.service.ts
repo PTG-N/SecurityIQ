@@ -7,7 +7,7 @@ import { NETSCAN_SOURCE } from '../network-scan/wire/results';
 import { JOB_KEY_RE, LIMITS, parseTarget } from '../network-scan/wire/scan-job';
 import * as SQL from '../network-scan/wire/sql';
 import { FindingsService } from './findings.service';
-import { sq } from './sql-rows';
+import { lockAuditChain, sq } from './sql-rows';
 
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
 const DEVICE_RE = /^[A-Za-z0-9._:-]{1,256}$/;
@@ -48,6 +48,7 @@ export class ScansService {
   }
 
   async request(m: EntityManager, p: Principal, body: Record<string, unknown>, forceProfile?: 'web') {
+    await lockAuditChain(m, p.tenantId);
     const b = { ...(body ?? {}) };
     if (forceProfile) {
       if (b.profile !== undefined && b.profile !== forceProfile) throw new BadRequestException(`web scans always use the ${forceProfile} profile`);
@@ -70,6 +71,7 @@ export class ScansService {
 
   /** The second person's approval releases the job to its scanner. */
   async start(m: EntityManager, p: Principal, key: string, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     await this.netscan.approveJob(m, p, key, body ?? {});
     const [row] = await sq(m, SQL.JOB_SQL, [p.tenantId, key]);
     return requestView(row);
@@ -94,6 +96,7 @@ export class ScansService {
   }
 
   async cancel(m: EntityManager, p: Principal, key: string, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     await this.netscan.cancelJob(m, p, key, { note: body?.reason ?? body?.note });
     const [row] = await sq(m, SQL.JOB_SQL, [p.tenantId, key]);
     return requestView(row);
@@ -121,6 +124,7 @@ export class ScansService {
 
   /** One job for the devices' scan targets; devices without one are listed, never guessed. */
   async perEndpoint(m: EntityManager, p: Principal, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     const ids = Array.isArray(body?.device_ids) ? [...new Set((body.device_ids as unknown[]).filter((d): d is string => typeof d === 'string' && DEVICE_RE.test(d)))] : [];
     if (ids.length === 0 || ids.length > LIMITS.maxTargets) throw new BadRequestException(`device_ids: give 1..${LIMITS.maxTargets} device ids`);
     const resolved = await ScansService.targets(m, p.tenantId, ids);
@@ -138,6 +142,7 @@ export class ScansService {
   }
 
   async setScanTarget(m: EntityManager, p: Principal, deviceId: string, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     const id = text(deviceId, 256);
     const raw = body?.scan_target;
     let target: string | null = null;

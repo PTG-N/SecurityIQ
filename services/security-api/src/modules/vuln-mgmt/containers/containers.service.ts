@@ -11,7 +11,7 @@ import { OsvAffected } from '../../vuln-intel/matching/linux';
 import { Match } from '../../vuln-intel/matching/types';
 import { ContainerPackage, SCAN_KEY_RE } from './inventory';
 import { apkComponents, containerFindingKey, dpkgInventory, ImageForMatching, matchApk, matchPlan, scannerSeverity } from './match';
-import { sq } from '../sql-rows';
+import { lockAuditChain, sq } from '../sql-rows';
 
 export const CONTAINER_SOURCE = 'securityiq-container';
 const DEVICE_RE = /^[A-Za-z0-9._:-]{1,256}$/;
@@ -59,6 +59,7 @@ export class ContainersService implements OnModuleDestroy {
   onModuleDestroy() { this.stopped = true; }
 
   async requestScan(m: EntityManager, p: Principal, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     const deviceId = text(body?.device_id, 256);
     if (!deviceId || !DEVICE_RE.test(deviceId)) throw new BadRequestException('device_id is required (an enrolled device).');
     const [agent] = await sq(m, `SELECT device_id, status, platform FROM device_agent WHERE tenant_id = $1 AND device_id = $2`, [p.tenantId, deviceId]);
@@ -131,6 +132,7 @@ export class ContainersService implements OnModuleDestroy {
   }
 
   async cancelScan(m: EntityManager, p: Principal, key: string, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     if (!SCAN_KEY_RE.test(key)) throw new NotFoundException('No such container scan.');
     const note = text(body?.reason, 500) || 'cancelled';
     const [row] = await sq(m, 
@@ -293,6 +295,7 @@ export class ContainersService implements OnModuleDestroy {
       [tenantId, key, complete ? 'completed' : 'partial', now, listed.length, completeImages.length, findings, JSON.stringify(sum),
         complete ? null : (missing ? `${missing} image(s) arrived incomplete` : 'the agent reported an incomplete inventory')]);
     await sq(m, `DELETE FROM container_image_part WHERE tenant_id = $1 AND scan_key = $2`, [tenantId, key]);
+    await lockAuditChain(m, tenantId);
     await this.audit.append(m, {
       tenantId, actor: 'system:vuln-mgmt', action: 'vulnerability.container_scan_finished', targetType: 'container_scan', targetId: key,
       payload: { status: complete ? 'completed' : 'partial', images: listed.length, scanned: completeImages.length, findings, removed },

@@ -6,7 +6,7 @@ import { NetworkScanService, newJobKey } from '../network-scan/network-scan.serv
 import { checkScope, parseJobSettings, parsePrefix, prefixContains } from '../network-scan/wire/scan-job';
 import * as SQL from '../network-scan/wire/sql';
 import { requestView } from './scans.service';
-import { sq } from './sql-rows';
+import { lockAuditChain, sq } from './sql-rows';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
@@ -52,6 +52,7 @@ export class SchedulesService {
   }
 
   async create(m: EntityManager, p: Principal, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     const row = await this.netscan.createSchedule(m, p, body ?? {});
     return scheduleView(row);
   }
@@ -67,6 +68,7 @@ export class SchedulesService {
   }
 
   async edit(m: EntityManager, p: Principal, id: string, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     const s = await this.locked(m, p.tenantId, id);
     const b = body ?? {};
     const unknown = Object.keys(b).filter((k) => !['name', 'reason', ...SCAN_FIELDS].includes(k));
@@ -117,6 +119,7 @@ export class SchedulesService {
   }
 
   async remove(m: EntityManager, p: Principal, id: string, reason?: string) {
+    await lockAuditChain(m, p.tenantId);
     const s = await this.locked(m, p.tenantId, id);
     const [row] = await sq(m, 
       `UPDATE network_scan_schedule SET status = 'deleted', deleted_at = now(), deleted_by = $3, next_run_at = NULL, updated_at = now(),
@@ -130,6 +133,7 @@ export class SchedulesService {
   }
 
   async pause(m: EntityManager, p: Principal, id: string) {
+    await lockAuditChain(m, p.tenantId);
     const s = await this.locked(m, p.tenantId, id);
     if (s.status !== 'active') throw new ConflictException(`Schedule ${id} is ${s.status}; only an active schedule can be paused.`);
     const [row] = await sq(m, 
@@ -140,6 +144,7 @@ export class SchedulesService {
   }
 
   async resume(m: EntityManager, p: Principal, id: string) {
+    await lockAuditChain(m, p.tenantId);
     const s = await this.locked(m, p.tenantId, id);
     if (s.status !== 'paused') throw new ConflictException(`Schedule ${id} is ${s.status}; only a paused schedule can be resumed.`);
     if (!s.approved_by) throw new ConflictException('This schedule has no approval; it cannot run.');
@@ -154,6 +159,7 @@ export class SchedulesService {
 
   /** One job now, carrying the schedule's own approval (the parameters are the approved ones). */
   async runNow(m: EntityManager, p: Principal, id: string) {
+    await lockAuditChain(m, p.tenantId);
     const s = await this.locked(m, p.tenantId, id);
     if (s.status !== 'active') throw new ConflictException(`Schedule ${id} is ${s.status}; only an active (approved) schedule can run now.`);
     const [running] = await sq(m, 

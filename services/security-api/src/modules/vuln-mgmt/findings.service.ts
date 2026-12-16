@@ -10,7 +10,7 @@ import { bindTenant } from '../vuln-intel/matching/matcher';
 import { ContainersService } from './containers/containers.service';
 import { SCAN_KEY_RE } from './containers/inventory';
 import { DEFAULT_SLA_HOURS, SlaHours, slaFor } from './sla';
-import { sq } from './sql-rows';
+import { lockAuditChain, sq } from './sql-rows';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DISPOSITIONS = ['accepted_risk', 'false_positive', 'fixed', 'open'] as const;
@@ -141,6 +141,7 @@ export class FindingsService implements OnModuleDestroy {
   }
 
   async setDisposition(m: EntityManager, p: Principal, key: string, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     const d = text(body?.disposition, 32) as Disposition;
     if (!DISPOSITIONS.includes(d)) throw new BadRequestException(`disposition must be one of ${DISPOSITIONS.join(', ')}`);
     const reason = text(body?.reason, 2048);
@@ -237,6 +238,7 @@ export class FindingsService implements OnModuleDestroy {
         `INSERT INTO vuln_disposition (tenant_id, store, finding_ref, device_id, disposition, reason, previous_state, new_state, set_by)
          VALUES ($1, $2, $3, $4, 'open', $5, $6, 'open', 'system:vuln-mgmt')`,
         [tenantId, d.store, d.finding_ref, d.device_id, `${d.disposition} expired at ${new Date(d.expires_at).toISOString()}`, changed ? d.disposition : 'unchanged']);
+      await lockAuditChain(m, tenantId);
       await this.audit.append(m, { tenantId, actor: 'system:vuln-mgmt', action: 'vulnerability.finding_disposition_expired',
         targetType: d.store === 'agent_cve' ? 'vuln_finding' : 'vulnerability', targetId: d.finding_ref, payload: { disposition: d.disposition, expiresAt: d.expires_at } });
       n++;

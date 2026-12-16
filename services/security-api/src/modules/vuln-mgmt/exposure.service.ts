@@ -5,7 +5,7 @@ import { Principal } from '../../common/auth/principal';
 import { view as cveView, VulnIntelService } from '../vuln-intel/vuln-intel.service';
 import { FindingsService } from './findings.service';
 import { hoursFor, parseSla, slaFor } from './sla';
-import { sq } from './sql-rows';
+import { lockAuditChain, sq } from './sql-rows';
 
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
 
@@ -48,6 +48,7 @@ export class ExposureService {
   }
 
   async setSla(m: EntityManager, p: Principal, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     const parsed = parseSla(body ?? {});
     if ('error' in parsed) throw new BadRequestException(parsed.error);
     const before = await this.findings.slaHours(m, p.tenantId);
@@ -70,6 +71,7 @@ export class ExposureService {
   }
 
   async sync(m: EntityManager, p: Principal, body: Record<string, unknown>) {
+    await lockAuditChain(m, p.tenantId);
     return this.intel.requestImport(m, p.tenantId, p.userId, body ?? {});
   }
 

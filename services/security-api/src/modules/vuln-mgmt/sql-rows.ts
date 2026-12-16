@@ -1,3 +1,4 @@
+import { AUDIT_CHAIN_LOCK_SQL } from '../agent-control/serialised-audit.service';
 import { EntityManager } from 'typeorm';
 
 /**
@@ -12,4 +13,15 @@ export function rows<T = any>(r: any): T[] {
 
 export async function sq<T = any>(m: EntityManager, sql: string, params: unknown[] = []): Promise<T[]> {
   return rows<T>(await m.query(sql, params));
+}
+
+/**
+ * Takes agent-control's per-tenant audit-chain lock for the rest of the
+ * transaction before any audited write (serialised-audit.service.ts): the
+ * shared AuditService reads the head and inserts head + 1 without a lock,
+ * so two writers in one tenant (an agent upload and a console request)
+ * could otherwise collide on audit_log_sequence_uk.
+ */
+export async function lockAuditChain(m: EntityManager, tenantId: string): Promise<void> {
+  await m.query(AUDIT_CHAIN_LOCK_SQL, [tenantId]);
 }
