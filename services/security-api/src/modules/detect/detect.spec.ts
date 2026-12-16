@@ -263,3 +263,17 @@ describe('RBAC on every detect route', () => {
     expect(guards).toContain(AgentRequestGuard);
   });
 });
+
+describe('closed response actions stay closed', () => {
+  it('a rejected or cancelled action can be neither approved nor executed', async () => {
+    const { ResponseService } = await import('../response/response.service');
+    for (const status of ['rejected', 'cancelled']) {
+      const manager: any = { findOne: async () => ({ actionKey: 'RESP-X', status, requestedBy: 'alice', approvedBy: [] }) };
+      const ctx: any = { manager: { transaction: (fn: any) => fn(manager) } };
+      const svc = new ResponseService(ctx, {} as any, {} as any, { dispatch: async () => { throw new Error('must not dispatch'); } } as any);
+      const p: any = { tenantId: 't', userId: 'bob', capabilities: [] };
+      await expect(svc.approve(p, 'RESP-X')).rejects.toThrow(new RegExp(`is ${status}`));
+      await expect(svc.execute(p, 'RESP-X')).rejects.toThrow(new RegExp(`is ${status}`));
+    }
+  });
+});
