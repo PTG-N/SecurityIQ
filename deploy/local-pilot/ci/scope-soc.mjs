@@ -18,7 +18,7 @@
 //
 // Standalone (no agent): SIQ_API=http://127.0.0.1:8000 node scope-soc.mjs
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -226,6 +226,9 @@ export async function socScope(h) {
   hit('GET', '/api/v1/endpoint-security/threat-intel/indicators');
   if (dev && waitCommand && MARKER_DIR) {
     const before = (await get(`/endpoint-security/threat-intel/indicators/${ind.id}`)).matches.total;
+    // Earlier steps may have quarantined the marker again: write a fresh copy (same harmless content, own name).
+    mkdirSync(MARKER_DIR, { recursive: true });
+    writeFileSync(join(MARKER_DIR, 'siq-marker-soc.txt'), MARKER_CONTENT);
     const { data: scan } = await call('POST', `${ADMIN}/devices/${dev}/commands`, { token: admin, json: { type: 'SCAN_PATH', params: { path: MARKER_DIR } } });
     await waitCommand(admin, dev, scan.id, 180);
     const live = await until('a live IOC match of the rescanned marker', 300, async () => {
