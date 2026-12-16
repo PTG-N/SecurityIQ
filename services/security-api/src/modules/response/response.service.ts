@@ -92,6 +92,9 @@ export class ResponseService {
   async approve(principal: Principal, actionKey: string): Promise<ResponseAction> {
     return this.ctx.manager.transaction(async (manager) => {
       const action = await this.mustFind(manager, principal, actionKey);
+      // A withdrawn action (e.g. its staged patch rollout was halted) stays
+      // withdrawn: approving it again would undo the halt.
+      ResponseService.refuseRejected(action);
 
       assertSeparationOfDuties(
         { id: action.actionKey, kind: 'response_action', createdBy: action.requestedBy },
@@ -134,6 +137,7 @@ export class ResponseService {
   async execute(principal: Principal, actionKey: string) {
     return this.ctx.manager.transaction(async (manager) => {
       const action = await this.mustFind(manager, principal, actionKey);
+      ResponseService.refuseRejected(action);
       const ctx = await this.buildGateContext(principal, action);
       const decision = evaluateDecisionGates(ctx);
 
@@ -247,6 +251,16 @@ export class ResponseService {
 
   private describeContext(ctx: GateContext) {
     return { ...ctx, requesterCapabilities: [...(ctx.requesterCapabilities ?? [])] };
+  }
+
+  /** A rejected (withdrawn) action can be neither approved nor executed; propose a new one instead. */
+  private static refuseRejected(action: ResponseAction): void {
+    if (action.status === 'rejected') {
+      throw new BadRequestException({
+        type: 'https://securityiq/errors/action-withdrawn', title: 'Action withdrawn', status: 400,
+        detail: `Action ${action.actionKey} was withdrawn${action.failureReason ? ` (${action.failureReason})` : ''}; propose a new action instead.`,
+      });
+    }
   }
 
   private async mustFind(manager: any, principal: Principal, actionKey: string): Promise<ResponseAction> {
