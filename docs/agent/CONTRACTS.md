@@ -12,7 +12,7 @@ code wins and this file is the bug.
 | `inventory` | prevent | Hardware, software, users, services; replaces osquery/Fleet snapshot queries; full software inventory snapshots for CVE matching (decision 14) | — |
 | `telemetry` | windows / linux / macos | Streamed process, file, network, registry, logon events; FIM | — |
 | `respond` | windows / linux / macos | Kill, block, quarantine, isolate, and their reversals | `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `UNBLOCK_PROCESS`, `QUARANTINE_FILE`, `RESTORE_FILE`, `BLOCK_HASH`, `UNBLOCK_HASH`, `ISOLATE_ENDPOINT`, `RELEASE_ISOLATION` |
-| `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries | `SCAN_PATH` |
+| `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries; on-demand quick and full scans (decision 15) | `SCAN_PATH`, `SCAN_DEVICE` |
 | `patch` | patch | OS and third-party patching with maintenance windows | `INSTALL_PATCHES` |
 | `software` | patch | Installed-software inventory with allow/deny drift (`policy_drift`); approved install and uninstall from the signed package catalogue | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` |
 | `collect` | collect | Approved queries (osquery replacement, no SQL) and forensic artefact bundles (Velociraptor replacement) | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` |
@@ -209,7 +209,7 @@ pressure, and has its own rate limits.
 - Lifetime at most 15 minutes; issued no more than 2 minutes in the future.
 - Bound to one `device_id`; executed at most once (durable replay check).
 - Response actions and reversals need `approval_ref` (the decision-gate
-  evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `REFRESH_POLICY`,
+  evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `SCAN_DEVICE`, `REFRESH_POLICY`,
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
   `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
   `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`
@@ -257,6 +257,16 @@ pressure, and has its own rate limits.
 - `APPLY_FIREWALL_POLICY.policySha256` (kind `sha256`) is the SHA-256 of the
   exact `firewall` section bytes the command may enforce; the module
   refuses any other candidate (`HOST-FIREWALL.md` section 3).
+- `SCAN_DEVICE.scope` (kind `catalog_id`) is `quick` or `full`
+  (`command.ScanScopes`; the server mirror `SCAN_DEVICE_SCOPES` in
+  `wire/catalogue.ts`). The roots come from the signed `prevent` section on
+  the device: `quick` = `quick_schedule.paths` (or the platform drop
+  locations) at `quick_schedule.max_depth`; `full` = `schedule.paths`, else
+  every local fixed volume. prevent answers `accepted`, emits one
+  `scan_result` summary per root (`trigger: on_demand`, `scan_kind` = the
+  scope, `command_id`) and completes with the totals within
+  `limits.max_duration` (server deadline 3 h). Decision 15,
+  `docs/agent/scope/detect.md`.
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
@@ -896,6 +906,7 @@ statically.
 | `QUARANTINE_FILE`, `RESTORE_FILE` | respond | yes | yes | yes |
 | `ISOLATE_ENDPOINT`, `RELEASE_ISOLATION` | respond | yes (WFP, netsh fallback) | yes (nftables) | yes (pf) |
 | `SCAN_PATH` | prevent | yes | yes | yes |
+| `SCAN_DEVICE` | prevent | yes (every local fixed drive for `full`) | yes | yes |
 | `INSTALL_PATCHES` | patch | yes (Windows Update Agent) | yes (apt, dnf) | yes (softwareupdate) |
 | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` | software | yes (MSI only) | no: no fixed-argument installer implemented yet | no: same |
 | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` | collect | yes | yes | yes |

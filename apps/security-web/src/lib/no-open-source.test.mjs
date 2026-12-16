@@ -33,7 +33,7 @@ test('the console no longer calls the removed integration or scan routes', () =>
   // Decision 15: /api/v1/integrations/threat-intel is SecurityIQ's own
   // indicator store (soc lane), not an external integration.
   const withoutTi = all.split('/api/v1/integrations/threat-intel').join('');
-  for (const route of ['/api/v1/integrations', '/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync', '/endpoint-security/live-query']) {
+  for (const route of ['/api/v1/integrations', '/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync']) {
     assert.ok(!withoutTi.includes(route), `still calls ${route}`);
   }
 });

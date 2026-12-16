@@ -9,6 +9,7 @@ import { api } from '@/lib/api';
 import { PageHeader, Shell } from '@/components/Shell';
 import { Band, Card, Empty, Loading, Stat } from '@/components/ui';
 import { CapabilityScore } from '@/components/CapabilityScore';
+import { SecuritySubnav } from '@/components/detect/kit';
 
 const SEVERITY_COLOR: Record<string, string> = {
   critical: '#dc2626', high: '#ea580c', medium: '#d97706', low: '#64748b',
@@ -56,6 +57,7 @@ export default function EndpointSecurityPage() {
           Threat hunting
         </Link>
       </PageHeader>
+      <SecuritySubnav />
 
       <div className="p-8 space-y-6">
         {/*

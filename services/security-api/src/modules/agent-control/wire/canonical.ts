@@ -167,6 +167,9 @@ export const SIGNING_DOMAINS = [
   'securityiq-scan-job-v1',
   // Decision 14 D2: the remote-assistance relay document (assist/assist-wire.ts, Go internal/assistwire).
   'securityiq-assist-relay-v1',
+  // Decision 15: a telemetry profile version (detect/telemetry-profile.ts);
+  // only the server verifies it, the agent receives the profile inside its signed policy.
+  'securityiq-telemetry-profile-v1',
 ] as const;
 
 export function hasSigningDomain(data: Buffer): boolean {

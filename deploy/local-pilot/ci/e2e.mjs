@@ -19,6 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { hostFirewall } from './hostfw-e2e.mjs';
 import { experienceMonitoring } from './experience-e2e.mjs';
+import { scopeDetect } from './scope-detect.mjs';
 import { remoteAssistance } from './assist-e2e.mjs';
 import { socScope } from './scope-soc.mjs';
 
@@ -787,6 +788,8 @@ async function main() {
   // 7b. Decision 14 (batch V1): CVE matching from the agent's inventory.
   await cveMatching(admin, dev);
 
+  // 7c. Decision 15, detect lane: deploy/local-pilot/ci/scope-detect.mjs.
+  await scopeDetect({ call, until, prove, log, fail, admin, approver, dev, API, ADMIN, OUT });
   // 7c. Decision 15, soc lane: every SOC endpoint, with the agent's marker detection (scope-soc.mjs).
   await socScope({ call, until, prove, log, fail, API, ADMIN, WEB, admin, approver, dev, login, waitCommand, MARKER_DIR });
 
