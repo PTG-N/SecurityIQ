@@ -82,7 +82,7 @@ describe('NetworkSecurityService.apply', () => {
       savePolicy: jest.fn(async () => ({ version: 3 })),
       requestRollout: jest.fn(async () => ({ id: 'r1', needs_approval: true })),
     } as any;
-    const svc = new NetworkSecurityService(audit, firewall, {} as any);
+    const svc = new NetworkSecurityService(audit, firewall, {} as any, {} as any);
     const m = manager([[/FROM perimeter_fw_rule/, () => [{ rule_key: 'block-smb', position: 1, direction: 'inbound', action: 'block', protocol: 'tcp',
       local_ports: ['445'], remote_ports: [], remote_addresses: [], enabled: true }]]]);
     const out = await svc.apply(m, principal('u1'), { device_group: 'pilot', mode: 'enforce' });
@@ -94,7 +94,7 @@ describe('NetworkSecurityService.apply', () => {
     expect(out.rollout).toEqual({ id: 'r1', needs_approval: true });
   });
   it('refuses to apply an empty rule set', async () => {
-    const svc = new NetworkSecurityService(audit, {} as any, {} as any);
+    const svc = new NetworkSecurityService(audit, {} as any, {} as any, {} as any);
     await expect(svc.apply(manager([]), principal('u1'), {})).rejects.toBeInstanceOf(BadRequestException);
   });
 });

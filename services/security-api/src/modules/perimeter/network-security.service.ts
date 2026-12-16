@@ -6,7 +6,8 @@ import { returningRows } from '../agent-control/agent-tenancy';
 import { FirewallService } from '../agent-control/firewall/firewall.service';
 import { GET_POLICY_SQL } from '../agent-control/firewall/firewall-sql';
 import { COUNT_FW_RULES_SQL, DELETE_FW_RULE_SQL, LIST_FW_RULES_SQL, SET_FW_RULE_ENABLED_SQL, UPSERT_FW_RULE_SQL } from './perimeter-sql';
-import { KEY_RE, composeFirewall, parseComposeOptions, parseFwRule } from './perimeter-wire';
+import { KEY_RE, composeFirewall, parseComposeOptions, parseFwRule, validateNetdetectSection } from './perimeter-wire';
+import { AgentPolicyService } from '../agent-control/agent-policy.service';
 import { PerimeterService, badRequest, sum } from './perimeter.service';
 
 /** The host-firewall policy key the network-security rules are saved as. */
@@ -25,7 +26,35 @@ export class NetworkSecurityService {
     private readonly audit: AuditService,
     private readonly firewall: FirewallService,
     private readonly perimeter: PerimeterService,
+    private readonly policies: AgentPolicyService,
   ) {}
+
+  // ── Endpoint network detection (the agent `netdetect` section) ──────────
+
+  /** The `netdetect` section the group's devices hold (null: off). */
+  async detection(m: EntityManager, tenantId: string, group: unknown) {
+    const g = typeof group === 'string' && group ? group : null;
+    if (g !== null && !KEY_RE.test(g)) throw new BadRequestException('device_group is not a group');
+    const current = await this.policies.targetFor(m, tenantId, g);
+    const raw = current?.sections?.netdetect;
+    let section: unknown = null;
+    if (typeof raw === 'string' && raw) { try { section = JSON.parse(raw); } catch { section = null; } } else if (raw) section = raw;
+    return { device_group: g, policy_version: current?.version ?? null, section,
+      basis: 'Typed detectors over connection metadata on the endpoint: port scans, beaconing, indicator IPs and domains, unusual ports. Not a network IDS.' };
+  }
+
+  /** Publish a validated `netdetect` section for a group (other sections kept). */
+  async publishDetection(m: EntityManager, tenantId: string, actor: string, body: unknown) {
+    const b = isObj(body) ? body : {};
+    const group = typeof b.device_group === 'string' && b.device_group ? b.device_group : null;
+    if (group !== null && !KEY_RE.test(group)) throw new BadRequestException('device_group is not a group');
+    const section = badRequest(() => validateNetdetectSection(b.section));
+    const current = await this.policies.targetFor(m, tenantId, group);
+    const policy = await this.policies.publish(m, tenantId, actor, { ...(current?.sections ?? {}), netdetect: section }, group);
+    await this.audit.append(m, { tenantId, actor, action: 'perimeter.netdetect_published', targetType: 'agent_policy', targetId: String(policy.version),
+      payload: { deviceGroup: group, enabled: section.enabled === true } });
+    return { version: String(policy.version), device_group: group, section };
+  }
 
   async listRules(m: EntityManager, tenantId: string) {
     return { items: (await m.query(LIST_FW_RULES_SQL, [tenantId])) ?? [] };

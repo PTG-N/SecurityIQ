@@ -442,3 +442,86 @@ export function composeDlpSection(s: DlpSettings, detectors: Record<string, unkn
   const text = JSON.stringify(section);
   return { section, text, sha256: createHash('sha256').update(text).digest('hex') };
 }
+
+// ── netdetect section (CONTRACTS.md "### `netdetect`") ─────────────────────
+
+const ND_KEYS: Record<string, string[] | null> = {
+  enabled: null, cooldown: null, ignore_destinations: null,
+  port_scan: ['enabled', 'window', 'distinct_ports', 'distinct_hosts'],
+  beaconing: ['enabled', 'min_connections', 'max_jitter_pct', 'min_interval', 'max_interval'],
+  indicators: ['ips', 'domains'],
+  unusual_ports: ['enabled', 'ports'],
+};
+
+function durationSeconds(v: unknown, what: string, lo: number, hi: number): number {
+  const m = typeof v === 'string' ? /^(\d+)(s|m|h)$/.exec(v) : null;
+  if (!m) fail(`${what} must be a duration like "60s", "10m" or "1h"`);
+  const s = Number(m![1]) * (m![2] === 's' ? 1 : m![2] === 'm' ? 60 : 3600);
+  if (s < lo || s > hi) fail(`${what} must be ${lo}s-${hi}s`);
+  return s;
+}
+
+function ipOrCidr(v: unknown, what: string): string {
+  const s = typeof v === 'string' ? v.trim() : '';
+  const [ip, bits, extra] = s.split('/');
+  const fam = isIP(ip);
+  if (!fam || extra !== undefined || ip.includes('%') || (bits !== undefined && (!/^\d{1,3}$/.test(bits) || Number(bits) === 0 || Number(bits) > (fam === 4 ? 32 : 128)))) {
+    fail(`${what}: "${String(v)}" is not an IP address or CIDR block (/0 refused)`);
+  }
+  return s;
+}
+
+/**
+ * Validate a `netdetect` section as the agent does (unknown keys refused,
+ * same bounds); returns it unchanged so its text is what the agent reads.
+ */
+export function validateNetdetectSection(doc: unknown): Record<string, unknown> {
+  if (!isObj(doc)) fail('the netdetect section must be an object');
+  const d = doc as Record<string, any>;
+  for (const [k, v] of Object.entries(d)) {
+    if (!(k in ND_KEYS)) fail(`netdetect: unknown key "${k}"`);
+    const sub = ND_KEYS[k];
+    if (sub) {
+      if (!isObj(v)) fail(`netdetect.${k} must be an object`);
+      for (const kk of Object.keys(v)) if (!sub.includes(kk)) fail(`netdetect.${k}: unknown key "${kk}"`);
+    }
+  }
+  const bool = (v: unknown, w: string) => { if (v !== undefined && typeof v !== 'boolean') fail(`${w} must be true or false`); };
+  const int = (v: unknown, w: string, lo: number, hi: number) => {
+    if (v !== undefined && (!Number.isInteger(v) || (v as number) < lo || (v as number) > hi)) fail(`${w} must be ${lo}-${hi}`);
+  };
+  bool(d.enabled, 'enabled');
+  if (d.cooldown !== undefined) durationSeconds(d.cooldown, 'cooldown', 60, 86400);
+  const ps = d.port_scan ?? {};
+  bool(ps.enabled, 'port_scan.enabled');
+  if (ps.window !== undefined) durationSeconds(ps.window, 'port_scan.window', 10, 600);
+  int(ps.distinct_ports, 'port_scan.distinct_ports', 5, 1000);
+  int(ps.distinct_hosts, 'port_scan.distinct_hosts', 5, 1000);
+  const b = d.beaconing ?? {};
+  bool(b.enabled, 'beaconing.enabled');
+  int(b.min_connections, 'beaconing.min_connections', 4, 64);
+  int(b.max_jitter_pct, 'beaconing.max_jitter_pct', 1, 50);
+  const lo = b.min_interval !== undefined ? durationSeconds(b.min_interval, 'beaconing.min_interval', 1, 3600) : 10;
+  const hi = b.max_interval !== undefined ? durationSeconds(b.max_interval, 'beaconing.max_interval', 1, 86400) : 3600;
+  if (hi < lo) fail('beaconing.max_interval must be at least min_interval');
+  const ind = d.indicators ?? {};
+  if (ind.ips !== undefined) {
+    if (!Array.isArray(ind.ips) || ind.ips.length > 10000) fail('indicators.ips: at most 10000');
+    ind.ips.forEach((x: unknown) => ipOrCidr(x, 'indicators.ips'));
+  }
+  if (ind.domains !== undefined) {
+    if (!Array.isArray(ind.domains) || ind.domains.length > 10000) fail('indicators.domains: at most 10000');
+    ind.domains.forEach((x: unknown) => normDomain(x));
+  }
+  const up = d.unusual_ports ?? {};
+  bool(up.enabled, 'unusual_ports.enabled');
+  if (up.ports !== undefined) {
+    if (!Array.isArray(up.ports) || up.ports.length > 64) fail('unusual_ports.ports: at most 64');
+    up.ports.forEach((p: unknown) => int(p, 'unusual_ports.ports', 1, 65535));
+  }
+  if (d.ignore_destinations !== undefined) {
+    if (!Array.isArray(d.ignore_destinations) || d.ignore_destinations.length > 256) fail('ignore_destinations: at most 256');
+    d.ignore_destinations.forEach((x: unknown) => ipOrCidr(x, 'ignore_destinations'));
+  }
+  return d;
+}

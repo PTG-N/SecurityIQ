@@ -219,6 +219,20 @@ export class NetworkSecurityController {
     return this.net.apply(this.ctx.manager, p, body);
   }
 
+  @Get('detection')
+  @Requires('endpoint:read')
+  @ApiOperation({ summary: 'The netdetect section a device group holds (?device_group=)' })
+  detection(@CurrentUser() p: Principal, @Query('device_group') group?: string) {
+    return this.net.detection(this.ctx.manager, p.tenantId, group);
+  }
+
+  @Post('detection')
+  @Requires('agent_policy:publish')
+  @ApiOperation({ summary: 'Publish the netdetect section (typed detectors, validated as the agent validates it) for a device group' })
+  publishDetection(@CurrentUser() p: Principal, @Body() body: unknown) {
+    return this.net.publishDetection(this.ctx.manager, p.tenantId, p.userId, body);
+  }
+
   @Get('events')
   @Requires('endpoint:read')
   @ApiOperation({ summary: 'Recent network-threat detections made on the endpoints (netdetect)' })

@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import {
   AclApp, AclDevice, AclRule, HostRuleRow, PerimeterInputError, appMatches, checkLocalAbs, compileWebfilterLists, composeDlpSection,
   composeFirewall, decideAcl, mergeWebfilterSection, parseAclRequest, parseComposeOptions, parseDlpSettings, parseFwRule, parseHostRule,
-  rpzZone, DEFAULT_DLP_SETTINGS,
+  rpzZone, DEFAULT_DLP_SETTINGS, validateNetdetectSection,
 } from './perimeter-wire';
 
 const row = (r: Partial<HostRuleRow>): HostRuleRow => ({ rule_key: 'r', surface: 'dns', kind: 'domain', value: 'x.example', action: 'block', enabled: true, ...r });
@@ -129,5 +129,17 @@ describe('DLP settings and section', () => {
       watched_folders: ['/srv/finance'], max_file_bytes: 10485760, max_files_per_minute: 120,
       removable_media: { enabled: true, action: 'block' }, extensions: ['csv'] });
     expect(c.sha256).toBe(createHash('sha256').update(c.text).digest('hex'));
+  });
+});
+
+describe('netdetect section', () => {
+  it('accepts the documented keys and refuses anything else', () => {
+    const ok = { enabled: true, port_scan: { window: '60s', distinct_ports: 20 }, indicators: { ips: ['203.0.113.0/24'], domains: ['*.evil.example'] },
+      unusual_ports: { enabled: true, ports: [4444] }, ignore_destinations: ['10.0.0.5'], cooldown: '10m', beaconing: { min_interval: '10s', max_interval: '1h' } };
+    expect(validateNetdetectSection(ok)).toBe(ok);
+    for (const bad of [{ rules: 'alert tcp any any' }, { port_scan: { script: 'x' } }, { indicators: { ips: ['0.0.0.0/0'] } },
+      { port_scan: { window: '1s' } }, { beaconing: { min_interval: '1h', max_interval: '10s' } }, { unusual_ports: { ports: [70000] } }]) {
+      expect(() => validateNetdetectSection(bad)).toThrow(PerimeterInputError);
+    }
   });
 });
