@@ -28,8 +28,8 @@ const TABLES: Array<[string, string]> = [
   ['ti_retro_hunt', 'SELECT, INSERT, UPDATE'],
 ];
 
-export class SocWorkflow1736093000000 implements MigrationInterface {
-  name = 'SocWorkflow1736093000000';
+export class SocWorkflow1736094000000 implements MigrationInterface {
+  name = 'SocWorkflow1736094000000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`

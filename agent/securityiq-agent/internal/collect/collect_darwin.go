@@ -15,6 +15,7 @@ import (
 func platformCollectors() []Collector {
 	base := []Collector{
 		collector("system_info", darwinSystemInfo),
+		collector("hardware", hardwareInfo),
 		collector("disk_encryption", darwinDiskEncryption),
 		collector("firewall", darwinFirewall),
 		collector("system_integrity", darwinIntegrity),

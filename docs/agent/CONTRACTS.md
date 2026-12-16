@@ -13,7 +13,7 @@ code wins and this file is the bug.
 | `telemetry` | windows / linux / macos | Streamed process, file, network, registry, logon events; FIM | — |
 | `respond` | windows / linux / macos | Kill, block, quarantine, isolate, and their reversals | `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `UNBLOCK_PROCESS`, `QUARANTINE_FILE`, `RESTORE_FILE`, `BLOCK_HASH`, `UNBLOCK_HASH`, `ISOLATE_ENDPOINT`, `RELEASE_ISOLATION` |
 | `prevent` | prevent | On-access and scheduled scanning, YARA, ransomware canaries; on-demand quick and full scans (decision 15) | `SCAN_PATH`, `SCAN_DEVICE` |
-| `patch` | patch | OS and third-party patching with maintenance windows | `INSTALL_PATCHES` |
+| `patch` | patch | OS and third-party patching with maintenance windows; on-demand assessment (decision 15) | `INSTALL_PATCHES`, `ASSESS_PATCHES` |
 | `software` | patch | Installed-software inventory with allow/deny drift (`policy_drift`); approved install and uninstall from the signed package catalogue | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` |
 | `collect` | collect | Approved queries (osquery replacement, no SQL) and forensic artefact bundles (Velociraptor replacement) | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` |
 | `posture` | core | Existing rule-bundle evaluation from `internal/collect` + `internal/rules`; emits `policy_drift` on pass/fail flips | — |
@@ -212,8 +212,8 @@ pressure, and has its own rate limits.
   evaluation id). `RUN_APPROVED_QUERY`, `SCAN_PATH`, `SCAN_DEVICE`, `REFRESH_POLICY`,
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
   `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
-  `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`
-  and `END_ASSIST_SESSION` do not (the control
+  `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`,
+  `END_ASSIST_SESSION` and `ASSESS_PATCHES` do not (the control
   plane requires a second person for a firewall rollout to more than one
   device, and issues the two firewall commands only from a rollout).
   `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
@@ -254,6 +254,15 @@ pressure, and has its own rate limits.
   points of letters, marks, numbers, dashes (Pd), spaces and
   `.,:;!?'"()[]/#&+-_@%*=`, at least one not a space; no control or format
   characters. The server mirror is `checkDisplayText` in `wire/catalogue.ts`.
+- `ASSESS_PATCHES` (decision 15, scope lane itops) takes no parameter and
+  needs no approval: it runs one patch assessment now (the same read-only
+  provider search as the scheduled one) and installs nothing. The patch
+  module answers `accepted`, emits `patch_status` with `kind: "assessment"`
+  and `reason: "on_demand"` (or `assessment_failed`), and completes the
+  command with `missing_total`, `eligible_total`, `by_severity`,
+  `reboot_pending` and `provider` (decision 3; server deadline 1 hour). It
+  is refused (`failed`, `reason: "busy"`) while an install or another
+  on-demand assessment runs.
 - `APPLY_FIREWALL_POLICY.policySha256` (kind `sha256`) is the SHA-256 of the
   exact `firewall` section bytes the command may enforce; the module
   refuses any other candidate (`HOST-FIREWALL.md` section 3).
@@ -908,6 +917,7 @@ statically.
 | `SCAN_PATH` | prevent | yes | yes | yes |
 | `SCAN_DEVICE` | prevent | yes (every local fixed drive for `full`) | yes | yes |
 | `INSTALL_PATCHES` | patch | yes (Windows Update Agent) | yes (apt, dnf) | yes (softwareupdate) |
+| `ASSESS_PATCHES` | patch | yes (Windows Update Agent search) | yes (apt, dnf) | yes (softwareupdate --list) |
 | `INSTALL_SOFTWARE`, `UNINSTALL_SOFTWARE` | software | yes (MSI only) | no: no fixed-argument installer implemented yet | no: same |
 | `RUN_APPROVED_QUERY`, `COLLECT_ARTEFACT` | collect | yes | yes | yes |
 | `REFRESH_POLICY` | agent | yes | yes | yes |

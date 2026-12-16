@@ -193,6 +193,8 @@ var commandSupport = map[command.Type]struct {
 	// Batch D2: view-only remote assistance, Windows only (REMOTE-ASSISTANCE.md 8).
 	command.StartAssistSession: {"assist", windowsOnly},
 	command.EndAssistSession:   {"assist", windowsOnly},
+	// Decision 15 (itops): on-demand patch assessment.
+	command.AssessPatches: {"patch", all},
 }
 
 var (

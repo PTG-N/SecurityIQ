@@ -21,6 +21,7 @@ import { hostFirewall } from './hostfw-e2e.mjs';
 import { experienceMonitoring } from './experience-e2e.mjs';
 import { scopeDetect } from './scope-detect.mjs';
 import { remoteAssistance } from './assist-e2e.mjs';
+import { scopeItops } from './scope-itops.mjs';
 import { socScope } from './scope-soc.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
@@ -479,9 +480,11 @@ async function consoleOnAgent(admin, dev) {
   if (!(emo.summary?.healthy >= 1) || !(emo.summary?.withAgent >= 1)) fail(`EM overview: ${JSON.stringify(emo.summary)}`);
   const { data: anomalies } = await call('GET', `${EM}/anomalies`, { token: admin });
   if ((anomalies.missingAgents?.items ?? []).some((x) => x.deviceId === dev)) fail('the device with our agent is listed as missing an agent');
-  for (const route of ['sync']) await call('POST', `${EM}/${route}`, { token: admin, ok: [404] });
+  // Decision 15: sync is back, rebuilt on the agent's own records (no connector behind it).
+  const { data: synced } = await call('POST', `${EM}/sync`, { token: admin });
+  if (!/SecurityIQ agent/.test(synced.source ?? '') || !synced.lifecycle) fail(`sync: ${JSON.stringify(synced)}`);
   writeFileSync(join(OUT, 'endpoint-management.json'), JSON.stringify({ row, overview: emo.summary, management: detail.management }, null, 2));
-  prove(`Endpoint Management reports ${dev} as agent status "healthy" (version ${row.agentVersion}, ${detail.agent.moduleHealth.length} modules reporting); overview healthy ${emo.summary.healthy}; not in "missing agents"; the Sync agents route is gone (404)`);
+  prove(`Endpoint Management reports ${dev} as agent status "healthy" (version ${row.agentVersion}, ${detail.agent.moduleHealth.length} modules reporting); overview healthy ${emo.summary.healthy}; not in "missing agents"; Sync reads the SecurityIQ agent records only`);
 
   // Overview: no open-source connectors any more; fleet health instead.
   for (const path of ['/api/v1/integrations/health', '/api/v1/integrations/dashboards', '/api/v1/integrations']) {
@@ -533,7 +536,8 @@ async function consoleOnAgent(admin, dev) {
 /** The rewritten console pages and every script they load contain no open-source tool name. */
 async function consolePagesClean(dev) {
   const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
-    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration', '/firewall', '/experience', '/assist'];
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration', '/firewall', '/experience', '/assist',
+    '/it-ops', `/it-ops/${encodeURIComponent(dev)}`];
   const scripts = new Set();
   const bad = [];
   for (const path of pages) {
@@ -665,6 +669,9 @@ async function main() {
 
   // 2f. Digital experience monitoring (decision 14, batch D1): deploy/local-pilot/ci/experience-e2e.mjs.
   await experienceMonitoring({ call, until, prove, log, fail, admin, approver, dev, ADMIN, OUT });
+
+  // 2g. Decision 15, scope lane itops: every itops endpoint (deploy/local-pilot/ci/scope-itops.mjs).
+  await scopeItops({ call, until, prove, log, fail, admin, approver, dev, API, ADMIN, commands, device, readFile: (p) => readFileSync(p, 'utf8') });
 
   // 3. ISOLATE through the response flow and its gates.
   if (!reachFromAgentNs(OUTSIDE).ok) fail(`before isolation the namespace cannot reach ${OUTSIDE}`);
