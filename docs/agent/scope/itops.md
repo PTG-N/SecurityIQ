@@ -162,6 +162,19 @@ The detect lane must not register them a second time.
 by the CI script and checked for agent-derived fields (agent status from
 `device_agent`, rule results from the agent's posture).
 
+## Changes outside the lane's folders
+
+- `modules/response/response.service.ts`: `approve()` and `execute()` refuse
+  a `rejected` action, so a halted rollout's withdrawn action cannot be
+  revived by a second approval. Gates unchanged.
+- `internal/collect`: the `hardware` table (and `sysctl` in the macOS probe
+  allow list); `internal/modules/patch`: the `ASSESS_PATCHES` handler.
+- `app.module.ts` (ItOpsModule before IdentityModule), `wire/readiness.ts`
+  (two migration markers), `.github/workflows/api.yml` (itops in the
+  Postgres spec step), `e2e.mjs` (scope call; the old "sync is 404" check
+  now checks the rebuilt sync), `no-open-source.test.mjs` (the two rebuilt
+  routes allowed), `Shell.tsx` (one navigation entry).
+
 ## Honest limits
 
 - Hardware on Windows comes from one CIM query; on Linux the serial needs
@@ -173,4 +186,10 @@ by the CI script and checked for agent-derived fields (agent status from
   list (the agent then also refuses to install them).
 - Sensor rollout tracks installs; it does not perform them.
 - Staged rollouts propose actions; each still needs a second person's
-  approval and the eight gates before anything reaches a device.
+  approval and the eight gates before anything reaches a device. Halting
+  withdraws actions not yet executed; a command already sent finishes.
+- Approving a maintenance window for a group that has no policy of its own
+  creates one, copied from the fleet default; later default changes do not
+  reach that group until its policy is republished.
+- Software installs run on Windows only (MSI); the plan and provider
+  readiness say so for Linux and macOS.
