@@ -35,6 +35,7 @@ import { RiskModule } from './modules/risk/risk.module';
 import { RulesModule } from './modules/rules/rules.module';
 import { ScoringModule } from './modules/scoring/scoring.module';
 import { VulnIntelModule } from './modules/vuln-intel/vuln-intel.module';
+import { SocModule } from './modules/soc/soc.module';
 
 @Module({
   imports: [
@@ -78,6 +79,7 @@ import { VulnIntelModule } from './modules/vuln-intel/vuln-intel.module';
     HuntingModule,
     CorrelationModule,
     VulnIntelModule,
+    SocModule,
     ReportingModule,
     AdminModule,
   ],

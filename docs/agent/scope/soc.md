@@ -105,7 +105,7 @@ observed logon or connection, with its time and an event id.
     tenant key added with `config:write` (audited). No trusted key means
     the bundle is refused (fail closed); one bad file refuses the bundle.
     Bundles come from `TI_FEED_BUNDLE_DIR` (sync by name) or in the sync
-    request body (≤ 8 MB).
+    request body (≤ 180 KB decoded, inside the API's 256 KB JSON limit).
   - Re-import of a feed expires that feed's indicators that are no longer
     listed (`full` files).
 - **Agent-side matching:** not built in this batch. Matching happens on the
