@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
   Alert, Detection, Endpoint, PostureSnapshot, ResponseAction, RiskCase,
-  SecurityEvent, Vulnerability,
+  SecurityEvent,
 } from '../../entities';
 import { TenantContext } from '../../common/tenancy/tenant-context';
 
@@ -95,7 +95,10 @@ export class CorrelationService {
         m.find(SecurityEvent, { where: { deviceId }, order: { occurredAt: 'DESC' }, take: perSourceLimit }),
         m.find(Alert, { where: { deviceId }, order: { lastSeenAt: 'DESC' }, take: perSourceLimit }),
         m.find(Detection, { where: { deviceId }, order: { detectedAt: 'DESC' }, take: perSourceLimit }),
-        m.find(Vulnerability, { where: { deviceId }, order: { lastSeenAt: 'DESC' }, take: perSourceLimit }),
+        // Agent CVE findings (decision 15); the old scanner table is no longer fed.
+        m.query(
+          `SELECT id, vuln_id, cve_id, summary, severity, cvss_score, kev, state, last_seen_at, match_key
+             FROM vuln_finding WHERE device_id = $1 ORDER BY last_seen_at DESC LIMIT ${Math.max(1, Math.min(1000, Math.trunc(perSourceLimit)))}`, [deviceId]),
         m.find(ResponseAction, { where: { targetId: deviceId }, order: { requestedAt: 'DESC' }, take: perSourceLimit }),
         m.find(RiskCase, { where: { subjectId: deviceId }, order: { openedAt: 'DESC' }, take: perSourceLimit }),
         m.find(PostureSnapshot, { where: { deviceId }, order: { collectedAt: 'DESC' }, take: 5 }),
@@ -261,19 +264,17 @@ export class CorrelationService {
     };
   }
 
-  private fromVulnerability(v: Vulnerability): TimelineEntry {
+  private fromVulnerability(v: any): TimelineEntry {
+    const id = v.cve_id ?? v.vuln_id;
     return {
-      at: v.lastSeenAt.toISOString(),
+      at: new Date(v.last_seen_at).toISOString(),
       kind: 'vulnerability',
-      source: (v.sourceSystem ?? 'unknown').toUpperCase(),
-      sourceProduct: null,
-      title: v.cve ? `${v.cve}: ${v.name}` : v.name,
+      source: 'AGENT',
+      sourceProduct: 'securityiq-agent inventory',
+      title: v.summary ? `${id}: ${v.summary}` : id,
       severity: v.severity,
-      ref: v.findingKey,
-      detail: {
-        cvss: v.cvss, riskScore: (v as any).riskScore ?? null,
-        riskBand: (v as any).riskBand ?? null, status: v.status,
-      },
+      ref: v.match_key,
+      detail: { cvss: v.cvss_score === null ? null : Number(v.cvss_score), kev: v.kev, status: v.state },
     };
   }
 
