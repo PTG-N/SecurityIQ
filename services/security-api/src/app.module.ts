@@ -29,6 +29,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { CorrelationModule } from './modules/correlation/correlation.module';
 import { IdentityModule } from './modules/identity/identity.module';
 import { IngestModule } from './modules/ingest/ingest.module';
+import { ItOpsModule } from './modules/itops/itops.module';
 import { ReportingModule } from './modules/reporting/reporting.module';
 import { ResponseModule } from './modules/response/response.module';
 import { RiskModule } from './modules/risk/risk.module';
@@ -59,6 +60,9 @@ import { DetectModule } from './modules/detect/detect.module';
     ScoringModule,
     IngestModule,
     AgentControlModule,
+    // Before IdentityModule: its api/v1/endpoints/:deviceId would otherwise
+    // take endpoints/config-baselines and endpoints/firewall-status (decision 15, itops).
+    ItOpsModule,
     IdentityModule,
     AgentsModule,
     CoverageModule,

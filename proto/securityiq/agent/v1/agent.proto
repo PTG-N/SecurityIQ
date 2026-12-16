@@ -226,6 +226,7 @@ enum CommandType {
   START_ASSIST_SESSION = 27;    // assist: ask the user to share their screen, view only, until params.endsAt (decision 14, batch D2)
   END_ASSIST_SESSION = 28;      // assist: end that session
   SCAN_DEVICE = 29;             // prevent: on-demand quick or full scan, params.scope quick|full; roots chosen on the device (decision 15)
+  ASSESS_PATCHES = 30;          // patch: one assessment now, read-only, no parameters (decision 15, itops)
 }
 
 message Command {
