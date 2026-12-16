@@ -116,24 +116,21 @@ func (s *pipeSession) readLoop() {
 				s.stop(assistwire.EndError)
 				return
 			}
-			if !s.push(frameMsg{typ, p}) {
-				return
-			}
+			s.push(frameMsg{typ, p})
 		case assistwire.MsgFrameEnd:
 			if _, err := assistwire.DecodeFrameEnd(p); err != nil {
 				s.stop(assistwire.EndError)
 				return
 			}
-			if !s.push(frameMsg{typ, p}) {
-				return
-			}
+			s.push(frameMsg{typ, p})
 		case assistwire.MsgStopped:
 			r := string(p)
 			if r != assistwire.EndUserStop {
 				r = assistwire.EndHelperExited
 			}
 			s.stop(r)
-			return
+			// Keep draining: the helper may still be writing a frame and
+			// must not block before it reads MsgEnd.
 		default:
 			s.stop(assistwire.EndError)
 			return
@@ -208,7 +205,15 @@ func (s *pipeSession) Capture(ctx context.Context) ([]frameMsg, error) {
 
 // Close ends the helper (it removes the indicator and exits).
 func (s *pipeSession) Close() {
-	_ = s.write(assistwire.MsgEnd, nil)
+	done := make(chan struct{})
+	go func() {
+		_ = s.write(assistwire.MsgEnd, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
 	_ = s.conn.Close()
 	s.stop(assistwire.EndHelperExited)
 }
