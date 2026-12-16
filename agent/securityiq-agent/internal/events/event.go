@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.7.0"
+const SchemaVersion = "2.9.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -113,6 +113,13 @@ const (
 	ExperienceSample Type = "experience_sample"
 	ExperienceProbe  Type = "experience_probe"
 
+	// Endpoint data loss prevention (decision 15; schema 2.9.0,
+	// docs/agent/scope/netdata.md). dlp_match requires file.file_path: the
+	// inspected file. raw_event carries the channel, detector ids and match
+	// COUNTS and the action taken; never content, a matched value or a
+	// snippet.
+	DLPMatch Type = "dlp_match"
+
 	// Agent self-reporting
 	AgentHealth Type = "agent_health"
 	AgentTamper Type = "agent_tamper"
@@ -130,7 +137,7 @@ var knownTypes = map[Type]bool{
 	AccessConnection: true, WebBlock: true,
 	ConfigChange: true, ConfigDrift: true,
 	FirewallBlock: true, FirewallStatus: true,
-	ExperienceSample: true, ExperienceProbe: true,
+	ExperienceSample: true, ExperienceProbe: true, DLPMatch: true,
 	AgentHealth: true, AgentTamper: true,
 }
 
@@ -341,7 +348,7 @@ func (e *Event) Validate() error {
 		if e.Process == nil {
 			errs = append(errs, string(e.Type)+" requires process")
 		}
-	case FileCreate, FileModify, FileDelete, FileRename, FIMChange:
+	case FileCreate, FileModify, FileDelete, FileRename, FIMChange, DLPMatch:
 		if e.File == nil || e.File.Path == "" {
 			errs = append(errs, string(e.Type)+" requires file.file_path")
 		}

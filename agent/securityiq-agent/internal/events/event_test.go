@@ -172,14 +172,14 @@ func TestDeviceTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.7.0: experience_sample
-// and experience_probe, after 2.6.0's firewall_block and firewall_status).
+// The schema version is the one CONTRACTS.md states (2.9.0: dlp_match; 2.8.0
+// is remote assistance's; 2.7.0: experience_sample and experience_probe).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.7.0" {
+	if SchemaVersion != "2.9.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
 	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift, FirewallBlock, FirewallStatus,
-		ExperienceSample, ExperienceProbe} {
+		ExperienceSample, ExperienceProbe, DLPMatch} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}
@@ -215,5 +215,19 @@ func TestExperienceTypes(t *testing.T) {
 		if err := e.Validate(); err != nil {
 			t.Errorf("%s: %v", typ, err)
 		}
+	}
+}
+
+// Decision 15: dlp_match names the inspected file; raw_event has counts only.
+func TestDLPMatchType(t *testing.T) {
+	e := valid()
+	e.Type, e.Process = DLPMatch, nil
+	if err := e.Validate(); err == nil {
+		t.Fatal("dlp_match without file accepted")
+	}
+	e.File = &File{Path: "/media/usb/report.csv", Size: 1200}
+	e.Raw = map[string]interface{}{"channel": "removable", "detectors": map[string]int{"card_number": 3}, "action": "audit"}
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

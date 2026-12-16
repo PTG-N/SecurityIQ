@@ -132,6 +132,15 @@ describe('experience_sample and experience_probe (decision 14, batch D1)', () =>
   });
 });
 
+describe('dlp_match (decision 15)', () => {
+  it('requires file.file_path and stores counts only', () => {
+    const e = { ...base, process: undefined, event_type: 'dlp_match', module: 'dlp', severity: 'high',
+      raw_event: { channel: 'removable', detectors: { card_number: 2 }, total_matches: 2, action: 'audit' } };
+    expect(validateEvent(e, DEV)).toEqual(['dlp_match requires file.file_path']);
+    expect(validateEvent({ ...e, file: { file_path: '/media/usb/a.csv', file_size: 20 } }, DEV)).toEqual([]);
+  });
+});
+
 describe('toSecurityEventRow', () => {
   it('maps onto security_event columns without inventing values', () => {
     const row = toSecurityEventRow({
