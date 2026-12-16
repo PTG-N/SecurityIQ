@@ -30,7 +30,8 @@ test('no console source names an open-source tool', () => {
 
 test('the console no longer calls the removed integration or scan routes', () => {
   const all = files(SRC).map((f) => readFileSync(f, 'utf8')).join('\n');
-  for (const route of ['/api/v1/integrations', '/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync', '/endpoint-security/live-query']) {
+  // '/vulnerability/scans' is served again by the SecurityIQ scanner (decision 15).
+  for (const route of ['/api/v1/integrations', '/vulnerability/nuclei', '/vulnerability/trivy', '/vulnerability/greenbone', '/endpoint-management/sync', '/endpoint-security/live-query']) {
     assert.ok(!all.includes(route), `still calls ${route}`);
   }
 });
