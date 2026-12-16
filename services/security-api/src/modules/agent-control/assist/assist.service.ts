@@ -319,18 +319,18 @@ export class AssistService {
     const base = { device_id: row.device_id, technician: row.technician, command_id: row.command_id };
     if (u.consent) {
       await this.audit.append(m, { tenantId, actor, action: 'assist.session_consent', targetType: 'assist_session', targetId: row.id,
-        payload: { ...base, consent: u.consent, at: u.consent_at } });
+        payload: { ...base, consent: u.consent, at: u.consent_at ?? null } });
     }
     if (u.started_at) {
       await this.audit.append(m, { tenantId, actor, action: 'assist.session_started', targetType: 'assist_session', targetId: row.id,
-        payload: { ...base, at: u.started_at } });
+        payload: { ...base, at: u.started_at ?? null } });
     }
     if (u.status && !['issued', 'active'].includes(u.status)) {
       const started = after.started_at ? new Date(after.started_at).getTime() : null;
       await this.audit.append(m, { tenantId, actor, action: 'assist.session_ended', targetType: 'assist_session', targetId: row.id,
         payload: { ...base, status: u.status, end_reason: u.end_reason, consent: after.consent,
           duration_seconds: started && u.ended_at ? Math.round((u.ended_at.getTime() - started) / 1000) : 0,
-          frames: after.frames ?? 0, bytes: after.bytes ?? 0, relay: after.relay_stats ?? null, server_timeout: u.sendEnd === true || undefined } });
+          frames: after.frames ?? 0, bytes: after.bytes ?? 0, relay: after.relay_stats ?? null, server_timeout: u.sendEnd === true } });
     }
     return u;
   }

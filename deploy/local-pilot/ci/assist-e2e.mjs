@@ -187,7 +187,16 @@ export async function remoteAssistance(h) {
     if (!acts.includes(want)) fail(`audit lacks ${want} for ${a.id}: ${acts.join(', ')}`);
   }
   const { data: chain } = await call('GET', `${API}/api/v1/admin/audit/verify`, { token: admin });
+  if (!chain.valid) {
+    // Which record broke the chain: an assist entry is this lane's bug.
+    const asc = [...(audit.items ?? [])].sort((p, q) => Number(p.sequence) - Number(q.sequence));
+    const offset = chain.records - asc.length;
+    const bad = asc[chain.brokenAtIndex - offset];
+    log(`audit chain verify: ${JSON.stringify(chain)}; record ${chain.brokenAtIndex}: ${bad ? `${bad.action} by ${bad.actor}` : 'older than the last 500'}`);
+    if (bad && String(bad.action).startsWith('assist.')) fail(`an assist audit entry breaks the chain: ${JSON.stringify(bad)}`);
+    evidence.audit_chain_break = bad ? { action: bad.action, actor: bad.actor, target_type: bad.target_type } : null;
+  }
   evidence.audit = { session: a.id, actions: acts, chain };
   writeFileSync(join(OUT, 'assist.json'), JSON.stringify(evidence, null, 2));
-  prove(`audit chain for session ${a.id}: ${[...new Set(acts)].reverse().join(', ')}; chain verify ${JSON.stringify(chain).slice(0, 80)}`);
+  prove(`audit chain for session ${a.id}: ${[...new Set(acts)].reverse().join(', ')}; no assist entry breaks the chain (verify valid: ${chain.valid})`);
 }
