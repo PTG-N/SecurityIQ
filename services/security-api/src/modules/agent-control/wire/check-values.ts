@@ -28,14 +28,9 @@ export const ALL_AGENT_COMMAND_TYPES = [
   ...FIREWALL_COMMAND_TYPES,
 ];
 
-/** The command types migration 1736093000000 adds (endpoint DLP, decision 15). */
+/** The command types migration 1736094000000 adds (endpoint DLP, decision 15). */
 export const DLP_COMMAND_TYPES = ['APPLY_DLP_POLICY', 'REMOVE_DLP_POLICY'];
 
-/**
- * Every agent command type known when migration 1736093000000 was written:
- * its CHECK holds all of these plus whatever the constraint already allowed
- * (see ALL_AGENT_COMMAND_TYPES_DLP below).
- */
 /** The command types migration 1736083000000 adds (remote assistance, batch D2). */
 export const ASSIST_COMMAND_TYPES = ['START_ASSIST_SESSION', 'END_ASSIST_SESSION'];
 
@@ -65,10 +60,20 @@ export const ALL_RESPONSE_ACTION_TYPES_D2 = [
 /** The command type migration 1736091000000 adds (decision 15, detect lane). */
 export const SCAN_DEVICE_COMMAND_TYPES = ['SCAN_DEVICE'];
 
+/** The command type migration 1736093000000 adds (on-demand patch assessment, decision 15, itops). */
+export const ITOPS_COMMAND_TYPES = ['ASSESS_PATCHES'];
+
 /**
- * Every agent command type known when migration 1736093000000 (endpoint
- * DLP, decision 15) was written: remote assistance's and SCAN_DEVICE
- * included, so the list names every type. Its CHECK holds all of these
- * plus whatever the constraint already allowed.
+ * Every agent command type this branch knows when migration 1736093000000 was
+ * written: its CHECK holds all of these plus whatever the constraint already
+ * allowed (types of lanes merged before or after keep theirs).
  */
-export const ALL_AGENT_COMMAND_TYPES_DLP = [...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES, ...DLP_COMMAND_TYPES];
+export const ALL_AGENT_COMMAND_TYPES_ITOPS = [...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES];
+
+/**
+ * Every agent command type known when migration 1736094000000 (endpoint
+ * DLP, decision 15) was written: remote assistance's, SCAN_DEVICE and
+ * ASSESS_PATCHES included, so the list names every type. Its CHECK holds
+ * all of these plus whatever the constraint already allowed.
+ */
+export const ALL_AGENT_COMMAND_TYPES_DLP = [...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES];

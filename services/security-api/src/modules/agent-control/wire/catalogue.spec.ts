@@ -8,8 +8,8 @@ import {
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
 import {
-  ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_RESPONSE_ACTION_TYPES_D2, ASSIST_COMMAND_TYPES,
-  DLP_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, SCAN_DEVICE_COMMAND_TYPES, checkValues,
+  ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_AGENT_COMMAND_TYPES_ITOPS, ALL_RESPONSE_ACTION_TYPES_D2,
+  ASSIST_COMMAND_TYPES, DLP_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, ITOPS_COMMAND_TYPES, SCAN_DEVICE_COMMAND_TYPES, checkValues,
 } from './check-values';
 
 function repoFile(rel: string): string | null {
@@ -212,7 +212,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(checkValues(def)).toEqual(['TERMINATE_PROCESS', 'APPLY_DNS_FILTER', 'SOME_OTHER_LANE']);
     expect(checkValues("CHECK (type IN ('A_B', 'C'))")).toEqual(['A_B', 'C']);
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
-    // 1736064000000 listed every type known then; 1736093000000 lists every catalogue type.
+    // 1736064000000 listed every type known then; 1736094000000 lists every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('APPLY_DLP_POLICY');
     expect([...ALL_AGENT_COMMAND_TYPES_DLP].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
@@ -229,9 +229,12 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('START_ASSIST_SESSION');
     expect(ALL_AGENT_COMMAND_TYPES_D2).toEqual(expect.arrayContaining(ASSIST_COMMAND_TYPES));
     expect(ALL_AGENT_COMMAND_TYPES_D2).not.toContain('APPLY_DLP_POLICY');
-    // Decision 15: 1736091000000 lists these plus SCAN_DEVICE; 1736093000000 adds the DLP commands: every catalogue type.
+    // Decision 15: 1736091000000 (detect) adds SCAN_DEVICE, 1736093000000 (itops) ASSESS_PATCHES, 1736094000000 (netdata)
+    // the DLP commands and lists every catalogue type.
     expect([...ALL_AGENT_COMMAND_TYPES_DLP].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
-    expect(ALL_AGENT_COMMAND_TYPES_DLP).toEqual(expect.arrayContaining(SCAN_DEVICE_COMMAND_TYPES));
+    expect(ALL_AGENT_COMMAND_TYPES_DLP).toEqual(expect.arrayContaining([...SCAN_DEVICE_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES]));
+    expect([...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES]).not.toContain('ASSESS_PATCHES');
+    expect(ALL_AGENT_COMMAND_TYPES_ITOPS).not.toContain('APPLY_DLP_POLICY');
   });
 });
 
@@ -260,6 +263,22 @@ describe('remote assistance commands (decision 14 D2)', () => {
     ['x'.repeat(201), false],
   ])('display_text %j -> %s', (reason, ok) => {
     expect(checkDisplayText(reason) === null).toBe(ok);
+    // 1736064000000 listed every type known then; 1736093000000 (itops) every type known then,
+    // and 1736094000000 (DLP) every catalogue type.
+    expect(ALL_AGENT_COMMAND_TYPES).not.toContain('ASSESS_PATCHES');
+    expect([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+  });
+});
+
+describe('ASSESS_PATCHES (decision 15, itops)', () => {
+  it('is read-only: no parameter, no approval, not a gated operation, long-running with a 1-hour deadline', () => {
+    expect(AGENT_COMMAND_CATALOGUE.ASSESS_PATCHES).toEqual({ type: 'ASSESS_PATCHES', needsApproval: false, reversible: false, params: [] });
+    expect(validateAgentParams('ASSESS_PATCHES', {})).toEqual([]);
+    expect(validateAgentParams('ASSESS_PATCHES', { patchIds: 'kb5032190' })).toEqual(['undeclared parameter "patchIds"']);
+    expect(commandNeedsApproval('ASSESS_PATCHES', {})).toBe(false);
+    expect(AGENT_GATED_OPERATIONS).not.toContain('ASSESS_PATCHES');
+    expect(LONG_RUNNING_DEADLINE_SECONDS.ASSESS_PATCHES).toBe(3600);
+    expect(ITOPS_COMMAND_TYPES).toEqual(['ASSESS_PATCHES']);
   });
 });
 

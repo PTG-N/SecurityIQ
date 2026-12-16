@@ -10,7 +10,7 @@ tables below. No proxy, resolver, IDS or DLP product sits behind any of them.
 | Part | Path |
 | --- | --- |
 | Server module (all `integrations/*` routes) | `services/security-api/src/modules/perimeter/` |
-| Migration | `services/security-api/src/migrations/1736094000000-PerimeterDlp.ts` and `1736093000000-AgentDlpCommands.ts` |
+| Migration | `services/security-api/src/migrations/1736095000000-PerimeterDlp.ts` and `1736094000000-AgentDlpCommands.ts` |
 | Agent: network threat detection | `agent/securityiq-agent/internal/modules/netdetect/` (module `netdetect`) |
 | Agent: endpoint DLP | `agent/securityiq-agent/internal/modules/dlp/` (module `dlp`) |
 | Console | `apps/security-web/src/app/perimeter/`, `apps/security-web/src/app/data-protection/` |
@@ -25,8 +25,8 @@ tables below. No proxy, resolver, IDS or DLP product sits behind any of them.
    `ooxml`), `action` (`audit` | `blocked` | `block_failed`),
    `quarantine_id` (blocked only), `policy_sha256`. Never content, never a
    matched value or a snippet.
-2. Commands `APPLY_DLP_POLICY` (30, `policySha256`) and `REMOVE_DLP_POLICY`
-   (30) owned by `dlp` (rassist holds 27, 28; detect holds 29). Policy alone only audits; the
+2. Commands `APPLY_DLP_POLICY` (31, `policySha256`) and `REMOVE_DLP_POLICY`
+   (30) owned by `dlp` (rassist holds 27, 28; detect holds 29, itops 30). Policy alone only audits; the
    removable-media block is armed only by `APPLY_DLP_POLICY` for the exact
    section hash (the device-control pattern, rule 7). Issued only by the DLP
    enforcement rollout (two-person for more than one device).

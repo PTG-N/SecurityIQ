@@ -29,7 +29,12 @@ test('no console source names an open-source tool', () => {
 });
 
 test('the console no longer calls the removed integration or scan routes', () => {
-  const all = files(SRC).map((f) => readFileSync(f, 'utf8')).join('\n');
+  // Decision 15 rebuilt two of these paths on the SecurityIQ agent's own
+  // records: the incumbent-to-SecurityIQ coverage map and the inventory sync.
+  // Only those exact routes are allowed; every other use still fails.
+  const rebuilt = ['/api/v1/integrations/coverage', '/api/v1/endpoint-management/sync'];
+  const all = files(SRC).map((f) => readFileSync(f, 'utf8')).join('\n').split(rebuilt[0]).join('').split(rebuilt[1]).join('');
+  // /api/v1/integrations/* is checked by the decision-15 allowlist test below.
   for (const route of ['/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync']) {
     assert.ok(!all.includes(route), `still calls ${route}`);
   }
@@ -38,7 +43,7 @@ test('the console no longer calls the removed integration or scan routes', () =>
 // Decision 15: /api/v1/integrations/* is SecurityIQ's own again (perimeter,
 // DLP and the other scope lanes, served from agent data). Only those
 // surfaces may be called; the old tool connector routes stay gone.
-const OWN_INTEGRATIONS = /^\/api\/v1\/integrations\/(policies|perimeter|web-gateway|dns-security|network-security|dlp|threat-intel)\b/;
+const OWN_INTEGRATIONS = /^\/api\/v1\/integrations\/(policies|perimeter|web-gateway|dns-security|network-security|dlp|threat-intel|coverage)\b/;
 test('integration routes the console calls are SecurityIQ surfaces (decision 15)', () => {
   for (const f of files(SRC)) {
     const text = readFileSync(f, 'utf8');

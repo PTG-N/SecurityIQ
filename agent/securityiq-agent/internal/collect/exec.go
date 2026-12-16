@@ -101,7 +101,7 @@ func probeBinaries() map[string][]string {
 		}
 		for _, p := range []string{"/bin/launchctl", "/bin/ps", "/usr/bin/csrutil", "/usr/bin/defaults",
 			"/usr/bin/dscl", "/usr/bin/fdesetup", "/usr/bin/profiles", "/usr/bin/systemextensionsctl",
-			"/usr/bin/who", "/usr/sbin/ioreg", "/usr/sbin/lsof", "/usr/sbin/softwareupdate", "/usr/sbin/spctl"} {
+			"/usr/bin/who", "/usr/sbin/ioreg", "/usr/sbin/lsof", "/usr/sbin/softwareupdate", "/usr/sbin/spctl", "/usr/sbin/sysctl"} {
 			m[filepath.Base(p)] = []string{p}
 		}
 		return m

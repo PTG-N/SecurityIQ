@@ -11,6 +11,7 @@ import (
 func platformCollectors() []Collector {
 	base := []Collector{
 		collector("system_info", linuxSystemInfo),
+		collector("hardware", hardwareInfo),
 		collector("disk_encryption", linuxDiskEncryption),
 		collector("firewall", linuxFirewall),
 		collector("system_integrity", linuxIntegrity),
