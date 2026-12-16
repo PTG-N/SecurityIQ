@@ -53,3 +53,37 @@ describe('assist relay route', () => {
       .rejects.toBeInstanceOf(ForbiddenException);
   });
 });
+
+/** JSONB drops keys whose value is undefined, so the audit hash would not survive a read-back. */
+function undefinedPaths(v: unknown, path = '$'): string[] {
+  if (v === undefined) return [path];
+  if (!v || typeof v !== 'object' || v instanceof Date) return [];
+  return Object.entries(v as Record<string, unknown>).flatMap(([k, x]) => undefinedPaths(x, `${path}.${k}`));
+}
+
+describe('assist audit payloads survive the JSONB round trip', () => {
+  it.each([
+    ['the server timeout', []],
+    ['the device\'s own end', [{ event_type: 'assist_session_end', occurred_at: new Date(), raw_event: { reason: 'user_stop', frames: 3 } }]],
+  ])('%s writes consent, start and end entries without undefined values', async (_what, extra: any[]) => {
+    const payloads: any[] = [];
+    const row = { id: '5f0c8e7a-1b2c-4d3e-8f90-123456789abc', device_id: 'DEV-1', technician: 't@x.example', command_id: 'c1',
+      status: 'issued', ends_at: new Date(Date.now() - 3600_000), issued_at: new Date(), end_command_id: null, consent: null };
+    const m: any = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM agent_command')) return [{ status: 'accepted', result: null }];
+        if (sql.includes('FROM security_event')) {
+          return [{ event_type: 'assist_session_consent', occurred_at: new Date(), raw_event: { outcome: 'accepted' } },
+            { event_type: 'assist_session_start', occurred_at: new Date(), raw_event: {} }, ...extra];
+        }
+        if (sql.includes('UPDATE assist_session SET')) return [[{ ...row, started_at: new Date(), frames: null, consent: 'accepted' }], 1];
+        return [];
+      },
+    };
+    const svc = new AssistService({ append: async (_m: any, e: any) => { payloads.push(e); } } as any,
+      { issue: async () => ({ id: 'end-1' }) } as any, {} as any, {} as any, undefined);
+    await (svc as any).reconcileOne(m, 'tenant', row, 'assist-timeout');
+    expect(payloads.map((p) => p.action)).toEqual(['assist.session_consent', 'assist.session_started', 'assist.session_ended']);
+    for (const p of payloads) expect([p.action, undefinedPaths(p.payload)]).toEqual([p.action, []]);
+  });
+});
