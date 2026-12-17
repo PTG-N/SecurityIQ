@@ -29,11 +29,12 @@ test('no console source names an open-source tool', () => {
 });
 
 test('the console no longer calls the removed integration or scan routes', () => {
-  // Decision 15 rebuilt two of these paths on the SecurityIQ agent's own
-  // records: the incumbent-to-SecurityIQ coverage map and the inventory sync.
-  // Only those exact routes are allowed; every other use still fails.
-  const rebuilt = ['/api/v1/integrations/coverage', '/api/v1/endpoint-management/sync'];
-  const all = files(SRC).map((f) => readFileSync(f, 'utf8')).join('\n').split(rebuilt[0]).join('').split(rebuilt[1]).join('');
+  // Decision 15 rebuilt these paths on the SecurityIQ agent's own records:
+  // the incumbent-to-SecurityIQ coverage map, the inventory sync and the
+  // in-house threat-intelligence store (soc lane). Only those exact routes
+  // are allowed; every other use still fails.
+  const rebuilt = ['/api/v1/integrations/coverage', '/api/v1/endpoint-management/sync', '/api/v1/integrations/threat-intel'];
+  const all = rebuilt.reduce((s, r) => s.split(r).join(''), files(SRC).map((f) => readFileSync(f, 'utf8')).join('\n'));
   for (const route of ['/api/v1/integrations', '/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync']) {
     assert.ok(!all.includes(route), `still calls ${route}`);
   }

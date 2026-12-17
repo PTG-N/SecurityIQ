@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Brackets } from 'typeorm';
-import { Alert, Endpoint, SecurityEvent, Vulnerability } from '../../entities';
+import { Alert, Endpoint, SecurityEvent } from '../../entities';
 import { TenantContext } from '../../common/tenancy/tenant-context';
 
 /**
@@ -45,11 +45,19 @@ export interface DomainResult<T> {
   notApplicable: string[];
 }
 
+/** One open or fixed agent CVE finding, in the hunt result shape. */
+export interface VulnFindingRow {
+  id: string; deviceId: string; hostname: string | null; cve: string | null; vulnId: string; name: string;
+  severity: string; cvss: number | null; kev: boolean; state: string; component: string; installedVersion: string | null;
+  fixedVersion: string | null; firstSeenAt: string; lastSeenAt: string; source: 'AGENT';
+}
+
 export interface HuntResults {
   query: HuntQuery;
   events: DomainResult<SecurityEvent>;
   alerts: DomainResult<Alert>;
-  vulnerabilities: DomainResult<Vulnerability>;
+  /** Agent CVE findings (`vuln_finding`), not the old scanner table (decision 15). */
+  vulnerabilities: DomainResult<VulnFindingRow>;
   assets: DomainResult<Endpoint>;
   /** §31 — LIVE, NO DATA, or N/A when the filter cannot apply here. */
   dataState: Record<string, 'LIVE' | 'NO DATA' | 'N/A'>;
@@ -115,7 +123,7 @@ export class HuntingService {
         : this.searchEvents(query, limit, offset).then((r) => ({ ...r, notApplicable: [] })),
       skip.alerts.length ? empty<Alert>(skip.alerts)
         : this.searchAlerts(query, limit, offset).then((r) => ({ ...r, notApplicable: [] })),
-      skip.vulnerabilities.length ? empty<Vulnerability>(skip.vulnerabilities)
+      skip.vulnerabilities.length ? empty<VulnFindingRow>(skip.vulnerabilities)
         : this.searchVulnerabilities(query, limit, offset).then((r) => ({ ...r, notApplicable: [] })),
       skip.assets.length ? empty<Endpoint>(skip.assets)
         : this.searchAssets(query, limit, offset).then((r) => ({ ...r, notApplicable: [] })),
@@ -195,28 +203,26 @@ export class HuntingService {
     return { total, rows };
   }
 
-  private async searchVulnerabilities(q: HuntQuery, limit: number, offset: number) {
-    const qb = this.ctx.manager.createQueryBuilder(Vulnerability, 'v');
-
-    if (q.deviceId) qb.andWhere('v.deviceId = :deviceId', { deviceId: q.deviceId });
-    if (q.severity) qb.andWhere('v.severity = :severity', { severity: q.severity });
-    if (q.cve) qb.andWhere('v.cve ILIKE :cve', { cve: `%${q.cve}%` });
-    if (q.from) qb.andWhere('v.lastSeenAt >= :from', { from: new Date(q.from) });
-    if (q.to) qb.andWhere('v.lastSeenAt <= :to', { to: new Date(q.to) });
-    if (q.q) {
-      qb.andWhere(new Brackets((w) => {
-        w.where('v.name ILIKE :text', { text: `%${q.q}%` })
-          .orWhere('v.cve ILIKE :text', { text: `%${q.q}%` })
-          .orWhere('v.description ILIKE :text', { text: `%${q.q}%` });
-      }));
-    }
-
-    // Highest risk first when scored; scored rows sort ahead of unscored ones.
-    const [rows, total] = await qb
-      .orderBy('v.riskScore', 'DESC', 'NULLS LAST')
-      .addOrderBy('v.cvss', 'DESC')
-      .take(limit).skip(offset).getManyAndCount();
-    return { total, rows };
+  /** Agent CVE findings (decision 15): the old scanner table is no longer fed. */
+  private async searchVulnerabilities(q: HuntQuery, limit: number, offset: number): Promise<{ total: number; rows: VulnFindingRow[] }> {
+    const where = ['tenant_id = current_setting(\'app.tenant_id\', true)::uuid'];
+    const params: unknown[] = [];
+    const add = (sql: string, v: unknown) => { params.push(v); where.push(sql.split('?').join(`$${params.length}`)); };
+    if (q.deviceId) add('device_id = ?', q.deviceId);
+    if (q.severity) add('severity = ?', q.severity);
+    if (q.cve) add('(cve_id ILIKE ? OR vuln_id ILIKE ?)', `%${q.cve}%`);
+    if (q.from) add('last_seen_at >= ?', new Date(q.from));
+    if (q.to) add('last_seen_at <= ?', new Date(q.to));
+    if (q.q) add('(vuln_id ILIKE ? OR cve_id ILIKE ? OR component ILIKE ? OR summary ILIKE ?)', `%${q.q}%`);
+    const w = where.join(' AND ');
+    const rows: any[] = await this.ctx.manager.query(
+      `SELECT id, device_id, hostname, cve_id, vuln_id, summary, severity, cvss_score, kev, state, component, installed_version, fixed_version,
+              first_seen_at, last_seen_at
+         FROM vuln_finding WHERE ${w}
+        ORDER BY (state = 'open') DESC, kev DESC, cvss_score DESC NULLS LAST, last_seen_at DESC
+        LIMIT ${limit} OFFSET ${offset}`, params);
+    const [{ total }] = await this.ctx.manager.query(`SELECT count(*)::int AS total FROM vuln_finding WHERE ${w}`, params);
+    return { total, rows: rows.map(vulnRow) };
   }
 
   private async searchAssets(q: HuntQuery, limit: number, offset: number) {
@@ -249,7 +255,11 @@ export class HuntingService {
     const [asset, alerts, vulnerabilities, events] = await Promise.all([
       manager.findOne(Endpoint, { where: { deviceId } }),
       manager.find(Alert, { where: { deviceId }, order: { lastSeenAt: 'DESC' }, take: 50 }),
-      manager.find(Vulnerability, { where: { deviceId }, order: { cvss: 'DESC' }, take: 50 }),
+      manager.query(
+        `SELECT id, device_id, hostname, cve_id, vuln_id, summary, severity, cvss_score, kev, state, component, installed_version, fixed_version,
+                first_seen_at, last_seen_at
+           FROM vuln_finding WHERE device_id = $1 AND state = 'open' ORDER BY kev DESC, cvss_score DESC NULLS LAST LIMIT 50`, [deviceId],
+      ).then((r: any[]) => r.map(vulnRow)),
       manager.find(SecurityEvent, { where: { deviceId }, order: { occurredAt: 'DESC' }, take: 100 }),
     ]);
 
@@ -292,4 +302,13 @@ export class HuntingService {
       severities: ['critical', 'high', 'medium', 'low', 'info'],
     };
   }
+}
+
+function vulnRow(r: any): VulnFindingRow {
+  return {
+    id: r.id, deviceId: r.device_id, hostname: r.hostname ?? null, cve: r.cve_id ?? null, vulnId: r.vuln_id, name: r.summary ?? r.vuln_id,
+    severity: r.severity, cvss: r.cvss_score === null || r.cvss_score === undefined ? null : Number(r.cvss_score), kev: !!r.kev, state: r.state,
+    component: r.component, installedVersion: r.installed_version ?? null, fixedVersion: r.fixed_version ?? null,
+    firstSeenAt: r.first_seen_at, lastSeenAt: r.last_seen_at, source: 'AGENT',
+  };
 }

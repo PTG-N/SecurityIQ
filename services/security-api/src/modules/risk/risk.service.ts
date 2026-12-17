@@ -80,13 +80,15 @@ export class RiskService {
 
     // Vulnerability exposure, discounted by scan age — a 30-day-old finding is
     // weaker evidence of CURRENT state than a fresh one.
+    // Agent CVE findings (decision 15). `scan_age_hours` is the age of the
+    // inventory match that last confirmed the finding.
     const vulnRows: any[] = await this.ctx.manager.query(
-      `SELECT cve, name, cvss, severity, source_system,
-              FLOOR(GREATEST(0, EXTRACT(EPOCH FROM (NOW() - COALESCE(scanned_at, NOW()))) / 3600))::int AS scan_age_hours
-         FROM vulnerability
-        WHERE tenant_id = $1 AND device_id = $2
-          AND status NOT IN ('resolved','false_positive','accepted')
-        ORDER BY cvss DESC LIMIT 50`,
+      `SELECT coalesce(cve_id, vuln_id) AS cve, coalesce(summary, vuln_id) AS name, coalesce(cvss_score, 0) AS cvss, severity,
+              'agent' AS source_system, kev,
+              FLOOR(GREATEST(0, EXTRACT(EPOCH FROM (NOW() - last_seen_at)) / 3600))::int AS scan_age_hours
+         FROM vuln_finding
+        WHERE tenant_id = $1 AND device_id = $2 AND state = 'open'
+        ORDER BY kev DESC, cvss_score DESC NULLS LAST LIMIT 50`,
       [principal.tenantId, deviceId],
     );
     let vulnExposure = 0;

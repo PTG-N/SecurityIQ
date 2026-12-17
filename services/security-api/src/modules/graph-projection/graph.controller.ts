@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Controller, Get, Param, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Requires } from '../../common/auth/capabilities.guard';
 import { CurrentUser, Principal } from '../../common/auth/principal';
@@ -40,16 +40,9 @@ export class GraphController {
     return this.insights.controlsFailedBy(principal, deviceId);
   }
 
-  @Get('endpoints/:deviceId/blast-radius')
-  @Requires('graph:query')
-  @ApiOperation({ summary: 'Hypothetical reach and the value of breaking the path' })
-  blastRadius(
-    @CurrentUser() principal: Principal,
-    @Param('deviceId') deviceId: string,
-    @Query('hops') hops?: string,
-  ) {
-    return this.insights.blastRadius(principal, deviceId, hops ? parseInt(hops, 10) : 3);
-  }
+  // GET endpoints/:deviceId/blast-radius moved to the soc module
+  // (AttackGraphController): it is built in Postgres from observed agent
+  // logons and connections, with no graph database (decision 15).
 
   @Post('rebuild')
   @Requires('config:write')
