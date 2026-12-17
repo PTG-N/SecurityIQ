@@ -22,6 +22,7 @@ import { experienceMonitoring } from './experience-e2e.mjs';
 import { scopeDetect } from './scope-detect.mjs';
 import { remoteAssistance } from './assist-e2e.mjs';
 import { scopeItops } from './scope-itops.mjs';
+import { socScope } from './scope-soc.mjs';
 import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
@@ -801,6 +802,8 @@ async function main() {
 
   // 7c. Decision 15, detect lane: deploy/local-pilot/ci/scope-detect.mjs.
   await scopeDetect({ call, until, prove, log, fail, admin, approver, dev, API, ADMIN, OUT });
+  // 7c. Decision 15, soc lane: every SOC endpoint, with the agent's marker detection (scope-soc.mjs).
+  await socScope({ call, until, prove, log, fail, API, ADMIN, WEB, admin, approver, dev, login, waitCommand, MARKER_DIR });
 
   // 8. Revoke.
   {

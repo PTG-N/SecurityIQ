@@ -97,6 +97,18 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     shortfall: 'A managed service, not software: it needs SOC headcount or a third-party MDR retainer.',
   },
   {
+    domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Intelligence and IOC management',
+    monitoringFunction: 'Threat intelligence, IOC matching and retro-hunts',
+    securityIq: 'Platform (decision 15, soc lane): an in-house indicator store (hashes, domains, IPs, URLs with confidence, TLP, provenance '
+      + 'and expiry) fed by data files on a schedule, Ed25519-signed offline bundles and manual indicators; campaigns and actors; every '
+      + 'agent event matched on the server (file SHA-256, remote IP, DNS name, URL), file-hash retro-hunts over stored events, alerts, incidents.',
+    agentModules: ['telemetry', 'prevent'], status: 'partial', decisionPending: false,
+    shortfall: 'No analyst-written intelligence reports or adversary profiles beyond imported STIX. Matching runs on the server about a '
+      + 'minute after the event; indicators are not pushed to devices for blocking (prevent hash sets are separate). MD5 and SHA-1 indicators '
+      + 'only match lookups, since agent events carry SHA-256. Local pilot only, no VM run.',
+    dimension: 'D2',
+  },
+  {
     domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Discover',
     monitoringFunction: 'Asset and IT hygiene visibility',
     securityIq: 'inventory: services, users, local administrators and listening ports, diffed hourly. collect: installed software '

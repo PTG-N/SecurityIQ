@@ -30,12 +30,46 @@ export class RulesService {
     private readonly audit: AuditService,
   ) {}
 
+  /**
+   * Rules: the tenant's managed rules plus every rule of the posture bundle
+   * the SecurityIQ agents evaluate, each with what the agents reported for it
+   * (latest result per device). A bundle rule with no managed row is listed
+   * with `managed: false` rather than hidden (decision 15).
+   */
   async list(principal: Principal) {
-    return {
-      items: await this.ctx.manager.find(DetectionRule, {
-        where: { tenantId: principal.tenantId }, order: { ruleKey: 'ASC' },
-      }),
-    };
+    const managed = await this.ctx.manager.find(DetectionRule, {
+      where: { tenantId: principal.tenantId }, order: { ruleKey: 'ASC' },
+    });
+    const stats: any[] = await this.ctx.manager.query(
+      `SELECT rule_id, count(*)::int AS devices,
+              count(*) FILTER (WHERE state = 'pass')::int AS pass, count(*) FILTER (WHERE state = 'fail')::int AS fail,
+              count(*) FILTER (WHERE state = 'error')::int AS error, count(*) FILTER (WHERE state = 'not_applicable')::int AS not_applicable,
+              max(evaluated_at) AS last_evaluated_at
+         FROM (SELECT DISTINCT ON (device_id, rule_id) device_id, rule_id, state, evaluated_at
+                 FROM rule_result WHERE tenant_id = $1 ORDER BY device_id, rule_id, evaluated_at DESC) r
+        GROUP BY rule_id`,
+      [principal.tenantId],
+    );
+    const byRule = new Map(stats.map((r) => [r.rule_id, r]));
+    let bundleRules: any[] = [];
+    let bundleVersion: string | null = null;
+    try {
+      const b = await this.bundle();
+      bundleRules = b.rules ?? [];
+      bundleVersion = b.version ?? null;
+    } catch { /* no bundle on this server: managed rules only */ }
+    const agent = (key: string) => byRule.get(key) ?? { devices: 0, pass: 0, fail: 0, error: 0, not_applicable: 0, last_evaluated_at: null };
+    const items: any[] = managed.map((r) => ({ ...r, managed: true, agentResults: agent(r.ruleKey) }));
+    for (const r of bundleRules) {
+      if (items.some((i) => i.ruleKey === r.rule_id)) continue;
+      items.push({
+        ruleKey: r.rule_id, name: r.name, version: r.version, status: r.status, severity: r.severity, domain: r.domain,
+        platforms: r.platforms ?? [], explanation: r.explanation ?? null, managed: false, source: 'agent_bundle',
+        agentResults: agent(r.rule_id),
+      });
+    }
+    items.sort((a, b) => String(a.ruleKey).localeCompare(String(b.ruleKey)));
+    return { items, bundleVersion };
   }
 
   /**

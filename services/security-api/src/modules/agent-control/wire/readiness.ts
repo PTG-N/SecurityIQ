@@ -220,6 +220,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736093100000-ItOps', marker: `to_regclass('public.itops_patch_rollout') IS NOT NULL AND to_regclass('public.itops_assessment') IS NOT NULL` },
   // Decision 15, lane vulnmgmt: COLLECT_CONTAINER_IMAGES.
   { name: '1736093200000-AgentContainerCommands', marker: checkMentions('agent_command', 'COLLECT_CONTAINER_IMAGES') },
+  { name: '1736094000000-SocWorkflow', marker: `to_regclass('public.incident_event') IS NOT NULL AND to_regclass('public.ti_match') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

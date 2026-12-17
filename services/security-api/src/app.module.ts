@@ -37,6 +37,7 @@ import { RulesModule } from './modules/rules/rules.module';
 import { ScoringModule } from './modules/scoring/scoring.module';
 import { VulnIntelModule } from './modules/vuln-intel/vuln-intel.module';
 import { DetectModule } from './modules/detect/detect.module';
+import { SocModule } from './modules/soc/soc.module';
 import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
 
 @Module({
@@ -86,6 +87,7 @@ import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
     HuntingModule,
     CorrelationModule,
     VulnIntelModule,
+    SocModule,
     VulnMgmtModule,
     ReportingModule,
     AdminModule,

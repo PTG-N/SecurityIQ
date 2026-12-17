@@ -55,9 +55,12 @@ type pipeSession struct {
 	consent chan string
 	frames  chan frameMsg
 	stopped chan struct{}
-	once    sync.Once
-	reason  string
-	rmu     sync.Mutex
+	// exited is closed when the helper's output ends: the helper has
+	// returned (and removed its bar) or was closed.
+	exited chan struct{}
+	once   sync.Once
+	reason string
+	rmu    sync.Mutex
 }
 
 type frameMsg struct {
@@ -66,7 +69,7 @@ type frameMsg struct {
 }
 
 func newPipeSession(conn HelperConn) *pipeSession {
-	s := &pipeSession{conn: conn, consent: make(chan string, 1), frames: make(chan frameMsg, 512), stopped: make(chan struct{})}
+	s := &pipeSession{conn: conn, consent: make(chan string, 1), frames: make(chan frameMsg, 512), stopped: make(chan struct{}), exited: make(chan struct{})}
 	go s.readLoop()
 	return s
 }
@@ -99,6 +102,7 @@ func (s *pipeSession) Reason() string {
 // readLoop checks every message from the helper before it goes further:
 // an unexpected type or a malformed tile ends the session.
 func (s *pipeSession) readLoop() {
+	defer close(s.exited)
 	for {
 		typ, p, err := assistwire.ReadMsg(s.conn, assistwire.MaxTilePNG+64)
 		if err != nil {
@@ -212,6 +216,12 @@ func (s *pipeSession) Close() {
 	}()
 	select {
 	case <-done:
+		// The session is over only once the helper has removed the
+		// sharing bar and exited: wait for its output to end.
+		select {
+		case <-s.exited:
+		case <-time.After(5 * time.Second):
+		}
 	case <-time.After(3 * time.Second):
 	}
 	_ = s.conn.Close()
