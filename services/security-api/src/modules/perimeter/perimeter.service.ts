@@ -1,3 +1,4 @@
+import { auditAppend } from './audit-payload';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
@@ -85,7 +86,7 @@ export class PerimeterService {
   async saveRule(m: EntityManager, tenantId: string, actor: string, surface: Surface, body: unknown) {
     const r = badRequest(() => parseHostRule(surface, body));
     const [row] = returningRows(await m.query(UPSERT_HOST_RULE_SQL, [tenantId, surface, r.rule_key, r.kind, r.value, r.action, r.enabled, r.note, actor]));
-    await this.audit.append(m, { tenantId, actor, action: `perimeter.${surface}_rule_saved`, targetType: 'perimeter_rule', targetId: r.rule_key, payload: r });
+    await auditAppend(this.audit, m, { tenantId, actor, action: `perimeter.${surface}_rule_saved`, targetType: 'perimeter_rule', targetId: r.rule_key, payload: r });
     return { ...row, enforced_as: r.kind === 'category' ? `category ${r.value} (signed category list on the device)` : `${r.value} and its subdomains` };
   }
 
@@ -95,7 +96,7 @@ export class PerimeterService {
     if (typeof enabled !== 'boolean') throw new BadRequestException('enabled must be true or false');
     const rows = returningRows(await m.query(SET_HOST_RULE_ENABLED_SQL, [tenantId, surface, key, enabled, actor]));
     if (!rows.length) throw new NotFoundException(`No ${surface} rule ${key}.`);
-    await this.audit.append(m, { tenantId, actor, action: `perimeter.${surface}_rule_${enabled ? 'enabled' : 'disabled'}`, targetType: 'perimeter_rule', targetId: key });
+    await auditAppend(this.audit, m, { tenantId, actor, action: `perimeter.${surface}_rule_${enabled ? 'enabled' : 'disabled'}`, targetType: 'perimeter_rule', targetId: key });
     return rows[0];
   }
 
@@ -103,7 +104,7 @@ export class PerimeterService {
     if (!KEY_RE.test(key)) throw new BadRequestException('bad rule key');
     const rows = returningRows(await m.query(DELETE_HOST_RULE_SQL, [tenantId, surface, key]));
     if (!rows.length) throw new NotFoundException(`No ${surface} rule ${key}.`);
-    await this.audit.append(m, { tenantId, actor, action: `perimeter.${surface}_rule_deleted`, targetType: 'perimeter_rule', targetId: key });
+    await auditAppend(this.audit, m, { tenantId, actor, action: `perimeter.${surface}_rule_deleted`, targetType: 'perimeter_rule', targetId: key });
     return { deleted: key };
   }
 
@@ -125,7 +126,7 @@ export class PerimeterService {
     const section = badRequest(() => mergeWebfilterSection(current?.sections?.webfilter, lists, b.upstreams));
     const sections: Record<string, unknown> = { ...(current?.sections ?? {}), webfilter: section };
     const policy = await this.policies.publish(m, tenantId, actor, sections, group);
-    await this.audit.append(m, { tenantId, actor, action: 'perimeter.webfilter_published', targetType: 'agent_policy', targetId: String(policy.version),
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'perimeter.webfilter_published', targetType: 'agent_policy', targetId: String(policy.version),
       payload: { deviceGroup: group, block: lists.block_domains.length, allow: lists.allow_domains.length, categories: lists.blocked_categories.length } });
     return { version: String(policy.version), device_group: group, webfilter: section,
       note: 'block_domains, allow_domains and blocked_categories are replaced by the enabled web and DNS rules; every other webfilter key is kept.' };

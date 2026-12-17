@@ -152,3 +152,14 @@ describe('DlpService enforcement rollouts', () => {
     expect(commands.issue.mock.calls[0][1]).toMatchObject({ type: 'REMOVE_DLP_POLICY', params: {} });
   });
 });
+
+describe('audit payloads (hash chain)', () => {
+  it('never carry undefined values into the chain', async () => {
+    const { auditAppend } = await import('./audit-payload');
+    const seen: any[] = [];
+    await auditAppend({ append: async (_m: any, e: any) => { seen.push(e); return e; } } as any, {} as any,
+      { tenantId: T, actor: 'u1', action: 'dlp.detector_saved', targetType: 'dlp_detector', targetId: 'k', payload: { kind: 'keywords', builtin: undefined, n: 2 } });
+    expect(seen[0].payload).toEqual({ kind: 'keywords', n: 2 });
+    expect(Object.keys(seen[0].payload)).not.toContain('builtin');
+  });
+});

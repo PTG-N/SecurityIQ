@@ -1,3 +1,4 @@
+import { auditAppend } from './audit-payload';
 import {
   BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException,
 } from '@nestjs/common';
@@ -79,7 +80,7 @@ export class DlpService {
     if (!existing.some((x) => x.detector_key === d.id) && existing.length >= 64) throw new BadRequestException('at most 64 detectors');
     const [row] = returningRows(await m.query(UPSERT_DETECTOR_SQL, [tenantId, d.id, d.name, d.kind, d.builtin ?? null, d.keywords ?? null,
       d.pattern ?? null, d.case_sensitive, d.min_matches, d.severity, enabled, actor]));
-    await this.audit.append(m, { tenantId, actor, action: 'dlp.detector_saved', targetType: 'dlp_detector', targetId: d.id,
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'dlp.detector_saved', targetType: 'dlp_detector', targetId: d.id,
       payload: { kind: d.kind, builtin: d.builtin, keywords: d.keywords?.length, pattern_length: d.pattern?.length, min_matches: d.min_matches } });
     return row;
   }
@@ -90,7 +91,7 @@ export class DlpService {
     if (typeof enabled !== 'boolean') throw new BadRequestException('enabled must be true or false');
     const rows = returningRows(await m.query(SET_DETECTOR_ENABLED_SQL, [tenantId, key, enabled, actor]));
     if (!rows.length) throw new NotFoundException(`No detector ${key}.`);
-    await this.audit.append(m, { tenantId, actor, action: `dlp.detector_${enabled ? 'enabled' : 'disabled'}`, targetType: 'dlp_detector', targetId: key });
+    await auditAppend(this.audit, m, { tenantId, actor, action: `dlp.detector_${enabled ? 'enabled' : 'disabled'}`, targetType: 'dlp_detector', targetId: key });
     return rows[0];
   }
 
@@ -98,7 +99,7 @@ export class DlpService {
     if (!KEY_RE.test(key)) throw new BadRequestException('bad detector key');
     const rows = returningRows(await m.query(DELETE_DETECTOR_SQL, [tenantId, key]));
     if (!rows.length) throw new NotFoundException(`No detector ${key}.`);
-    await this.audit.append(m, { tenantId, actor, action: 'dlp.detector_deleted', targetType: 'dlp_detector', targetId: key });
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'dlp.detector_deleted', targetType: 'dlp_detector', targetId: key });
     return { deleted: key };
   }
 
@@ -138,7 +139,7 @@ export class DlpService {
     const s = bad(() => parseDlpSettings(body, current));
     const [row] = returningRows(await m.query(UPSERT_DLP_SETTINGS_SQL, [tenantId, s.enabled, s.watched_folders, s.extensions, s.max_file_bytes,
       s.max_files_per_minute, s.removable_enabled, s.removable_action, actor]));
-    await this.audit.append(m, { tenantId, actor, action: 'dlp.settings_saved', targetType: 'dlp_settings', targetId: tenantId, payload: s });
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'dlp.settings_saved', targetType: 'dlp_settings', targetId: tenantId, payload: s });
     return row;
   }
 
@@ -158,7 +159,7 @@ export class DlpService {
     const current = await this.policies.targetFor(m, tenantId, group);
     const sections: Record<string, unknown> = { ...(current?.sections ?? {}), dlp: composed.text };
     const policy = await this.policies.publish(m, tenantId, actor, sections, group);
-    await this.audit.append(m, { tenantId, actor, action: 'dlp.section_published', targetType: 'agent_policy', targetId: String(policy.version),
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'dlp.section_published', targetType: 'agent_policy', targetId: String(policy.version),
       payload: { deviceGroup: group, sha256: composed.sha256, detectors: (composed.section.detectors as unknown[]).length } });
     return { version: String(policy.version), device_group: group, sha256: composed.sha256, section: composed.section };
   }
@@ -199,7 +200,7 @@ export class DlpService {
     const devices = await this.targets(m, p.tenantId, group);
     const [row] = returningRows(await m.query(INSERT_DLP_ROLLOUT_SQL, [p.tenantId, action, group, sha, devices.length, note(b.reason), p.userId]));
     const needsApproval = devices.length > DLP_SINGLE_PERSON_MAX_DEVICES;
-    await this.audit.append(m, { tenantId: p.tenantId, actor: p.userId, action: 'dlp.rollout_requested', targetType: 'dlp_rollout', targetId: row.id,
+    await auditAppend(this.audit, m, { tenantId: p.tenantId, actor: p.userId, action: 'dlp.rollout_requested', targetType: 'dlp_rollout', targetId: row.id,
       payload: { action, sha256: sha, deviceGroup: group, targetDevices: devices.length, needsApproval } });
     if (needsApproval) return { ...row, needs_approval: true };
     return { ...(await this.dispatch(m, p.tenantId, p.userId, row.id)), needs_approval: false };
@@ -218,7 +219,7 @@ export class DlpService {
     if (r.requested_by === p.userId) throw new SelfApprovalError('DLP rollout', id);
     const done = returningRows(await m.query(APPROVE_DLP_ROLLOUT_SQL, [p.tenantId, id, p.userId, note(isObj(body) ? body.note : '')]));
     if (!done.length) throw new ConflictException(`Rollout ${id} was decided meanwhile.`);
-    await this.audit.append(m, { tenantId: p.tenantId, actor: p.userId, action: 'dlp.rollout_approved', targetType: 'dlp_rollout', targetId: id,
+    await auditAppend(this.audit, m, { tenantId: p.tenantId, actor: p.userId, action: 'dlp.rollout_approved', targetType: 'dlp_rollout', targetId: id,
       payload: { requestedBy: r.requested_by, action: r.action, sha256: r.section_sha256 } });
     return this.dispatch(m, p.tenantId, p.userId, id);
   }
@@ -227,7 +228,7 @@ export class DlpService {
     await this.rollout(m, p.tenantId, id);
     const [row] = returningRows(await m.query(REJECT_DLP_ROLLOUT_SQL, [p.tenantId, id, p.userId, note(isObj(body) ? body.note : '')]));
     if (!row) throw new ConflictException(`Rollout ${id} is not waiting for approval.`);
-    await this.audit.append(m, { tenantId: p.tenantId, actor: p.userId, action: 'dlp.rollout_rejected', targetType: 'dlp_rollout', targetId: id });
+    await auditAppend(this.audit, m, { tenantId: p.tenantId, actor: p.userId, action: 'dlp.rollout_rejected', targetType: 'dlp_rollout', targetId: id });
     return row;
   }
 
@@ -250,7 +251,7 @@ export class DlpService {
       }
     }
     const [row] = returningRows(await m.query(MARK_DLP_DISPATCHED_SQL, [tenantId, id, JSON.stringify({ issued, refused })]));
-    await this.audit.append(m, { tenantId, actor, action: 'dlp.rollout_dispatched', targetType: 'dlp_rollout', targetId: id,
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'dlp.rollout_dispatched', targetType: 'dlp_rollout', targetId: id,
       payload: { type, sha256: r.section_sha256, issued: issued.length, refused: refused.length } });
     this.logger.log(`rollout ${id}: ${type} issued to ${issued.length} device(s), ${refused.length} refused`);
     return row;

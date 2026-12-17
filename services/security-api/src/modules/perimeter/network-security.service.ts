@@ -1,3 +1,4 @@
+import { auditAppend } from './audit-payload';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { AuditService } from '../../common/audit/audit.service';
@@ -51,7 +52,7 @@ export class NetworkSecurityService {
     const section = badRequest(() => validateNetdetectSection(b.section));
     const current = await this.policies.targetFor(m, tenantId, group);
     const policy = await this.policies.publish(m, tenantId, actor, { ...(current?.sections ?? {}), netdetect: section }, group);
-    await this.audit.append(m, { tenantId, actor, action: 'perimeter.netdetect_published', targetType: 'agent_policy', targetId: String(policy.version),
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'perimeter.netdetect_published', targetType: 'agent_policy', targetId: String(policy.version),
       payload: { deviceGroup: group, enabled: section.enabled === true } });
     return { version: String(policy.version), device_group: group, section };
   }
@@ -66,7 +67,7 @@ export class NetworkSecurityService {
     if (!existing.some((x) => x.rule_key === r.rule_key) && existing.length >= 512) throw new BadRequestException('at most 512 rules');
     const [row] = returningRows(await m.query(UPSERT_FW_RULE_SQL, [tenantId, r.rule_key, r.name, r.position, r.direction, r.action,
       r.protocol, r.local_ports, r.remote_ports, r.remote_addresses, r.enabled, r.note, actor]));
-    await this.audit.append(m, { tenantId, actor, action: 'perimeter.network_rule_saved', targetType: 'perimeter_fw_rule', targetId: r.rule_key, payload: r });
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'perimeter.network_rule_saved', targetType: 'perimeter_fw_rule', targetId: r.rule_key, payload: r });
     return row;
   }
 
@@ -76,7 +77,7 @@ export class NetworkSecurityService {
     if (typeof enabled !== 'boolean') throw new BadRequestException('enabled must be true or false');
     const rows = returningRows(await m.query(SET_FW_RULE_ENABLED_SQL, [tenantId, key, enabled, actor]));
     if (!rows.length) throw new NotFoundException(`No network rule ${key}.`);
-    await this.audit.append(m, { tenantId, actor, action: `perimeter.network_rule_${enabled ? 'enabled' : 'disabled'}`, targetType: 'perimeter_fw_rule', targetId: key });
+    await auditAppend(this.audit, m, { tenantId, actor, action: `perimeter.network_rule_${enabled ? 'enabled' : 'disabled'}`, targetType: 'perimeter_fw_rule', targetId: key });
     return rows[0];
   }
 
@@ -84,7 +85,7 @@ export class NetworkSecurityService {
     if (!KEY_RE.test(key)) throw new BadRequestException('bad rule key');
     const rows = returningRows(await m.query(DELETE_FW_RULE_SQL, [tenantId, key]));
     if (!rows.length) throw new NotFoundException(`No network rule ${key}.`);
-    await this.audit.append(m, { tenantId, actor, action: 'perimeter.network_rule_deleted', targetType: 'perimeter_fw_rule', targetId: key });
+    await auditAppend(this.audit, m, { tenantId, actor, action: 'perimeter.network_rule_deleted', targetType: 'perimeter_fw_rule', targetId: key });
     return { deleted: key };
   }
 
