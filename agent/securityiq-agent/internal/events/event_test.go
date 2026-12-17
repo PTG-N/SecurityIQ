@@ -192,14 +192,14 @@ func TestAssistSessionTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.8.0: the
-// assist_session_* types, after 2.7.0's experience_sample and experience_probe).
+// The schema version is the one CONTRACTS.md states (2.9.0: container_inventory,
+// after 2.8.0's assist_session_* types).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.8.0" {
+	if SchemaVersion != "2.9.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
 	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift, FirewallBlock, FirewallStatus,
-		ExperienceSample, ExperienceProbe, AssistSessionConsent, AssistSessionStart, AssistSessionEnd} {
+		ExperienceSample, ExperienceProbe, AssistSessionConsent, AssistSessionStart, AssistSessionEnd, ContainerInventory} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}

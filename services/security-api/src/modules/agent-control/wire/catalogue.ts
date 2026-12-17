@@ -23,7 +23,8 @@ export type AgentCommandType =
   | 'APPLY_FIREWALL_POLICY' | 'REMOVE_FIREWALL_POLICY'
   | 'START_ASSIST_SESSION' | 'END_ASSIST_SESSION'
   | 'SCAN_DEVICE'
-  | 'ASSESS_PATCHES';
+  | 'ASSESS_PATCHES'
+  | 'COLLECT_CONTAINER_IMAGES';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -157,6 +158,10 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   // Decision 15 (scope lane itops): one patch assessment now. Read-only, no
   // parameters, no approval; long-running (accepted, then the counts).
   ASSESS_PATCHES: { type: 'ASSESS_PATCHES', needsApproval: false, reversible: false, params: [] },
+  // Decision 15: read-only container image inventory (containers module,
+  // Linux). scanId is the container scan key; no path or image name is sent.
+  COLLECT_CONTAINER_IMAGES: { type: 'COLLECT_CONTAINER_IMAGES', needsApproval: false, reversible: false,
+    params: [p('scanId', 'catalog_id', true)] },
 };
 
 /** Issued only by the remote-assistance service (assist.service.ts), never on the generic command route. */

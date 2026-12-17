@@ -6,6 +6,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/assist"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
+	"github.com/securityiq/agent/internal/modules/containers"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/experience"
 	"github.com/securityiq/agent/internal/modules/firewall"
@@ -40,5 +41,6 @@ func laneModules() []module.Module {
 		firewall.New(),      // hostfw lane (decision 14, batch F2)
 		experience.New(),    // dem lane (decision 14, batch D1)
 		assist.New(),        // rassist lane (decision 14, batch D2): view-only remote assistance
+		containers.New(),    // vulnmgmt lane (decision 15): container image inventory, Linux
 	}
 }

@@ -584,7 +584,7 @@ scanner.
 `ScanJob` (all times Unix seconds, `signature` standard base64):
 
 ```
-{ id: "nsj-<24 hex>", scanner_id, tenant_id, profile: "discovery" | "standard" | "tls-only",
+{ id: "nsj-<24 hex>", scanner_id, tenant_id, profile: "discovery" | "standard" | "tls-only" | "web",
   approval_ref: "approval:<job uuid>" | "schedule:<schedule uuid>",
   targets: [CIDR | address | host name], approved_ranges: [CIDR],
   rate: { max_probes_per_second, max_probes_per_host_per_second, max_concurrency },

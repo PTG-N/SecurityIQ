@@ -26,6 +26,12 @@
       "feed": "kev",
       "sha256": "d3c48e7257ac24134bae20a1e1d675edb6b3a5c281cb25860dbf441dc4e85a0f",
       "scope": "full"
+    },
+    {
+      "path": "epss/epss_scores-sample.csv",
+      "feed": "epss",
+      "sha256": "17d945a1922dd60408d5f149a7e14b8e704de4351d3f740a44d3e305bf2f4ee9",
+      "scope": "full"
     }
   ]
 }

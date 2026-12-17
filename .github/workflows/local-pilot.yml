@@ -49,6 +49,9 @@ jobs:
       # Remote assistance (decision 14 D2): the CI agent's fake desktop
       # (assistfixture build tag; release builds cannot).
       SIQ_ASSIST_DIR: /tmp/siq-assist
+      # Decision 15: the agent reads a fixture container image store from here
+      # (containersfixture build tag; release builds cannot).
+      SIQ_CONTAINERS_DIR: /tmp/siq-containers
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -125,11 +128,13 @@ jobs:
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/devctl-agent" "$SIQ_ASSIST_DIR"
-          CGO_ENABLED=0 go build -tags devctlfixture,assistfixture -trimpath \
+          CGO_ENABLED=0 go build -tags devctlfixture,assistfixture,containersfixture -trimpath \
             -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=local-pilot-devctl" \
             -o "$RUNNER_TEMP/devctl-agent/securityiq-agent-linux-amd64" ./cmd/agent
           mkdir -p "$SIQ_DEVCTL_DIR"
           echo '[]' > "$SIQ_DEVCTL_DIR/devices.json"
+          mkdir -p "$SIQ_CONTAINERS_DIR"
+          node "$GITHUB_WORKSPACE/deploy/local-pilot/ci/container-fixture.mjs" "$SIQ_CONTAINERS_DIR"
 
       - name: run the Linux agent (as root, in the namespace) against the proxy
         run: |
@@ -140,6 +145,7 @@ jobs:
           # The kit's agent built with the devctlfixture tag (previous step);
           # everything else is the same binary the pilot hands out.
           sudo nohup ip netns exec "$SIQ_NETNS" env SECURITYIQ_ENROLMENT_SECRET="$token" SECURITYIQ_DEVCTL_FIXTURE="$SIQ_DEVCTL_DIR" SECURITYIQ_ASSIST_FIXTURE="$SIQ_ASSIST_DIR" \
+            SECURITYIQ_CONTAINERS_FIXTURE="$SIQ_CONTAINERS_DIR" \
             "$RUNNER_TEMP/devctl-agent/securityiq-agent-linux-amd64" serve --server "$SIQ_PROXY_URL" \
             --ca "$PWD/$kit/ca.pem" --rules "$PWD/$kit/rules/baseline.json" --state /var/tmp/siq-agent-state \
             > agent.log 2>&1 &

@@ -13,6 +13,7 @@ vulnerability data and keeps findings with evidence.
 | `nvd` | CVSS v3.x / v4.0 for every CVE; CPE ranges for third-party apps | `nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-<year|modified>.json.gz` | SHA-256 from the `.meta` file |
 | `msrc` | Windows build/UBR and KB matching (Security Update Guide CVRF) | `api.msrc.microsoft.com/cvrf/v3.0/cvrf/<yyyy-Mmm>` | none published; SHA-256 recorded |
 | `kev` | known-exploited flag and due date | CISA KEV JSON | none published; SHA-256 recorded |
+| `epss` | exploit probability (EPSS score and percentile) for explainable risk (decision 15) | FIRST EPSS daily CSV (`VULN_EPSS_URL`, default `epss.empiricalsecurity.com/epss_scores-current.csv.gz`) | none published; SHA-256 recorded |
 
 Feed tables are global (no tenant column, no RLS). Every attempt is a
 `vuln_feed_import` row: mode, source, each file with its SHA-256 and how it
@@ -40,10 +41,11 @@ DATABASE_URL=... node dist/modules/vuln-intel/cli.js import-bundle feeds.zip
 | `VULN_FEED_INTERVAL_HOURS` | 24 | scheduled online import interval |
 | `VULN_FEED_BUNDLE_DIR` | unset | folder of offline bundles the admin action may import |
 | `VULN_FEED_BUNDLE_AUTO` | `false` | import every new bundle name in that folder on the hourly check |
-| `VULN_OSV_ECOSYSTEMS` | `Debian,Ubuntu,Red Hat,AlmaLinux,Rocky Linux` | OSV exports to download |
+| `VULN_OSV_ECOSYSTEMS` | `Debian,Ubuntu,Red Hat,AlmaLinux,Rocky Linux,Alpine` | OSV exports to download (Alpine for container images) |
+| `VULN_EPSS_URL` | the FIRST daily file | where the EPSS CSV is downloaded from |
 | `VULN_NVD_FIRST_YEAR` | 2002 | first NVD yearly file |
 | `VULN_MSRC_MONTHS` | 24 | MSRC months on the first import |
-| `VULN_FEED_STALE_HOURS_<FEED>` | osv/nvd/kev 48, msrc 840 | when a feed is shown as stale |
+| `VULN_FEED_STALE_HOURS_<FEED>` | osv/nvd/kev 48, msrc 840, epss 72 | when a feed is shown as stale |
 | `VULN_MATCH_ENABLED` | `true` | the matcher loop (every 30 s) |
 
 ## Matching

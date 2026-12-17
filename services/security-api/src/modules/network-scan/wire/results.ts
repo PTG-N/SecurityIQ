@@ -140,5 +140,7 @@ export function netscanFindingKey(subject: string, checkOrCve: string, port: num
 export function resolvableCheck(profile: string, checkId: string): boolean {
   if (profile === 'standard') return true;
   if (profile === 'tls-only') return checkId.startsWith('tls.');
+  // web (decision 15): HTTP checks only, on the HTTP(S) ports it probes.
+  if (profile === 'web') return checkId.startsWith('http.');
   return false;
 }

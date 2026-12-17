@@ -131,13 +131,14 @@ describe('offline bundles', () => {
     const b = readBundle(join(FIX, 'bundle'));
     expect(b.files.map((f) => `${f.feed}:${f.name}:${f.verified}:${f.scope}`)).toEqual([
       'osv:osv/distros.json:bundle-manifest:delta', 'nvd:nvd/nvdcve-2.0-sample.json:bundle-manifest:delta',
-      'msrc:msrc/2024-Jan.json:bundle-manifest:delta', 'kev:kev/known_exploited_vulnerabilities.json:bundle-manifest:full']);
+      'msrc:msrc/2024-Jan.json:bundle-manifest:delta', 'kev:kev/known_exploited_vulnerabilities.json:bundle-manifest:full',
+      'epss:epss/epss_scores-sample.csv:bundle-manifest:full']);
     const dir = mkdtempSync(join(tmpdir(), 'vb-'));
     const files = ['manifest.json', ...b.manifest.files.map((f) => f.path)];
     const zip = writeZip(files.map((f) => ({ name: f, data: readFileSync(join(FIX, 'bundle', f)) })));
     writeFileSync(join(dir, 'b.zip'), zip);
     const z = readBundle(join(dir, 'b.zip'));
-    expect(z.files).toHaveLength(4);
+    expect(z.files).toHaveLength(5);
     expect(z.bundleSha256).toBe(createHash('sha256').update(zip).digest('hex'));
   });
   it('refuses a tampered file, unsafe paths and bad manifests', () => {

@@ -102,6 +102,11 @@ const (
 	// (decision 15, scope lane itops): read-only, no parameters; the result
 	// is a patch_status assessment with reason "on_demand".
 	AssessPatches Type = "ASSESS_PATCHES"
+	// Read the container images stored on a Linux host (docker overlay2 and
+	// containers-storage image stores) and report their OS packages for
+	// CVE matching (decision 15; docs/agent/CONTRACTS.md "Container image
+	// inventory"). Read-only: no daemon is contacted, nothing is run.
+	CollectContainerImages Type = "COLLECT_CONTAINER_IMAGES"
 )
 
 // ParamKind constrains a parameter value.
@@ -253,6 +258,11 @@ var catalogue = map[Type]Spec{
 	// the device, so no approval (like SCAN_PATH). No parameters: which
 	// package manager is asked is the patch module's own choice.
 	AssessPatches: {Type: AssessPatches},
+	// scanId is the server's container scan key (cis-<24 hex>); it only
+	// correlates the reported inventory. No path, image name or command is
+	// ever sent: the module reads its fixed store locations. No approval:
+	// read-only, like SCAN_PATH.
+	CollectContainerImages: {Type: CollectContainerImages, Params: []Param{{"scanId", KindCatalogID, true}}},
 }
 
 // ScanScopes are the SCAN_DEVICE scopes (decision 15).

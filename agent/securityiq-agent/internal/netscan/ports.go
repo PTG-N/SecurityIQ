@@ -19,6 +19,11 @@ var TopPorts = []int{
 // whatever top_ports says: the weak-configuration checks need them.
 var CheckPorts = []int{21, 22, 23, 25, 80, 443, 445, 3389, 3306, 5432, 6379, 27017, 389, 636, 8080, 8443}
 
+// WebPorts are the ports the web profile probes: every port the runner
+// treats as plain HTTP or HTTPS.
+var WebPorts = []int{80, 443, 8080, 8443, 8000, 8008, 8081, 8888, 8880, 4443, 9443, 81, 3000, 5000, 9000, 9090,
+	8086, 8161, 7001, 4848, 8500, 5601, 15672, 9200}
+
 // DiscoveryPorts are tried, in order, to decide that a host is alive. A
 // refused connection (RST) counts: something answered.
 var DiscoveryPorts = []int{80, 443, 22, 445, 3389, 139, 135, 21, 25, 8080, 53, 23}
@@ -32,6 +37,13 @@ func portsFor(profile Profile, topN int) []int {
 			seen[p] = true
 			out = append(out, p)
 		}
+	}
+	if profile == ProfileWeb {
+		// Only the HTTP(S) ports, whatever top_ports says.
+		for _, p := range WebPorts {
+			add(p)
+		}
+		return out
 	}
 	for i := 0; i < topN && i < len(TopPorts); i++ {
 		add(TopPorts[i])

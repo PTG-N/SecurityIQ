@@ -227,6 +227,7 @@ enum CommandType {
   END_ASSIST_SESSION = 28;      // assist: end that session
   SCAN_DEVICE = 29;             // prevent: on-demand quick or full scan, params.scope quick|full; roots chosen on the device (decision 15)
   ASSESS_PATCHES = 30;          // patch: one assessment now, read-only, no parameters (decision 15, itops)
+  COLLECT_CONTAINER_IMAGES = 31;  // containers: read-only container image inventory for CVE matching (decision 15)
 }
 
 message Command {
@@ -368,7 +369,7 @@ message Rule {
 
 message Event {
   string event_key = 1;
-  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift; 2.7.0 experience_sample, experience_probe; 2.8.0 assist_session_consent, _start, _end)
+  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift; 2.7.0 experience_sample, experience_probe; 2.8.0 assist_session_consent, _start, _end; 2.9.0 container_inventory)
   string severity = 3;
   google.protobuf.Timestamp occurred_at = 4;
   string device_id = 5;
