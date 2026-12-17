@@ -38,6 +38,7 @@ import { RulesModule } from './modules/rules/rules.module';
 import { ScoringModule } from './modules/scoring/scoring.module';
 import { VulnIntelModule } from './modules/vuln-intel/vuln-intel.module';
 import { DetectModule } from './modules/detect/detect.module';
+import { SocModule } from './modules/soc/soc.module';
 
 @Module({
   imports: [
@@ -86,6 +87,7 @@ import { DetectModule } from './modules/detect/detect.module';
     HuntingModule,
     CorrelationModule,
     VulnIntelModule,
+    SocModule,
     ReportingModule,
     AdminModule,
     // Decision 15: perimeter and endpoint DLP (docs/agent/scope/netdata.md).

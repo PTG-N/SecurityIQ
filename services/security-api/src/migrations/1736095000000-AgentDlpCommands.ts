@@ -10,8 +10,8 @@ import { ALL_AGENT_COMMAND_TYPES_DLP, DLP_COMMAND_TYPES, checkValues } from '../
  * type another lane added in parallel (remote assistance) stays. Still no
  * RUN_COMMAND.
  */
-export class AgentDlpCommands1736094000000 implements MigrationInterface {
-  name = 'AgentDlpCommands1736094000000';
+export class AgentDlpCommands1736095000000 implements MigrationInterface {
+  name = 'AgentDlpCommands1736095000000';
 
   private async current(q: QueryRunner): Promise<string[]> {
     const rows = await q.query(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
