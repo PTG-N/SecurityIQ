@@ -90,7 +90,7 @@ describeDb('vuln-intel CVE matching (Postgres)', () => {
     cpSync(join(FIX, 'bundle'), join(dir, 'b'), { recursive: true });
     writeFileSync(join(dir, 'b', 'osv', 'distros.json'), '[]');
     const out = await importBundle(ds, join(dir, 'b'), 'tampered', 'spec');
-    expect(out.map((o) => o.status)).toEqual(['failed', 'failed', 'failed', 'failed']);
+    expect(out.map((o) => o.status)).toEqual(['failed', 'failed', 'failed', 'failed', 'failed']);
     expect(out[0].error).toMatch(/does not match the manifest/);
     expect(await feedGeneration(ds)).toBe(0);
   });
@@ -98,7 +98,8 @@ describeDb('vuln-intel CVE matching (Postgres)', () => {
   it('imports the fixture bundle (OSV, NVD, MSRC, KEV) as the app role', async () => {
     const out = await importBundle(ds, join(FIX, 'bundle'), 'bundle', 'spec');
     expect(out.map((o) => [o.feed, o.status, o.error ?? null])).toEqual([
-      ['osv', 'succeeded', null], ['nvd', 'succeeded', null], ['msrc', 'succeeded', null], ['kev', 'succeeded', null]]);
+      ['osv', 'succeeded', null], ['nvd', 'succeeded', null], ['msrc', 'succeeded', null], ['kev', 'succeeded', null],
+      ['epss', 'succeeded', null]]);
     expect(out[0].files[0]).toMatchObject({ verified: 'bundle-manifest', name: 'osv/distros.json' });
     const [c] = await ds.query(`SELECT (SELECT count(*) FROM vuln_cve) cve, (SELECT count(*) FROM vuln_kev) kev, (SELECT count(*) FROM vuln_msrc_fix) msrc,
       (SELECT count(*) FROM vuln_cpe_match) cpe, (SELECT count(DISTINCT osv_id) FROM vuln_osv_affected) osv`);
@@ -200,7 +201,7 @@ describeDb('vuln-intel CVE matching (Postgres)', () => {
     const os = devView.findings.items.find((f: any) => f.vuln_id === 'CVE-2024-20700') as any;
     expect(os.remediation).toMatchObject({ available: true, actionType: 'INSTALL_PATCHES', parameters: { patchIds: 'kb5034123' } });
     const feeds = await svc.feedStatus();
-    expect(feeds.feeds.map((f) => [f.feed, f.state])).toEqual([['osv', 'fresh'], ['nvd', 'fresh'], ['msrc', 'fresh'], ['kev', 'fresh']]);
+    expect(feeds.feeds.map((f) => [f.feed, f.state])).toEqual([['osv', 'fresh'], ['nvd', 'fresh'], ['msrc', 'fresh'], ['kev', 'fresh'], ['epss', 'fresh']]);
   });
 
   it('marks fixed only with a later inventory, and reopens on regression', async () => {

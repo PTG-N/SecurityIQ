@@ -6,6 +6,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/assist"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
+	"github.com/securityiq/agent/internal/modules/containers"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/dlp"
 	"github.com/securityiq/agent/internal/modules/experience"
@@ -44,5 +45,6 @@ func laneModules() []module.Module {
 		netdetect.New(),     // netdata lane (decision 15)
 		dlp.New(),           // netdata lane (decision 15)
 		assist.New(),        // rassist lane (decision 14, batch D2): view-only remote assistance
+		containers.New(),    // vulnmgmt lane (decision 15): container image inventory, Linux
 	}
 }

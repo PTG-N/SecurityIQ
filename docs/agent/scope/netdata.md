@@ -18,15 +18,15 @@ tables below. No proxy, resolver, IDS or DLP product sits behind any of them.
 
 ## Contract changes (each its own commit)
 
-1. Event type `dlp_match` (schema 2.9.0; rassist holds 2.8.0): requires
+1. Event type `dlp_match` (schema 2.10.0; 2.8.0 and 2.9.0 are rassist's and vulnmgmt's): requires
    `file.file_path`; `raw_event` carries `channel` (`removable` |
    `watched_folder`), `detectors` (id → count), `total_matches`,
    `file_size`, `bytes_scanned`, `truncated`, `extractor` (`text` |
    `ooxml`), `action` (`audit` | `blocked` | `block_failed`),
    `quarantine_id` (blocked only), `policy_sha256`. Never content, never a
    matched value or a snippet.
-2. Commands `APPLY_DLP_POLICY` (31, `policySha256`) and `REMOVE_DLP_POLICY`
-   (30) owned by `dlp` (rassist holds 27, 28; detect holds 29, itops 30). Policy alone only audits; the
+2. Commands `APPLY_DLP_POLICY` (32, `policySha256`) and `REMOVE_DLP_POLICY`
+   (30) owned by `dlp` (rassist holds 27, 28; detect holds 29, itops 30, vulnmgmt 31). Policy alone only audits; the
    removable-media block is armed only by `APPLY_DLP_POLICY` for the exact
    section hash (the device-control pattern, rule 7). Issued only by the DLP
    enforcement rollout (two-person for more than one device).

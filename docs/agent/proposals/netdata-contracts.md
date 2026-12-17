@@ -2,12 +2,12 @@
 
 Lane `netdata` (perimeter and data protection, `docs/agent/scope/netdata.md`).
 Applied in separate commits on `lane/netdata`; numbers taken after
-`lane/rassist` (event schema 2.8.0, commands 27 and 28; detect holds 29, itops 30).
+`lane/rassist` (event schema 2.8.0, commands 27 and 28; detect holds 29, itops 30, vulnmgmt 31).
 
-1. **Event type `dlp_match`** (schema 2.9.0). Requires `file.file_path`.
+1. **Event type `dlp_match`** (schema 2.10.0). Requires `file.file_path`.
    Essential (never shed). Counts and detector ids only; no content, no
    matched value, no snippet.
-2. **Commands `APPLY_DLP_POLICY` (31) and `REMOVE_DLP_POLICY` (32)**, owned
+2. **Commands `APPLY_DLP_POLICY` (32) and `REMOVE_DLP_POLICY` (33)**, owned
    by `dlp`. `APPLY_DLP_POLICY` names the SHA-256 of the exact `dlp`
    section to enforce (`policySha256`, as `APPLY_DEVICE_CONTROL` and
    `APPLY_FIREWALL_POLICY`). Without it the module only audits, whatever the

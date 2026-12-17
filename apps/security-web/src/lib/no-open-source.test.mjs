@@ -35,8 +35,9 @@ test('the console no longer calls the removed integration or scan routes', () =>
   // are allowed; every other use still fails.
   const rebuilt = ['/api/v1/integrations/coverage', '/api/v1/endpoint-management/sync', '/api/v1/integrations/threat-intel'];
   const all = rebuilt.reduce((s, r) => s.split(r).join(''), files(SRC).map((f) => readFileSync(f, 'utf8')).join('\n'));
+  // '/vulnerability/scans' is served again by the SecurityIQ scanner (decision 15);
   // /api/v1/integrations/* is checked by the decision-15 allowlist test below.
-  for (const route of ['/vulnerability/scans', '/vulnerability/nuclei', '/endpoint-management/sync']) {
+  for (const route of ['/vulnerability/nuclei', '/vulnerability/trivy', '/vulnerability/greenbone', '/endpoint-management/sync']) {
     assert.ok(!all.includes(route), `still calls ${route}`);
   }
 });

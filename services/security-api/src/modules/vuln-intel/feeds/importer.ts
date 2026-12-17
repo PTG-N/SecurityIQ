@@ -23,6 +23,7 @@ import { parseOsvRecord, OsvRow } from './osv';
 import { nvdItems, parseNvdItem, CpeRow, CveRow } from './nvd';
 import { parseMsrcDocument } from './msrc';
 import { parseKev } from './kev';
+import { parseEpss } from './epss';
 import { readZip } from './zip';
 
 const CHUNK = 500;
@@ -49,6 +50,7 @@ const CPE_COLUMNS = ['cve_id', 'part', 'vendor', 'product', 'version', 'update_f
   'start_excluding', 'end_including', 'end_excluding', 'criteria', 'import_id'];
 const MSRC_COLUMNS = ['release_id', 'cve_id', 'title', 'product_id', 'product_name', 'kb', 'fixed_build', 'supersedes',
   'severity', 'cvss_score', 'cvss_vector', 'import_id'];
+const EPSS_COLUMNS = ['cve_id', 'epss', 'percentile', 'score_date', 'import_id'];
 const KEV_COLUMNS = ['cve_id', 'vendor', 'product', 'name', 'date_added', 'due_date', 'ransomware', 'required_action', 'import_id'];
 
 /** Records (OSV objects) in an OSV file: a zip of JSON files, a JSON array, {vulns: [...]}, or one record. */
@@ -78,6 +80,7 @@ export class FeedLoader {
       case 'nvd': return this.loadNvd(file, importId);
       case 'msrc': return this.loadMsrc(file, importId);
       case 'kev': return this.loadKev(file, importId);
+      case 'epss': return this.loadEpss(file, importId);
       default: throw new Error(`unknown feed ${(file as any).feed}`);
     }
   }
@@ -149,6 +152,22 @@ export class FeedLoader {
       if (file.scope === 'full') await m.query('DELETE FROM vuln_kev');
       else await m.query('DELETE FROM vuln_kev WHERE cve_id = ANY($1::text[])', [rows.map((r) => r.cve_id)]);
       await insertRows(m, 'vuln_kev', KEV_COLUMNS, rows.map((r) => ({ ...r, import_id: importId })), { date_added: '::date', due_date: '::date' });
+    });
+    return rows.length;
+  }
+
+  /** EPSS (decision 15): a full file replaces the table; a delta replaces its CVEs. */
+  private async loadEpss(file: FeedFile, importId: number): Promise<number> {
+    const { rows } = parseEpss(file.data);
+    if (rows.length === 0) throw new Error('EPSS file has no scores; refusing to clear the table');
+    await this.ds.transaction(async (m) => {
+      if (file.scope === 'full') await m.query('DELETE FROM vuln_epss');
+      else {
+        for (let i = 0; i < rows.length; i += 5000) {
+          await m.query('DELETE FROM vuln_epss WHERE cve_id = ANY($1::text[])', [rows.slice(i, i + 5000).map((r) => r.cve_id)]);
+        }
+      }
+      await insertRows(m, 'vuln_epss', EPSS_COLUMNS, rows.map((r) => ({ ...r, import_id: importId })), { score_date: '::date' });
     });
     return rows.length;
   }

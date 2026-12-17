@@ -48,10 +48,16 @@ const (
 	ProfileStandard Profile = "standard"
 	// ProfileTLSOnly is discovery plus the TLS checks on ports that speak TLS.
 	ProfileTLSOnly Profile = "tls-only"
+	// ProfileWeb is discovery plus the non-destructive HTTP(S) checks on
+	// the HTTP and HTTPS ports only (decision 15, web scans): GET requests
+	// to "/" and a fixed list of paths, no body, no credentials.
+	ProfileWeb Profile = "web"
 )
 
 // Profiles lists every profile a job may name.
-func Profiles() []Profile { return []Profile{ProfileDiscovery, ProfileStandard, ProfileTLSOnly} }
+func Profiles() []Profile {
+	return []Profile{ProfileDiscovery, ProfileStandard, ProfileTLSOnly, ProfileWeb}
+}
 
 func validProfile(p Profile) bool {
 	for _, x := range Profiles() {

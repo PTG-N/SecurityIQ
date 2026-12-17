@@ -9,6 +9,7 @@
  * | nvd  | nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-<year|modified>.json.gz | SHA-256 of the JSON from the matching `.meta` file |
  * | msrc | api.msrc.microsoft.com/cvrf/v3.0/cvrf/<yyyy-Mmm> | none published (SHA-256 recorded) |
  * | kev  | www.cisa.gov/.../known_exploited_vulnerabilities.json | none published (SHA-256 recorded) |
+ * | epss | FIRST EPSS daily CSV (VULN_EPSS_URL) | none published (SHA-256 recorded) |
  *
  * A bundle is a directory or a .zip holding `manifest.json`
  * (`format: "securityiq.vuln-bundle/v1"`) that lists every file with its
@@ -22,8 +23,8 @@ import { parseMsrcUpdates } from './msrc';
 import { parseNvdMeta } from './nvd';
 import { readZip } from './zip';
 
-export type Feed = 'osv' | 'nvd' | 'msrc' | 'kev';
-export const FEEDS: Feed[] = ['osv', 'nvd', 'msrc', 'kev'];
+export type Feed = 'osv' | 'nvd' | 'msrc' | 'kev' | 'epss';
+export const FEEDS: Feed[] = ['osv', 'nvd', 'msrc', 'kev', 'epss'];
 
 export interface FeedFile {
   feed: Feed;
@@ -151,7 +152,8 @@ export interface Fetcher {
   (url: string, init?: { headers?: Record<string, string> }): Promise<{ status: number; headers: { get(name: string): string | null }; body: Buffer }>;
 }
 
-export const DEFAULT_OSV_ECOSYSTEMS = ['Debian', 'Ubuntu', 'Red Hat', 'AlmaLinux', 'Rocky Linux'];
+// Alpine (decision 15): container images built on Alpine are matched with the apk comparator.
+export const DEFAULT_OSV_ECOSYSTEMS = ['Debian', 'Ubuntu', 'Red Hat', 'AlmaLinux', 'Rocky Linux', 'Alpine'];
 export const URLS = {
   osv: (eco: string) => `https://osv-vulnerabilities.storage.googleapis.com/${encodeURIComponent(eco)}/all.zip`,
   nvd: (name: string) => `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-${name}.json.gz`,
@@ -159,6 +161,8 @@ export const URLS = {
   msrcUpdates: 'https://api.msrc.microsoft.com/cvrf/v3.0/updates',
   msrcDoc: (id: string) => `https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/${encodeURIComponent(id)}`,
   kev: 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
+  /** FIRST EPSS daily scores; override with VULN_EPSS_URL (the publisher has moved the file before). */
+  epss: () => process.env.VULN_EPSS_URL || 'https://epss.empiricalsecurity.com/epss_scores-current.csv.gz',
 };
 
 async function get(fetcher: Fetcher, url: string, headers?: Record<string, string>) {
@@ -220,6 +224,12 @@ export async function fetchMsrc(fetcher: Fetcher, since: Date): Promise<FeedFile
 export async function fetchKev(fetcher: Fetcher): Promise<FeedFile[]> {
   const body = (await get(fetcher, URLS.kev)).body;
   return [{ feed: 'kev', name: 'kev/known_exploited_vulnerabilities.json', data: body, sha256: sha256(body), verified: 'none', scope: 'full', sourceUrl: URLS.kev }];
+}
+
+export async function fetchEpss(fetcher: Fetcher): Promise<FeedFile[]> {
+  const url = URLS.epss();
+  const body = (await get(fetcher, url)).body;
+  return [{ feed: 'epss', name: 'epss/epss_scores-current.csv.gz', data: body, sha256: sha256(body), verified: 'none', scope: 'full', sourceUrl: url }];
 }
 
 /** The default fetcher: global fetch, through HTTPS_PROXY when one is set. */

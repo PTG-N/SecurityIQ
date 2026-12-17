@@ -27,6 +27,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { scopeVulnmgmtScanner } from './scope-vulnmgmt.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
 const NS = `${API}/api/v1/network-scan`;
@@ -221,6 +222,9 @@ async function main() {
   if (!has(sdone.findings, TLS_T, 443, 'tls.self_signed')) fail('tls-only scheduled scan lost the self-signed finding');
   prove(`schedule approved once (self-approval refused); its job ${sj.id} (approval_ref schedule:…) ran the tls-only profile: ${sdone.job.status}`);
   await call('POST', `${NS}/schedules/${sch.id}/disable`, { token: admin, json: { note: 'CI done' } });
+
+  // 9. Decision 15, lane vulnmgmt: deploy/local-pilot/ci/scope-vulnmgmt.mjs.
+  await scopeVulnmgmtScanner({ call, until, prove, fail, admin, approver, API, scanner: scanner.device_id, TLS_T, REDIS_T });
 
   const summary = ['## Network scanner end to end', '', ...proven.map((p) => `- ${p}`), ''].join('\n');
   writeFileSync(join(OUT, 'summary.md'), summary);

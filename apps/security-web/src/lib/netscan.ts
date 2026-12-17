@@ -4,6 +4,7 @@ export const NETSCAN_PROFILES = [
   { id: 'standard', label: 'Standard', detail: 'Discovery, ports, service versions, TLS, HTTP and weak-configuration checks.' },
   { id: 'discovery', label: 'Discovery', detail: 'Live hosts and open TCP ports only; no application payload.' },
   { id: 'tls-only', label: 'TLS only', detail: 'Discovery plus TLS versions, ciphers and certificates.' },
+  { id: 'web', label: 'Web', detail: 'HTTP(S) ports only: headers, exposed admin consoles, directory listing, end-of-life servers. GET only, no credentials.' },
 ] as const;
 
 export const JOB_STATUS_STYLE: Record<string, string> = {
@@ -20,6 +21,10 @@ export const JOB_STATUS_STYLE: Record<string, string> = {
   expired: 'bg-slate-100 text-slate-600 border border-slate-200',
   cancelled: 'bg-slate-100 text-slate-600 border border-slate-200',
   disabled: 'bg-slate-100 text-slate-600 border border-slate-200',
+  paused: 'bg-slate-100 text-slate-700 border border-slate-300',
+  deleted: 'bg-slate-100 text-slate-500 border border-slate-200',
+  queued: 'bg-sky-50 text-sky-700 border border-sky-200',
+  collecting: 'bg-sky-50 text-sky-700 border border-sky-200',
 };
 
 /** "10.0.0.0/24, app01\n10.0.1.5" -> ["10.0.0.0/24", "app01", "10.0.1.5"]. */

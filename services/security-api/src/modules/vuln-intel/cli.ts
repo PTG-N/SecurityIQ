@@ -20,7 +20,7 @@ import { writeFileSync } from 'node:fs';
 import { DataSource } from 'typeorm';
 import { importBundle, runFeedImport } from './feeds/importer';
 import {
-  BUNDLE_FORMAT, DEFAULT_OSV_ECOSYSTEMS, defaultFetcher, Feed, FEEDS, FeedFile, fetchKev, fetchMsrc, fetchNvd, fetchOsv, readBundle,
+  BUNDLE_FORMAT, DEFAULT_OSV_ECOSYSTEMS, defaultFetcher, Feed, FEEDS, FeedFile, fetchEpss, fetchKev, fetchMsrc, fetchNvd, fetchOsv, readBundle,
 } from './feeds/sources';
 import { writeZip } from './feeds/zip';
 
@@ -46,6 +46,7 @@ async function download(feeds: Feed[]): Promise<FeedFile[]> {
     if (feed === 'nvd') out.push(...await fetchNvd(f, process.env.NVD_BUNDLE === 'modified' ? ['modified'] : years));
     if (feed === 'msrc') out.push(...await fetchMsrc(f, new Date(Date.now() - months * 31 * 86400_000)));
     if (feed === 'kev') out.push(...await fetchKev(f));
+    if (feed === 'epss') out.push(...await fetchEpss(f));
   }
   return out;
 }

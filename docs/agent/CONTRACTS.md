@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.9.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `experience_sample` and `experience_probe`; 2.8.0 added `assist_session_consent`, `assist_session_start` and `assist_session_end`; 2.9.0 added `dlp_match`) · proto `securityiq.agent.v1`
+Version: event schema 2.10.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `experience_sample` and `experience_probe`; 2.8.0 added `assist_session_consent`, `assist_session_start` and `assist_session_end`; 2.9.0 added `container_inventory`, 2.10.0 added `dlp_match`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -26,6 +26,7 @@ code wins and this file is the bug.
 | `netdetect` | netdata | Network threat detection on the endpoint (decision 15; `scope/netdata.md`): typed detectors (port scan, beaconing, indicator IPs and domains, unusual ports) over other modules' `network_connect` and `dns_query` events; emits `detection` with `rule.rule_id` `netdetect.<detector>`. No packet capture, no rule language, never changes the device; not a network IDS appliance | — |
 | `dlp` | netdata | Endpoint data loss prevention (decision 15; `scope/netdata.md`): typed detectors (built-in classifiers, keyword lists, bounded RE2 expressions) over files copied to removable media (mount points from `devicecontrol`) and files in policy-listed watched folders; `dlp_match` with counts only. Audit by default; removable-media blocking (moving the copy into the agent quarantine) only while `APPLY_DLP_POLICY` holds for the exact section | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` |
 | `assist` | rassist | Remote assistance, **view only** (ManageEngine Endpoint Central Remote Control replacement, decision 14 batch D2; `REMOTE-ASSISTANCE.md`): after the logged-in user accepts a consent prompt, periodic PNG tiles of the changed parts of the screen go outbound to a relay in the access gateway over TLS 1.3 HTTP/2 with a pinned certificate, with an always-on-top indicator and Stop button; no input, files or commands. Windows only (helper started in the user's session) | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` |
+| `containers` | vulnmgmt | Container image inventory for CVE matching (decision 15; Falcon Spotlight container images): reads the docker overlay2 and containers-storage image stores on Linux and the dpkg or apk database inside each image; contacts no daemon and runs nothing ("Container image inventory" below) | `COLLECT_CONTAINER_IMAGES` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -129,6 +130,7 @@ use is one chunk whatever the size.
 | `experience_probe` | — (`raw_event.results`: one entry per policy target, keys in `EXPERIENCE.md` section 1.5; `round_id`, `started_at`, `skipped_budget`; severity `info`) | experience (one per probe round) |
 | `dlp_match` | `file.file_path` (the inspected file; `file_size`; `file_hash` only when blocked) | dlp (decision 15; one per inspected file with at least one detector at or above its `min_matches`. `raw_event`: `channel` `removable` \| `watched_folder`, `detectors` (detector id → match count), `total_matches`, `bytes_scanned`, `truncated`, `extractor` `text` \| `ooxml`, `action` `audit` \| `blocked` \| `block_failed`, `quarantine_id` (blocked), `error` (block_failed), `released_by_restore` (true when an armed block was skipped because `RESTORE_FILE` put exactly this file back here), `policy_sha256`, `mount_point` (removable). `response_status` `detected`, `quarantined` or `failed`. Never content, a matched value or a snippet) |
 | `assist_session_consent`, `assist_session_start`, `assist_session_end` | `command_id` (the `START_ASSIST_SESSION` command; never `auto-`) | assist (remote assistance, view only; `REMOTE-ASSISTANCE.md`). All carry `raw_event.session_id`, `technician`, `relay_id`. Consent: `raw_event.outcome` `accepted` \| `declined` \| `timeout` \| `no_user` \| `error`. End: `raw_event.reason` `user_stop` \| `technician_end` \| `expired` \| `relay_closed` \| `policy_disabled` \| `agent_stop` \| `helper_exited` \| `error`, `duration_ms`, `frames`, `bytes`; `response_status` `allowed` (accepted, started, ended) or `blocked` (declined, timeout, no user) |
+| `container_inventory` | — (`raw_event` as in "Container image inventory" below; severity `info`) | containers (in answer to `COLLECT_CONTAINER_IMAGES`; the server stores it for CVE matching, never in `security_event`) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
@@ -216,7 +218,8 @@ pressure, and has its own rate limits.
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
   `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
   `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`,
-  `END_ASSIST_SESSION` and `ASSESS_PATCHES` do not (the control
+  `END_ASSIST_SESSION`, `ASSESS_PATCHES` and `COLLECT_CONTAINER_IMAGES`
+  (read-only) do not (the control
   plane requires a second person for a firewall rollout to more than one
   device, and issues the two firewall commands only from a rollout).
   `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
@@ -968,6 +971,41 @@ the whole section.
 Only one session runs at a time per device. Nothing is captured before the
 user accepts. The module keeps the session ids it has used under its
 StateDir (a START with a used `sessionId` fails).
+### Container image inventory (`container_inventory`, decision 15)
+
+`COLLECT_CONTAINER_IMAGES {scanId}` (`scanId` the server's `cis-<24 hex>`
+key) makes the `containers` module (Linux) read, from fixed locations only:
+
+| Store | Files read |
+| --- | --- |
+| `docker` | `/var/lib/docker/image/overlay2/repositories.json`, `imagedb/content/sha256/<id>` (image config: `rootfs.diff_ids`, `created`), `layerdb/sha256/<chain id>/cache-id`, then `/var/lib/docker/overlay2/<cache-id>/diff/...` |
+| `containers-storage` | `/var/lib/containers/storage/overlay-images/images.json`, `overlay-layers/layers.json` (`id`, `parent`), then `/var/lib/containers/storage/overlay/<layer id>/diff/...` |
+
+Inside an image, the top-most layer holding each file wins:
+`etc/os-release` (or `usr/lib/os-release`), and the package database:
+
+- `var/lib/dpkg/status` is parsed (`installed` packages only);
+- `lib/apk/db/installed` is parsed;
+- `var/lib/rpm` is reported as `package_db: rpm` with
+  `packages_available: false` (rpm keeps sqlite or Berkeley DB, which a
+  standard-library agent does not parse).
+
+A whiteout of a database file in a higher layer hides it. Nothing is
+executed, no daemon socket is opened, files are read with size caps
+(dpkg status 32 MiB, others 4 MiB, at most 200 images, 20,000 packages per
+image), and `Budget().Allow()` is checked between images. A store that is
+absent is reported, not an error; a containerd-only image store is
+reported as `not_supported`.
+
+Events (severity `info`, at most 300 packages per part):
+
+| `raw_event.kind` | Keys |
+| --- | --- |
+| `image` | `scan_id`, `image_id` (64 lowercase hex), `part`, `parts` (1..200), `store`, `repo_tags`, `created`, `os` (`id`, `version_id`, `pretty_name`), `package_db` (`dpkg` \| `apk` \| `rpm` \| `none`), `packages_available`, `reason`, `packages` (`name`, `version`, `source_name`, `source_version`, `arch`) |
+| `summary` | `scan_id`, `images` (ids reported), `complete` (every store read and no image skipped), `truncated`, `stores` (`store`, `state` `read` \| `absent` \| `unreadable` \| `not_supported`, `detail`), `errors` |
+
+The command result is `succeeded` with `output.images` and
+`output.complete`, or `failed` when no store could be read.
 
 ## Command support by OS
 
@@ -998,6 +1036,7 @@ statically.
 | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` | firewall | yes (WFP provider and sublayer; not run on a VM) | yes (nftables table) | yes (pf anchor; not run on a Mac) |
 | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` | dlp | yes (user mode; not run on a VM) | yes | yes (not run on a Mac) |
 | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
+| `COLLECT_CONTAINER_IMAGES` | containers | no: Linux container stores only | yes (docker overlay2, containers-storage overlay) | no: Linux container stores only |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

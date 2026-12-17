@@ -9,7 +9,7 @@ test('targets split on commas, spaces and new lines, without duplicates', () => 
 });
 
 test('profiles are the closed set the scanner accepts', () => {
-  assert.deepEqual(NETSCAN_PROFILES.map((p) => p.id).sort(), ['discovery', 'standard', 'tls-only']);
+  assert.deepEqual(NETSCAN_PROFILES.map((p) => p.id).sort(), ['discovery', 'standard', 'tls-only', 'web']);
   for (const s of ['pending_approval', 'approved', 'dispatched', 'running', 'completed', 'partial', 'failed', 'refused', 'expired', 'cancelled']) {
     assert.ok(JOB_STATUS_STYLE[s], s);
   }

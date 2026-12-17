@@ -13,6 +13,9 @@ export function checkValues(def: string): string[] {
 /** The command types migration 1736064000000 adds (host firewall, batch F2). */
 export const FIREWALL_COMMAND_TYPES = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
 
+/** The command type migration 1736093200000 adds (container images, decision 15). */
+export const CONTAINER_COMMAND_TYPES = ['COLLECT_CONTAINER_IMAGES'];
+
 /**
  * Every agent command type known when migration 1736064000000 was written
  * (after device control, batch F1, and configuration enforcement, batch F3): the migration's CHECK holds all of
@@ -26,6 +29,9 @@ export const ALL_AGENT_COMMAND_TYPES = [
   'APPLY_DEVICE_CONTROL', 'REMOVE_DEVICE_CONTROL', 'ALLOW_DEVICE_TEMPORARILY', 'REVOKE_DEVICE_EXCEPTION',
   'APPLY_CONFIG_BASELINE', 'REVERT_CONFIG',
   ...FIREWALL_COMMAND_TYPES,
+  // Decision 15 (lane vulnmgmt): a migration that runs after this list grew
+  // widens to it as well; widening is harmless (the type was refused before).
+  ...CONTAINER_COMMAND_TYPES,
 ];
 
 /** The command types migration 1736095000000 adds (endpoint DLP, decision 15). */

@@ -118,6 +118,35 @@ var adminPaths = []struct {
 	{"/phpmyadmin/", "http.phpmyadmin", "phpMyAdmin is exposed", SevMedium,
 		"Restrict phpMyAdmin to administrators' addresses or remove it.",
 		func(a *httpAnswer) bool { return a.status == 200 && strings.Contains(a.body, "phpMyAdmin") }},
+	// Decision 15 (web scans): more consoles that should not be reachable.
+	// Each is a plain GET of a page or a status document; nothing is
+	// submitted and no credential is tried.
+	{"/script", "http.jenkins_script_console", "Jenkins script console is reachable without signing in", SevCritical,
+		"Require authentication for Jenkins and restrict it to administrators' addresses.",
+		func(a *httpAnswer) bool {
+			return a.status == 200 && strings.Contains(a.body, "Script Console") && strings.Contains(a.body, "Jenkins")
+		}},
+	{"/tree", "http.jupyter_open", "Jupyter is reachable without a token or password", SevCritical,
+		"Set a Jupyter token or password and do not expose it beyond the user's own machine.",
+		func(a *httpAnswer) bool {
+			return a.status == 200 && strings.Contains(a.body, "Jupyter") && !strings.Contains(a.body, "password") && !strings.Contains(a.body, "token")
+		}},
+	{"/api/health", "http.grafana", "Grafana is exposed", SevLow,
+		"Restrict Grafana to the networks that need it and keep it behind single sign-on.",
+		func(a *httpAnswer) bool {
+			return a.status == 200 && strings.Contains(a.body, "\"database\"") && strings.Contains(a.body, "\"version\"")
+		}},
+	{"/solr/", "http.solr_admin", "Solr admin console is exposed", SevMedium,
+		"Enable Solr authentication and restrict the admin UI to administrators' addresses.",
+		func(a *httpAnswer) bool { return a.status == 200 && strings.Contains(a.body, "Solr Admin") }},
+	{"/wp-login.php", "http.wordpress_login", "WordPress login page is exposed", SevLow,
+		"Restrict /wp-login.php to the networks that administer the site.",
+		func(a *httpAnswer) bool { return a.status == 200 && strings.Contains(a.body, "wp-submit") }},
+	{"/actuator", "http.actuator_heapdump", "Spring Boot actuator offers a heap dump", SevHigh,
+		"Do not expose actuator endpoints beyond health; a heap dump holds secrets from memory.",
+		func(a *httpAnswer) bool {
+			return a.status == 200 && strings.Contains(a.body, "\"_links\"") && strings.Contains(a.body, "/actuator/heapdump")
+		}},
 	{"/actuator/env", "http.actuator_env", "Spring Boot actuator /env is exposed", SevHigh,
 		"Do not expose actuator endpoints beyond health; secure them with authentication.",
 		func(a *httpAnswer) bool {
@@ -175,6 +204,16 @@ func checkHTTP(ctx context.Context, p *Prober, h HostAddr, port int, tlsCfg *tls
 			break
 		}
 	}
+	if dirListingRe.MatchString(root.body) && root.status == 200 {
+		out = append(out, Finding{Host: host, Port: port, Type: TypeMisconfiguration, CheckID: "http.directory_listing",
+			Title: "Web server lists directory contents", Severity: SevMedium, Service: pr.Service, CPE: pr.CPE,
+			Evidence:    "GET / 200: directory index",
+			Remediation: "Turn off automatic directory indexes (autoindex off, Options -Indexes, directoryBrowse disabled)."})
+	}
+	out = append(out, headerConsoles(host, port, root, pr)...)
+	if f, ok := outdatedServer(host, port, pr); ok {
+		out = append(out, f)
+	}
 	for _, a := range adminPaths {
 		ans, err := httpGet(ctx, p, h.Addr, port, h.Name, a.path, tlsCfg, "http.path")
 		if err != nil {
@@ -189,4 +228,74 @@ func checkHTTP(ctx context.Context, p *Prober, h HostAddr, port int, tlsCfg *tls
 		}
 	}
 	return out
+}
+
+var dirListingRe = regexp.MustCompile(`(?i)<title>\s*(Index of /|Directory listing for /)`)
+
+// headerConsoles recognises admin consoles by the headers their root page
+// sends (no extra request).
+func headerConsoles(host string, port int, root *httpAnswer, pr *PortResult) []Finding {
+	var out []Finding
+	add := func(id, title, sev, fix, ev string) {
+		out = append(out, Finding{Host: host, Port: port, Type: TypeExposure, CheckID: id, Title: title, Severity: sev,
+			Service: pr.Service, CPE: pr.CPE, Evidence: "GET / " + strconv.Itoa(root.status) + ": " + ev, Remediation: fix})
+	}
+	if v := root.header.Get("X-Jenkins"); v != "" {
+		add("http.jenkins", "Jenkins is exposed", SevMedium, "Restrict Jenkins to the networks that administer it.", "X-Jenkins "+clip(v, 32))
+	}
+	if root.header.Get("Kbn-Name") != "" || root.header.Get("Kbn-Version") != "" {
+		add("http.kibana", "Kibana is exposed", SevMedium, "Enable Kibana security and restrict it to the networks that need it.", "kbn-* headers")
+	}
+	if strings.HasPrefix(root.header.Get("Server"), "MiniServ") {
+		add("http.webmin", "Webmin is exposed", SevMedium, "Restrict Webmin to administrators' addresses or remove it.", "Server: MiniServ")
+	}
+	return out
+}
+
+// eolFloors: the oldest release line still maintained upstream for each
+// fingerprinted server product. A version below it is end of life; its
+// CVEs come from the CPE match on the server.
+var eolFloors = map[string][]int{
+	"nginx":              {1, 24},
+	"Apache HTTP Server": {2, 4},
+	"Microsoft IIS":      {10, 0},
+	"lighttpd":           {1, 4},
+	"Eclipse Jetty":      {10, 0},
+}
+
+// outdatedServer reports a server banner whose version is below the
+// maintained floor for its product.
+func outdatedServer(host string, port int, pr *PortResult) (Finding, bool) {
+	floor, ok := eolFloors[pr.Product]
+	if !ok || pr.Version == "" {
+		return Finding{}, false
+	}
+	parts := strings.Split(pr.Version, ".")
+	for i, f := range floor {
+		if i >= len(parts) {
+			return Finding{}, false
+		}
+		n, err := strconv.Atoi(parts[i])
+		if err != nil {
+			return Finding{}, false
+		}
+		if n > f {
+			return Finding{}, false
+		}
+		if n < f {
+			return Finding{Host: host, Port: port, Type: TypeMisconfiguration, CheckID: "http.outdated_server",
+				Title: "Web server version is end of life", Severity: SevMedium, Service: pr.Service, CPE: pr.CPE,
+				Evidence:    pr.Product + " " + pr.Version + " is older than the maintained " + joinInts(floor) + " line",
+				Remediation: "Upgrade to a maintained release; known CVEs for this version are listed as separate findings."}, true
+		}
+	}
+	return Finding{}, false
+}
+
+func joinInts(xs []int) string {
+	s := make([]string, len(xs))
+	for i, x := range xs {
+		s[i] = strconv.Itoa(x)
+	}
+	return strings.Join(s, ".")
 }

@@ -10,7 +10,7 @@
 
 export const SCAN_JOB_SIGNING_DOMAIN = 'securityiq-scan-job-v1';
 
-export const SCAN_PROFILES = ['discovery', 'standard', 'tls-only'] as const;
+export const SCAN_PROFILES = ['discovery', 'standard', 'tls-only', 'web'] as const;
 export type ScanProfile = (typeof SCAN_PROFILES)[number];
 
 /** Ceilings the scanner enforces too (job.go). */
