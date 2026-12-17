@@ -76,6 +76,16 @@ describe('SR-15 body limits: the plan per route', () => {
     }
   });
 
+  it('leaves the two gateway-authenticated perimeter routes to the guard, and only those (decision 15)', () => {
+    for (const url of ['/api/v1/integrations/web-gateway/ingest/access-log', '/api/v1/integrations/web-gateway/gateway/acl-check/']) {
+      expect(bodyPlanFor('POST', url, ON)).toMatchObject({ parse: 'none' });
+    }
+    for (const url of ['/api/v1/integrations/web-gateway/acl-check', '/api/v1/integrations/web-gateway/rules',
+      '/api/v1/integrations/web-gateway/ingest/access-log-x', '/api/v1/integrations/dlp/test']) {
+      expect(bodyPlanFor('POST', url, ON)).toMatchObject({ parse: 'json', route: 'default' });
+    }
+  });
+
   it('gives enrolment (unauthenticated) 64 KiB and keeps the raw bytes for its body signature', () => {
     expect(bodyPlanFor('POST', '/api/v1/agent-control/enrol', OFF)).toMatchObject({ parse: 'json', limitBytes: AGENT_ENROL_LIMIT_BYTES, keepRaw: true });
     expect(bodyPlanFor('POST', '/API/v1/agent-control/ENROL/?a=b', OFF)).toMatchObject({ parse: 'json', limitBytes: 64 * 1024, keepRaw: true });

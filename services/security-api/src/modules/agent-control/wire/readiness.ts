@@ -221,6 +221,9 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 15, lane vulnmgmt: COLLECT_CONTAINER_IMAGES.
   { name: '1736093200000-AgentContainerCommands', marker: checkMentions('agent_command', 'COLLECT_CONTAINER_IMAGES') },
   { name: '1736094000000-SocWorkflow', marker: `to_regclass('public.incident_event') IS NOT NULL AND to_regclass('public.ti_match') IS NOT NULL` },
+  // Decision 15: endpoint DLP commands and the perimeter and DLP tables.
+  { name: '1736095000000-AgentDlpCommands', marker: checkMentions('agent_command', 'APPLY_DLP_POLICY') },
+  { name: '1736096000000-PerimeterDlp', marker: `to_regclass('public.perimeter_rule') IS NOT NULL AND to_regclass('public.dlp_rollout') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

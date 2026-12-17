@@ -19,6 +19,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { hostFirewall } from './hostfw-e2e.mjs';
 import { experienceMonitoring } from './experience-e2e.mjs';
+import { netdataE2E } from './netdata-e2e.mjs';
+import { scopeNetdata } from './scope-netdata.mjs';
 import { scopeDetect } from './scope-detect.mjs';
 import { remoteAssistance } from './assist-e2e.mjs';
 import { scopeItops } from './scope-itops.mjs';
@@ -539,8 +541,8 @@ async function consoleOnAgent(admin, dev) {
 /** The rewritten console pages and every script they load contain no open-source tool name. */
 async function consolePagesClean(dev) {
   const pages = ['/', '/endpoints', '/endpoint-security', '/endpoint-security/hunt', '/endpoint-management',
-    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration', '/firewall', '/experience', '/assist',
-    '/it-ops', `/it-ops/${encodeURIComponent(dev)}`];
+    `/endpoint-management/${encodeURIComponent(dev)}`, '/endpoint-management/reports', '/vulnerability', '/compliance', '/governance', '/access', '/device-control', '/configuration', '/firewall', '/experience',
+    '/perimeter', '/data-protection', '/assist', '/it-ops', `/it-ops/${encodeURIComponent(dev)}`];
   const scripts = new Set();
   const bad = [];
   for (const path of pages) {
@@ -673,6 +675,10 @@ async function main() {
   // 2f. Digital experience monitoring (decision 14, batch D1): deploy/local-pilot/ci/experience-e2e.mjs.
   await experienceMonitoring({ call, until, prove, log, fail, admin, approver, dev, ADMIN, OUT });
 
+  // 2g. Decision 15, lane netdata: scope routes, then perimeter and DLP with the real agent
+  // (deploy/local-pilot/ci/scope-netdata.mjs, netdata-e2e.mjs).
+  await scopeNetdata({ call, prove, log, fail, admin, approver, API });
+  await netdataE2E({ call, until, inNs, prove, log, fail, sleep, device, waitCommand, plugIn, admin, approver, dev, API, ADMIN, OUT });
   // 2g. Decision 15, scope lane itops: every itops endpoint (deploy/local-pilot/ci/scope-itops.mjs).
   await scopeItops({ call, until, prove, log, fail, admin, approver, dev, API, ADMIN, commands, device, readFile: (p) => readFileSync(p, 'utf8') });
 

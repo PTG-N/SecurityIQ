@@ -36,6 +36,8 @@ export type AgentModule =
   | 'firewall'
   // Decision 14 (batch D1): digital experience monitoring.
   | 'experience'
+  // Decision 15: endpoint network detection and data loss prevention.
+  | 'netdetect' | 'dlp'
   // Decision 14 (batch D2): view-only remote assistance.
   | 'assist'
   // Decision 15 (lane vulnmgmt): container image inventory.
@@ -186,7 +188,8 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     shortfall: 'No global PoP network: we run our own gateways, and phase 1 needs the device to reach the gateway directly '
       + '(corporate network or VPN); the no-inbound-port relay is phase 2. TCP apps only, and only for clients that use the proxy, '
       + 'SOCKS or a forward (no transparent capture without a network driver). Web filtering is DNS and SNI only: no TLS '
-      + 'inspection, URL paths, DLP, sandboxing or CASB, and an application with its own DNS-over-HTTPS bypasses it. Per-user '
+      + 'inspection, URL paths, sandboxing or CASB, and an application with its own DNS-over-HTTPS bypasses it. DLP is endpoint '
+      + 'DLP only (decision 15, dlp module: removable media and watched folders; no browser uploads, email or cloud apps). Per-user '
       + 'rules use the users logged in on the device, not an IdP login per connection. Managed devices only. Category data is '
       + 'only as good as the list we publish. Unit, integration and local-pilot tests only; no VM run.',
     dimension: 'D4',
@@ -195,9 +198,12 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     domain: 'network_web_security', incumbent: 'Zscaler', module: 'Cyber Threat Protection',
     monitoringFunction: 'Sandbox detonation, IPS, DNS security',
     securityIq: 'webfilter blocks DNS lookups of listed and categorised domains (including malware and phishing categories from '
-      + 'the signed category list) and of names whose CNAME chain reaches one. telemetry records DNS queries on Windows and Linux.',
-    agentModules: ['webfilter', 'telemetry'], status: 'partial', decisionPending: true,
-    shortfall: 'DNS (and optional SNI) blocking only. No file sandbox and no IPS: no decision has been taken on either. Threat '
+      + 'the signed category list) and of names whose CNAME chain reaches one. telemetry records DNS queries on Windows and Linux. '
+      + 'Decision 15: netdetect flags port scans, beaconing, indicator IPs and domains and unusual ports on the endpoint from '
+      + 'connection metadata (Console: Perimeter).',
+    agentModules: ['webfilter', 'telemetry', 'netdetect'], status: 'partial', decisionPending: true,
+    shortfall: 'DNS (and optional SNI) blocking only. No file sandbox and no IPS: no decision has been taken on either; netdetect '
+      + 'detects from connection metadata and blocks nothing (no packet inspection). Threat '
       + 'domains are only as current as the category list we publish.',
     dimension: 'D4',
   },

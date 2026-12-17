@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.9.0';
+export const EVENT_SCHEMA_VERSION = '2.10.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -35,6 +35,8 @@ export const EVENT_TYPES = [
   'firewall_block', 'firewall_status',
   // Digital experience monitoring (decision 14, batch D1, docs/agent/EXPERIENCE.md).
   'experience_sample', 'experience_probe',
+  // Endpoint data loss prevention (decision 15, docs/agent/scope/netdata.md; schema 2.10.0).
+  'dlp_match',
   // Remote assistance, view only (decision 14, batch D2, docs/agent/REMOTE-ASSISTANCE.md; schema 2.8.0).
   'assist_session_consent', 'assist_session_start', 'assist_session_end',
   // Container image inventory (decision 15, docs/agent/scope/vulnmgmt.md; schema 2.9.0).
@@ -147,7 +149,7 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
     case 'process_start': case 'process_exit': case 'image_load':
       if (!proc) errs.push(`${e.event_type} requires process`);
       break;
-    case 'file_create': case 'file_modify': case 'file_delete': case 'file_rename': case 'fim_change':
+    case 'file_create': case 'file_modify': case 'file_delete': case 'file_rename': case 'fim_change': case 'dlp_match':
       if (!file || !str(file.file_path)) errs.push(`${e.event_type} requires file.file_path`);
       break;
     case 'network_connect': case 'network_listen': case 'dns_query': case 'access_connection': case 'web_block': case 'firewall_block':

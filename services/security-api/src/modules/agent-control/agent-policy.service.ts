@@ -34,6 +34,8 @@ export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'i
   'firewall',
   // Decision 14 (batch D1): digital experience monitoring (docs/agent/EXPERIENCE.md).
   'experience',
+  // Decision 15: endpoint network-threat detection and data loss prevention (docs/agent/scope/netdata.md).
+  'netdetect', 'dlp',
   // Decision 14 (batch D2): remote assistance, view only (docs/agent/REMOTE-ASSISTANCE.md).
   'assist'];
 const MAX_POLICY_BYTES = 256 * 1024;

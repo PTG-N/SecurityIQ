@@ -91,6 +91,11 @@ const (
 	ApplyFirewallPolicy  Type = "APPLY_FIREWALL_POLICY"
 	RemoveFirewallPolicy Type = "REMOVE_FIREWALL_POLICY"
 
+	// Arm and disarm endpoint DLP blocking for the signed `dlp` section whose
+	// SHA-256 the command names (decision 15, docs/agent/scope/netdata.md;
+	// rule 7: without it the dlp module only audits).
+	ApplyDLPPolicy  Type = "APPLY_DLP_POLICY"
+	RemoveDLPPolicy Type = "REMOVE_DLP_POLICY"
 	// View-only remote assistance (decision 14, batch D2;
 	// docs/agent/REMOTE-ASSISTANCE.md): ask the logged-in user to share
 	// their screen with a named technician through a named relay until
@@ -241,6 +246,8 @@ var catalogue = map[Type]Spec{
 	// (docs/agent/HOST-FIREWALL.md section 8).
 	ApplyFirewallPolicy:  {Type: ApplyFirewallPolicy, Reversible: true, ReversedBy: RemoveFirewallPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
 	RemoveFirewallPolicy: {Type: RemoveFirewallPolicy},
+	ApplyDLPPolicy:       {Type: ApplyDLPPolicy, Reversible: true, ReversedBy: RemoveDLPPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
+	RemoveDLPPolicy:      {Type: RemoveDLPPolicy},
 
 	// The control plane binds the session to the device (device_id), the
 	// technician, the relay (an access gateway named in the signed assist

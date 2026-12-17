@@ -24,7 +24,8 @@ export type AgentCommandType =
   | 'START_ASSIST_SESSION' | 'END_ASSIST_SESSION'
   | 'SCAN_DEVICE'
   | 'ASSESS_PATCHES'
-  | 'COLLECT_CONTAINER_IMAGES';
+  | 'COLLECT_CONTAINER_IMAGES'
+  | 'APPLY_DLP_POLICY' | 'REMOVE_DLP_POLICY';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -144,6 +145,13 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
     params: [p('policySha256', 'sha256', true)] },
   REMOVE_FIREWALL_POLICY: { type: 'REMOVE_FIREWALL_POLICY', needsApproval: false, reversible: false, params: [] },
 
+  // Decision 15 (docs/agent/scope/netdata.md): arm endpoint-DLP blocking for
+  // the signed `dlp` section whose SHA-256 is policySha256, and disarm it.
+  // Issued only by the DLP enforcement rollout (perimeter/dlp.service.ts),
+  // which needs a second person for more than one device.
+  APPLY_DLP_POLICY: { type: 'APPLY_DLP_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_DLP_POLICY',
+    params: [p('policySha256', 'sha256', true)] },
+  REMOVE_DLP_POLICY: { type: 'REMOVE_DLP_POLICY', needsApproval: false, reversible: false, params: [] },
   // Decision 14, batch D2 (docs/agent/REMOTE-ASSISTANCE.md): view-only
   // remote assistance. No approval at the agent (the user's consent on the
   // device is the gate); the assist service can require a second person.
@@ -168,7 +176,9 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
 export const ASSIST_ONLY_COMMANDS: AgentCommandType[] = ['START_ASSIST_SESSION', 'END_ASSIST_SESSION'];
 
 /** Issued only by a firewall rollout (firewall.service.ts), never on the generic command route. */
-export const ROLLOUT_ONLY_COMMANDS: AgentCommandType[] = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'];
+export const ROLLOUT_ONLY_COMMANDS: AgentCommandType[] = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY',
+  // Decision 15: issued only by a DLP enforcement rollout.
+  'APPLY_DLP_POLICY', 'REMOVE_DLP_POLICY'];
 
 /**
  * Remediations of the agent's config module that change something which can

@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.9.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `experience_sample` and `experience_probe`; 2.8.0 added `assist_session_consent`, `assist_session_start` and `assist_session_end`; 2.9.0 added `container_inventory`) · proto `securityiq.agent.v1`
+Version: event schema 2.10.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `experience_sample` and `experience_probe`; 2.8.0 added `assist_session_consent`, `assist_session_start` and `assist_session_end`; 2.9.0 added `container_inventory`, 2.10.0 added `dlp_match`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -23,6 +23,8 @@ code wins and this file is the bug.
 | `config` | cfgenf | Configuration enforcement (decision 14, batch F3; `CONFIG-ENFORCEMENT.md`): applies, verifies (by re-running the posture check) and reverts items of the fixed remediation catalogue below; re-applies `enforce_continuous` items on drift, rate-limited; records the previous value before every change | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` |
 | `firewall` | hostfw | Managed host firewall (Falcon Firewall Management and ManageEngine firewall policy replacement, decision 14): ordered rules and rule groups from the `firewall` section, enforced only by command in SecurityIQ-owned objects (WFP provider and sublayer, nft table `inet securityiq_firewall`, pf anchor `com.apple/010.com.securityiq.firewall`); automatic rollback, audit mode, drift and blocked-connection events (`HOST-FIREWALL.md`) | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` |
 | `experience` | dem | Digital experience monitoring (ZDX and Endpoint Central performance replacement, decision 14 batch D1; `EXPERIENCE.md`): device-health and network aggregates and synthetic https probes to policy-listed targets; read-only, runs no program | — |
+| `netdetect` | netdata | Network threat detection on the endpoint (decision 15; `scope/netdata.md`): typed detectors (port scan, beaconing, indicator IPs and domains, unusual ports) over other modules' `network_connect` and `dns_query` events; emits `detection` with `rule.rule_id` `netdetect.<detector>`. No packet capture, no rule language, never changes the device; not a network IDS appliance | — |
+| `dlp` | netdata | Endpoint data loss prevention (decision 15; `scope/netdata.md`): typed detectors (built-in classifiers, keyword lists, bounded RE2 expressions) over files copied to removable media (mount points from `devicecontrol`) and files in policy-listed watched folders; `dlp_match` with counts only. Audit by default; removable-media blocking (moving the copy into the agent quarantine) only while `APPLY_DLP_POLICY` holds for the exact section | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` |
 | `assist` | rassist | Remote assistance, **view only** (ManageEngine Endpoint Central Remote Control replacement, decision 14 batch D2; `REMOTE-ASSISTANCE.md`): after the logged-in user accepts a consent prompt, periodic PNG tiles of the changed parts of the screen go outbound to a relay in the access gateway over TLS 1.3 HTTP/2 with a pinned certificate, with an always-on-top indicator and Stop button; no input, files or commands. Windows only (helper started in the user's session) | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` |
 | `containers` | vulnmgmt | Container image inventory for CVE matching (decision 15; Falcon Spotlight container images): reads the docker overlay2 and containers-storage image stores on Linux and the dpkg or apk database inside each image; contacts no daemon and runs nothing ("Container image inventory" below) | `COLLECT_CONTAINER_IMAGES` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
@@ -126,6 +128,7 @@ use is one chunk whatever the size.
 | `firewall_status` | — (`raw_event.state` `applied` \| `removed` \| `rolled_back` \| `drift` \| `refused` \| `failed`, `policy_sha256`, `mode`, `method`, `rules_total`, `rules_applied`, `rules_skipped`, `default_inbound`, `command_id`, `reason`, `drift`, `guard_until`; severity `high` for `drift`, `rolled_back` and `failed`) | firewall (on every change and hourly while applied; HOST-FIREWALL.md section 7) |
 | `experience_sample` | — (`raw_event`: the device-health and network aggregate of one report interval, keys in `EXPERIENCE.md` sections 1.2 and 1.4; severity `info`; `user_name` never set) | experience (one per report interval; the server stores it as rollups, never in `security_event`) |
 | `experience_probe` | — (`raw_event.results`: one entry per policy target, keys in `EXPERIENCE.md` section 1.5; `round_id`, `started_at`, `skipped_budget`; severity `info`) | experience (one per probe round) |
+| `dlp_match` | `file.file_path` (the inspected file; `file_size`; `file_hash` only when blocked) | dlp (decision 15; one per inspected file with at least one detector at or above its `min_matches`. `raw_event`: `channel` `removable` \| `watched_folder`, `detectors` (detector id → match count), `total_matches`, `bytes_scanned`, `truncated`, `extractor` `text` \| `ooxml`, `action` `audit` \| `blocked` \| `block_failed`, `quarantine_id` (blocked), `error` (block_failed), `released_by_restore` (true when an armed block was skipped because `RESTORE_FILE` put exactly this file back here), `policy_sha256`, `mount_point` (removable). `response_status` `detected`, `quarantined` or `failed`. Never content, a matched value or a snippet) |
 | `assist_session_consent`, `assist_session_start`, `assist_session_end` | `command_id` (the `START_ASSIST_SESSION` command; never `auto-`) | assist (remote assistance, view only; `REMOTE-ASSISTANCE.md`). All carry `raw_event.session_id`, `technician`, `relay_id`. Consent: `raw_event.outcome` `accepted` \| `declined` \| `timeout` \| `no_user` \| `error`. End: `raw_event.reason` `user_stop` \| `technician_end` \| `expired` \| `relay_closed` \| `policy_disabled` \| `agent_stop` \| `helper_exited` \| `error`, `duration_ms`, `frames`, `bytes`; `response_status` `allowed` (accepted, started, ended) or `blocked` (declined, timeout, no user) |
 | `container_inventory` | — (`raw_event` as in "Container image inventory" below; severity `info`) | containers (in answer to `COLLECT_CONTAINER_IMAGES`; the server stores it for CVE matching, never in `security_event`) |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
@@ -341,6 +344,8 @@ and fails if a key is missing from the table of its section below.
 | `config` | cfgenf lane | ignored | `cfgenf-contracts.md` |
 | `firewall` | hostfw lane | **refused** | `hostfw-contracts.md` |
 | `experience` | dem lane | **refused** | `dem-contracts.md` |
+| `netdetect` | netdata lane | **refused** | `netdata-contracts.md` |
+| `dlp` | netdata lane | **refused** | `netdata-contracts.md` |
 | `assist` | rassist lane | **refused** | `rassist-contracts.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
@@ -878,6 +883,72 @@ redirects only to `https` on the same host and port (at most 3), and are
 skipped while `Budget().Allow()` is false. A section whose targets differ
 from the previous one runs a probe round at once.
 
+### `netdetect`
+
+Observation only (decision 15): the section says which typed detectors run
+over other modules' `network_connect` and `dns_query` events. Nothing in it
+is executed; there is no rule language. Memory is bounded (4096 tracked keys
+per detector, least recently seen dropped). Each detection is one
+`detection` event (`rule.rule_id` `netdetect.<detector>`, `raw_event.basis`
+"endpoint connection metadata (no packet inspection)"), at most once per
+detector and key per `cooldown`.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | Off (or no section): nothing tracked, health `disabled` |
+| `port_scan.enabled` | `true` | Port-scan behaviour (T1046): outbound to many ports of one host (`vertical`), many hosts on one port (`horizontal`), inbound from one host to many local ports (`inbound_ports`) |
+| `port_scan.window` | `60s` | 10s-10m |
+| `port_scan.distinct_ports` | 25 | 5-1000 distinct ports in the window |
+| `port_scan.distinct_hosts` | 20 | 5-1000 distinct hosts in the window |
+| `beaconing.enabled` | `true` | Regular repeated connections to one destination `ip:port` (T1071) |
+| `beaconing.min_connections` | 8 | 4-64: the last N connections are measured |
+| `beaconing.max_jitter_pct` | 10 | 1-50: mean absolute deviation of the intervals, in percent of the mean |
+| `beaconing.min_interval` | `10s` | 1s-1h: shortest mean interval that counts |
+| `beaconing.max_interval` | `1h` | 1s-24h and at least `min_interval` |
+| `indicators.ips` | `[]` | ≤ 10,000 IP addresses or CIDR blocks (not `/0`): `netdetect.indicator_ip`, severity high |
+| `indicators.domains` | `[]` | ≤ 10,000 domains (a leading `*.` is accepted; each covers its subdomains), matched against `dns_query` names and `network.domain`: `netdetect.indicator_domain`, severity high |
+| `unusual_ports.enabled` | `false` | Outbound to a listed port (T1571), severity low |
+| `unusual_ports.ports` | 23, 1337, 2323, 4444, 5555, 6667, 6697, 9001, 9050, 31337 when enabled and empty | ≤ 64 ports 1-65535 |
+| `ignore_destinations` | `[]` | ≤ 256 IP addresses or CIDR blocks never tracked (e.g. scanners, backup servers) |
+| `cooldown` | `10m` | 1m-24h per detector and key |
+
+### `dlp`
+
+Policy alone only audits (decision 15): the removable-media block is armed
+only while `APPLY_DLP_POLICY` names this exact section's SHA-256 (record
+`dlp-enforcement.json` under the module StateDir; a newer section disarms it
+until its own `APPLY_DLP_POLICY`; `REMOVE_DLP_POLICY` deletes the record).
+Removable roots come only from `devicecontrol` `device_connect` events of
+class `mass_storage` with a `mount_point`; files already on the device when
+it is first seen are recorded, not reported. A blocked copy is moved into
+the agent quarantine through `module.LocalQuarantine` (restorable with
+`RESTORE_FILE`), after the copy: there is no pre-write block in user mode.
+Watched folders are never blocked. A file that `RESTORE_FILE` put back (the module observes respond's `response_action` for it: same path and SHA-256) is not blocked again; it is reported with `released_by_restore`. Text and OOXML (`docx`, `xlsx`, `pptx`,
+macro variants) are read; anything with a NUL byte in its first 8 KiB is
+skipped. Events carry counts only.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | Off (or no section): nothing scanned, health `disabled` |
+| `detectors` | `[]` | ≤ 64 typed detectors (none: health `degraded`) |
+| `detectors.id` | — | `[a-z0-9][a-z0-9._-]{0,63}`, unique |
+| `detectors.name` | `""` | ≤ 128 characters |
+| `detectors.kind` | — | `builtin`, `keywords` or `regex` |
+| `detectors.builtin` | — | `card_number` (13-19 digits, Luhn), `aadhaar` (12 digits, Verhoeff), `pan_india`, `iban` (mod-97, country length), `email`, `secret_key` (cloud access keys, tokens, private-key headers) |
+| `detectors.keywords` | — | 1-256 keywords of 1-128 characters; occurrences are counted |
+| `detectors.pattern` | — | One RE2 expression, ≤ 512 characters, compiled program ≤ 20,000 instructions; backreferences and lookaround do not exist in RE2 and are refused. Linear-time matching |
+| `detectors.case_sensitive` | `false` | Keywords and pattern |
+| `detectors.min_matches` | 1 | 1-1000: matches in one file before it is reported |
+| `detectors.severity` | `medium` | `low`, `medium`, `high`, `critical` |
+| `watched_folders` | `[]` | ≤ 32 absolute local paths (`pathsafe.LocalAbs`; `pathsafe.Local` before use) |
+| `watch_interval` | `60s` | 10s-1h between walks of each watched folder (modification time and size decide what is new) |
+| `extensions` | `txt csv tsv json xml md log yaml yml ini conf sql html htm rtf eml docx xlsx pptx` | ≤ 64 lowercase extensions without the dot |
+| `max_file_bytes` | 10485760 | 1024-52428800: text beyond it is not read (`truncated`); an OOXML file over it is skipped |
+| `max_files_per_minute` | 120 | 1-1200 |
+| `max_depth` | 8 | 1-16 directory levels per walk |
+| `max_files_per_sweep` | 10000 | 100-100000 files considered per walk |
+| `removable_media.enabled` | `true` | Inspect files copied to removable media |
+| `removable_media.action` | `audit` | `audit` or `block` (blocking needs `APPLY_DLP_POLICY`, above) |
 ### `assist`
 
 Remote assistance, view only (decision 14, batch D2; `REMOTE-ASSISTANCE.md`).
@@ -963,6 +1034,7 @@ statically.
 | `APPLY_DEVICE_CONTROL`, `REMOVE_DEVICE_CONTROL`, `ALLOW_DEVICE_TEMPORARILY`, `REVOKE_DEVICE_EXCEPTION` | devicecontrol | yes (device-installation and removable-storage policies, device node disable) | yes (USB sysfs `authorized`, `BLKROSET`, read-only remount) | yes, monitoring plus eject or read-only remount of a mounted disk **after** mount; other classes cannot be blocked (no Endpoint Security extension) |
 | `APPLY_CONFIG_BASELINE`, `REVERT_CONFIG` | config | yes (registry, netsh, NetUserModalsSet, AuditSetSystemPolicy) | yes (files under /etc, /proc/sys, systemctl) | yes (socketfilterfw, spctl, defaults) |
 | `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY` | firewall | yes (WFP provider and sublayer; not run on a VM) | yes (nftables table) | yes (pf anchor; not run on a Mac) |
+| `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` | dlp | yes (user mode; not run on a VM) | yes | yes (not run on a Mac) |
 | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
 | `COLLECT_CONTAINER_IMAGES` | containers | no: Linux container stores only | yes (docker overlay2, containers-storage overlay) | no: Linux container stores only |
 

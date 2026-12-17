@@ -135,6 +135,9 @@ import { ExperienceService } from './experience/experience.service';
   exports: [
     AgentCommandService, AgentRequestGuard, AgentRateLimitService, AGENT_CONTROL_CONFIG, AgentAuditService,
     CommandKeyService, AgentEnrolmentService,
+    // Decision 15: the perimeter module (modules/perimeter) publishes policy
+    // sections, stores gateway access logs and requests host-firewall rollouts.
+    AgentPolicyService, AgentEventsService, FirewallService,
     // Decision 15 (detect lane): server-side upload scans read the published rule sets.
     ArtifactStore,
   ],

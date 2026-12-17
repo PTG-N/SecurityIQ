@@ -19,9 +19,11 @@ import (
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
+	"github.com/securityiq/agent/internal/modules/dlp"
 	"github.com/securityiq/agent/internal/modules/experience"
 	"github.com/securityiq/agent/internal/modules/firewall"
 	"github.com/securityiq/agent/internal/modules/inventory"
+	"github.com/securityiq/agent/internal/modules/netdetect"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/posture"
 	"github.com/securityiq/agent/internal/modules/prevent"
@@ -116,6 +118,8 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"config":        cfgmod.Config{},
 		"firewall":      firewall.Config{},
 		"experience":    experience.Config{},
+		"netdetect":     netdetect.Config{},
+		"dlp":           dlp.Config{},
 		"assist":        assist.Config{},
 	}
 	consumers := map[string]bool{}
@@ -190,6 +194,9 @@ var commandSupport = map[command.Type]struct {
 	command.RevertConfig:         {"config", all},
 	command.ApplyFirewallPolicy:  {"firewall", all},
 	command.RemoveFirewallPolicy: {"firewall", all},
+	// Decision 15: endpoint DLP blocking (user mode).
+	command.ApplyDLPPolicy:  {"dlp", all},
+	command.RemoveDLPPolicy: {"dlp", all},
 	// Batch D2: view-only remote assistance, Windows only (REMOTE-ASSISTANCE.md 8).
 	command.StartAssistSession: {"assist", windowsOnly},
 	command.EndAssistSession:   {"assist", windowsOnly},
