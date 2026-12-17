@@ -281,6 +281,8 @@ func TestBlockOnlyWhileApplyHoldsForThisSection(t *testing.T) {
 	}
 	p := filepath.Join(usb, "cards.txt")
 	os.WriteFile(p, []byte("4111 1111 1111 1111"), 0o600)
+	copied := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	os.Chtimes(p, copied, copied)
 	c.t = c.t.Add(15 * time.Second)
 	m.round(context.Background())
 	evs := dlpEvents(rt)
@@ -294,8 +296,11 @@ func TestBlockOnlyWhileApplyHoldsForThisSection(t *testing.T) {
 	if !m.armedLocked() {
 		t.Fatal("not armed")
 	}
-	// RESTORE_FILE puts the copy back: the same file is not blocked again.
+	// RESTORE_FILE puts the copy back (same size and modification time as the
+	// blocked copy, as a restore or cp -p gives): it is examined again, and
+	// because an operator released exactly this file it is not blocked again.
 	os.WriteFile(p, []byte("4111 1111 1111 1111"), 0o600)
+	os.Chtimes(p, copied, copied)
 	sum, _ := hashFile(p)
 	m.Observe(events.Event{Type: events.ResponseAction, CommandID: "r1", ResponseStatus: events.RespAllowed,
 		File: &events.File{Path: p, SHA256: sum}, Raw: map[string]interface{}{"action": "RESTORE_FILE", "quarantine_id": "q-1"}})

@@ -649,6 +649,9 @@ func (m *Module) block(ctx context.Context, rt module.Runtime, j job, detector s
 		return
 	}
 	ev.Raw["action"], ev.Raw["quarantine_id"], ev.ResponseStatus = "blocked", id, events.RespQuarantined
+	// The copy is gone: forget its stamp, so a new copy with the same size
+	// and modification time (cp -p, or a restore) is examined again.
+	delete(m.memo, j.path)
 	m.mu.Lock()
 	m.st.blocked++
 	m.mu.Unlock()
