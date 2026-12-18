@@ -143,19 +143,13 @@ func Canonical(sddl string) (string, error) {
 // 5 s, then 10 s; reset after a day; also on a non-crash failure such as
 // exit code 75) and an unrestricted service SID to the named service.
 func HardenService(name string) error {
-	scm, h, err := openService(name, readControl|writeDAC|serviceChangeConfig|serviceQueryConfig)
+	// SC_ACTION_RESTART needs SERVICE_START on the handle. The DACL is set
+	// last: after it, only SYSTEM may change the configuration.
+	scm, h, err := openService(name, readControl|writeDAC|serviceChangeConfig|serviceQueryConfig|serviceStart)
 	if err != nil {
 		return err
 	}
 	defer closeService(scm, h)
-	sd, err := sddlToSD(ServiceSDDL)
-	if err != nil {
-		return err
-	}
-	defer localFree(sd)
-	if r, _, e := procSetServiceObjectSecurity.Call(h, daclSecurityInformation, sd); r == 0 {
-		return fmt.Errorf("SetServiceObjectSecurity: %w", e)
-	}
 	acts := []scAction{{scActionRestart, firstRestartMs}, {scActionRestart, laterRestart}, {scActionRestart, laterRestart}}
 	fa := serviceFailureActions{ResetPeriod: resetPeriodSeconds, Actions: uint32(len(acts)), ActionsPtr: &acts[0]}
 	if r, _, e := procChangeServiceConfig2W.Call(h, serviceConfigFailureActions, uintptr(unsafe.Pointer(&fa))); r == 0 {
@@ -168,6 +162,14 @@ func HardenService(name string) error {
 	sidType := uint32(serviceSidTypeUnrestricted)
 	if r, _, e := procChangeServiceConfig2W.Call(h, serviceConfigServiceSidInfo, uintptr(unsafe.Pointer(&sidType))); r == 0 {
 		return fmt.Errorf("ChangeServiceConfig2 service SID: %w", e)
+	}
+	sd, err := sddlToSD(ServiceSDDL)
+	if err != nil {
+		return err
+	}
+	defer localFree(sd)
+	if r, _, e := procSetServiceObjectSecurity.Call(h, daclSecurityInformation, sd); r == 0 {
+		return fmt.Errorf("SetServiceObjectSecurity: %w", e)
 	}
 	return nil
 }
