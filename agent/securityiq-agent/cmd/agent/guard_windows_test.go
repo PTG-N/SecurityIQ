@@ -76,10 +76,16 @@ func TestWindowsServiceHardeningAndWatchdog(t *testing.T) {
 	if os.Getenv("SIQ_WINDOWS_SERVICE_TESTS") != "1" {
 		t.Skip("set SIQ_WINDOWS_SERVICE_TESTS=1 on a disposable, elevated Windows runner")
 	}
-	bin := buildAgent(t)
+	// Not t.TempDir: the services keep running (and the hardened ones cannot
+	// be stopped by this Administrator), so the files stay on the runner.
+	work, err := os.MkdirTemp("", "siq-guard-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := buildAgentIn(t, work)
 	sfx := fmt.Sprint(time.Now().Unix() % 100000)
 	target, dog := "SIQTestTarget"+sfx, "SIQTestDog"+sfx
-	tState, dState := filepath.Join(t.TempDir(), "t"), filepath.Join(t.TempDir(), "d")
+	tState, dState := filepath.Join(work, "t"), filepath.Join(work, "d")
 	createService(t, target, fmt.Sprintf(`"%s" watchdog --agent-unit SIQNoSuchService --state "%s"`, bin, tState))
 	createService(t, dog, fmt.Sprintf(`"%s" watchdog --agent-unit %s --state "%s"`, bin, target, dState))
 	sc := scmGuard{}
@@ -132,7 +138,7 @@ func TestWindowsServiceHardeningAndWatchdog(t *testing.T) {
 		t.Logf("%s hardened: %s", s, got)
 	}
 	// 3. Only SYSTEM may stop: this elevated Administrator is refused.
-	err := stopService(target)
+	err = stopService(target)
 	if !errors.Is(err, errAccessDenied) {
 		t.Fatalf("stop of a hardened service by an Administrator: %v, want access denied", err)
 	}

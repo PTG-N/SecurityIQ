@@ -17,12 +17,16 @@ import (
 )
 
 // buildAgent builds this command into a temp dir (once per test binary).
-func buildAgent(t *testing.T) string {
+func buildAgent(t *testing.T) string { return buildAgentIn(t, t.TempDir()) }
+
+// buildAgentIn builds into dir (a directory the test does not remove when
+// running services keep the binary open).
+func buildAgentIn(t *testing.T, dir string) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the agent")
 	}
-	out := filepath.Join(t.TempDir(), "securityiq-agent")
+	out := filepath.Join(dir, "securityiq-agent")
 	if runtime.GOOS == "windows" {
 		out += ".exe"
 	}
