@@ -146,8 +146,10 @@ export async function agentctlE2E(ctx) {
   sudo(['tee', `/run/systemd/system/${DOG_UNIT}`], `[Unit]\nDescription=SecurityIQ watchdog (local pilot CI)\n[Service]\n`
     + `ExecStart=${BIN} watchdog --state ${STATE}\nRestart=always\nRestartSec=2\nStandardOutput=append:${resolve('watchdog.log')}\nStandardError=append:${resolve('watchdog.log')}\n`);
   sudo(['systemctl', 'daemon-reload']);
-  sudo(['pkill', '-TERM', '-f', 'securityiq-agent-linux-amd64 serve']);
-  await until('the nohup agent to stop', 60, async () => (sudo(['pgrep', '-f', 'securityiq-agent-linux-amd64 serve']).ok ? null : true), 1000);
+  // The bracket keeps the pattern from matching the sudo process that runs pkill/pgrep itself.
+  const NOHUP = '[s]ecurityiq-agent-linux-amd64 serve';
+  sudo(['pkill', '-TERM', '-f', NOHUP]);
+  await until('the nohup agent to stop', 60, async () => (sudo(['pgrep', '-f', NOHUP]).ok ? null : true), 1000);
   const startedAt = Date.now();
   if (!sudo(['systemctl', 'start', AGENT_UNIT]).ok || !sudo(['systemctl', 'start', DOG_UNIT]).ok) fail('could not start the systemd units');
   const online = () => until('a heartbeat from the agent', 180, async () => {
