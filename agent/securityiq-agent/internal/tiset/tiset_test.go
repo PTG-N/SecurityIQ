@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -201,4 +202,34 @@ func TestMemoryAtServerDefaults(t *testing.T) {
 		t.Fatal("lookup")
 	}
 	runtime.KeepAlive(s)
+}
+
+// The server's encoder (services/security-api/src/modules/threat-intel/
+// device-set.ts) writes exactly testdata/golden.set (ti.spec.ts checks it);
+// the agent must parse it with the same meaning.
+func TestGoldenFromServer(t *testing.T) {
+	data, err := os.ReadFile("testdata/golden.set")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Parse(data, "1.1766052800000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := strings.Repeat("a", 64)
+	var sum [32]byte
+	b, _ := hex.DecodeString(a)
+	copy(sum[:], b)
+	if _, h := s.LookupHash(HashDigests{SHA256: sum}); h == nil || h.Score != 95 {
+		t.Fatalf("sha256: %+v", h)
+	}
+	if allowed, _ := s.LookupDomain("x.ok.evil.example"); !allowed {
+		t.Fatal("allow-domain")
+	}
+	if _, h := s.LookupIP(netip.MustParseAddr("198.51.100.20")); h == nil || h.Score != 95 {
+		t.Fatal("cidr")
+	}
+	if s.Layers.Hash.Mode != ModeBlock || s.Layers.IP.MinConfidence != 70 || s.Count("md5") != 1 {
+		t.Fatalf("header %+v", s.Header)
+	}
 }

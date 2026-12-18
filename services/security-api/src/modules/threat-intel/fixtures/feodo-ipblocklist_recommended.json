@@ -1,0 +1,6 @@
+[
+  {"ip_address":"192.0.2.10","port":443,"status":"online","hostname":null,"as_number":64500,"as_name":"EXAMPLE-AS","country":"US","first_seen":"2026-12-10 08:12:33","last_online":"2026-12-18","malware":"QakBot"},
+  {"ip_address":"192.0.2.11","port":8080,"status":"offline","hostname":null,"as_number":64501,"as_name":"EXAMPLE-AS2","country":"DE","first_seen":"2026-12-01 10:00:00","last_online":"2026-12-17","malware":"Pikabot"},
+  {"ip_address":"2001:db8::10","port":443,"status":"online","hostname":null,"as_number":64502,"as_name":"EXAMPLE-AS3","country":"NL","first_seen":"2026-12-15 11:11:11","last_online":"2026-12-18","malware":"Emotet"},
+  {"ip_address":"999.1.1.1","port":443,"status":"online","hostname":null,"as_number":1,"as_name":"BAD","country":"XX","first_seen":"2026-12-15 11:11:11","last_online":"2026-12-18","malware":"Broken"}
+]
