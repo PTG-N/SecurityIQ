@@ -184,11 +184,11 @@ func (m *Module) refreshHealthLocked(problems ...string) {
 	case len(problems) > 0:
 		m.setHealthLocked(module.Failed, problems[0])
 	case m.upFail > 0:
-		m.setHealthLocked(module.Degraded, "upstream resolvers failing: "+m.lastErr)
+		m.setHealthLocked(module.Degraded, "upstream resolvers failing: "+m.lastErr+m.tiDetailLocked())
 	case m.catErr != "":
-		m.setHealthLocked(module.Degraded, "web categories refused: "+m.catErr)
+		m.setHealthLocked(module.Degraded, "web categories refused: "+m.catErr+m.tiDetailLocked())
 	case m.tiErr != "":
-		m.setHealthLocked(module.Degraded, "indicator set refused: "+m.tiErr)
+		m.setHealthLocked(module.Degraded, "indicator set refused: "+m.tiErr+m.tiDetailLocked())
 	default:
 		detail := fmt.Sprintf("dns %s", m.res.addr())
 		if m.cats != nil {
@@ -199,9 +199,7 @@ func (m *Module) refreshHealthLocked(problems ...string) {
 		if a := m.sni.addr(); a != "" {
 			detail += "; sni " + a
 		}
-		if s := m.tiSet; s != nil {
-			detail += "; " + s.Summary() + " domain layer " + s.Layers.Domain.Mode
-		}
+		detail += m.tiDetailLocked()
 		m.setHealthLocked(module.Healthy, detail)
 	}
 }

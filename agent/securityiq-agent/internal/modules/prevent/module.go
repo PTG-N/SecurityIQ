@@ -263,7 +263,7 @@ func (m *Module) apply(p *Policy) error {
 	case eng == nil:
 		m.setHealth(module.Degraded, "no verified signature set loaded; scans are refused")
 	case canaryErr != nil:
-		m.setHealth(module.Degraded, "canaries: "+canaryErr.Error())
+		m.setHealth(module.Degraded, "canaries: "+canaryErr.Error()+"; sets: "+strings.Join(eng.Versions, ", "))
 	case eng.TIErr != "":
 		m.setHealth(module.Degraded, "sets: "+strings.Join(eng.Versions, ", ")+"; "+eng.TIErr)
 	default:
@@ -967,6 +967,7 @@ func (m *Module) pollPushed() {
 	if samePushed(now, cur) || samePushed(now, failed) {
 		return
 	}
+	rt.Logger().Printf("prevent: pushed sets changed (%v), reloading", now)
 	if err := m.apply(p); err != nil {
 		rt.Logger().Printf("prevent: pushed signature sets: %v", err)
 	}

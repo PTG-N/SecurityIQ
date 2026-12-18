@@ -47,9 +47,17 @@ func (m *Module) loadIndicatorsLocked() {
 		c = tiset.Shared
 	}
 	s, err := c.Load(m.rt)
+	prevV, prevErr := m.tiSet.Version(), m.tiErr
 	m.tiSet, m.tiErr = s, ""
 	if err != nil {
 		m.tiErr = err.Error()
+	}
+	if s.Version() != prevV || m.tiErr != prevErr {
+		if m.tiErr != "" {
+			m.rt.Logger().Printf("indicator set refused (keeping %q): %s", s.Version(), m.tiErr)
+		} else if s != nil {
+			m.rt.Logger().Printf("%s loaded", s.Summary())
+		}
 	}
 }
 

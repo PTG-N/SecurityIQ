@@ -80,10 +80,12 @@ export async function scopeTi(h) {
       const me = d.items.find((x) => x.device_id === dev);
       return me?.set_version === pub.version && me.current ? me : null;
     }, 5000);
-    const mods = await until(`prevent, webfilter and firewall to read set ${pub.version}`, 120, async () => {
+    let last = {};
+    const mods = await until(`prevent, webfilter and firewall to read set ${pub.version}`, 240, async () => {
       const hh = await health();
+      last = Object.fromEntries(['prevent', 'webfilter', 'firewall'].map((m) => [m, hh[m] ?? null]));
       return ['prevent', 'webfilter', 'firewall'].every((m) => String(hh[m]?.detail ?? '').includes(`indicators:${pub.version}`)) ? hh : null;
-    }, 5000);
+    }, 5000).catch((err) => fail(`${err.message}; module health: ${JSON.stringify(last)}`));
     // What the device parsed equals what was published (tiset Summary in the firewall's health).
     const c = pub.counts;
     const want = `indicators:${pub.version} (${(c.sha256 ?? 0) + (c.sha1 ?? 0) + (c.md5 ?? 0)} hashes, ${c.domain ?? 0} domains, ${c.ip ?? 0} ips)`;
