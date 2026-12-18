@@ -69,6 +69,13 @@ export async function scopeTi(h) {
   prove(`threat intelligence: a signed bundle (Ed25519 key registered through the API; a tampered copy refused) imported the CI test feed `
     + `(${res['ci-ti'].added} indicators) and the Spamhaus DROP fixture through its built-in parser (${res['spamhaus-drop-v4'].added} CIDR blocks, 1 too-wide block rejected)`);
 
+  // The web filter must be on for the domain layer (earlier steps may have
+  // republished the pilot policy without it): the perimeter route turns it on.
+  const I = `${API}/api/v1/integrations`;
+  const { data: wfPub } = await call('POST', `${I}/dns-security/publish`, { token: admin,
+    json: { device_group: 'local-pilot', upstreams: [process.env.SIQ_DNS_UPSTREAM || '10.200.2.1:5300'] } });
+  await until(`the web filter to run (policy ${wfPub.version})`, 240, async () => ((await health()).webfilter?.state === 'healthy' ? true : null), 5000);
+
   // ── 2. Layers and the first indicator set ────────────────────────────────
   await put('/protection', { hash: { mode: 'block', min_confidence: 80 }, domain: { mode: 'block', min_confidence: 70 }, ip: { mode: 'audit', min_confidence: 70 }, auto_publish: false,
     reason: 'local pilot CI: block hashes and domains, audit addresses' });
