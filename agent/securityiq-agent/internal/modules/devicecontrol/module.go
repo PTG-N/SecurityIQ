@@ -88,6 +88,8 @@ type Module struct {
 	done      chan struct{}
 	started   bool
 	tickEvery time.Duration
+	// suspended: audit-only by the agent's guard (lane agentctl; suspend.go).
+	suspended string
 
 	hmu    sync.Mutex
 	health module.Health
@@ -543,7 +545,7 @@ func (m *Module) expireLocked() bool {
 // globalLocked is the OS-wide part of the applied state.
 func (m *Module) globalLocked() (Global, bool) {
 	c := m.appliedCfg
-	if c == nil || !c.enforcing() {
+	if c == nil || !c.enforcing() || m.suspended != "" {
 		return Global{}, false
 	}
 	g := Global{ClassActions: map[string]string{}, NotifyText: c.cfg.NotifyText, Strict: c.cfg.LinuxStrict}
@@ -660,7 +662,7 @@ func (m *Module) syncLocked(trigger string, initial bool) {
 	m.listErr = ""
 	m.lastUser = m.be.ConsoleUser()
 	monitor := m.monitoringLocked()
-	audit := m.appliedCfg != nil && m.appliedCfg.audit
+	audit := (m.appliedCfg != nil && m.appliedCfg.audit) || m.suspended != ""
 	now := m.now()
 	seen := map[string]bool{}
 	var enfProblems []string
@@ -815,6 +817,9 @@ func (m *Module) refreshHealthLocked() {
 	}
 	if m.latest.sha256 != "" && (m.applied == nil || m.latest.sha256 != m.applied.PolicySHA256) {
 		detail += "; newer section " + m.latest.sha256[:12] + " awaits its APPLY_DEVICE_CONTROL"
+	}
+	if m.suspended != "" {
+		detail = "audit-only (" + m.suspended + "): " + detail
 	}
 	m.setHealth(module.Healthy, detail)
 }
