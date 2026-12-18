@@ -111,6 +111,9 @@ jobs:
       - name: remote assistance - real GDI capture, sharing bar Stop button and consent timeout on the runner's desktop (batch D2)
         env: { SIQ_REQUIRE_DESKTOP: "1" }
         run: go test -count=1 -v -run 'TestWindowsDesktop' ./internal/modules/assist/helper/
+      - name: agent control - service DACL, recovery actions, watchdog restart and uninstall token on this disposable runner (lane agentctl)
+        env: { SIQ_WINDOWS_SERVICE_TESTS: "1" }
+        run: go test -count=1 -v -run 'TestWindowsServiceHardeningAndWatchdog|TestAuthorizeUninstallCLI' ./cmd/agent/
 
   windows-scripts:
     # The Windows scripts we ship must parse under Windows PowerShell 5.1,

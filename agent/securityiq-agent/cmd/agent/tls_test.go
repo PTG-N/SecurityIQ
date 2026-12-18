@@ -26,7 +26,7 @@ func TestServeRequiresPinnedHTTPS(t *testing.T) {
 	cfg := config.Default()
 	cfg.StateDir = t.TempDir()
 	cfg.ServerURL = "https://127.0.0.1:1"
-	if err := serveContext(context.Background(), cfg, ""); !errors.Is(err, controlplane.ErrNoCAPin) {
+	if err := serveContext(context.Background(), cfg, "", false); !errors.Is(err, controlplane.ErrNoCAPin) {
 		t.Fatalf("serve without --ca: got %v", err)
 	}
 	if code := join(cfg, ""); code != 1 {
@@ -34,7 +34,7 @@ func TestServeRequiresPinnedHTTPS(t *testing.T) {
 	}
 	cfg.ServerURL = "http://127.0.0.1:1"
 	ca := writeTestCA(t)
-	if err := serveContext(context.Background(), cfg, ca); err == nil || !strings.Contains(err.Error(), "https") {
+	if err := serveContext(context.Background(), cfg, ca, false); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("serve over http://: got %v", err)
 	}
 }

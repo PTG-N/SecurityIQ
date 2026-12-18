@@ -160,3 +160,32 @@ func signArtifact(priv ed25519.PrivateKey, version string, data []byte) []byte {
 	sum := sha256.Sum256(data)
 	return ed25519.Sign(priv, agent.ArtifactSigningBytes("ARTIFACT_KIND_AGENT_BINARY", version, "", "", sum[:]))
 }
+
+// Lane agentctl: a rollback request restores the previous binary when the
+// installed one is the named build, and rejects that build.
+func TestApplyUpdateRollbackRequest(t *testing.T) {
+	state, exe := setup(t)
+	sc := &fakeService{stateDir: state, exe: exe, healthy: true}
+	if code := applyUpdateAt(state, exe, sc, 20*time.Second); code != 0 {
+		t.Fatalf("update: exit %d", code)
+	}
+	bad, _ := fileSHA256(exe)
+	req, _ := json.Marshal(map[string]string{"version": "2.0.0", "sha256": bad, "command_id": "c-1"})
+	if err := os.WriteFile(filepath.Join(state, "update", "rollback-request.json"), req, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sc.calls = nil
+	if code := applyUpdateAt(state, exe, sc, time.Second); code != 0 {
+		t.Fatalf("rollback: exit %d, calls %v", code, sc.calls)
+	}
+	got, _ := os.ReadFile(exe)
+	if string(got) != string(script("1.0.0")) {
+		t.Fatal("previous binary not restored")
+	}
+	if !isRejected(filepath.Join(state, "update"), bad) {
+		t.Fatal("bad build not rejected")
+	}
+	if _, err := os.Stat(filepath.Join(state, "update", "rollback-request.json")); !os.IsNotExist(err) {
+		t.Fatal("request not removed")
+	}
+}

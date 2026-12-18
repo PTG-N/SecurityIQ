@@ -2,5 +2,6 @@
 set -e
 case "$1" in
   remove|deconfigure) /usr/libexec/securityiq-agent/package-hooks remove ;;
+  upgrade) /usr/libexec/securityiq-agent/package-hooks pre-upgrade ;;
 esac
 exit 0

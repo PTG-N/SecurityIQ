@@ -89,6 +89,13 @@ if [ -z "${SECURITYIQ_CA_FILE:-}" ] && [ ! -s /etc/securityiq/ca.pem ] &&
   exit 1
 fi
 
+# An upgrade over an installed agent: clear the immutable attribute that
+# `securityiq-agent harden` set on the units (lane agentctl).
+if [ -x /usr/libexec/securityiq-agent/package-hooks ]; then
+  /usr/libexec/securityiq-agent/package-hooks pre-upgrade 2>/dev/null ||
+    { [ -x /usr/bin/securityiq-agent ] && /usr/bin/securityiq-agent harden --undo >/dev/null 2>&1; } || true
+fi
+
 # Copy the tree with explicit modes and root ownership: never trust the
 # extracting user's umask or uid.
 (cd "$HERE/root" && find . -type f -print) | while IFS= read -r f; do

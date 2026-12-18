@@ -75,7 +75,10 @@ Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ExecStartPre=-+/usr/sbin/restorecon -i /usr/bin/securityiq-agent /usr/bin/securityiq-agent.previous
 ExecStart=/usr/bin/securityiq-agent serve --ca /etc/securityiq/ca.pem
 Restart=always
-RestartSec=10
+RestartSec=5
+# Lane agentctl: the OOM killer picks the agent last; a planned restart
+# (exit 75, a module turned on by policy) is an ordinary restart.
+OOMScoreAdjust=-900
 TimeoutStopSec=30
 KillMode=mixed
 

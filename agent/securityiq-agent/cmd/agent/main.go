@@ -23,6 +23,7 @@ import (
 
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/config"
+	"github.com/securityiq/agent/internal/guard"
 	"github.com/securityiq/agent/internal/identity"
 	"github.com/securityiq/agent/internal/modules/assist/helper"
 	"github.com/securityiq/agent/internal/rules"
@@ -46,6 +47,15 @@ Commands:
   status      Show this device's identity confidence and compliance from the server
   tables      List the fact tables this platform can collect
   version     Print version information
+  watchdog    Run the watchdog: restart the agent service when it stops without
+              an uninstall or stop token (--agent-unit to name the service)
+  harden      Apply the OS self-protection (service DACL, recovery, folder ACLs;
+              immutable systemd units); --undo before an upgrade or removal
+  authorize-uninstall  Check an uninstall token (--token-file, --token-env) or
+              offline code (--offline-code) for --purpose uninstall|stop;
+              exit 0 allows, 4 refuses
+  planned-restart  Internal: package upgrades and the updater record that the
+              coming stop is a planned restart
   assist-helper  Internal: started by the agent service in the logged-in
               user's session for view-only remote assistance (consent
               prompt, sharing bar, screen capture); speaks only on stdin/stdout
@@ -87,6 +97,12 @@ func main() {
 	insecure := fs.Bool("insecure", false, "skip TLS verification (dev only)")
 	caFile := fs.String("ca", "", "PEM file pinning the control-plane CA (required to talk to the server)")
 	healthTimeout := fs.Duration("health-timeout", 5*time.Minute, "apply-update: wait for the new version to report healthy")
+	agentUnit := fs.String("agent-unit", "", "watchdog: the agent's systemd unit or Windows service")
+	undo := fs.Bool("undo", false, "harden: undo (before an upgrade or removal)")
+	tokenFile := fs.String("token-file", "", "authorize-uninstall: file holding the uninstall token")
+	tokenEnv := fs.String("token-env", "", "authorize-uninstall: environment variable holding the uninstall token")
+	offlineCode := fs.String("offline-code", "", "authorize-uninstall: offline break-glass code")
+	purpose := fs.String("purpose", "uninstall", "authorize-uninstall: uninstall or stop")
 	_ = fs.Parse(os.Args[2:])
 
 	cfg, err := config.Load(*configPath)
@@ -172,7 +188,25 @@ func main() {
 		}
 
 	case "serve":
+		guardFiles = existingFiles(*configPath, "/etc/securityiq/agent.env")
 		serve(cfg, cfg.CAFile)
+
+	case "watchdog":
+		watchdogCmd(cfg, *agentUnit)
+
+	case "harden":
+		hardenCmd(*undo)
+
+	case "planned-restart":
+		// Package upgrades and the updater: the next stop is a planned
+		// restart (reported as such; the watchdog still starts the agent).
+		now := time.Now().UTC()
+		if err := guard.WritePlannedStop(cfg.StateDir, guard.PlannedStop{Purpose: "restart", Until: now.Add(10 * time.Minute), At: now}); err != nil {
+			fatal("planned-restart: %v", err)
+		}
+
+	case "authorize-uninstall":
+		authorizeUninstallCmd(cfg, *tokenFile, *tokenEnv, *offlineCode, *purpose)
 
 	case "join":
 		os.Exit(join(cfg, cfg.CAFile))
@@ -313,4 +347,18 @@ func emit(v interface{}) {
 func fatal(format string, args ...interface{}) {
 	fmt.Fprintf(os.Stderr, "securityiq-agent: "+format+"\n", args...)
 	os.Exit(1)
+}
+
+// existingFiles returns the paths that exist (the guard watches them).
+func existingFiles(paths ...string) []string {
+	var out []string
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			out = append(out, p)
+		}
+	}
+	return out
 }
