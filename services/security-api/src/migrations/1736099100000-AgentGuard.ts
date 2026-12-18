@@ -22,8 +22,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * only on agent_version_pin and agent_guard_module_toggle (configuration,
  * audited in audit_log); never on decisions or requests.
  */
-export class AgentGuard1736097100000 implements MigrationInterface {
-  name = 'AgentGuard1736097100000';
+export class AgentGuard1736099100000 implements MigrationInterface {
+  name = 'AgentGuard1736099100000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`

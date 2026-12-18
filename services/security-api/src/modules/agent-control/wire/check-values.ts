@@ -84,11 +84,11 @@ export const ALL_AGENT_COMMAND_TYPES_ITOPS = [...ALL_AGENT_COMMAND_TYPES_D2, ...
  */
 export const ALL_AGENT_COMMAND_TYPES_DLP = [...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES];
 
-/** The command types migration 1736097000000 adds (lane agentctl, agent control and guardrails). */
+/** The command types migration 1736099000000 adds (lane agentctl, agent control and guardrails). */
 export const AGENTCTL_COMMAND_TYPES = ['SET_SAFE_MODE', 'RESET_CIRCUIT_BREAKER', 'ROLLBACK_AGENT_UPDATE', 'SET_UNINSTALL_CODE'];
 
 /**
- * Every agent command type known when migration 1736097000000 (lane
+ * Every agent command type known when migration 1736099000000 (lane
  * agentctl) was written: its CHECK holds all of these plus whatever the
  * constraint already allowed (types of lanes merged before or after keep theirs).
  */

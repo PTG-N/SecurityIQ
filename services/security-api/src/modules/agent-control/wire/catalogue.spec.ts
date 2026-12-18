@@ -213,7 +213,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(checkValues(def)).toEqual(['TERMINATE_PROCESS', 'APPLY_DNS_FILTER', 'SOME_OTHER_LANE']);
     expect(checkValues("CHECK (type IN ('A_B', 'C'))")).toEqual(['A_B', 'C']);
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
-    // 1736064000000 listed every type known then; 1736097000000 (agentctl) lists every catalogue type.
+    // 1736064000000 listed every type known then; 1736099000000 (agentctl) lists every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('APPLY_DLP_POLICY');
     expect([...ALL_AGENT_COMMAND_TYPES_AGENTCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
@@ -231,7 +231,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(ALL_AGENT_COMMAND_TYPES_D2).toEqual(expect.arrayContaining(ASSIST_COMMAND_TYPES));
     expect(ALL_AGENT_COMMAND_TYPES_D2).not.toContain('APPLY_DLP_POLICY');
     // Decision 15: 1736091000000 (detect) adds SCAN_DEVICE, 1736093000000 (itops) ASSESS_PATCHES, 1736095000000 (netdata)
-    // the DLP commands; 1736097000000 (agentctl) lists every catalogue type.
+    // the DLP commands; 1736099000000 (agentctl) lists every catalogue type.
     expect([...ALL_AGENT_COMMAND_TYPES_AGENTCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
     expect(ALL_AGENT_COMMAND_TYPES_DLP).toEqual(expect.arrayContaining([...SCAN_DEVICE_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES]));
     expect([...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES]).not.toContain('ASSESS_PATCHES');
@@ -287,7 +287,7 @@ describe('remote assistance commands (decision 14 D2)', () => {
   ])('display_text %j -> %s', (reason, ok) => {
     expect(checkDisplayText(reason) === null).toBe(ok);
     // 1736064000000 listed every type known then; 1736093000000 (itops) every type known then,
-    // 1736095000000 (DLP) every type known then, and 1736097000000 (agentctl) every catalogue type.
+    // 1736095000000 (DLP) every type known then, and 1736099000000 (agentctl) every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('ASSESS_PATCHES');
     expect([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES, ...AGENTCTL_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
