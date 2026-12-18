@@ -64,6 +64,7 @@ type Module struct {
 	scanSem   chan struct{}
 	reload    chan struct{}
 	checkNow  chan struct{}
+	pushedNow chan struct{} // module.ArtefactWatcher: poll the pushed sets now
 	queue     chan string
 	queued    sync.Map // path -> struct{}, dedupes the on-access queue
 	dropped   atomic.Int64
@@ -99,6 +100,7 @@ func New() *Module {
 		scanSem:       make(chan struct{}, 1),
 		reload:        make(chan struct{}, 1),
 		checkNow:      make(chan struct{}, 1),
+		pushedNow:     make(chan struct{}, 1),
 		now:           time.Now,
 		pol:           &Policy{},
 		firstRunDelay: time.Minute,
@@ -890,6 +892,8 @@ func (m *Module) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-poll.C:
+			m.pollPushed()
+		case <-m.pushedNow:
 			m.pollPushed()
 		case <-m.reload:
 			reset()

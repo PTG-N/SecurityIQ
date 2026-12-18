@@ -90,3 +90,17 @@ func loadIndicators(rt module.Runtime, c *tiset.Cache) (*tiset.Set, string) {
 	}
 	return s, ""
 }
+
+// ArtefactInstalled implements module.ArtefactWatcher: a new hash set, YARA
+// set or indicator set is read at once instead of at the next 5-minute poll.
+func (m *Module) ArtefactInstalled(kind, _ string) {
+	switch kind {
+	case module.ArtefactHashSet, module.ArtefactYaraSet, module.ArtefactIndicatorSet:
+		select {
+		case m.pushedNow <- struct{}{}:
+		default:
+		}
+	}
+}
+
+var _ module.ArtefactWatcher = (*Module)(nil)

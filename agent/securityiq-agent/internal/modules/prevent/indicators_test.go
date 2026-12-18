@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
@@ -160,5 +162,23 @@ func TestIndicatorSetRefusedKeepsLastGood(t *testing.T) {
 	scanOK(t, f, dir)
 	if e, ok := tiDetection(t, f, p); !ok || e.Raw["findings"].([]interface{})[0].(map[string]interface{})["threat_intel"].(map[string]interface{})["set_version"] != v {
 		t.Fatal("last good set not used")
+	}
+}
+
+// A newly installed indicator set is read at once (module.ArtefactWatcher),
+// not at the next 5-minute poll.
+func TestIndicatorSetInstalledReloadsAtOnce(t *testing.T) {
+	f := newFixture(t)
+	f.rt.Quarantine = &fakeQuarantine{}
+	f.apply(nil)
+	content := []byte("ti-watch")
+	v := pushIndicators(f, tiset.Layer{Mode: tiset.ModeBlock, MinConfidence: 90}, tiset.Entry{Type: "sha256", Value: sha(content), Score: 95})
+	f.m.ArtefactInstalled(module.ArtefactIndicatorSet, v)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(f.m.Health().Detail, "indicators:"+v) {
+		if time.Now().After(deadline) {
+			t.Fatalf("health %+v", f.m.Health())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

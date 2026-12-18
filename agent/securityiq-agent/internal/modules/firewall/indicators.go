@@ -2,6 +2,7 @@ package firewall
 
 import (
 	"fmt"
+	"github.com/securityiq/agent/internal/module"
 	"net/netip"
 	"strings"
 	"time"
@@ -198,3 +199,20 @@ func (m *Module) observeIndicators(e events.Event) {
 	_ = rt.Emit(events.Event{Type: events.FirewallBlock, Severity: events.SevMedium, OccurredAt: m.now().UTC(), Network: net, Process: proc,
 		ResponseStatus: events.RespDetected, Rule: &events.Rule{ID: TIRuleID, Description: "threat-intelligence indicator address"}, Raw: raw})
 }
+
+// ArtefactInstalled implements module.ArtefactWatcher: a new indicator set
+// is read at once (for audit reports and health). It never changes the
+// device: block-mode addresses still wait for APPLY_FIREWALL_POLICY.
+func (m *Module) ArtefactInstalled(kind, _ string) {
+	if kind != module.ArtefactIndicatorSet {
+		return
+	}
+	go func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.loadIndicatorsLocked()
+		m.setHealthLocked()
+	}()
+}
+
+var _ module.ArtefactWatcher = (*Module)(nil)

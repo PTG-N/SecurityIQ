@@ -2,6 +2,7 @@ package webfilter
 
 import (
 	"testing"
+	"time"
 
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
@@ -64,4 +65,19 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestIndicatorSetInstalledReloadsWebfilter(t *testing.T) {
+	arts := tiArt("7.3", tiset.Layer{Mode: tiset.ModeOff})
+	e := start(t, map[string]interface{}{"block_ipv4": "10.99.0.1"}, arts)
+	e.rt.Artefacts[module.ArtefactIndicatorSet] = tiArt("7.4", tiset.Layer{Mode: tiset.ModeBlock, MinConfidence: 10},
+		tiset.Entry{Type: "domain", Value: "late.ti.example", Score: 50})[module.ArtefactIndicatorSet]
+	e.m.ArtefactInstalled(module.ArtefactIndicatorSet, "7.4")
+	for i := 0; i < 200; i++ {
+		if _, rrs := e.query("late.ti.example", typeA, false); addrOf(rrs, typeA) == "10.99.0.1" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("new set not applied")
 }

@@ -2,6 +2,7 @@ package webfilter
 
 import (
 	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/tiset"
 )
 
@@ -71,3 +72,14 @@ func tiRaw(v verdict, raw map[string]interface{}) (events.Severity, events.Respo
 	}
 	return events.SevMedium, events.RespBlocked
 }
+
+// ArtefactInstalled implements module.ArtefactWatcher: new category lists and
+// indicator sets apply at once instead of at the next 5-minute poll.
+func (m *Module) ArtefactInstalled(kind, _ string) {
+	if kind != module.ArtefactWebCategories && kind != module.ArtefactIndicatorSet {
+		return
+	}
+	go m.ReloadCategories()
+}
+
+var _ module.ArtefactWatcher = (*Module)(nil)

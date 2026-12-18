@@ -177,3 +177,13 @@ func TestIndicatorIPBlockOnlyByCommand(t *testing.T) {
 	}
 	waitFor(t, "pending health", func() bool { return strings.Contains(m2.Health().Detail, "pending apply") })
 }
+
+func TestIndicatorSetInstalledReloadsFirewall(t *testing.T) {
+	m, rt, _ := tiHarness(t, tiArtefact(tiset.ModeOff), "")
+	next := tiArtefact(tiset.ModeAudit, tiset.Entry{Type: "ip", Value: "192.0.2.77", Score: 99})
+	rt.Artefacts[module.ArtefactIndicatorSet] = next
+	m.ArtefactInstalled(module.ArtefactIndicatorSet, next.Version)
+	waitFor(t, "reload", func() bool { return strings.Contains(m.Health().Detail, "indicators:"+next.Version) })
+	m.Observe(connect("192.0.2.77"))
+	waitFor(t, "audit event", func() bool { return len(tiEvents(rt)) == 1 })
+}
