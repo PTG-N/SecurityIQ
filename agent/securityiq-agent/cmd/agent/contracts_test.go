@@ -204,6 +204,11 @@ var commandSupport = map[command.Type]struct {
 	command.AssessPatches: {"patch", all},
 	// Decision 15: container image stores are read on Linux only.
 	command.CollectContainerImages: {"containers", linuxOnly},
+	// Lane agentctl: the core-registered guard module (internal/guard).
+	command.SetSafeMode:         {"agentctl", all},
+	command.ResetCircuitBreaker: {"agentctl", all},
+	command.RollbackAgentUpdate: {"agentctl", all},
+	command.SetUninstallCode:    {"agentctl", all},
 }
 
 var (
@@ -252,9 +257,10 @@ func TestCommandSupportByOS(t *testing.T) {
 	}
 	for typ, want := range commandSupport {
 		got := owner[typ]
-		if want.module == "agent" {
+		if want.module == "agent" || want.module == "agentctl" {
 			// Owned by the agent's own control module (internal/agent,
-			// TestControlModuleHandlesRefreshPolicy); no lane module may claim it.
+			// TestControlModuleHandlesRefreshPolicy) or its guard module
+			// (internal/guard, registered by agent.New); no lane module may claim it.
 			if got != "" {
 				t.Errorf("%s is claimed by %s; it belongs to the agent", typ, got)
 			}

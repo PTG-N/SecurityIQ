@@ -282,6 +282,25 @@ pressure, and has its own rate limits.
   scope, `command_id`) and completes with the totals within
   `limits.max_duration` (server deadline 3 h). Decision 15,
   `docs/agent/scope/detect.md`.
+- Agent control and guardrails (lane agentctl,
+  `AGENT-CONTROL-GUARDRAILS.md`; owner: the core-registered `agentctl`
+  module, `internal/guard`). None needs `approval_ref`:
+  `SET_SAFE_MODE` {`state` catalog_id `on` \| `off` (`command.SafeModeStates`),
+  `reason` display_text} turns monitoring-only safe mode on or off for the
+  device (isolation kept; reversals always allowed);
+  `RESET_CIRCUIT_BREAKER` {`module` catalog_id, a module name or `all`}
+  returns a tripped module to enforcing; `ROLLBACK_AGENT_UPDATE` {`version`
+  catalog_id, `sha256`} refuses that agent binary (staged copy removed and
+  rejected; installed: the previous binary this device ran is restored by
+  the updater) and never installs an older release; `SET_UNINSTALL_CODE`
+  {`codeVerifier` sha256, `generation` catalog_id} stores the verifier of
+  the device's offline break-glass uninstall code.
+- `guardOverride` (catalog_id, optional) on `TERMINATE_PROCESS`,
+  `BLOCK_PROCESS`, `BLOCK_HASH`, `QUARANTINE_FILE`, `ISOLATE_ENDPOINT` and
+  `APPLY_FIREWALL_POLICY` (`command.GuardOverrideParam`): the id of an
+  approved two-person override of a protected-asset guardrail. The
+  control plane adds it only after that approval; the agent's guard refuses
+  those commands on a protected device without it. Modules ignore it.
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
@@ -1037,6 +1056,7 @@ statically.
 | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` | dlp | yes (user mode; not run on a VM) | yes | yes (not run on a Mac) |
 | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
 | `COLLECT_CONTAINER_IMAGES` | containers | no: Linux container stores only | yes (docker overlay2, containers-storage overlay) | no: Linux container stores only |
+| `SET_SAFE_MODE`, `RESET_CIRCUIT_BREAKER`, `ROLLBACK_AGENT_UPDATE`, `SET_UNINSTALL_CODE` | agentctl | yes | yes | yes |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

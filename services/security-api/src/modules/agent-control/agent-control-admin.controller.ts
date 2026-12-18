@@ -23,7 +23,7 @@ import { AgentKeyRotationService } from './agent-key-rotation.service';
 import { AgentFleetService } from './agent-fleet.service';
 import { DEVICE_KEY_STATE_SQL } from './wire/key-rotation-sql';
 import { TARGETED_DEVICES_SQL } from './wire/policy-target';
-import { ASSIST_ONLY_COMMANDS, ROLLOUT_ONLY_COMMANDS } from './wire/catalogue';
+import { AGENTCTL_ONLY_COMMANDS, ASSIST_ONLY_COMMANDS, ROLLOUT_ONLY_COMMANDS } from './wire/catalogue';
 import { DEVICE_ISOLATION_SQL, isolationView } from './wire/isolation';
 import { ArtifactStore, PublishError } from './artifacts/artifact-store';
 
@@ -241,6 +241,11 @@ export class AgentControlAdminController {
     // which binds them to a session row, a technician and a relay (batch D2).
     if ((ASSIST_ONLY_COMMANDS as string[]).includes(String(body?.type ?? ''))) {
       throw new BadRequestException(`${String(body?.type)} is issued only by Remote Assistance (POST /api/v1/assist/sessions).`);
+    }
+    // Lane agentctl: safe mode, breaker resets, rollbacks and offline-code
+    // verifiers are issued only by the agent-guard module (guardrails apply).
+    if ((AGENTCTL_ONLY_COMMANDS as string[]).includes(String(body?.type ?? ''))) {
+      throw new BadRequestException(`${String(body?.type)} is issued only by Agent control (api/v1/agent-guard).`);
     }
     const command = await this.commands.issueOperatorCommand(this.ctx.manager, {
       tenantId: p.tenantId, deviceId, type: String(body?.type ?? ''), params: body?.params ?? {},
