@@ -316,7 +316,7 @@ func TestAgentEndToEnd(t *testing.T) {
 	go func() { done <- a.Run(ctx) }()
 
 	cp.waitFor(t, "enrolment and hello", func() bool { return cp.enrols == 1 && len(cp.hellos) == 1 })
-	if h := cp.hellos[0]; len(h.Modules) != 2 || !contains(h.SupportedCommands, "TERMINATE_PROCESS") {
+	if h := cp.hellos[0]; len(h.Modules) != 3 || !contains(h.Modules, "agentctl") || !contains(h.SupportedCommands, "TERMINATE_PROCESS") {
 		t.Fatalf("hello = %+v", h)
 	}
 
