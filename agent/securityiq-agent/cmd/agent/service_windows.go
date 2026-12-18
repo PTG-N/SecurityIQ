@@ -188,6 +188,9 @@ wait:
 func ctlHandler(ctl, eventType, eventData, userContext uintptr) uintptr {
 	switch uint32(ctl) {
 	case svcControlStop, svcControlShutdown:
+		if uint32(ctl) == svcControlShutdown {
+			systemShutdown.Store(true) // lane agentctl: a shutdown stop is not tamper
+		}
 		svc.mu.Lock()
 		svc.stopping = true
 		svc.status.CurrentState = svcStopPending

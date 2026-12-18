@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -59,9 +60,12 @@ func (scmGuard) Start(name string) error {
 	return waitState(ctx, h, svcRunning)
 }
 
-// SystemStopping: the SCM sends SHUTDOWN to both services, which then end;
-// nothing to detect separately.
-func (scmGuard) SystemStopping() bool { return false }
+// systemShutdown is set when the SCM sent SERVICE_CONTROL_SHUTDOWN.
+var systemShutdown atomic.Bool
+
+// SystemStopping: the SCM sent this service SHUTDOWN (a stop at shutdown
+// or reboot is not tamper).
+func (scmGuard) SystemStopping() bool { return systemShutdown.Load() }
 
 func guardService() guard.ServiceControl { return scmGuard{} }
 
