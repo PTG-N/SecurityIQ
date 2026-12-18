@@ -40,9 +40,9 @@ describe('agent guard core (lane agentctl)', () => {
   it('rate limits per tenant, operator and device', () => {
     const limits = DEFAULT_SETTINGS.rate_limits;
     expect(decideRate({ tenant: 0, operator: 0, device: 0, limits })).toEqual({ ok: true });
-    expect(decideRate({ tenant: 200, operator: 0, device: 0, limits })).toMatchObject({ ok: false, rule: 'rate_limit_tenant' });
-    expect(decideRate({ tenant: 1, operator: 50, device: 0, limits })).toMatchObject({ ok: false, rule: 'rate_limit_operator' });
-    expect(decideRate({ tenant: 1, operator: 1, device: 20, limits })).toMatchObject({ ok: false, rule: 'rate_limit_device' });
+    expect(decideRate({ tenant: 300, operator: 0, device: 0, limits })).toMatchObject({ ok: false, rule: 'rate_limit_tenant' });
+    expect(decideRate({ tenant: 1, operator: 100, device: 0, limits })).toMatchObject({ ok: false, rule: 'rate_limit_operator' });
+    expect(decideRate({ tenant: 1, operator: 1, device: 60, limits })).toMatchObject({ ok: false, rule: 'rate_limit_device' });
   });
 
   it('protected processes and paths', () => {

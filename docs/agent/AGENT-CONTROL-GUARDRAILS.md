@@ -318,8 +318,8 @@ injection) after parameter and approval checks and before signing. In order:
    `TERMINATE_PROCESS` / `BLOCK_PROCESS` naming a protected process, and
    `QUARANTINE_FILE` under a protected path, are refused on every device.
 3. **Rate limits** on destructive types (those in C.3), counting commands
-   issued in the last hour: per tenant (default 200, hard cap 2 000), per
-   operator (default 50, cap 500), per device (default 20, cap 100).
+   issued in the last hour: per tenant (default 300, hard cap 2 000), per
+   operator (default 100, cap 500), per device (default 60, cap 100).
 4. **Blast radius:** device-changing types (C.3) counted as distinct devices
    per type per tenant in the window (default 60 min). Above `N` devices
    (default 10, hard cap 500) or `X %` of the active fleet (default 10 %, hard

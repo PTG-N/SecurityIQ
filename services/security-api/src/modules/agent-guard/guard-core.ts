@@ -61,7 +61,7 @@ export const HARD_LIMITS = {
 
 export const DEFAULT_SETTINGS: GuardSettings = {
   blast_radius: { max_devices: 10, max_fleet_percent: 10, window_minutes: 60 },
-  rate_limits: { per_tenant_per_hour: 200, per_operator_per_hour: 50, per_device_per_hour: 20 },
+  rate_limits: { per_tenant_per_hour: 300, per_operator_per_hour: 100, per_device_per_hour: 60 },
   protected_tags: DEFAULT_PROTECTED_TAGS,
   circuit_breaker: { enabled: true, max_enforcements_per_minute: 60, max_crashes: 3, crash_window: '1h', budget_window: '5m' },
   uninstall_protection: true,
