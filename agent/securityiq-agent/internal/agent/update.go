@@ -343,6 +343,10 @@ func (a *Agent) handleUpdate(ctx context.Context, n controlplane.UpdateNotice) {
 	default:
 		report("applied", "available to modules through module.VerifiedArtefacts")
 	}
+	if moduleReadable[n.Kind] {
+		// Modules that watch for new artefacts re-read now (module.ArtefactWatcher).
+		a.registry.ArtefactInstalled(n.Kind, n.Version)
+	}
 }
 
 // deferUpdate waits for not_before. At most one notice per kind waits: a

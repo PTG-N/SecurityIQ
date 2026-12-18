@@ -68,6 +68,16 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | `module.IsolationView` | `CurrentIsolation() *module.IsolationStatus` | `access` (refuses tunnels while isolated) | `agentrt.Host.Isolation` → `module.Registry.IsolationStatus`, the merged report the heartbeat carries; nil when no module reports |
 
 
+A module may implement `module.ArtefactWatcher`
+(`ArtefactInstalled(kind, version string)`, `internal/module/artefactwatch.go`):
+the agent calls it, through `Registry.ArtefactInstalled`, right after it
+installed and verified a new module-readable artefact, so the module re-reads
+it at once instead of at its next poll. The call carries no data and must
+not block; the module still reads the artefact through `VerifiedArtefacts`.
+`prevent` (hash, YARA and indicator sets), `webfilter` (categories and
+indicator sets) and `firewall` (indicator sets; never changes the device
+without `APPLY_FIREWALL_POLICY`) implement it.
+
 `ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
 `ARTIFACT_KIND_RULE_BUNDLE`, `_YARA_SET`, `_PATCH_CATALOGUE`,
 `_QUERY_CATALOGUE`, `_HASH_SET` (proto value 8), `_WEB_CATEGORIES`
