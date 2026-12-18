@@ -112,3 +112,21 @@ type EventObserver interface {
 	Observes() []events.Type
 	Observe(e events.Event)
 }
+
+// EnforcementSuspender is implemented by modules whose enforcement stays in
+// force between commands and cannot be turned off through their policy
+// section alone (devicecontrol, dlp, firewall: their enforcement is bound to
+// the SHA-256 of a section a command applied). The agent's guard
+// (internal/guard; docs/agent/AGENT-CONTROL-GUARDRAILS.md B.3, C.4) calls it
+// for safe mode, a kill switch or a tripped circuit breaker.
+//
+// SuspendEnforcement(true, reason): stop blocking and changing the device
+// at once, lift what the module enforces where it can, report would-be
+// actions as audit-only, and keep the applied records so nothing is lost.
+// SuspendEnforcement(false, reason): enforce the applied records again
+// (only what an earlier verified command applied). Never touches network
+// isolation. Must be idempotent, return promptly and be safe before Start
+// (the module then starts suspended).
+type EnforcementSuspender interface {
+	SuspendEnforcement(suspend bool, reason string) error
+}

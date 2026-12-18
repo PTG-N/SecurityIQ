@@ -52,6 +52,20 @@ isolated with no since or method (never "not isolated"). Nil before Start:
 the heartbeat then carries no report. `Registry.IsolationStatus` merges
 reporters (any isolated wins; a panicking reporter counts as no report).
 
+A module may implement `module.EnforcementSuspender`
+(`SuspendEnforcement(suspend bool, reason string) error`, lane agentctl,
+`AGENT-CONTROL-GUARDRAILS.md` B.3 and C.4) when its enforcement stays in
+force between commands and its policy section alone cannot turn it off.
+The agent's guard calls it for safe mode, a kill switch or a tripped
+circuit breaker: suspended, the module blocks and changes nothing, lifts
+what it enforces where it can, reports would-be actions as audit, and keeps
+its applied records; resumed, it enforces those records again. It never
+touches network isolation. Implemented by `devicecontrol`, `dlp` and
+`firewall`. `Registry.SetDisabled` / `Registry.Disable` turn a module off by
+policy (`agentctl.modules`: not started, or stopped; health `disabled`;
+commands answered `unsupported`), and `Registry.OnPanic` tells the guard
+which module's call panicked (crash circuit breaker).
+
 ## Optional Runtime capabilities
 
 A module type-asserts its `module.Runtime` for these; each fails closed
