@@ -551,13 +551,20 @@ func (p *Policy) loadEngine(rt module.Runtime) (*Engine, pushedState, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(p.HashSets)+len(p.RuleSets)+len(pushed) == 0 {
+	ti, tiErr := loadIndicators(rt, nil)
+	state[module.ArtefactIndicatorSet] = ti.Version()
+	if len(p.HashSets)+len(p.RuleSets)+len(pushed) == 0 && ti == nil {
 		return nil, state, nil
 	}
 	eng, err := p.buildEngine(rt.StateDir(), pushed)
 	if err != nil {
 		return nil, nil, err
 	}
+	eng.Hashes.setIndicators(ti)
+	if ti != nil {
+		eng.Versions = append(eng.Versions, "indicators:"+ti.Version())
+	}
+	eng.TIErr = tiErr
 	return eng, state, nil
 }
 

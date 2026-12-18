@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/securityiq/agent/internal/tiset"
 	"net/netip"
 	"sync"
 	"time"
@@ -43,6 +44,9 @@ type Module struct {
 	cfg      *compiled
 	cats     *categories
 	catErr   string
+	tiSet    *tiset.Set
+	tiErr    string
+	tiCache  *tiset.Cache // nil: tiset.Shared
 	res      *resolver
 	sni      *sniProxy
 	listen   string // what res is bound to (policy value)
@@ -91,6 +95,7 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 	m.rt, m.started = rt, true
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.loadCategoriesLocked()
+	m.loadIndicatorsLocked()
 	m.reconfigureLocked()
 	m.mu.Unlock()
 	go m.pollCategories()
@@ -124,6 +129,7 @@ func (m *Module) ApplyPolicy(section json.RawMessage) error {
 	defer m.mu.Unlock()
 	m.cfg = c
 	if m.started {
+		m.loadIndicatorsLocked()
 		m.reconfigureLocked()
 	}
 	return nil
@@ -136,7 +142,7 @@ func (m *Module) Addresses() (dns, sni string) {
 
 func (m *Module) engineLocked() *engine {
 	c := m.cfg
-	return &engine{allow: c.allow, block: c.block, blocked: c.blocked, cats: m.cats, safe: c.cfg.SafeSearch}
+	return &engine{allow: c.allow, block: c.block, blocked: c.blocked, cats: m.cats, safe: c.cfg.SafeSearch, ti: m.indicatorsForEngineLocked()}
 }
 
 func (m *Module) reconfigureLocked() {
@@ -181,6 +187,8 @@ func (m *Module) refreshHealthLocked(problems ...string) {
 		m.setHealthLocked(module.Degraded, "upstream resolvers failing: "+m.lastErr)
 	case m.catErr != "":
 		m.setHealthLocked(module.Degraded, "web categories refused: "+m.catErr)
+	case m.tiErr != "":
+		m.setHealthLocked(module.Degraded, "indicator set refused: "+m.tiErr)
 	default:
 		detail := fmt.Sprintf("dns %s", m.res.addr())
 		if m.cats != nil {
@@ -190,6 +198,9 @@ func (m *Module) refreshHealthLocked(problems ...string) {
 		}
 		if a := m.sni.addr(); a != "" {
 			detail += "; sni " + a
+		}
+		if s := m.tiSet; s != nil {
+			detail += "; " + s.Summary() + " domain layer " + s.Layers.Domain.Mode
 		}
 		m.setHealthLocked(module.Healthy, detail)
 	}
@@ -238,6 +249,7 @@ func (m *Module) pollCategories() {
 		}
 		m.mu.Lock()
 		m.loadCategoriesLocked()
+		m.loadIndicatorsLocked()
 		m.res.eng.Store(m.engineLocked())
 		m.refreshHealthLocked()
 		m.mu.Unlock()
@@ -250,6 +262,7 @@ func (m *Module) ReloadCategories() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.loadCategoriesLocked()
+	m.loadIndicatorsLocked()
 	m.res.eng.Store(m.engineLocked())
 	m.refreshHealthLocked()
 }
@@ -270,7 +283,7 @@ func (m *Module) report(o outcome) {
 	if rt == nil {
 		return
 	}
-	if o.blocked {
+	if o.blocked || o.verdict.audit {
 		m.emitBlock("dns", o.name, o.verdict, map[string]interface{}{"qtype": qtypeName(o.qtype)})
 	}
 	if logQ == "all" || (logQ == "blocked" && o.blocked) {
@@ -324,13 +337,17 @@ func (m *Module) emitBlock(method, name string, v verdict, extra map[string]inte
 	for k, x := range extra {
 		raw[k] = x
 	}
+	status := events.RespBlocked
+	if tsev, tstatus := tiRaw(v, raw); tstatus != "" {
+		sev, status = tsev, tstatus
+	}
 	proto := "dns"
 	if method != "dns" {
 		proto = "tls"
 	}
 	_ = rt.Emit(events.Event{Type: events.WebBlock, Severity: sev, OccurredAt: now.UTC(),
 		Network:        &events.Network{Protocol: proto, Direction: "outbound", Domain: name},
-		ResponseStatus: events.RespBlocked, Raw: raw})
+		ResponseStatus: status, Raw: raw})
 }
 
 func qtypeName(t uint16) string {

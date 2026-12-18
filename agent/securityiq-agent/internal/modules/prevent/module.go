@@ -262,6 +262,8 @@ func (m *Module) apply(p *Policy) error {
 		m.setHealth(module.Degraded, "no verified signature set loaded; scans are refused")
 	case canaryErr != nil:
 		m.setHealth(module.Degraded, "canaries: "+canaryErr.Error())
+	case eng.TIErr != "":
+		m.setHealth(module.Degraded, "sets: "+strings.Join(eng.Versions, ", ")+"; "+eng.TIErr)
 	default:
 		m.setHealth(module.Healthy, "sets: "+strings.Join(eng.Versions, ", "))
 	}
@@ -387,6 +389,9 @@ func findingsRaw(fs []Finding) []interface{} {
 		}
 		if f.HashAlgo != "" {
 			item["hash_algo"] = f.HashAlgo
+		}
+		if f.ThreatIntel != nil {
+			item["threat_intel"] = f.ThreatIntel.raw()
 		}
 		if len(f.Strings) > 0 {
 			ss := make([]interface{}, len(f.Strings))
@@ -910,6 +915,8 @@ const defaultArtefactPoll = 5 * time.Minute
 // installed, or "!" and the error when one does not verify.
 func probePushed(rt module.Runtime) pushedState {
 	out := pushedState{}
+	ti, _ := loadIndicators(rt, nil)
+	out[module.ArtefactIndicatorSet] = ti.Version()
 	va, ok := rt.(module.VerifiedArtefacts)
 	for _, k := range pushedKinds {
 		if !ok {
