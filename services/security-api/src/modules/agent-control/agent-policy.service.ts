@@ -37,7 +37,10 @@ export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'i
   // Decision 15: endpoint network-threat detection and data loss prevention (docs/agent/scope/netdata.md).
   'netdetect', 'dlp',
   // Decision 14 (batch D2): remote assistance, view only (docs/agent/REMOTE-ASSISTANCE.md).
-  'assist'];
+  'assist',
+  // Lane agentctl: agent control and guardrails (docs/agent/AGENT-CONTROL-GUARDRAILS.md),
+  // composed by the agent-guard module.
+  'agentctl'];
 const MAX_POLICY_BYTES = 256 * 1024;
 /** Re-signed policies kept per (tenant, version, key) so a rotation does not re-sign per poll. */
 const RESIGNED_CACHE_MAX = 1000;

@@ -170,6 +170,11 @@ export const SIGNING_DOMAINS = [
   // Decision 15: a telemetry profile version (detect/telemetry-profile.ts);
   // only the server verifies it, the agent receives the profile inside its signed policy.
   'securityiq-telemetry-profile-v1',
+  // Lane agentctl: uninstall tokens (Go guard.TokenSigningBytes), and the
+  // per-tenant offline-code key derived from a deterministic Ed25519
+  // signature (agent-guard/guard-core.ts); neither is ever sent as a command.
+  'securityiq-uninstall-token-v1',
+  'securityiq-offline-code-key-v1',
 ] as const;
 
 export function hasSigningDomain(data: Buffer): boolean {

@@ -568,3 +568,14 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("condition not met in time")
 }
+
+// Golden vectors shared with services/security-api/src/modules/agent-guard/guard-core.spec.ts.
+func TestGoldenVectorsMatchServer(t *testing.T) {
+	if v := OfflineCodeVerifier("ABCDE-FGHIJ-KLMNO-PQRST", "DEV-1", "g1"); v != "7c3429344e20d1855a6a439128cdd5d99c214c74e20ad02808664ef4aa508fcf" {
+		t.Fatalf("verifier %s", v)
+	}
+	want := "29:securityiq-uninstall-token-v1\n3:t-1\n5:DEV-1\n5:ten-1\n9:uninstall\n10:1800000000\n10:1800003600\n"
+	if got := string(TokenSigningBytes("t-1", "DEV-1", "ten-1", "uninstall", 1800000000, 1800003600)); got != want {
+		t.Fatalf("token bytes %q", got)
+	}
+}
