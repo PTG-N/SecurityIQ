@@ -3,7 +3,7 @@
 //
 // Proves, in this order:
 //   1. safe mode turns enforcement off (a blocked USB stick of the device-
-//      control fixture is released; BLOCK_HASH is refused) and back on;
+//      control fixture is released; TERMINATE_PROCESS is refused) and back on;
 //   2. the circuit breaker trips on the fixture (more blocks per minute than
 //      the policy allows) and devicecontrol is audit-only until
 //      RESET_CIRCUIT_BREAKER;
@@ -89,9 +89,10 @@ export async function agentctlE2E(ctx) {
   await waitCommand(admin, dev, on.command_id, 180);
   await until('safe mode to release the blocked stick', 90, async () => (enforced().blocked?.[A.key] ? null : true));
   const smState = await reported('safe mode on', (r) => r.safe_mode === true && r.features_off?.device_control && !r.features_off?.isolation);
-  const refused = await tryAction('BLOCK_HASH', { sha256: 'ab'.repeat(32) });
+  // TERMINATE_PROCESS allows one_click_approve (BLOCK_HASH stops at recommend_only); the pid does not exist.
+  const refused = await tryAction('TERMINATE_PROCESS', { pid: 999999, processName: 'siq-e2e-none' });
   if (refused.dispatch?.dispatched || !String(refused.dispatch?.detail ?? '').includes('safe_mode')) {
-    fail(`BLOCK_HASH in safe mode: ${JSON.stringify(refused.dispatch).slice(0, 400)}`);
+    fail(`TERMINATE_PROCESS in safe mode: ${JSON.stringify(refused.dispatch).slice(0, 400)}`);
   }
   const { data: off } = await call('POST', `${G}/devices/${encodeURIComponent(dev)}/safe-mode`, { token: admin, json: { state: 'off', reason: 'agentctl e2e: done' } });
   await waitCommand(admin, dev, off.command_id, 180);
@@ -99,7 +100,7 @@ export async function agentctlE2E(ctx) {
   await reported('safe mode off', (r) => r.safe_mode === false && !r.features_off?.device_control);
   evidence.safe_mode = { sources: smState.safe_mode_sources, features_off: Object.keys(smState.features_off), refused: refused.dispatch?.detail };
   prove(`safe mode: SET_SAFE_MODE on released the stick the device-control fixture had blocked, the agent reported safe_mode with `
-    + `${Object.keys(smState.features_off).length} features off (isolation kept), BLOCK_HASH was refused (safe_mode); off: the stick is blocked again`);
+    + `${Object.keys(smState.features_off).length} features off (isolation kept), TERMINATE_PROCESS was refused (safe_mode); off: the stick is blocked again`);
 
   plugIn([A, ...[1, 2, 3, 4, 5, 6, 7].map(stick)]);
   const trip = await until('the devicecontrol circuit breaker to trip', 120, async () => {
