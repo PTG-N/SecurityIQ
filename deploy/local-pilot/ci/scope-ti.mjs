@@ -167,8 +167,9 @@ print("ok")`]);
   need(allowList.items.some((a) => a.value === domain) && allowList.active >= 2, `allow-list ${JSON.stringify(allowList).slice(0, 300)}`);
   const second = await publishAndWait('allow-list entries', (pub) => {
     const a = first.pub.counts;
-    need(pub.counts.domain === a.domain - 1 && pub.counts.sha256 === a.sha256 - 1 && (pub.counts['allow-domain'] ?? 0) === (a['allow-domain'] ?? 0) + 1
-      && (pub.counts['allow-sha256'] ?? 0) === (a['allow-sha256'] ?? 0) + 1, `allow set counts ${JSON.stringify(pub.counts)} after ${JSON.stringify(a)}`);
+    const n = (c, k) => c[k] ?? 0;
+    need(n(pub.counts, 'domain') === n(a, 'domain') - 1 && n(pub.counts, 'sha256') === n(a, 'sha256') - 1
+      && n(pub.counts, 'allow-domain') === n(a, 'allow-domain') + 1 && n(pub.counts, 'allow-sha256') === n(a, 'allow-sha256') + 1, `allow set counts ${JSON.stringify(pub.counts)} after ${JSON.stringify(a)}`);
   });
   const ans = await until(`${domain} to resolve again`, 90, async () => { const a = dnsAnswer(`www.${domain}`); return a && a !== '0.0.0.0' && !a.startsWith('RCODE') ? a : null; });
   const allowFile = join(dir, 'ti-allowed.bin');
@@ -189,7 +190,7 @@ print("ok")`]);
   need(bulk.changed === 1, `bulk expire ${JSON.stringify(bulk)}`);
   const third = await publishAndWait('expired indicators', (pub) => {
     const b = second.pub.counts;
-    need(pub.counts.sha256 === b.sha256 - 1 && pub.counts.ip === b.ip - 1, `expired indicators still in the set: ${JSON.stringify(pub.counts)} after ${JSON.stringify(b)}`);
+    need((pub.counts.sha256 ?? 0) === (b.sha256 ?? 0) - 1 && (pub.counts.ip ?? 0) === (b.ip ?? 0) - 1, `expired indicators still in the set: ${JSON.stringify(pub.counts)} after ${JSON.stringify(b)}`);
   });
   const fwDetail = String(third.mods.firewall.detail);
   prove(`expiry: the indicator with valid_until ${soon} expired and the test address was bulk-expired; set ${third.pub.version} drops both and the device `

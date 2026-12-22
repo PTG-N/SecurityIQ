@@ -12,7 +12,7 @@ export const IOC = `${V1}/endpoint-security/threat-intel`;
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
 export const TLPS = ['clear', 'green', 'amber', 'amber+strict', 'red'] as const;
-export const INDICATOR_TYPES = ['sha256', 'sha1', 'md5', 'domain', 'ipv4', 'ipv6', 'url'] as const;
+export const INDICATOR_TYPES = ['sha256', 'sha1', 'md5', 'domain', 'ipv4', 'ipv6', 'url', 'cidr'] as const;
 export const INCIDENT_STATUSES = ['new', 'investigating', 'contained', 'resolved', 'closed'] as const;
 
 export const SEV_CLASS: Record<string, string> = {

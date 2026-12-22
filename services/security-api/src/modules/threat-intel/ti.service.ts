@@ -255,7 +255,7 @@ export class TiService implements OnModuleDestroy {
     const where = ['i.tenant_id = $1'];
     const add = (sql: string, v: unknown) => { params.push(v); where.push(sql.replace(/\?/g, `$${params.length}`)); };
     const state = oneOf(q?.state, 'state', ['live', 'expired', 'revoked', 'false_positive', 'all'] as const, 'live');
-    if (state === 'live') where.push(LIVE.replace(/\bi\./g, 'i.'));
+    if (state === 'live') where.push(LIVE);
     if (state === 'expired') where.push('i.revoked_at IS NULL AND NOT i.false_positive AND (NOT i.active OR i.valid_until <= now())');
     if (state === 'revoked') where.push('i.revoked_at IS NOT NULL');
     if (state === 'false_positive') where.push('i.false_positive');
