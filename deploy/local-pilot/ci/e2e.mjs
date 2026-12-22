@@ -26,6 +26,7 @@ import { remoteAssistance } from './assist-e2e.mjs';
 import { scopeItops } from './scope-itops.mjs';
 import { socScope } from './scope-soc.mjs';
 import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
+import { scopeTi } from './scope-ti.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
 const WEB = process.env.SIQ_WEB || 'http://127.0.0.1:3100';
@@ -810,6 +811,8 @@ async function main() {
   await scopeDetect({ call, until, prove, log, fail, admin, approver, dev, API, ADMIN, OUT });
   // 7c. Decision 15, soc lane: every SOC endpoint, with the agent's marker detection (scope-soc.mjs).
   await socScope({ call, until, prove, log, fail, API, ADMIN, WEB, admin, approver, dev, login, waitCommand, MARKER_DIR });
+  // 7d. Lane ti: threat intelligence end to end with the real agent (scope-ti.mjs).
+  await scopeTi({ call, until, inNs, prove, log, fail, sleep, admin, dev, API, ADMIN, OUT, waitCommand });
 
   // 8. Revoke.
   {

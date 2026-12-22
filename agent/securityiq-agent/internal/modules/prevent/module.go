@@ -64,6 +64,7 @@ type Module struct {
 	scanSem   chan struct{}
 	reload    chan struct{}
 	checkNow  chan struct{}
+	pushedNow chan struct{} // module.ArtefactWatcher: poll the pushed sets now
 	queue     chan string
 	queued    sync.Map // path -> struct{}, dedupes the on-access queue
 	dropped   atomic.Int64
@@ -99,6 +100,7 @@ func New() *Module {
 		scanSem:       make(chan struct{}, 1),
 		reload:        make(chan struct{}, 1),
 		checkNow:      make(chan struct{}, 1),
+		pushedNow:     make(chan struct{}, 1),
 		now:           time.Now,
 		pol:           &Policy{},
 		firstRunDelay: time.Minute,
@@ -261,7 +263,9 @@ func (m *Module) apply(p *Policy) error {
 	case eng == nil:
 		m.setHealth(module.Degraded, "no verified signature set loaded; scans are refused")
 	case canaryErr != nil:
-		m.setHealth(module.Degraded, "canaries: "+canaryErr.Error())
+		m.setHealth(module.Degraded, "canaries: "+canaryErr.Error()+"; sets: "+strings.Join(eng.Versions, ", "))
+	case eng.TIErr != "":
+		m.setHealth(module.Degraded, "sets: "+strings.Join(eng.Versions, ", ")+"; "+eng.TIErr)
 	default:
 		m.setHealth(module.Healthy, "sets: "+strings.Join(eng.Versions, ", "))
 	}
@@ -387,6 +391,9 @@ func findingsRaw(fs []Finding) []interface{} {
 		}
 		if f.HashAlgo != "" {
 			item["hash_algo"] = f.HashAlgo
+		}
+		if f.ThreatIntel != nil {
+			item["threat_intel"] = f.ThreatIntel.raw()
 		}
 		if len(f.Strings) > 0 {
 			ss := make([]interface{}, len(f.Strings))
@@ -886,6 +893,8 @@ func (m *Module) loop(ctx context.Context) {
 			return
 		case <-poll.C:
 			m.pollPushed()
+		case <-m.pushedNow:
+			m.pollPushed()
 		case <-m.reload:
 			reset()
 		case <-m.checkNow:
@@ -910,6 +919,8 @@ const defaultArtefactPoll = 5 * time.Minute
 // installed, or "!" and the error when one does not verify.
 func probePushed(rt module.Runtime) pushedState {
 	out := pushedState{}
+	ti, _ := loadIndicators(rt, nil)
+	out[module.ArtefactIndicatorSet] = ti.Version()
 	va, ok := rt.(module.VerifiedArtefacts)
 	for _, k := range pushedKinds {
 		if !ok {
@@ -956,6 +967,7 @@ func (m *Module) pollPushed() {
 	if samePushed(now, cur) || samePushed(now, failed) {
 		return
 	}
+	rt.Logger().Printf("prevent: pushed sets changed (%v), reloading", now)
 	if err := m.apply(p); err != nil {
 		rt.Logger().Printf("prevent: pushed signature sets: %v", err)
 	}

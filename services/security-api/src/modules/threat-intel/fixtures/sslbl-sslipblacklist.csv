@@ -1,0 +1,12 @@
+################################################################
+# abuse.ch SSLBL Botnet C2 IP Blacklist (CSV)                  #
+# Last updated: 2026-12-18 09:00:05 UTC                        #
+#                                                              #
+# Terms Of Use: https://abuse.ch/terms-of-use/                 #
+# For questions please contact sslbl [at] abuse.ch             #
+################################################################
+#
+# Firstseen,DstIP,DstPort
+2026-12-17 21:14:02,198.51.100.20,443
+2026-12-16 03:00:41,198.51.100.21,8443
+2026-12-15 12:00:00,not-an-ip,443

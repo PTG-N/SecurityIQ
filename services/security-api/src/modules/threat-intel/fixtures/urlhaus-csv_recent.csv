@@ -1,0 +1,12 @@
+################################################################
+# abuse.ch URLhaus Database Dump (CSV - recent URLs only)      #
+# Last updated: 2026-12-18 09:00:00 UTC                        #
+#                                                              #
+# Terms Of Use: https://abuse.ch/terms-of-use/                 #
+################################################################
+#
+# id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter
+"3400001","2026-12-18 08:55:01","http://203.0.113.50/bins/x86","online","2026-12-18 08:55:01","malware_download","elf,mirai","https://urlhaus.abuse.ch/url/3400001/","example_reporter"
+"3400002","2026-12-18 08:50:12","https://dropper.malware-drop.example/inv.zip","online","2026-12-18 08:50:12","malware_download","zip","https://urlhaus.abuse.ch/url/3400002/","example_reporter"
+"3400003","2026-12-18 08:40:00","http://gone.example/old.exe","offline","","malware_download","exe","https://urlhaus.abuse.ch/url/3400003/","example_reporter"
+"broken row"

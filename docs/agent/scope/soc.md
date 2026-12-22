@@ -108,11 +108,11 @@ observed logon or connection, with its time and an event id.
     request body (≤ 180 KB decoded, inside the API's 256 KB JSON limit).
   - Re-import of a feed expires that feed's indicators that are no longer
     listed (`full` files).
-- **Agent-side matching:** not built in this batch. Matching happens on the
-  server for every event the agent sends (file hashes, connections, DNS,
-  URLs). The prevent module can already block hashes through signed
-  `hash_set` artefacts; publishing indicator hashes as such a set is left
-  for a later batch (it needs the prevent publisher key on the server).
+- **Agent-side matching:** built by the `ti` lane (`docs/agent/THREAT-INTEL.md`):
+  a signed indicator set (`ARTIFACT_KIND_INDICATOR_SET`) is pushed to every
+  agent; prevent blocks hashes, webfilter domains, firewall addresses. The
+  `ti` lane also added built-in feeds, CIDR indicators, the allow list,
+  false-positive marks (both honoured by the matching above) and scores.
 
 ## RBAC (existing capabilities only)
 

@@ -68,11 +68,23 @@ A module type-asserts its `module.Runtime` for these; each fails closed
 | `module.IsolationView` | `CurrentIsolation() *module.IsolationStatus` | `access` (refuses tunnels while isolated) | `agentrt.Host.Isolation` → `module.Registry.IsolationStatus`, the merged report the heartbeat carries; nil when no module reports |
 
 
+A module may implement `module.ArtefactWatcher`
+(`ArtefactInstalled(kind, version string)`, `internal/module/artefactwatch.go`):
+the agent calls it, through `Registry.ArtefactInstalled`, right after it
+installed and verified a new module-readable artefact, so the module re-reads
+it at once instead of at its next poll. The call carries no data and must
+not block; the module still reads the artefact through `VerifiedArtefacts`.
+`prevent` (hash, YARA and indicator sets), `webfilter` (categories and
+indicator sets) and `firewall` (indicator sets; never changes the device
+without `APPLY_FIREWALL_POLICY`) implement it.
+
 `ReadVerifiedArtefact` serves only `module.ReadableArtefactKinds`:
 `ARTIFACT_KIND_RULE_BUNDLE`, `_YARA_SET`, `_PATCH_CATALOGUE`,
-`_QUERY_CATALOGUE`, `_HASH_SET` (proto value 8) and `_WEB_CATEGORIES`
+`_QUERY_CATALOGUE`, `_HASH_SET` (proto value 8), `_WEB_CATEGORIES`
 (proto value 9, decision 14: webfilter category lists, format
-`securityiq.web-categories/v1`, at most 50 MB; `ZTNA-SWG-DESIGN.md` 5.4). Agent binaries and
+`securityiq.web-categories/v1`, at most 50 MB; `ZTNA-SWG-DESIGN.md` 5.4) and
+`_INDICATOR_SET` (proto value 10, lane ti: threat-intelligence indicators,
+format `securityiq.indicator-set/v1`, at most 48 MiB; "Indicator set" below). Agent binaries and
 software packages are refused. `module.ErrNoArtefact` means nothing of that
 kind is installed (use built-in defaults); any other error means an
 artefact exists but did not verify, and the module must refuse it, never
@@ -1043,3 +1055,35 @@ example query `dns_cache` exists only on Windows); those answer
 `unsupported`. `patch` and `software` also need a provider binary on the
 host (apt-get or dnf, dpkg or rpm); without one the module reports
 `unsupported` and the registry answers `unsupported`.
+
+## Indicator set (`ARTIFACT_KIND_INDICATOR_SET`, lane ti)
+
+Pushed and signed like every pushed kind (the command key signs the
+`securityiq-artifact-v1` bytes, which include the kind: the signing domain);
+read only through `module.VerifiedArtefacts`. Parsed once per version by
+`internal/tiset` and shared by `prevent`, `webfilter` and `firewall`
+(`docs/agent/THREAT-INTEL.md` 3). No policy section changes: the per-layer
+switches travel in the signed header, per tenant.
+
+Body (UTF-8 text, `\n` line ends):
+
+| Line | Content |
+| --- | --- |
+| 1 | `securityiq.indicator-set/v1` |
+| 2 | header JSON: `version`, `issued_at` (RFC 3339), `layers.{hash,domain,ip}.{mode,min_confidence}` (`off`/`audit`/`block`, 0-100), `counts` (per line type). Unknown keys refused |
+| 3… | `<type> <value> <score>` for `sha256`, `sha1`, `md5`, `domain`, `ip` (address or CIDR; IPv4 ≥ /8, IPv6 ≥ /16); `<allow-type> <value>` for `allow-sha256`, `allow-sha1`, `allow-md5`, `allow-domain`, `allow-ip` |
+
+Fail closed: any malformed line, a count that does not match, or a cap
+exceeded (500,000 SHA-256; 100,000 SHA-1; 100,000 MD5; 200,000 domains;
+100,000 IPs; 10,000 allow entries per type) refuses the set and the
+previous one stays. Allow entries win over indicators in every layer.
+
+| Layer | Module | Block | Audit | Event |
+| --- | --- | --- | --- | --- |
+| `hash` | `prevent` | malicious finding `SIQ.ThreatIntel.Hash` (critical), quarantined through the decision-10 path with all its safeguards and its `max_per_hour` cap, whether or not `auto_quarantine.enabled` | finding (high), never quarantined | `detection` / `scan_result`, `raw_event.threat_intel: {set_version, score, mode}` |
+| `domain` | `webfilter` (when enabled) | block answer | answered normally | `web_block`, `raw_event.reason: threat_intel`; audit has `response_status: detected` |
+| `ip` | `firewall` | rule group `ti-indicators` (≤ 8,192 addresses), added only by `APPLY_FIREWALL_POLICY`, kept in the applied record; addresses covering a control-plane endpoint dropped | each `network_connect` to an indicator address, no device change | `firewall_block`, `rule.rule_id: ti-indicator`, `raw_event.threat_intel` |
+
+Health details carry `indicators:<version>` so the console can show what
+each device holds; the heartbeat's update status reports the install.
+

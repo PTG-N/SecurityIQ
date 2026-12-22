@@ -14,13 +14,16 @@ const (
 	ArtefactHashSet        = "ARTIFACT_KIND_HASH_SET"
 	// ArtefactWebCategories: webfilter category lists (decision 14).
 	ArtefactWebCategories = "ARTIFACT_KIND_WEB_CATEGORIES"
+	// ArtefactIndicatorSet: threat-intelligence indicators for prevent,
+	// webfilter and firewall (docs/agent/THREAT-INTEL.md 3.1).
+	ArtefactIndicatorSet = "ARTIFACT_KIND_INDICATOR_SET"
 )
 
 // ReadableArtefactKinds lists every kind ReadVerifiedArtefact may be asked
 // for. Any other kind is refused.
 var ReadableArtefactKinds = []string{
 	ArtefactRuleBundle, ArtefactYaraSet, ArtefactPatchCatalogue, ArtefactQueryCatalogue, ArtefactHashSet,
-	ArtefactWebCategories,
+	ArtefactWebCategories, ArtefactIndicatorSet,
 }
 
 // ErrNoArtefact means no artefact of the kind has been installed yet. A

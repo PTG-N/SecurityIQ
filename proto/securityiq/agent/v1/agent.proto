@@ -293,6 +293,7 @@ enum ArtifactKind {
   ARTIFACT_KIND_SOFTWARE_MANIFEST = 7; // version = softwareId; JSON, signed over the securityiq-software-manifest-v1 signing bytes
   ARTIFACT_KIND_HASH_SET = 8; // prevent hash set (proposals/prevent-policy.md); modules read it through module.VerifiedArtefacts
   ARTIFACT_KIND_WEB_CATEGORIES = 9; // webfilter category lists, format securityiq.web-categories/v1 (ZTNA-SWG-DESIGN.md 5.4); read through module.VerifiedArtefacts
+  ARTIFACT_KIND_INDICATOR_SET = 10; // threat-intelligence indicator set, format securityiq.indicator-set/v1 (THREAT-INTEL.md 3.1); read through module.VerifiedArtefacts
 }
 
 message UpdateNotice {

@@ -127,7 +127,11 @@ func (l *autoQLimiter) degraded(now time.Time, max int) (bool, int) {
 func (m *Module) autoQuarantine(r FileResult, top Finding, detectionKey string) map[string]interface{} {
 	p := m.policy()
 	aq := p.AutoQuarantine
-	if !aq.Enabled {
+	// Indicator-set hash findings in block mode use this path whether or
+	// not auto_quarantine is enabled (THREAT-INTEL.md 3.2); with it off,
+	// only those findings count.
+	tiOnly := !aq.Enabled
+	if tiOnly && !hasIndicatorBlock(r) {
 		return nil
 	}
 	skip := func(status, reason string) map[string]interface{} {
@@ -144,6 +148,9 @@ func (m *Module) autoQuarantine(r FileResult, top Finding, detectionKey string) 
 	var best Finding
 	for _, f := range r.Findings {
 		if (f.Source != "hash" && f.Source != "yara") || f.Rule == RuleScanIncomplete || sevRank(f.Severity) < min {
+			continue
+		}
+		if tiOnly && !indicatorsBlock(f) {
 			continue
 		}
 		if f.Member == "" {
@@ -269,4 +276,15 @@ func detectionName(s string) string {
 		return "prevent.detection"
 	}
 	return b.String()
+}
+
+// hasIndicatorBlock reports whether a result has an indicator-set finding in
+// block mode.
+func hasIndicatorBlock(r FileResult) bool {
+	for _, f := range r.Findings {
+		if indicatorsBlock(f) {
+			return true
+		}
+	}
+	return false
 }

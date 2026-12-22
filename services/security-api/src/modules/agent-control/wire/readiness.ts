@@ -224,6 +224,9 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 15: endpoint DLP commands and the perimeter and DLP tables.
   { name: '1736095000000-AgentDlpCommands', marker: checkMentions('agent_command', 'APPLY_DLP_POLICY') },
   { name: '1736096000000-PerimeterDlp', marker: `to_regclass('public.perimeter_rule') IS NOT NULL AND to_regclass('public.dlp_rollout') IS NOT NULL` },
+  // Lane ti: the indicator-set artefact kind (proto 10).
+  { name: '1736097000000-AgentIndicatorSetKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_INDICATOR_SET') },
+  { name: '1736098000000-ThreatIntelProduction', marker: `to_regclass('public.ti_allow') IS NOT NULL AND to_regclass('public.ti_device_set') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

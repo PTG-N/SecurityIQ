@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { builtinFeed } from '../../threat-intel/catalogue';
 import { INDICATOR_TYPES, IndicatorType, normalise } from './indicators';
 import { TLPS, Tlp } from '../util';
 
@@ -13,7 +14,9 @@ import { TLPS, Tlp } from '../util';
  * guessed at.
  */
 
-export const FEED_FORMATS = ['csv', 'plain', 'stix2'] as const;
+// `builtin` (lane ti): the importing server applies the named built-in feed's
+// own parser (modules/threat-intel/parsers.ts).
+export const FEED_FORMATS = ['csv', 'plain', 'stix2', 'builtin'] as const;
 export type FeedFormat = (typeof FEED_FORMATS)[number];
 export const BUNDLE_FORMAT = 'securityiq.ti-bundle/v1';
 export const MAX_FEED_BYTES = 64 * 1024 * 1024;
@@ -215,6 +218,7 @@ export function parseFeed(format: FeedFormat, data: Buffer, d: FeedDefaults): Pa
   if (format === 'csv') return parseCsv(text, d);
   if (format === 'plain') return parsePlain(text, d);
   if (format === 'stix2') return parseStix(text, d);
+  if (format === 'builtin') throw new Error('a builtin file is parsed by its feed\'s own parser');
   throw new Error(`unknown feed format ${String(format)}`);
 }
 
@@ -258,6 +262,7 @@ export function validateManifest(m: any): BundleManifest {
     if (!FEED_FORMATS.includes(f.format)) throw new Error(`bundle file ${f.path}: format must be one of ${FEED_FORMATS.join(', ')}`);
     if (f.type !== undefined && !INDICATOR_TYPES.includes(f.type)) throw new Error(`bundle file ${f.path}: unknown indicator type`);
     if (f.format === 'plain' && !f.type) throw new Error(`bundle file ${f.path}: a plain file must declare its type`);
+    if (f.format === 'builtin' && !builtinFeed(f.feed)) throw new Error(`bundle file ${f.path}: format builtin needs a built-in feed id, not ${f.feed}`);
     if (typeof f.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(f.sha256)) throw new Error(`bundle file ${f.path}: sha256 must be 64 lowercase hex`);
     if (f.scope !== undefined && f.scope !== 'full' && f.scope !== 'delta') throw new Error(`bundle file ${f.path}: scope must be full or delta`);
     if (f.valid_days !== undefined && !(Number.isInteger(f.valid_days) && f.valid_days >= 1 && f.valid_days <= 365)) throw new Error(`bundle file ${f.path}: valid_days must be 1–365`);
@@ -334,6 +339,7 @@ export function parseFeedConfig(json: string | undefined): { feeds: OnlineFeed[]
     if (!FEED_FORMATS.includes(f.format)) { why(`format must be one of ${FEED_FORMATS.join(', ')}`); continue; }
     if (f.type !== undefined && !INDICATOR_TYPES.includes(f.type)) { why('unknown type'); continue; }
     if (f.format === 'plain' && !f.type) { why('a plain feed must declare its type'); continue; }
+    if (f.format === 'builtin') { why('built-in feeds are configured in the console (Threat Intelligence > Feeds), not in TI_FEEDS'); continue; }
     if (feeds.some((x) => x.id === f.id)) { why('duplicate id'); continue; }
     const hours = Number(f.interval_hours ?? 24);
     const mb = Number(f.max_mb ?? 16);

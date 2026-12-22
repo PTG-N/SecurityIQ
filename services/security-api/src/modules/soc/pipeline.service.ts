@@ -4,7 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { AlertsService } from '../alerts/alerts.service';
 import { raiseForDetection, raiseForVulnerability } from './alert-raiser';
-import { urlHost } from './threat-intel/indicators';
+import { cidrContains, urlHost } from './threat-intel/indicators';
 import { bindTenant, SEV_RANK } from './util';
 
 /**
@@ -193,24 +193,31 @@ export class SocPipelineService implements OnModuleDestroy {
       else if (x.field === 'domain') domainSuffixes(x.value).forEach((d) => domains.add(d));
       else urls.add(x.value);
     }
+    // Lane ti (THREAT-INTEL.md 2): false positives never match, CIDR blocks
+    // match the addresses inside them, and allow-listed values are skipped.
     const inds: any[] = await m.query(
       `SELECT id, type, value, confidence, severity, tlp, source, description FROM ti_indicator
-        WHERE tenant_id = $1 AND active AND (valid_until IS NULL OR valid_until > now())
+        WHERE tenant_id = $1 AND active AND NOT false_positive AND (valid_until IS NULL OR valid_until > now())
           AND ((type = 'sha256' AND value = ANY($2)) OR (type IN ('ipv4', 'ipv6') AND value = ANY($3))
-               OR (type = 'domain' AND value = ANY($4)) OR (type = 'url' AND value = ANY($5)))`,
+               OR (type = 'domain' AND value = ANY($4)) OR (type = 'url' AND value = ANY($5))
+               OR (type = 'cidr' AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS ip(v) WHERE ip.v::inet <<= ti_indicator.value::cidr)))`,
       [tenantId, [...hashes], [...ips], [...domains], [...urls]]);
     if (!inds.length) return out;
+    const allow = await allowedValues(m, tenantId, [...hashes], [...ips], [...domains]);
     const index = new Map<string, any[]>();
+    const cidrs = inds.filter((i) => i.type === 'cidr');
     for (const i of inds) {
       const k = `${i.type === 'ipv6' ? 'ipv4' : i.type}|${i.value}`;
       index.set(k, [...(index.get(k) ?? []), i]);
     }
     for (const { e, c } of perEvent) {
       for (const x of c) {
+        if (allow.covers(x.field, x.value)) continue;
         let hits: any[] = [];
         if (x.field === 'file_hash') hits = index.get(`sha256|${x.value}`) ?? [];
-        else if (x.field === 'destination_ip' || x.field === 'source_ip') hits = index.get(`ipv4|${x.value}`) ?? [];
-        else if (x.field === 'url') hits = index.get(`url|${x.value}`) ?? [];
+        else if (x.field === 'destination_ip' || x.field === 'source_ip') {
+          hits = [...(index.get(`ipv4|${x.value}`) ?? []), ...cidrs.filter((i) => cidrContains(i.value, x.value))];
+        } else if (x.field === 'url') hits = index.get(`url|${x.value}`) ?? [];
         else hits = domainSuffixes(x.value).flatMap((d) => index.get(`domain|${d}`) ?? []);
         for (const ind of hits) {
           const ins = await m.query(
@@ -284,4 +291,32 @@ export class SocPipelineService implements OnModuleDestroy {
     }
     return out;
   }
+}
+
+/**
+ * Active allow-list entries that cover any candidate value (lane ti,
+ * THREAT-INTEL.md 2.1): exact hashes and addresses, CIDR blocks holding an
+ * address, a domain or any of its parents (also for a URL's host).
+ */
+export async function allowedValues(m: EntityManager, tenantId: string, hashes: string[], ips: string[], domains: string[]) {
+  const rows: Array<{ type: string; value: string }> = (hashes.length + ips.length + domains.length) ? await m.query(
+    `SELECT type, value FROM ti_allow WHERE tenant_id = $1 AND removed_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+        AND ((type IN ('sha256', 'sha1', 'md5') AND value = ANY($2)) OR (type IN ('ipv4', 'ipv6') AND value = ANY($3))
+             OR (type = 'domain' AND value = ANY($4))
+             OR (type = 'cidr' AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS ip(v) WHERE ip.v::inet <<= ti_allow.value::cidr)))`,
+    [tenantId, hashes, ips, domains]) : [];
+  const exact = new Set(rows.filter((r) => r.type !== 'cidr').map((r) => r.value));
+  const blocks = rows.filter((r) => r.type === 'cidr').map((r) => r.value);
+  const ip = (v: string) => exact.has(v) || blocks.some((b) => cidrContains(b, v));
+  const dom = (d: string) => domainSuffixes(d).some((s) => exact.has(s));
+  return {
+    size: rows.length,
+    covers(field: string, value: string): boolean {
+      if (field === 'file_hash') return exact.has(value);
+      if (field === 'destination_ip' || field === 'source_ip') return ip(value);
+      if (field === 'domain') return dom(value);
+      if (field === 'url') { const h = urlHost(value); return !!h && dom(h); }
+      return false;
+    },
+  };
 }

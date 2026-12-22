@@ -12,6 +12,8 @@ import {
   FeedFormat, listBundleDirs, OnlineFeed, parseFeed, parseFeedConfig, ParsedFeed, parsePublicKey, readBundleDir,
   sha256hex, VerifiedBundle, verifyBundle,
 } from './feeds';
+import { parseBuiltin } from '../../threat-intel/parsers';
+import { BUILTIN_FEEDS, builtinFeed } from '../../threat-intel/catalogue';
 import { HASH_TYPES, inferType, INDICATOR_TYPES, IndicatorType, normalise, severityFor, urlHost, verdict } from './indicators';
 
 const actorOf = (p: Principal) => p.email ?? p.userId;
@@ -30,7 +32,7 @@ export function tiConfig() {
   };
 }
 
-export interface ImportResult { feed_id: string; import_id: number; status: 'succeeded' | 'failed'; records: number; added: number; updated: number; expired: number; rejected: number; error?: string }
+export interface ImportResult { feed_id: string; import_id: number; status: 'succeeded' | 'failed'; records: number; added: number; updated: number; expired: number; rejected: number; capped?: number; error?: string }
 
 /** Redact an indicator above the caller's TLP clearance. */
 export function redact<T extends { tlp: string; value?: string | null; description?: string | null }>(row: T, clearance: Tlp): T & { withheld: boolean } {
@@ -133,23 +135,33 @@ export class ThreatIntelService implements OnModuleDestroy {
     const imports: any[] = await this.m.query(
       `SELECT DISTINCT ON (feed_id) feed_id, id, mode, source, status, started_at, finished_at, records, added, updated, expired, rejected, error, triggered_by
          FROM ti_feed_import WHERE tenant_id = $1 ORDER BY feed_id, id DESC`, [p.tenantId]);
-    const ids = new Set<string>([...rows.map((r) => r.feed_id), ...cfg.feeds.map((f) => f.id)]);
+    // Lane ti: the built-in feeds (modules/threat-intel/catalogue.ts) are listed whether or not they ran yet.
+    const settings: any[] = await this.m.query(`SELECT feed_id, enabled FROM ti_feed_setting WHERE tenant_id = $1`, [p.tenantId]);
+    const builtinOn = (id: string) => {
+      const b = builtinFeed(id);
+      if (!b) return false;
+      const s = settings.find((x) => x.feed_id === id);
+      return s ? s.enabled === true : b.defaultEnabled && process.env.TI_BUILTIN_FEEDS !== 'off';
+    };
+    const ids = new Set<string>([...rows.map((r) => r.feed_id), ...cfg.feeds.map((f) => f.id), ...BUILTIN_FEEDS.map((f) => f.id)]);
     const now = Date.now();
     const items = [...ids].sort().map((id) => {
       const r = rows.find((x) => x.feed_id === id);
-      const c = cfg.feeds.find((x) => x.id === id);
-      const kind = c ? 'online' : r?.kind ?? 'bundle';
+      const b = builtinFeed(id);
+      const c = cfg.feeds.find((x) => x.id === id) ?? (b && builtinOn(id) ? { id, name: b.name, url: b.url, format: 'builtin', intervalHours: b.intervalHours } : undefined);
+      const kind = c || b ? 'online' : r?.kind ?? 'bundle';
       const interval = c?.intervalHours ?? r?.interval_hours ?? null;
       const ageH = r?.last_success_at ? Math.round(((now - new Date(r.last_success_at).getTime()) / 3600_000) * 10) / 10 : null;
       let state: 'fresh' | 'stale' | 'missing' | 'failing' | 'manual';
       if (kind === 'manual') state = 'manual';
+      else if (b && !builtinOn(id) && !r?.last_success_at) state = 'missing';
       else if (!r?.last_success_at) state = r?.last_status === 'failed' ? 'failing' : 'missing';
       else if (r.last_status === 'failed') state = 'failing';
       else state = interval && ageH !== null && ageH > interval * 2 ? 'stale' : kind === 'bundle' && ageH !== null && ageH > 24 * 14 ? 'stale' : 'fresh';
       const cnt = counts.find((x) => x.source === id);
       return {
-        feed_id: id, name: c?.name ?? r?.name ?? id, kind, format: c?.format ?? r?.format ?? null, url: c?.url ?? r?.url ?? null,
-        configured: !!c, interval_hours: interval, state, age_hours: ageH,
+        feed_id: id, name: c?.name ?? b?.name ?? r?.name ?? id, kind, format: c?.format ?? r?.format ?? null, url: c?.url ?? b?.url ?? r?.url ?? null,
+        configured: !!c, builtin: !!b, enabled: b ? builtinOn(id) : true, licence: b?.licence ?? null, interval_hours: interval, state, age_hours: ageH,
         last_success_at: r?.last_success_at ?? null, last_attempt_at: r?.last_attempt_at ?? null, last_status: r?.last_status ?? null, last_error: r?.last_error ?? null,
         indicators_active: cnt?.active ?? 0, indicators_total: cnt?.total ?? 0,
         last_import: imports.find((i) => i.feed_id === id) ?? null,
@@ -178,7 +190,7 @@ export class ThreatIntelService implements OnModuleDestroy {
     const [cur] = await this.m.query(`SELECT cursor_at, last_run_at, last_error FROM soc_pipeline_cursor WHERE tenant_id = $1 AND pipeline = 'events'`, [p.tenantId]);
     const keys = await this.bundleKeys(p);
     const lagS = cur?.cursor_at ? Math.round((Date.now() - new Date(cur.cursor_at).getTime()) / 1000) : null;
-    const automated = feeds.items.filter((f) => f.kind !== 'manual');
+    const automated = feeds.items.filter((f) => f.kind !== 'manual' && f.enabled);
     return {
       overall: automated.length === 0 ? 'not_configured' : automated.some((f) => f.state === 'failing') ? 'degraded' : automated.some((f) => f.state !== 'fresh') ? 'stale' : 'healthy',
       feeds: { total: feeds.items.length, fresh: feeds.items.filter((f) => f.state === 'fresh').length, stale: feeds.items.filter((f) => f.state === 'stale').length,
@@ -187,7 +199,8 @@ export class ThreatIntelService implements OnModuleDestroy {
       matching: { live: true, last_match: mt.last_match, matches_24h: mt.last_24h, cursor_at: cur?.cursor_at ?? null, lag_seconds: lagS,
         last_run_at: cur?.last_run_at ?? null, last_error: cur?.last_error ?? null, scope: 'server-side, on every agent event: file SHA-256, remote IP, DNS name, URL' },
       online_enabled: feeds.online_enabled, config_errors: feeds.config_errors, trusted_bundle_keys: keys.items.filter((k: any) => !k.revoked_at).length,
-      agent_side_blocking: { available: false, reason: 'Indicators are matched on the server. Publishing indicator hashes to the prevent module as a signed hash set is not built yet.' },
+      agent_side_blocking: { available: true, artefact: 'ARTIFACT_KIND_INDICATOR_SET',
+        detail: 'A signed indicator set is pushed to every agent: prevent blocks hashes, webfilter domains, firewall addresses (audit or managed rules). See GET protection and protection/devices.' },
     };
   }
 
@@ -278,8 +291,9 @@ export class ThreatIntelService implements OnModuleDestroy {
     const out: ImportResult[] = [];
     for (const f of vb.files) {
       out.push(await this.importFile(tenantId, { feedId: f.feed, name: f.name ?? f.feed, kind: 'bundle', format: f.format, url: null, intervalHours: null, mode: 'bundle',
-        source: label, by, data: f.data, defaults: { type: f.type, confidence: f.confidence ?? 60, tlp: f.tlp ?? 'green' }, scope: f.scope ?? 'full',
-        validDays: f.valid_days ?? 90,
+        source: label, by, data: f.data,
+        defaults: { type: f.type, confidence: f.confidence ?? builtinFeed(f.feed)?.confidence ?? 60, tlp: f.tlp ?? (f.format === 'builtin' ? 'clear' : 'green') },
+        scope: f.scope ?? 'full', validDays: f.valid_days ?? builtinFeed(f.feed)?.validDays ?? 90, maxRows: builtinFeed(f.feed)?.maxRows,
         provenance: { bundle: label, file: f.path, file_sha256: f.sha256, manifest_sha256: vb.manifestSha256, bundle_key_id: vb.keyId, publisher: vb.manifest.publisher ?? null, verified: 'ed25519-signed-manifest' } }));
     }
     return out;
@@ -290,6 +304,8 @@ export class ThreatIntelService implements OnModuleDestroy {
     feedId: string; name: string; kind: 'online' | 'bundle'; format: FeedFormat; url: string | null; intervalHours: number | null; mode: 'online' | 'bundle';
     source: string; by: string; data: Buffer | null; error?: string; defaults: { type?: IndicatorType; confidence?: number; tlp?: Tlp };
     scope: 'full' | 'delta'; validDays: number; provenance: Record<string, unknown>;
+    /** Lane ti: at most this many distinct rows are stored; the rest are counted as capped. */
+    maxRows?: number;
   }): Promise<ImportResult> {
     this.importing = true;
     try {
@@ -314,7 +330,7 @@ export class ThreatIntelService implements OnModuleDestroy {
       };
       if (!a.data) return fail(a.error ?? 'no data');
       let parsed: ParsedFeed;
-      try { parsed = parseFeed(a.format, a.data, a.defaults); } catch (err) { return fail((err as Error).message); }
+      try { parsed = a.format === 'builtin' ? parseBuiltin(a.feedId, a.data) : parseFeed(a.format, a.data, a.defaults); } catch (err) { return fail((err as Error).message); }
       try {
         return await this.ds.transaction(async (m) => {
           await bindTenant(m, tenantId);
@@ -361,7 +377,9 @@ export class ThreatIntelService implements OnModuleDestroy {
           // Deduplicate within the file (last row wins).
           const uniq = new Map<string, (typeof parsed.indicators)[number]>();
           for (const i of parsed.indicators) uniq.set(`${i.type}|${i.value}`, i);
-          const list = [...uniq.values()];
+          let list = [...uniq.values()];
+          let capped = 0;
+          if (a.maxRows !== undefined && list.length > a.maxRows) { capped = list.length - a.maxRows; list = list.slice(0, a.maxRows); }
           let added = 0; let updated = 0;
           const defaultUntil = new Date(Date.now() + a.validDays * 86400_000);
           for (let off = 0; off < list.length; off += 1000) {
@@ -384,7 +402,7 @@ export class ThreatIntelService implements OnModuleDestroy {
                ON CONFLICT (tenant_id, type, value, source) DO UPDATE SET confidence = EXCLUDED.confidence, severity = EXCLUDED.severity, tlp = EXCLUDED.tlp,
                  source_ref = EXCLUDED.source_ref, description = EXCLUDED.description, tags = EXCLUDED.tags,
                  campaign_id = coalesce(EXCLUDED.campaign_id, ti_indicator.campaign_id), actor_id = coalesce(EXCLUDED.actor_id, ti_indicator.actor_id),
-                 provenance = EXCLUDED.provenance, valid_until = EXCLUDED.valid_until, last_seen = now(),
+                 provenance = EXCLUDED.provenance, valid_until = EXCLUDED.valid_until, last_seen = now(), listed_at = now(),
                  active = ti_indicator.revoked_at IS NULL, updated_at = now()
                RETURNING (xmax = 0) AS inserted`,
               [tenantId, a.feedId, JSON.stringify(prov), cols.type, cols.value, cols.conf, cols.sev, cols.tlp, cols.ref, cols.desc, cols.tags, cols.camp, cols.act, cols.until]);
@@ -400,12 +418,13 @@ export class ThreatIntelService implements OnModuleDestroy {
           const files = [{ name: a.provenance.file ?? a.source, sha256: a.provenance.file_sha256, bytes: a.data!.length, format: a.format, scope: a.scope,
             reject_reasons: parsed.rejectReasons }];
           await m.query(
-            `UPDATE ti_feed_import SET status = 'succeeded', finished_at = now(), files = $3::jsonb, records = $4, added = $5, updated = $6, expired = $7, rejected = $8
+            `UPDATE ti_feed_import SET status = 'succeeded', finished_at = now(), files = $3::jsonb, records = $4, added = $5, updated = $6, expired = $7, rejected = $8,
+                    capped = $9
               WHERE tenant_id = $1 AND id = $2`,
-            [tenantId, importId, JSON.stringify(files), parsed.indicators.length, added, updated, expired, parsed.rejected]);
+            [tenantId, importId, JSON.stringify(files), parsed.indicators.length, added, updated, expired, parsed.rejected, capped]);
           await m.query(`UPDATE ti_feed SET last_status = 'succeeded', last_error = NULL, last_success_at = now(), last_import_id = $3 WHERE tenant_id = $1 AND feed_id = $2`,
             [tenantId, a.feedId, importId]);
-          return { feed_id: a.feedId, import_id: importId, status: 'succeeded' as const, records: parsed.indicators.length, added, updated, expired, rejected: parsed.rejected };
+          return { feed_id: a.feedId, import_id: importId, status: 'succeeded' as const, records: parsed.indicators.length, added, updated, expired, rejected: parsed.rejected, capped };
         });
       } catch (err) { return fail((err as Error).message); }
     } finally { this.importing = false; }
@@ -519,7 +538,7 @@ export class ThreatIntelService implements OnModuleDestroy {
        VALUES ($1, $2, $3, $4, $5, $6, 'manual', $7, $8, $9, $10, $11::jsonb, now() + ($12::int * interval '1 day'), true)
        ON CONFLICT (tenant_id, type, value, source) DO UPDATE SET confidence = EXCLUDED.confidence, severity = EXCLUDED.severity, tlp = EXCLUDED.tlp,
          description = EXCLUDED.description, tags = EXCLUDED.tags, campaign_id = EXCLUDED.campaign_id, actor_id = EXCLUDED.actor_id, provenance = EXCLUDED.provenance,
-         valid_until = EXCLUDED.valid_until, active = true, revoked_at = NULL, revoked_by = NULL, last_seen = now(), updated_at = now()
+         valid_until = EXCLUDED.valid_until, active = true, revoked_at = NULL, revoked_by = NULL, last_seen = now(), listed_at = now(), updated_at = now()
        RETURNING id, (xmax = 0) AS inserted`,
       [p.tenantId, type, norm!, confidence, severity, tlp, description, tags, campaign, actor,
         JSON.stringify({ feed: 'manual', added_by: actorOf(p), added_at: new Date().toISOString() }), days]);
