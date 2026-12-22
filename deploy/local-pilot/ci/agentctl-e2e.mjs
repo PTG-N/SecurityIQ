@@ -152,10 +152,17 @@ export async function agentctlE2E(ctx) {
   await until('the nohup agent to stop', 60, async () => (sudo(['pgrep', '-f', NOHUP]).ok ? null : true), 1000);
   const startedAt = Date.now();
   if (!sudo(['systemctl', 'start', AGENT_UNIT]).ok || !sudo(['systemctl', 'start', DOG_UNIT]).ok) fail('could not start the systemd units');
-  const online = () => until('a heartbeat from the agent', 180, async () => {
+  // A heartbeat received after `since` (by default now): one from the process
+  // that was just killed must not count, or the next kill can land before the
+  // new process has sent its agent_tamper event.
+  const online = (since = Date.now()) => until('a heartbeat from the restarted agent', 180, async () => {
     const d = await device(admin, dev);
-    return Date.parse(d.heartbeat?.receivedAt ?? 0) > Date.now() - 20000 ? d : null;
+    return Date.parse(d.heartbeat?.receivedAt ?? 0) > since ? d : null;
   });
+  const killedSince = async (iso) => {
+    const { data } = await call('GET', `${G}/tamper?days=1&device_id=${encodeURIComponent(dev)}`, { token: admin });
+    return (data.items ?? []).filter((t) => t.kind === 'agent_killed' && new Date(t.occurred_at).getTime() >= Date.parse(iso)).length;
+  };
   await until('a heartbeat from the agent under systemd', 180, async () => {
     const d = await device(admin, dev);
     return Date.parse(d.heartbeat?.receivedAt ?? 0) > startedAt ? d : null;
@@ -205,14 +212,13 @@ export async function agentctlE2E(ctx) {
     return u && u.version === version && u.state === 'downloaded' ? u : null;
   });
   if (!sudo(['test', '-e', `${STATE}/artifacts/ARTIFACT_KIND_AGENT_BINARY/current`]).ok) fail('no staged binary on the device');
+  const opened = ro.ring_opened_at ?? ro.created_at;
+  const base = await killedSince(opened);
   const k2 = await killAndWait('injected crash 1');
-  await online();
+  await until('injected crash 1 reported', 180, async () => ((await killedSince(opened)) >= base + 1 ? true : null));
   const k3 = await killAndWait('injected crash 2');
+  await until('injected crash 2 reported', 180, async () => ((await killedSince(opened)) >= base + 2 ? true : null));
   await online();
-  await until('both injected crashes reported', 180, async () => {
-    const { data } = await call('GET', `${G}/tamper?days=1&device_id=${encodeURIComponent(dev)}`, { token: admin });
-    return (data.items ?? []).filter((t) => t.kind === 'agent_killed' && t.occurred_at >= ro.ring_opened_at).length >= 2 ? true : null;
-  });
   // The minute sweep may roll it back first; either way the state must be rolled_back.
   const { data: ev } = await call('POST', `${G}/rollouts/evaluate`, { token: admin });
   await until('the rollout to be rolled back', 120, async () => {
