@@ -152,6 +152,11 @@ services:
       # OSV, MSRC, KEV: several GB) only when SIQ_VULN_FEED_ONLINE=true.
       VULN_FEED_BUNDLE_DIR: /vuln-bundles
       VULN_FEED_ONLINE: ${SIQ_VULN_FEED_ONLINE:-false}
+      # Threat intelligence (docs/agent/THREAT-INTEL.md): built-in feed downloads
+      # only when SIQ_TI_FEED_ONLINE=true (CI never fetches a live feed); the
+      # indicator set is republished at most every minute in the pilot.
+      TI_FEED_ONLINE: ${SIQ_TI_FEED_ONLINE:-false}
+      TI_PUBLISH_MIN_MINUTES: "1"
     volumes:
       - ./.state/api:/state/api:ro
       - ./.state/vuln-bundles:/vuln-bundles:ro

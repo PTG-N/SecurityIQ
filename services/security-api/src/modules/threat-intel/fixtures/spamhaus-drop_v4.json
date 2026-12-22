@@ -1,0 +1,4 @@
+{"cidr":"198.51.100.0/24","sblid":"SBL000001","rir":"arin"}
+{"cidr":"203.0.113.0/25","sblid":"SBL000002","rir":"ripencc"}
+{"cidr":"10.0.0.0/7","sblid":"SBL000003","rir":"arin"}
+{"type":"metadata","timestamp":1766048400,"size":3,"records":3,"copyright":"(c) 2026 The Spamhaus Project SLU","terms":"https://www.spamhaus.org/drop/terms/"}

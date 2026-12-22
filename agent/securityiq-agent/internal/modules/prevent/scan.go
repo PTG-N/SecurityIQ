@@ -49,6 +49,8 @@ type Finding struct {
 	Member       string `json:"member,omitempty"`
 	HashAlgo     string `json:"hash_algo,omitempty"` // hash findings: sha256, sha1 or md5
 	MemberSHA256 string `json:"member_sha256,omitempty"`
+	// ThreatIntel is set for indicator-set hash findings (indicators.go).
+	ThreatIntel *tiFinding `json:"threat_intel,omitempty"`
 }
 
 // FileResult is the outcome of scanning one file.
@@ -87,6 +89,9 @@ type Engine struct {
 	Rules    *RuleSet
 	Hashes   *HashSet
 	Versions []string // artefact versions, for reporting
+	// TIErr is why the newest indicator set was refused (the last good one,
+	// if any, is in use); empty when it loaded.
+	TIErr string
 	// AllowPaths are policy allow-list paths (globs or prefixes, matched
 	// like exclusions). Files there are hashed and still flagged by a
 	// block-listed hash, but rules, heuristics and archive expansion are
@@ -350,7 +355,7 @@ func blockFinding(b *blockInfo) Finding {
 	if name == "" {
 		name = "blocklisted hash"
 	}
-	return Finding{Source: "hash", Rule: b.source, Description: name, Severity: b.severity, HashAlgo: b.algo}
+	return Finding{Source: "hash", Rule: b.source, Description: name, Severity: b.severity, HashAlgo: b.algo, ThreatIntel: b.ti}
 }
 
 // collect adds hash and (when rules is true) rule findings for one file or

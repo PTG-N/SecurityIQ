@@ -28,6 +28,7 @@ describe('artefact kinds', () => {
       ARTIFACT_KIND_PATCH_CATALOGUE: 20 * MiB, ARTIFACT_KIND_QUERY_CATALOGUE: 5 * MiB,
       ARTIFACT_KIND_SOFTWARE_PACKAGE: 2 * 1024 * MiB, ARTIFACT_KIND_SOFTWARE_MANIFEST: 64 * 1024,
       ARTIFACT_KIND_HASH_SET: 50 * MiB, ARTIFACT_KIND_WEB_CATEGORIES: 50 * MiB,
+      ARTIFACT_KIND_INDICATOR_SET: 48 * MiB,
     });
     expect(parseArtifactRef('ARTIFACT_KIND_SOFTWARE_PACKAGE', '7zip.7zip-24.08', 'windows', 'amd64'))
       .toEqual({ kind: 'ARTIFACT_KIND_SOFTWARE_PACKAGE', version: '7zip.7zip-24.08', platform: 'windows', arch: 'amd64' });

@@ -33,6 +33,7 @@ export default function ThreatIntelPage() {
         </div>
       )}
       {s?.note && <Notice>{s.note}</Notice>}
+      <Notice>Feeds with licences and health, the allow list, false positives, device-side blocking and matches have their own area: <a className="text-sky-700" href="/threat-intel">Threat Intelligence</a>.</Notice>
       <div role="tablist" aria-label="Threat intelligence views" className="flex gap-1 flex-wrap">
         {VIEWS.map((v) => (
           <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}

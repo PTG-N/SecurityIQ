@@ -169,7 +169,7 @@ func TestPushedSetPolled(t *testing.T) {
 	}
 	n := reads()
 	m.pollPushed()
-	if got := reads() - n; got != len(pushedKinds) {
+	if got := reads() - n; got != len(pushedKinds)+1 { // +1: the indicator set (indicators.go)
 		t.Fatalf("an unchanged poll read %d times, want one probe", got)
 	}
 
@@ -195,7 +195,7 @@ func TestPushedSetPolled(t *testing.T) {
 	}
 	n = reads()
 	m.pollPushed()
-	if got := reads() - n; got != len(pushedKinds) {
+	if got := reads() - n; got != len(pushedKinds)+1 { // +1: the indicator set (indicators.go)
 		t.Fatalf("a failed set was reloaded: %d reads, want one probe", got)
 	}
 

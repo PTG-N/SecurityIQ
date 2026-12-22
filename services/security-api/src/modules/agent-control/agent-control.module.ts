@@ -140,6 +140,8 @@ import { ExperienceService } from './experience/experience.service';
     AgentPolicyService, AgentEventsService, FirewallService,
     // Decision 15 (detect lane): server-side upload scans read the published rule sets.
     ArtifactStore,
+    // Lane ti: the threat-intelligence module publishes the signed indicator set.
+    AgentArtifactReleaseService,
   ],
 })
 export class AgentControlModule {}

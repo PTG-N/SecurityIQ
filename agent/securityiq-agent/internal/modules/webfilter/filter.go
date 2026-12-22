@@ -3,6 +3,7 @@ package webfilter
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/securityiq/agent/internal/tiset"
 	"regexp"
 	"sort"
 	"strings"
@@ -13,6 +14,10 @@ const (
 	ReasonBlockList = "block_list"
 	ReasonCategory  = "category"
 	ReasonCNAME     = "cname"
+	// ReasonThreatIntel: a domain of the pushed indicator set
+	// (THREAT-INTEL.md 3.2); in audit mode the name resolves and the event
+	// says detected.
+	ReasonThreatIntel = "threat_intel"
 )
 
 // CategoriesFormat is the ARTIFACT_KIND_WEB_CATEGORIES body format.
@@ -180,6 +185,8 @@ type verdict struct {
 	reason   string
 	category string
 	match    string
+	audit    bool    // an indicator hit in audit mode: answered normally, reported
+	ti       *tiInfo // set for ReasonThreatIntel
 }
 
 // engine holds one policy's lists and the current categories.
@@ -189,6 +196,7 @@ type engine struct {
 	blocked map[string]bool // blocked category names
 	cats    *categories
 	safe    bool
+	ti      *tiset.Set // indicator set, when its domain layer is active
 }
 
 func (e *engine) decide(name string) verdict {
@@ -207,5 +215,5 @@ func (e *engine) decide(name string) verdict {
 			}
 		}
 	}
-	return verdict{}
+	return e.decideIndicators(name)
 }

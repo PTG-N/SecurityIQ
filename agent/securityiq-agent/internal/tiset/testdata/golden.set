@@ -1,0 +1,10 @@
+securityiq.indicator-set/v1
+{"version":"1.1766052800000","issued_at":"2026-12-18T10:00:00Z","layers":{"hash":{"mode":"block","min_confidence":90},"domain":{"mode":"audit","min_confidence":70},"ip":{"mode":"audit","min_confidence":70}},"counts":{"sha256":1,"md5":1,"domain":1,"ip":2,"allow-sha256":1,"allow-domain":1,"allow-ip":1}}
+sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 95
+md5 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 91
+domain evil.example 80
+ip 203.0.113.7 90
+ip 198.51.100.0/24 95
+allow-sha256 cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+allow-domain ok.evil.example
+allow-ip 198.51.100.9

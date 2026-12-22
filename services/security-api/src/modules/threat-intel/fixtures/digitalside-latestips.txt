@@ -1,0 +1,6 @@
+# DigitalSide Threat-Intel malicious IPs list
+# Updated: 2026-12-18
+# Retention: 7 days
+203.0.113.30
+203.0.113.31
+not.an.ip.example

@@ -1,0 +1,6 @@
+# DigitalSide Threat-Intel malicious domains list
+# Updated: 2026-12-18
+# Retention: 7 days
+malware-drop.example
+cdn.payload-host.test
+bad_domain_with spaces

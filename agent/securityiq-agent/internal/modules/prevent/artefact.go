@@ -20,6 +20,7 @@ import (
 
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/sigkey"
+	"github.com/securityiq/agent/internal/tiset"
 )
 
 // ArtefactFormat is the envelope format identifier.
@@ -283,6 +284,7 @@ type blockInfo struct {
 	severity events.Severity
 	source   string
 	algo     string // sha256, sha1 or md5: which digest matched
+	ti       *tiFinding
 }
 
 // digests holds the hashes of one file or member. sha1 and md5 are only
@@ -355,6 +357,7 @@ type HashSet struct {
 	ignore   map[string]string // rule name -> reason
 	needSHA1 bool
 	needMD5  bool
+	ti       *tiset.Set // threat-intelligence hash layer (indicators.go)
 }
 
 // NewHashSet returns an empty set.
@@ -520,6 +523,10 @@ func (hs *HashSet) LookupDigests(d digests) (allowed bool, blocked *blockInfo) {
 			return true, nil
 		}
 	}
+	tiAllowed, tiBlock := hs.lookupIndicators(d)
+	if tiAllowed {
+		return true, nil
+	}
 	if b, ok := hs.block[d.sha256]; ok {
 		return false, &b
 	}
@@ -532,6 +539,9 @@ func (hs *HashSet) LookupDigests(d digests) (allowed bool, blocked *blockInfo) {
 		if b, ok := hs.block5[d.md5]; ok {
 			return false, &b
 		}
+	}
+	if tiBlock != nil {
+		return false, tiBlock
 	}
 	return false, nil
 }

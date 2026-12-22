@@ -1,0 +1,13 @@
+################################################################
+# ThreatFox IOCs: recent                                       #
+# Last updated: 2026-12-18 09:00:00 UTC                        #
+#                                                              #
+# Terms Of Use: https://abuse.ch/terms-of-use/                 #
+################################################################
+#
+# "first_seen_utc","ioc_id","ioc_value","ioc_type","threat_type","fk_malware","malware_alias","malware_printable","last_seen_utc","confidence_level","reference","tags","anonymous","reporter"
+"2026-12-18 08:00:00", "1600001", "3b9e3f2ca05e7e754bb90a3aeb70db8bcd27dd8a329bd396029acbb34e7fcd5a", "sha256_hash", "payload", "win.agent_tesla", "None", "Agent Tesla", "", "100", "", "None", "0", "example_reporter"
+"2026-12-18 08:01:00", "1600002", "f5a8a594d652d60a49bbff8951ec0e04", "md5_hash", "payload", "win.formbook", "None", "Formbook", "", "75", "", "None", "0", "example_reporter"
+"2026-12-18 08:02:00", "1600003", "192.0.2.60:4444", "ip:port", "botnet_cc", "win.asyncrat", "None", "AsyncRAT", "", "50", "", "None", "0", "example_reporter"
+"2026-12-18 08:03:00", "1600004", "c2.threat-fox.example", "domain", "botnet_cc", "win.remcos", "None", "Remcos", "", "90", "", "None", "0", "example_reporter"
+"2026-12-18 08:04:00", "1600005", "x", "unknown_type", "botnet_cc", "win.remcos", "None", "Remcos", "", "90", "", "None", "0", "example_reporter"

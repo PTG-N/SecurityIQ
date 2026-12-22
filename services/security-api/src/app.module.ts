@@ -40,6 +40,7 @@ import { ScoringModule } from './modules/scoring/scoring.module';
 import { VulnIntelModule } from './modules/vuln-intel/vuln-intel.module';
 import { DetectModule } from './modules/detect/detect.module';
 import { SocModule } from './modules/soc/soc.module';
+import { ThreatIntelModule } from './modules/threat-intel/threat-intel.module';
 import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
 
 @Module({
@@ -90,6 +91,7 @@ import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
     CorrelationModule,
     VulnIntelModule,
     SocModule,
+    ThreatIntelModule,
     VulnMgmtModule,
     ReportingModule,
     AdminModule,

@@ -1,0 +1,6 @@
+# DigitalSide Threat-Intel malicious URLs list
+# Updated: 2026-12-18
+# Retention: 7 days
+http://malware-drop.example/load/stage2.bin
+hxxp://cdn.payload-host[.]test/x.exe
+ftp://not-http.example/file

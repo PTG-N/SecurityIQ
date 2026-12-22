@@ -30,6 +30,7 @@ import (
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/events"
 	"github.com/securityiq/agent/internal/module"
+	"github.com/securityiq/agent/internal/tiset"
 )
 
 // Name is the module name.
@@ -62,6 +63,10 @@ type record struct {
 	AppliedAt  time.Time `json:"applied_at"`
 	GuardUntil time.Time `json:"guard_until,omitempty"`
 	CP         []string  `json:"control_plane"`
+	// TIVersion and TIPrefixes: the indicator set and the addresses this
+	// apply blocked (indicators.go); re-applied exactly as recorded.
+	TIVersion  string   `json:"ti_version,omitempty"`
+	TIPrefixes []string `json:"ti_prefixes,omitempty"`
 }
 
 // Module is the firewall module.
@@ -100,6 +105,9 @@ type Module struct {
 	// suspended: rules removed from the OS by the agent's guard, record
 	// kept (lane agentctl; suspend.go).
 	suspended string
+	tiSet     *tiset.Set
+	tiErr     string
+	tiCache   *tiset.Cache // nil: tiset.Shared
 
 	// Test seams.
 	now        func() time.Time
@@ -150,7 +158,7 @@ func (m *Module) Observes() []events.Type { return []events.Type{events.NetConne
 
 // Observe must not block: it queues the event for the module's goroutine.
 func (m *Module) Observe(e events.Event) {
-	if m.goos == "linux" || e.Network == nil {
+	if e.Network == nil {
 		return
 	}
 	cp := e
@@ -217,6 +225,7 @@ func (m *Module) setHealthLocked() {
 			st, detail = module.Degraded, "rolled back: "+m.rollback+"; "+detail
 		}
 	}
+	detail += m.tiHealthLocked()
 	if len(detail) > 480 {
 		detail = detail[:480]
 	}
@@ -245,6 +254,7 @@ func (m *Module) Start(ctx context.Context, rt module.Runtime) error {
 	} else {
 		m.enf, m.enfErr = m.newEnf(rt.StateDir())
 	}
+	m.loadIndicatorsLocked()
 	m.setHealthLocked()
 	mctx, gen := m.ctx, m.gen
 	m.mu.Unlock()
@@ -491,9 +501,15 @@ func (m *Module) apply(ctx context.Context, p *policy, cmdID string) (string, er
 		return "", errors.New("firewall enforcement is suspended by the agent's guard (" + suspended + ")")
 	}
 	eps, err := m.endpoints(ctx)
+	m.mu.Lock()
+	m.loadIndicatorsLocked()
+	tiSet := m.tiSet
+	m.mu.Unlock()
+	tiPrefixes, tiDropped := indicatorPrefixes(tiSet, eps)
+	tiRec := &record{TIPrefixes: tiPrefixes}
 	if err == nil {
 		eff, _ := effectiveRules(goos, p.Rules)
-		err = checkControlPlane(eff, eps, agent, goos)
+		err = checkControlPlane(withIndicators(tiRec, eff), eps, agent, goos)
 	}
 	if err != nil {
 		m.mu.Lock()
@@ -502,6 +518,7 @@ func (m *Module) apply(ctx context.Context, p *policy, cmdID string) (string, er
 		return "", err
 	}
 	eff, skips := effectiveRules(goos, p.Rules)
+	eff = withIndicators(tiRec, eff)
 	more, err := enf.Apply(ctx, applyInput{P: p, Rules: eff, CP: eps})
 	if err != nil {
 		m.mu.Lock()
@@ -512,7 +529,11 @@ func (m *Module) apply(ctx context.Context, p *policy, cmdID string) (string, er
 	}
 	skips = append(skips, more...)
 	now := m.now().UTC()
-	rec := &record{Section: p.Raw, Hash: p.Hash, CommandID: cmdID, AppliedAt: now, GuardUntil: now.Add(p.Window), CP: epStrings(eps)}
+	rec := &record{Section: p.Raw, Hash: p.Hash, CommandID: cmdID, AppliedAt: now, GuardUntil: now.Add(p.Window), CP: epStrings(eps),
+		TIPrefixes: tiPrefixes}
+	if len(tiPrefixes) > 0 || (tiSet != nil && tiSet.Layers.IP.Block()) {
+		rec.TIVersion = tiSet.Version()
+	}
 	m.mu.Lock()
 	var prev *record
 	if m.applied != nil {
@@ -538,6 +559,9 @@ func (m *Module) apply(ctx context.Context, p *policy, cmdID string) (string, er
 	m.mu.Unlock()
 	detail := fmt.Sprintf("%s rule set sha256:%s applied via %s: %d rules (%d skipped), default inbound %s; automatic rollback if the control plane is unreachable within %s",
 		p.Mode(), short(p.Hash), enf.Method(), len(eff)-len(more), len(skips), p.DefaultInbound(), p.Window)
+	if len(tiPrefixes) > 0 || tiDropped > 0 {
+		detail += fmt.Sprintf("; threat-intelligence indicators %s: %d addresses blocked, %d left out (allow list, control plane or cap)", rec.TIVersion, len(tiPrefixes), tiDropped)
+	}
 	if werr != nil {
 		detail += fmt.Sprintf(" (state not saved: %v; the rule set will not be re-applied after a restart)", werr)
 	}
@@ -631,6 +655,7 @@ func (m *Module) reapply(ctx context.Context, gen uint64, rec *record, err error
 		eps = parseEps(rec.CP) // the endpoints the command protected
 	}
 	eff, skips := effectiveRules(goos, p.Rules)
+	eff = withIndicators(rec, eff)
 	more, err := enf.Apply(ctx, applyInput{P: p, Rules: eff, CP: eps})
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -733,6 +758,7 @@ func (m *Module) rollbackTo(gen uint64, reason string) {
 	nApplied := 0
 	if err == nil && p != nil {
 		eff, skips = effectiveRules(goos, p.Rules)
+		eff = withIndicators(prev, eff)
 		eps := parseEps(prev.CP)
 		if fresh, e := m.endpoints(ctx); e == nil {
 			eps = fresh
@@ -832,8 +858,10 @@ func strOf(v interface{}) string {
 func (m *Module) loops(ctx context.Context) {
 	drift := time.NewTicker(m.driftEvery)
 	status := time.NewTicker(statusEvery)
+	ti := time.NewTicker(tiPoll)
 	defer drift.Stop()
 	defer status.Stop()
+	defer ti.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -847,7 +875,15 @@ func (m *Module) loops(ctx context.Context) {
 			}
 			m.mu.Unlock()
 		case e := <-m.obs:
-			m.simulate(e)
+			m.observeIndicators(e)
+			if m.goos != "linux" {
+				m.simulate(e)
+			}
+		case <-ti.C:
+			m.mu.Lock()
+			m.loadIndicatorsLocked()
+			m.setHealthLocked()
+			m.mu.Unlock()
 		}
 	}
 }
