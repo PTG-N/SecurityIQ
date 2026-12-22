@@ -144,7 +144,7 @@ describeDb('threat intelligence, production (Postgres)', () => {
 
   it('scores, matches CIDR blocks, and honours the allow list and false positives on the server', async () => {
     const rows = await asTenant(tA, async ({ m, ti }) => { await ti.rescore(m, tA); return ti.search(P(tA), { type: 'ipv4', source: 'abusech-sslbl-ip' }); });
-    expect(rows.items.map((r: any) => [r.value, r.score])).toEqual([['198.51.100.20', 81], ['198.51.100.21', 81]]);
+    expect(rows.items.map((r: any) => [r.value, r.score]).sort()).toEqual([['198.51.100.20', 81], ['198.51.100.21', 81]]);
 
     await asTenant(tA, ({ ti }) => ti.addAllow(P(tA), { value: '198.51.100.20', reason: 'our partner gateway (spec)' }));
     await asTenant(tA, ({ ti }) => rejects(ti.addAllow(P(tA), { value: '198.51.100.20', reason: 'duplicate entry for spec' }), /already/));
