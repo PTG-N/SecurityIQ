@@ -1,6 +1,7 @@
 package webfilter
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func TestIndicatorDomainsBlockAuditAllow(t *testing.T) {
 			t.Fatalf("%s blocked", n)
 		}
 	}
-	if h := e.m.Health(); h.State != module.Healthy || !contains(h.Detail, "indicators:7.1") {
+	if h := e.m.Health(); h.State != module.Healthy || !strings.Contains(h.Detail, "indicators:7.1") {
 		t.Fatalf("health %+v", h)
 	}
 }
@@ -56,15 +57,6 @@ func TestIndicatorDomainsAudit(t *testing.T) {
 	if inv := e.rt.Invalid(); len(inv) > 0 {
 		t.Fatal(inv)
 	}
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
 }
 
 func TestIndicatorSetInstalledReloadsWebfilter(t *testing.T) {
