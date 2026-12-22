@@ -1,3 +1,8 @@
+/**
+ * Lane agentctl: guardrails, fleet control and tamper alerts
+ * (docs/agent/AGENT-CONTROL-GUARDRAILS.md); proven end to end by
+ * deploy/local-pilot/ci/agentctl-e2e.mjs.
+ */
 import { Global, Module } from '@nestjs/common';
 import { AlertsModule } from '../alerts/alerts.module';
 import { AgentControlModule } from '../agent-control/agent-control.module';

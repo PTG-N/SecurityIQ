@@ -1,7 +1,8 @@
 /**
  * Lane agentctl: console client for api/v1/agent-guard
  * (docs/agent/AGENT-CONTROL-GUARDRAILS.md). The server is the authority for
- * every rule and limit; these are thin calls.
+ * every rule and limit; these are thin calls. The local-pilot e2e
+ * (deploy/local-pilot/ci/agentctl-e2e.mjs) exercises the same routes.
  */
 import { api } from './api';
 
