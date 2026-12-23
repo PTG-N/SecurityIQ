@@ -5,7 +5,9 @@
 # starts that unit, and it is the only thing allowed to write /usr/bin.
 [Unit]
 Description=Apply a staged SecurityIQ agent update
-ConditionPathExists=/var/lib/securityiq/artifacts/ARTIFACT_KIND_AGENT_BINARY/current
+# A staged binary, or (lane agentctl) a rollback request: either triggers ("|").
+ConditionPathExists=|/var/lib/securityiq/artifacts/ARTIFACT_KIND_AGENT_BINARY/current
+ConditionPathExists=|/var/lib/securityiq/update/rollback-request.json
 ConditionPathExists=/var/lib/securityiq/controlplane.json
 
 [Service]

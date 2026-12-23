@@ -25,7 +25,9 @@ export type AgentCommandType =
   | 'SCAN_DEVICE'
   | 'ASSESS_PATCHES'
   | 'COLLECT_CONTAINER_IMAGES'
-  | 'APPLY_DLP_POLICY' | 'REMOVE_DLP_POLICY';
+  | 'APPLY_DLP_POLICY' | 'REMOVE_DLP_POLICY'
+  // Lane agentctl (docs/agent/AGENT-CONTROL-GUARDRAILS.md): module agentctl.
+  | 'SET_SAFE_MODE' | 'RESET_CIRCUIT_BREAKER' | 'ROLLBACK_AGENT_UPDATE' | 'SET_UNINSTALL_CODE';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -74,16 +76,19 @@ const p = (name: string, kind: ParamKind, required: boolean): AgentParamSpec => 
 
 export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec> = {
   TERMINATE_PROCESS: { type: 'TERMINATE_PROCESS', needsApproval: true, reversible: false,
-    params: [p('pid', 'pid', true), p('processName', 'process_name', true)] },
+    params: [p('pid', 'pid', true), p('processName', 'process_name', true), p('guardOverride', 'catalog_id', false)] },
   // expiresAt (optional): the block lifts itself at that time (decision 1).
   BLOCK_PROCESS: { type: 'BLOCK_PROCESS', needsApproval: true, reversible: true, reversedBy: 'UNBLOCK_PROCESS',
-    params: [p('processName', 'process_name', true), p('expiresAt', 'unix_time', false)] },
+    params: [p('processName', 'process_name', true), p('expiresAt', 'unix_time', false), p('guardOverride', 'catalog_id', false)] },
   QUARANTINE_FILE: { type: 'QUARANTINE_FILE', needsApproval: true, reversible: true, reversedBy: 'RESTORE_FILE',
-    params: [p('path', 'local_abs_path', true), p('sha256', 'sha256', false)] },
+    params: [p('path', 'local_abs_path', true), p('sha256', 'sha256', false), p('guardOverride', 'catalog_id', false)] },
   BLOCK_HASH: { type: 'BLOCK_HASH', needsApproval: true, reversible: true, reversedBy: 'UNBLOCK_HASH',
-    params: [p('sha256', 'sha256', true), p('expiresAt', 'unix_time', false)] },
+    params: [p('sha256', 'sha256', true), p('expiresAt', 'unix_time', false), p('guardOverride', 'catalog_id', false)] },
+  // guardOverride (optional, the five above and APPLY_FIREWALL_POLICY): an
+  // approved two-person override of a protected-asset guardrail, added only
+  // by the agent-guard command guard after the approval matched (lane agentctl).
   ISOLATE_ENDPOINT: { type: 'ISOLATE_ENDPOINT', needsApproval: true, reversible: true, reversedBy: 'RELEASE_ISOLATION',
-    params: [] },
+    params: [p('guardOverride', 'catalog_id', false)] },
 
   UNBLOCK_PROCESS: { type: 'UNBLOCK_PROCESS', needsApproval: true, reversible: false,
     params: [p('processName', 'process_name', true)] },
@@ -142,7 +147,7 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   // approval at the agent; the firewall rollout requires a second person
   // for more than one device, and the generic command route refuses both.
   APPLY_FIREWALL_POLICY: { type: 'APPLY_FIREWALL_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_FIREWALL_POLICY',
-    params: [p('policySha256', 'sha256', true)] },
+    params: [p('policySha256', 'sha256', true), p('guardOverride', 'catalog_id', false)] },
   REMOVE_FIREWALL_POLICY: { type: 'REMOVE_FIREWALL_POLICY', needsApproval: false, reversible: false, params: [] },
 
   // Decision 15 (docs/agent/scope/netdata.md): arm endpoint-DLP blocking for
@@ -170,7 +175,24 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   // Linux). scanId is the container scan key; no path or image name is sent.
   COLLECT_CONTAINER_IMAGES: { type: 'COLLECT_CONTAINER_IMAGES', needsApproval: false, reversible: false,
     params: [p('scanId', 'catalog_id', true)] },
+  // Lane agentctl (docs/agent/AGENT-CONTROL-GUARDRAILS.md). No approval at
+  // the agent; issued only by the agent-guard module (safe mode needs a
+  // second person beyond one device: blast radius).
+  SET_SAFE_MODE: { type: 'SET_SAFE_MODE', needsApproval: false, reversible: true, reversedBy: 'SET_SAFE_MODE',
+    params: [p('state', 'catalog_id', true), p('reason', 'display_text', true)] },
+  RESET_CIRCUIT_BREAKER: { type: 'RESET_CIRCUIT_BREAKER', needsApproval: false, reversible: false,
+    params: [p('module', 'catalog_id', true)] },
+  ROLLBACK_AGENT_UPDATE: { type: 'ROLLBACK_AGENT_UPDATE', needsApproval: false, reversible: false,
+    params: [p('version', 'catalog_id', true), p('sha256', 'sha256', true)] },
+  SET_UNINSTALL_CODE: { type: 'SET_UNINSTALL_CODE', needsApproval: false, reversible: false,
+    params: [p('codeVerifier', 'sha256', true), p('generation', 'catalog_id', true)] },
 };
+
+/** Lane agentctl: issued only by the agent-guard module, never on the generic command route. */
+export const AGENTCTL_ONLY_COMMANDS: AgentCommandType[] = ['SET_SAFE_MODE', 'RESET_CIRCUIT_BREAKER', 'ROLLBACK_AGENT_UPDATE', 'SET_UNINSTALL_CODE'];
+
+/** Decision 15-style mirror of Go command.SafeModeStates. */
+export const SAFE_MODE_STATES = ['on', 'off'] as const;
 
 /** Issued only by the remote-assistance service (assist.service.ts), never on the generic command route. */
 export const ASSIST_ONLY_COMMANDS: AgentCommandType[] = ['START_ASSIST_SESSION', 'END_ASSIST_SESSION'];

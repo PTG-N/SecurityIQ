@@ -112,7 +112,37 @@ const (
 	// CVE matching (decision 15; docs/agent/CONTRACTS.md "Container image
 	// inventory"). Read-only: no daemon is contacted, nothing is run.
 	CollectContainerImages Type = "COLLECT_CONTAINER_IMAGES"
+
+	// Agent control and guardrails (lane agentctl,
+	// docs/agent/AGENT-CONTROL-GUARDRAILS.md). Owned by the core-registered
+	// agentctl module (internal/guard).
+	//
+	// SetSafeMode turns monitoring-only safe mode on or off for this device
+	// (state "on" | "off"). It only ever removes enforcement (isolation in
+	// force is kept), so no approval at the agent.
+	SetSafeMode Type = "SET_SAFE_MODE"
+	// ResetCircuitBreaker returns a module tripped to audit-only by a
+	// circuit breaker to enforcing ("all" for every tripped module). A
+	// breaker never recovers by itself.
+	ResetCircuitBreaker Type = "RESET_CIRCUIT_BREAKER"
+	// RollbackAgentUpdate refuses one staged or installed agent binary
+	// (version and SHA-256): the staged copy is removed and rejected, an
+	// installed one is replaced by the binary this device ran before it. It
+	// never installs an older release from the server (SR-07).
+	RollbackAgentUpdate Type = "ROLLBACK_AGENT_UPDATE"
+	// SetUninstallCode stores the verifier of this device's offline
+	// break-glass uninstall code (PBKDF2, never the code) and its generation.
+	SetUninstallCode Type = "SET_UNINSTALL_CODE"
 )
+
+// SafeModeStates are the SET_SAFE_MODE states.
+var SafeModeStates = []string{"on", "off"}
+
+// GuardOverrideParam is the optional parameter that carries a two-person
+// override of a protected-asset guardrail (AGENT-CONTROL-GUARDRAILS.md C.2).
+// The control plane adds it only after the override was approved; the
+// agent's guard refuses the protected command without it.
+const GuardOverrideParam = "guardOverride"
 
 // ParamKind constrains a parameter value.
 type ParamKind string
@@ -176,16 +206,19 @@ type Spec struct {
 
 var catalogue = map[Type]Spec{
 	TerminateProcess: {Type: TerminateProcess, NeedsApproval: true,
-		Params: []Param{{"pid", KindPID, true}, {"processName", KindName, true}}},
+		Params: []Param{{"pid", KindPID, true}, {"processName", KindName, true}, {"guardOverride", KindCatalogID, false}}},
 	// expiresAt (optional): the block lifts itself at that time, so a block
 	// set during an investigation cannot outlive it by accident. Decision 1.
 	BlockProcess: {Type: BlockProcess, NeedsApproval: true, Reversible: true, ReversedBy: UnblockProcess,
-		Params: []Param{{"processName", KindName, true}, {"expiresAt", KindUnixTime, false}}},
+		Params: []Param{{"processName", KindName, true}, {"expiresAt", KindUnixTime, false}, {"guardOverride", KindCatalogID, false}}},
 	QuarantineFile: {Type: QuarantineFile, NeedsApproval: true, Reversible: true, ReversedBy: RestoreFile,
-		Params: []Param{{"path", KindLocalPath, true}, {"sha256", KindSHA256, false}}},
+		Params: []Param{{"path", KindLocalPath, true}, {"sha256", KindSHA256, false}, {"guardOverride", KindCatalogID, false}}},
 	BlockHash: {Type: BlockHash, NeedsApproval: true, Reversible: true, ReversedBy: UnblockHash,
-		Params: []Param{{"sha256", KindSHA256, true}, {"expiresAt", KindUnixTime, false}}},
-	IsolateEndpoint: {Type: IsolateEndpoint, NeedsApproval: true, Reversible: true, ReversedBy: ReleaseIsolation},
+		Params: []Param{{"sha256", KindSHA256, true}, {"expiresAt", KindUnixTime, false}, {"guardOverride", KindCatalogID, false}}},
+	// guardOverride (optional, all five above): a two-person override of a
+	// protected-asset guardrail; see GuardOverrideParam.
+	IsolateEndpoint: {Type: IsolateEndpoint, NeedsApproval: true, Reversible: true, ReversedBy: ReleaseIsolation,
+		Params: []Param{{"guardOverride", KindCatalogID, false}}},
 
 	UnblockProcess:   {Type: UnblockProcess, NeedsApproval: true, Params: []Param{{"processName", KindName, true}}},
 	RestoreFile:      {Type: RestoreFile, NeedsApproval: true, Params: []Param{{"quarantineId", KindCatalogID, true}}},
@@ -244,7 +277,8 @@ var catalogue = map[Type]Spec{
 	// command. No decision-gate approval at the agent: the control plane
 	// requires a second person for rollouts to more than one device
 	// (docs/agent/HOST-FIREWALL.md section 8).
-	ApplyFirewallPolicy:  {Type: ApplyFirewallPolicy, Reversible: true, ReversedBy: RemoveFirewallPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
+	ApplyFirewallPolicy: {Type: ApplyFirewallPolicy, Reversible: true, ReversedBy: RemoveFirewallPolicy,
+		Params: []Param{{"policySha256", KindSHA256, true}, {"guardOverride", KindCatalogID, false}}},
 	RemoveFirewallPolicy: {Type: RemoveFirewallPolicy},
 	ApplyDLPPolicy:       {Type: ApplyDLPPolicy, Reversible: true, ReversedBy: RemoveDLPPolicy, Params: []Param{{"policySha256", KindSHA256, true}}},
 	RemoveDLPPolicy:      {Type: RemoveDLPPolicy},
@@ -270,6 +304,19 @@ var catalogue = map[Type]Spec{
 	// ever sent: the module reads its fixed store locations. No approval:
 	// read-only, like SCAN_PATH.
 	CollectContainerImages: {Type: CollectContainerImages, Params: []Param{{"scanId", KindCatalogID, true}}},
+
+	// Agent control and guardrails (lane agentctl). None needs approval at
+	// the agent: safe mode and a breaker reset change only the agent's own
+	// enforcement switches (safe mode only ever removes enforcement), a
+	// rollback only refuses a binary, and the code verifier is agent state.
+	// The control plane requires a second person for safe mode on more than
+	// one device (blast radius) and issues the other three itself.
+	SetSafeMode: {Type: SetSafeMode, Reversible: true, ReversedBy: SetSafeMode,
+		Params: []Param{{"state", KindCatalogID, true}, {"reason", KindDisplayText, true}}},
+	ResetCircuitBreaker: {Type: ResetCircuitBreaker, Params: []Param{{"module", KindCatalogID, true}}},
+	RollbackAgentUpdate: {Type: RollbackAgentUpdate, Params: []Param{{"version", KindCatalogID, true}, {"sha256", KindSHA256, true}}},
+	SetUninstallCode: {Type: SetUninstallCode,
+		Params: []Param{{"codeVerifier", KindSHA256, true}, {"generation", KindCatalogID, true}}},
 }
 
 // ScanScopes are the SCAN_DEVICE scopes (decision 15).

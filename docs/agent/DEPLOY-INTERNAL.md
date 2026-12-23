@@ -639,6 +639,26 @@ security product is impaired.
 | Ubuntu | `sudo apt-get remove securityiq-agent` | `sudo apt-get purge securityiq-agent` |
 | RHEL 9 | `sudo dnf remove securityiq-agent` | then `sudo rm -rf /etc/securityiq /var/lib/securityiq` |
 
+- [ ] **Uninstall protection (lane agentctl, `AGENT-CONTROL-GUARDRAILS.md`
+      A.3).** An enrolled agent refuses removal without an **uninstall
+      token** for that device: Agent Fleet → Guardrails → request
+      "Uninstall / stop token" (one person, `endpoint:agent_manage`),
+      approved by another (`response:approve`); copy the token (valid 15 min
+      to 24 h) into a root/SYSTEM-only file on the device. Then:
+      Windows `msiexec /x … UNINSTALL_TOKEN_FILE=C:\path\siq.token`
+      (Intune: `uninstall.token` next to `uninstall.ps1`); Linux
+      `sudo SECURITYIQ_UNINSTALL_TOKEN_FILE=/root/siq.token apt-get remove securityiq-agent`
+      (or `dnf remove`, `install.sh --uninstall`). Without a valid token the
+      package transaction fails with the reason and the attempt is reported
+      (`agent_tamper uninstall_refused`). A device that cannot reach the
+      console: request "Offline break-glass code" (two people), read the
+      20-character code to the person at the device and use
+      `UNINSTALL_CODE=…` / `SECURITYIQ_UNINSTALL_CODE=…` instead; each code
+      works once. Mass decommissioning: turn uninstall protection off for the
+      tenant (Guardrails → settings `uninstall_protection: false`), then
+      back on. Upgrades never need a token. Check a token on the device with
+      `securityiq-agent authorize-uninstall --token-file <file> --purpose stop`
+      (exit 0 allows, 4 refuses).
 - [ ] **Isolated device:** release isolation from the console **before**
       uninstalling. See section 14a: uninstalling does **not** release it.
 - [ ] **Roll back to an older version:** downgrades are refused. Uninstall

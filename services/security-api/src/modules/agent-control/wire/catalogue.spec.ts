@@ -4,11 +4,11 @@ import { ACTION_CATALOGUE } from '../../response/action-catalogue';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_CONDITIONALLY_GATED, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, GATED_OPERATION_MODULE,
   HIGH_IMPACT_REMEDIATIONS, LONG_RUNNING_DEADLINE_SECONDS, commandNeedsApproval, formatConfigItems, parseConfigItems,
-  ROLLOUT_ONLY_COMMANDS, ASSIST_ONLY_COMMANDS, SCAN_DEVICE_SCOPES, checkDisplayText, toAgentParams, validateAgentParams,
+  ROLLOUT_ONLY_COMMANDS, ASSIST_ONLY_COMMANDS, AGENTCTL_ONLY_COMMANDS, SAFE_MODE_STATES, SCAN_DEVICE_SCOPES, checkDisplayText, toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
 import {
-  ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_AGENT_COMMAND_TYPES_ITOPS, ALL_RESPONSE_ACTION_TYPES_D2,
+  AGENTCTL_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_AGENTCTL, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_AGENT_COMMAND_TYPES_ITOPS, ALL_RESPONSE_ACTION_TYPES_D2,
   ASSIST_COMMAND_TYPES, DLP_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, ITOPS_COMMAND_TYPES, SCAN_DEVICE_COMMAND_TYPES, checkValues,
 } from './check-values';
 
@@ -191,7 +191,8 @@ describe('configuration enforcement commands (batch F3)', () => {
 
 describe('host firewall commands (decision 14, batch F2)', () => {
   it('APPLY_FIREWALL_POLICY takes exactly the section hash; neither needs approval or is a response action', () => {
-    expect(AGENT_COMMAND_CATALOGUE.APPLY_FIREWALL_POLICY.params).toEqual([{ name: 'policySha256', kind: 'sha256', required: true }]);
+    expect(AGENT_COMMAND_CATALOGUE.APPLY_FIREWALL_POLICY.params).toEqual([{ name: 'policySha256', kind: 'sha256', required: true },
+      { name: 'guardOverride', kind: 'catalog_id', required: false }]);
     expect(AGENT_COMMAND_CATALOGUE.REMOVE_FIREWALL_POLICY.params).toEqual([]);
     for (const t of ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY'] as const) {
       expect(AGENT_COMMAND_CATALOGUE[t].needsApproval).toBe(false);
@@ -212,9 +213,9 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(checkValues(def)).toEqual(['TERMINATE_PROCESS', 'APPLY_DNS_FILTER', 'SOME_OTHER_LANE']);
     expect(checkValues("CHECK (type IN ('A_B', 'C'))")).toEqual(['A_B', 'C']);
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
-    // 1736064000000 listed every type known then; 1736095000000 lists every catalogue type.
+    // 1736064000000 listed every type known then; 1736099000000 (agentctl) lists every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('APPLY_DLP_POLICY');
-    expect([...ALL_AGENT_COMMAND_TYPES_DLP].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES_AGENTCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
 
   it('DLP commands (decision 15): only the section hash, rollout only', () => {
@@ -230,11 +231,33 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(ALL_AGENT_COMMAND_TYPES_D2).toEqual(expect.arrayContaining(ASSIST_COMMAND_TYPES));
     expect(ALL_AGENT_COMMAND_TYPES_D2).not.toContain('APPLY_DLP_POLICY');
     // Decision 15: 1736091000000 (detect) adds SCAN_DEVICE, 1736093000000 (itops) ASSESS_PATCHES, 1736095000000 (netdata)
-    // the DLP commands and lists every catalogue type.
-    expect([...ALL_AGENT_COMMAND_TYPES_DLP].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    // the DLP commands; 1736099000000 (agentctl) lists every catalogue type.
+    expect([...ALL_AGENT_COMMAND_TYPES_AGENTCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
     expect(ALL_AGENT_COMMAND_TYPES_DLP).toEqual(expect.arrayContaining([...SCAN_DEVICE_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES]));
     expect([...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES]).not.toContain('ASSESS_PATCHES');
     expect(ALL_AGENT_COMMAND_TYPES_ITOPS).not.toContain('APPLY_DLP_POLICY');
+  });
+});
+
+describe('agent control commands (lane agentctl)', () => {
+  it('four commands, no approval, agent-guard only; guardOverride optional on protected-asset types', () => {
+    expect(AGENTCTL_COMMAND_TYPES).toEqual(AGENTCTL_ONLY_COMMANDS);
+    for (const t of AGENTCTL_ONLY_COMMANDS) {
+      expect(AGENT_COMMAND_CATALOGUE[t].needsApproval).toBe(false);
+      expect(AGENT_RESPONSE_ACTIONS).not.toContain(t);
+      expect(AGENT_GATED_OPERATIONS).not.toContain(t);
+    }
+    expect(validateAgentParams('SET_SAFE_MODE', { state: 'on', reason: 'Investigating INC0012345' })).toEqual([]);
+    expect(validateAgentParams('SET_SAFE_MODE', { state: 'on' })).toEqual(['missing parameter "reason"']);
+    expect(validateAgentParams('RESET_CIRCUIT_BREAKER', { module: 'all' })).toEqual([]);
+    expect(validateAgentParams('ROLLBACK_AGENT_UPDATE', { version: '2026.12.18.1', sha256: 'ab'.repeat(32) })).toEqual([]);
+    expect(validateAgentParams('SET_UNINSTALL_CODE', { codeVerifier: 'ab'.repeat(32), generation: 'g1' })).toEqual([]);
+    expect(validateAgentParams('SET_UNINSTALL_CODE', { codeVerifier: 'ab'.repeat(32), generation: 'g1', code: 'x' }))
+      .toEqual(['undeclared parameter "code"']);
+    for (const t of ['TERMINATE_PROCESS', 'BLOCK_PROCESS', 'BLOCK_HASH', 'QUARANTINE_FILE', 'ISOLATE_ENDPOINT', 'APPLY_FIREWALL_POLICY'] as const) {
+      expect(AGENT_COMMAND_CATALOGUE[t].params).toContainEqual({ name: 'guardOverride', kind: 'catalog_id', required: false });
+    }
+    expect([...SAFE_MODE_STATES]).toEqual(['on', 'off']);
   });
 });
 
@@ -264,9 +287,9 @@ describe('remote assistance commands (decision 14 D2)', () => {
   ])('display_text %j -> %s', (reason, ok) => {
     expect(checkDisplayText(reason) === null).toBe(ok);
     // 1736064000000 listed every type known then; 1736093000000 (itops) every type known then,
-    // and 1736095000000 (DLP) every catalogue type.
+    // 1736095000000 (DLP) every type known then, and 1736099000000 (agentctl) every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('ASSESS_PATCHES');
-    expect([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES, ...AGENTCTL_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
 });
 

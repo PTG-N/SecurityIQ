@@ -25,6 +25,7 @@ import { AUTO_QUARANTINE_ITEM_SQL, OPEN_OR_DONE_RESTORE_SQL } from './wire/auto-
 import { NEWER_SAME_COMMAND_SQL, OPEN_OR_DONE_REVERSAL_SQL, REVERSAL_TYPES, SUPERSEDED_BY_KEY, planReversal } from './wire/reversal';
 import { WireCommand, signCommand, toWireCommand } from './wire/command-wire';
 import { TARGET_POLICY_SQL } from './wire/policy-target';
+import { AGENT_COMMAND_GUARD, CommandGuard, GuardRefusedError } from './wire/guard-hooks';
 import { checkExceptionExpiry, maxExceptionHours } from './device-control/device-control-wire';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_GATED_OPERATIONS, commandNeedsApproval, AGENT_RESPONSE_ACTIONS, AgentCommandType, GATED_OPERATION_MODULE,
@@ -140,6 +141,9 @@ export class AgentCommandService {
     @Optional() private readonly artifacts?: ArtifactStore,
     @Optional() private readonly settings?: AgentTenantSettingsService,
     @Optional() private readonly catalog?: AgentSoftwareCatalogService,
+    // Lane agentctl: guardrails (kill switches, safe mode, protected
+    // assets, rate limits, blast radius); absent without the agent-guard module.
+    @Optional() @Inject(AGENT_COMMAND_GUARD) private readonly guard?: CommandGuard,
   ) {}
 
   /**
@@ -230,6 +234,24 @@ export class AgentCommandService {
       if (!this.artifacts || !(await softwarePackageAvailable(this.artifacts, params.softwareId, agent.platform, maxSize))) {
         throw new CommandRefusedError(`No approved software package '${params.softwareId}' is available for ${agent.platform}.`);
       }
+    }
+
+    // Lane agentctl: guardrails decide last, before anything is signed or
+    // an approval is spent. A refusal is a CommandRefusedError naming the rule.
+    if (this.guard) {
+      try {
+        const extra = await this.guard.check(manager, { tenantId, deviceId, type, params, actor: input.actor });
+        if (extra?.addParams) {
+          Object.assign(params, extra.addParams);
+          const again = validateAgentParams(type, params, agent.platform);
+          if (again.length) throw new CommandRefusedError(`Invalid parameters for ${type}: ${again.join('; ')}.`);
+        }
+      } catch (err) {
+        if (err instanceof GuardRefusedError) throw new CommandRefusedError(err.message);
+        throw err;
+      }
+    } else if (params.guardOverride !== undefined) {
+      throw new CommandRefusedError('guardOverride is added only by the agent-guard module.');
     }
 
     // SR-22: signed by THIS device's key. A command signed by the old key

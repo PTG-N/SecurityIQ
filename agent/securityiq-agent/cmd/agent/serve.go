@@ -17,6 +17,7 @@ import (
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/config"
 	"github.com/securityiq/agent/internal/controlplane"
+	"github.com/securityiq/agent/internal/guard"
 	"github.com/securityiq/agent/internal/module"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/posture"
@@ -30,8 +31,11 @@ import (
 // Started by the Windows service control manager it runs as a service
 // (service_windows.go); everywhere else SIGINT/SIGTERM stop it.
 func serve(cfg config.Config, caFile string) {
-	run := func(ctx context.Context) error { return serveContext(ctx, cfg, caFile) }
+	run := func(ctx context.Context) error { return serveContext(ctx, cfg, caFile, true) }
 	if handled, err := runIfService(cfg.StateDir, run); handled {
+		if errors.Is(err, agent.ErrRestart) {
+			os.Exit(agent.ExitRestart) // non-crash failure: the recovery actions and the watchdog start it again
+		}
 		if err != nil {
 			fatal("%v", err)
 		}
@@ -39,13 +43,18 @@ func serve(cfg config.Config, caFile string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx); err != nil {
+	if err := serveContext(ctx, cfg, caFile, false); err != nil {
+		if errors.Is(err, agent.ErrRestart) {
+			fmt.Fprintln(os.Stderr, "securityiq-agent: exiting for a planned restart (a module was turned on by policy)")
+			os.Exit(agent.ExitRestart)
+		}
 		fatal("%v", err)
 	}
 }
 
-// serveContext runs the agent until ctx is cancelled.
-func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
+// serveContext runs the agent until ctx is cancelled. asService: started by
+// the Windows SCM (systemd is detected from the environment).
+func serveContext(ctx context.Context, cfg config.Config, caFile string, asService bool) error {
 	roots, err := loadRoots(caFile, cfg.InsecureTLS)
 	if err != nil {
 		return err
@@ -92,7 +101,16 @@ func serveContext(ctx context.Context, cfg config.Config, caFile string) error {
 		}
 	}
 
+	// Lane agentctl: under a service manager the guard reports unplanned
+	// stops and restarts the watchdog service.
+	var svc guard.ServiceControl
+	agentUnit, watchdogUnit := "", ""
+	if supervised(asService) {
+		svc, agentUnit, watchdogUnit = guardService(), defaultAgentUnit(), defaultWatchdogUnit()
+	}
 	a, err = agent.New(agent.Config{
+		GuardFiles: append([]string{caFile}, guardFiles...),
+		Service:    svc, AgentUnit: agentUnit, WatchdogUnit: watchdogUnit,
 		OnStarted:       notifyReady,
 		ServerURL:       cfg.ServerURL,
 		StateDir:        cfg.StateDir,

@@ -26,6 +26,12 @@ type Registry struct {
 	// quarantiner is the module implementing QuarantineProvider, if any.
 	quarantiner string
 	log         *log.Logger
+	// disabled holds modules turned off by policy (agentctl.modules):
+	// StartAll skips them and they report Disabled.
+	disabled map[string]string
+	// OnPanic, when set, is told the module whose call panicked (the
+	// guard's crash circuit breaker). Set before StartAll; must not block.
+	OnPanic func(module string)
 }
 
 // NewRegistry returns an empty registry.
@@ -38,8 +44,69 @@ func NewRegistry(logger *log.Logger) *Registry {
 		handlers: map[command.Type]string{},
 		status:   map[string]Health{},
 		watchers: map[events.Type][]string{},
+		disabled: map[string]string{},
 		log:      logger,
 	}
+}
+
+// SetDisabled marks modules that StartAll must not start (turned off by
+// policy before start). Modules not in the catalogue of registered names are
+// ignored.
+func (r *Registry) SetDisabled(names map[string]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, reason := range names {
+		if _, ok := r.modules[name]; ok {
+			r.disabled[name] = reason
+			r.status[name] = Health{State: Disabled, Detail: reason, Since: time.Now().UTC()}
+		}
+	}
+}
+
+// Disable stops a running module and marks it Disabled; its commands are
+// answered unsupported and observers no longer see events. Starting it
+// again needs a new process (modules start once). Idempotent.
+func (r *Registry) Disable(ctx context.Context, name, reason string) error {
+	m := r.get(name)
+	if m == nil {
+		return fmt.Errorf("no module %q", name)
+	}
+	r.mu.Lock()
+	_, already := r.disabled[name]
+	prev, hadStatus := r.status[name]
+	r.disabled[name] = reason
+	r.mu.Unlock()
+	r.setStatus(name, Disabled, reason)
+	if already || (hadStatus && (prev.State == Unsupported || prev.State == Failed)) {
+		return nil
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return r.guard(name, func() error { return m.Stop(stopCtx) })
+}
+
+// IsDisabled reports whether a module was turned off by policy.
+func (r *Registry) IsDisabled(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.disabled[name]
+	return ok
+}
+
+// CanSuspend reports whether the module implements EnforcementSuspender.
+func (r *Registry) CanSuspend(name string) bool {
+	_, ok := r.get(name).(EnforcementSuspender)
+	return ok
+}
+
+// SuspendEnforcement calls the module's EnforcementSuspender, guarded
+// against panics. A module without one returns an error.
+func (r *Registry) SuspendEnforcement(name string, suspend bool, reason string) error {
+	s, ok := r.get(name).(EnforcementSuspender)
+	if !ok {
+		return fmt.Errorf("module %q cannot suspend its enforcement", name)
+	}
+	return r.guard(name, func() error { return s.SuspendEnforcement(suspend, reason) })
 }
 
 // Register adds a module. It fails on a duplicate name, a command type owned
@@ -155,6 +222,9 @@ func (r *Registry) StartAll(ctx context.Context, rtFor func(Module) Runtime) {
 	r.mu.RUnlock()
 	for _, name := range names {
 		m := r.get(name)
+		if r.IsDisabled(name) {
+			continue
+		}
 		if err := m.Supported(); err != nil {
 			r.setStatus(name, Unsupported, err.Error())
 			continue
@@ -175,6 +245,9 @@ func (r *Registry) StopAll(ctx context.Context) {
 	for i := len(names) - 1; i >= 0; i-- {
 		name := names[i]
 		m := r.get(name)
+		if r.IsDisabled(name) {
+			continue // stopped by Disable, or never started
+		}
 		stopCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		if err := r.guard(name, func() error { return m.Stop(stopCtx) }); err != nil {
 			r.log.Printf("module %s stop: %v", name, err)
@@ -261,7 +334,11 @@ func (r *Registry) HealthReport() map[string]Health {
 func (r *Registry) get(name string) Module {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.modules[name]
+	m, ok := r.modules[name]
+	if !ok {
+		return nil
+	}
+	return m
 }
 
 func (r *Registry) setStatus(name string, s HealthState, detail string) {
@@ -286,6 +363,9 @@ func (r *Registry) guard(name string, fn func() error) (err error) {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panic in module %s: %v", name, p)
 			r.log.Printf("%v\n%s", err, debug.Stack())
+			if r.OnPanic != nil {
+				r.OnPanic(name)
+			}
 		}
 	}()
 	return fn()

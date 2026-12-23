@@ -52,6 +52,20 @@ isolated with no since or method (never "not isolated"). Nil before Start:
 the heartbeat then carries no report. `Registry.IsolationStatus` merges
 reporters (any isolated wins; a panicking reporter counts as no report).
 
+A module may implement `module.EnforcementSuspender`
+(`SuspendEnforcement(suspend bool, reason string) error`, lane agentctl,
+`AGENT-CONTROL-GUARDRAILS.md` B.3 and C.4) when its enforcement stays in
+force between commands and its policy section alone cannot turn it off.
+The agent's guard calls it for safe mode, a kill switch or a tripped
+circuit breaker: suspended, the module blocks and changes nothing, lifts
+what it enforces where it can, reports would-be actions as audit, and keeps
+its applied records; resumed, it enforces those records again. It never
+touches network isolation. Implemented by `devicecontrol`, `dlp` and
+`firewall`. `Registry.SetDisabled` / `Registry.Disable` turn a module off by
+policy (`agentctl.modules`: not started, or stopped; health `disabled`;
+commands answered `unsupported`), and `Registry.OnPanic` tells the guard
+which module's call panicked (crash circuit breaker).
+
 ## Optional Runtime capabilities
 
 A module type-asserts its `module.Runtime` for these; each fails closed
@@ -137,7 +151,7 @@ use is one chunk whatever the size.
 | `config_change` | `rule.rule_id` (the posture check the remediation fixes) | config (one per baseline item applied, verified or reverted: `raw_event.remediation_id`, `mode`, `outcome` `applied` \| `compliant` \| `audit_pass` \| `audit_fail` \| `failed` \| `not_applicable` \| `unsupported` \| `reverted` \| `nothing_to_revert`, `post_check` `pass` \| `fail` \| `error` \| `not_applicable`, `rolled_back`, `reason`, `command_id`, `trigger` `command` \| `drift`; `response_status` `allowed` or `failed`) |
 | `config_drift` | `rule.rule_id` | config (a baseline item whose check stopped passing: `raw_event.remediation_id`, `mode`, `reapplied` true \| false, `outcome` of the re-apply, `reason` `enforce_once` \| `audit` \| `rate_limited` \| `unsafe` \| `failed`; severity of the check) |
 | `firewall_block` | `network` (`direction`, `protocol`, remote and local address and port) | firewall (`response_status` `blocked`, or `detected` for a would-be block in audit mode; `rule.rule_id` the matching rule or `default_inbound`; `raw_event.mode` `enforce` \| `audit`, `source` `nflog` \| `simulated`; at most one per rule, direction, remote address and local port per minute, and `log_rate_per_second`) |
-| `firewall_status` | — (`raw_event.state` `applied` \| `removed` \| `rolled_back` \| `drift` \| `refused` \| `failed`, `policy_sha256`, `mode`, `method`, `rules_total`, `rules_applied`, `rules_skipped`, `default_inbound`, `command_id`, `reason`, `drift`, `guard_until`; severity `high` for `drift`, `rolled_back` and `failed`) | firewall (on every change and hourly while applied; HOST-FIREWALL.md section 7) |
+| `firewall_status` | — (`raw_event.state` `applied` \| `removed` \| `rolled_back` \| `drift` \| `refused` \| `failed` \| `suspended` \| `resumed` (lane agentctl: the guard removed the rule set, including the `ti-indicators` group, and kept the record, or re-applied it as recorded), `policy_sha256`, `mode`, `method`, `rules_total`, `rules_applied`, `rules_skipped`, `default_inbound`, `command_id`, `reason`, `drift`, `guard_until`; severity `high` for `drift`, `rolled_back` and `failed`) | firewall (on every change and hourly while applied; HOST-FIREWALL.md section 7) |
 | `experience_sample` | — (`raw_event`: the device-health and network aggregate of one report interval, keys in `EXPERIENCE.md` sections 1.2 and 1.4; severity `info`; `user_name` never set) | experience (one per report interval; the server stores it as rollups, never in `security_event`) |
 | `experience_probe` | — (`raw_event.results`: one entry per policy target, keys in `EXPERIENCE.md` section 1.5; `round_id`, `started_at`, `skipped_budget`; severity `info`) | experience (one per probe round) |
 | `dlp_match` | `file.file_path` (the inspected file; `file_size`; `file_hash` only when blocked) | dlp (decision 15; one per inspected file with at least one detector at or above its `min_matches`. `raw_event`: `channel` `removable` \| `watched_folder`, `detectors` (detector id → match count), `total_matches`, `bytes_scanned`, `truncated`, `extractor` `text` \| `ooxml`, `action` `audit` \| `blocked` \| `block_failed`, `quarantine_id` (blocked), `error` (block_failed), `released_by_restore` (true when an armed block was skipped because `RESTORE_FILE` put exactly this file back here), `policy_sha256`, `mount_point` (removable). `response_status` `detected`, `quarantined` or `failed`. Never content, a matched value or a snippet) |
@@ -294,6 +308,25 @@ pressure, and has its own rate limits.
   scope, `command_id`) and completes with the totals within
   `limits.max_duration` (server deadline 3 h). Decision 15,
   `docs/agent/scope/detect.md`.
+- Agent control and guardrails (lane agentctl,
+  `AGENT-CONTROL-GUARDRAILS.md`; owner: the core-registered `agentctl`
+  module, `internal/guard`). None needs `approval_ref`:
+  `SET_SAFE_MODE` {`state` catalog_id `on` \| `off` (`command.SafeModeStates`),
+  `reason` display_text} turns monitoring-only safe mode on or off for the
+  device (isolation kept; reversals always allowed);
+  `RESET_CIRCUIT_BREAKER` {`module` catalog_id, a module name or `all`}
+  returns a tripped module to enforcing; `ROLLBACK_AGENT_UPDATE` {`version`
+  catalog_id, `sha256`} refuses that agent binary (staged copy removed and
+  rejected; installed: the previous binary this device ran is restored by
+  the updater) and never installs an older release; `SET_UNINSTALL_CODE`
+  {`codeVerifier` sha256, `generation` catalog_id} stores the verifier of
+  the device's offline break-glass uninstall code.
+- `guardOverride` (catalog_id, optional) on `TERMINATE_PROCESS`,
+  `BLOCK_PROCESS`, `BLOCK_HASH`, `QUARANTINE_FILE`, `ISOLATE_ENDPOINT` and
+  `APPLY_FIREWALL_POLICY` (`command.GuardOverrideParam`): the id of an
+  approved two-person override of a protected-asset guardrail. The
+  control plane adds it only after that approval; the agent's guard refuses
+  those commands on a protected device without it. Modules ignore it.
 - Parameters must be declared in the spec; undeclared parameters are rejected.
 - Queries, artefacts and patches are referenced by catalogue id, never by
   SQL, path globs or URLs sent in the command.
@@ -359,6 +392,7 @@ and fails if a key is missing from the table of its section below.
 | `netdetect` | netdata lane | **refused** | `netdata-contracts.md` |
 | `dlp` | netdata lane | **refused** | `netdata-contracts.md` |
 | `assist` | rassist lane | **refused** | `rassist-contracts.md` |
+| `agentctl` | agentctl lane | **refused** | `AGENT-CONTROL-GUARDRAILS.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -983,6 +1017,78 @@ the whole section.
 Only one session runs at a time per device. Nothing is captured before the
 user accepts. The module keeps the session ids it has used under its
 StateDir (a START with a used `sessionId` fails).
+### `agentctl`
+
+Agent control and guardrails (lane agentctl; `AGENT-CONTROL-GUARDRAILS.md`).
+Read by the core-registered `agentctl` module (`internal/guard`) **before**
+the other sections: its state decides the overlay below. Unknown keys and
+out-of-range values are **refused** (nothing is clamped). It only ever
+removes enforcement or refuses commands.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `safe_mode` | `false` | Monitoring only: every feature in `guard.SafeModeFeatures` is off (all but `isolation`). The device is in safe mode while this **or** a `SET_SAFE_MODE on` command says so |
+| `kill_switches` | `[]` | Features turned off: `process_block`, `quarantine`, `isolation`, `firewall`, `device_control`, `dlp_block`, `config_enforce`, `web_filter`, `software_changes`; anything else refuses the section |
+| `modules` | `{}` | Module name → `true` \| `false` (≤ 64). `false`: not started, or stopped at run time (health `disabled`, commands `unsupported`); back to `true` restarts the agent (planned restart, exit 75). `agent`, `agentctl`, `posture` cannot be `false`; `respond` is not stopped while the device is isolated |
+| `protected.devices` | `[]` | ≤ 5000 device ids. On a listed device (or a Windows domain controller) `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `BLOCK_HASH`, `QUARANTINE_FILE`, `ISOLATE_ENDPOINT`, `APPLY_FIREWALL_POLICY` are refused without `guardOverride` |
+| `protected.processes` | `[]` | ≤ 256 bare executable names (case-insensitive): `TERMINATE_PROCESS` / `BLOCK_PROCESS` naming one are refused on every device |
+| `protected.paths` | `[]` | ≤ 256 absolute paths (`pathsafe.LocalAbs`): `QUARANTINE_FILE` and automatic quarantine at or under one are refused |
+| `circuit_breaker.enabled` | `true` | `false`: no module is tripped (crashes and rates still reported) |
+| `circuit_breaker.max_enforcements_per_minute` | 60 | 5–1000: a module emitting more enforcement events (`response_status` `blocked`/`quarantined`, automatic `response_action`, drift `config_change` `applied`) in one minute is tripped |
+| `circuit_breaker.max_crashes` | 3 | 1–20 panics (or failed starts) of one module within `crash_window`, persisted across restarts |
+| `circuit_breaker.crash_window` | `1h` | `10m`–`24h` |
+| `circuit_breaker.budget_window` | `5m` | `1m`–`1h`: CPU over twice the budget or memory over 150 MB for this long trips the enforcing module that emitted the most events meanwhile |
+| `uninstall_protection.enabled` | `true` | `false`: `authorize-uninstall` allows removal without a token |
+| `tamper.check_interval` | `1m` | `15s`–`1h`: config files, unit or service configuration, state folder |
+| `tamper.report_debugger` | `true` | Report `debugger_attached` (Linux `TracerPid`, Windows `IsDebuggerPresent`), checked every 15 s |
+| `watchdog.enabled` | `true` | The agent restarts the watchdog service when it is stopped (when running under a service manager) |
+
+**Overlay.** For every feature that is off, the agent hands the other
+modules their sections with these keys set (only ever less enforcement):
+`process_block` → `respond.enforce_blocklist: false`; `quarantine` →
+`prevent.auto_quarantine.enabled: false` (and `module.LocalQuarantine` is
+refused); `config_enforce` → `config.enabled: false`. `firewall`,
+`device_control` and `dlp_block` go through `module.EnforcementSuspender`.
+A tripped module turns off only its own features: `respond` →
+`process_block` (never `isolation`), `prevent` → `quarantine`,
+`devicecontrol`, `firewall`, `dlp`, `config` → theirs. Refused commands are
+answered `rejected` with `guardrail <rule>: …` (`safe_mode`,
+`kill_switch`, `circuit_breaker:<module>`, `protected_device`,
+`protected_process`, `protected_path`). Reversals, read-only commands and
+the four agentctl commands are never refused.
+
+#### Agent control events
+
+No new event type (schema unchanged). The `agentctl` module emits
+`agent_tamper` (essential, never shed) and `agent_health` with
+`raw_event.kind`:
+
+| Type | `kind` | Keys |
+| --- | --- | --- |
+| `agent_tamper` | `agent_killed` | `previous_started`, `previous_pid`, `previous_version` (the previous run did not stop cleanly) |
+| `agent_tamper` | `service_stopped` | `unit`, `restarted`, `source` `watchdog` \| agent (stopped without a token outside a shutdown) |
+| `agent_tamper` | `watchdog_stopped` | `unit`, `restarted` |
+| `agent_tamper` | `service_config_changed` | Linux `path`, `sha256` or `immutable`; Windows `service`, `sddl`; macOS `path`, `mode` |
+| `agent_tamper` | `unit_override` | `path`, `sha256` (a systemd drop-in SecurityIQ did not ship) |
+| `agent_tamper` | `binary_changed` | `path`, `sha256`, `expected_sha256` or `previous_sha256` |
+| `agent_tamper` | `config_changed` | `path`, `sha256`, `previous_sha256` (severity medium) |
+| `agent_tamper` | `state_changed` | `path`, `mode`, `uid` |
+| `agent_tamper` | `policy_rollback` | `stored_version`, `highest_applied` |
+| `agent_tamper` | `clock_backwards` | `moved_back_seconds` or `last_recorded`, `now` (medium) |
+| `agent_tamper` | `debugger_attached` | `detail` |
+| `agent_tamper` | `uninstall_refused` | `reason`, `purpose`, `recent_failures` (medium; high once locked out) |
+| `agent_health` | `guard_state` | `safe_mode`, `safe_mode_sources`, `kill_switches`, `features_off`, `tripped`, `suspended`, `disabled_modules`, `protected`, `uninstall_protection`, `offline_code_generation` (on change and hourly) |
+| `agent_health` | `guardrail_refusal` | `command_id`, `command_type`, `rule`, `detail` |
+| `agent_health` | `circuit_breaker` | `target_module`, `state` `tripped` \| `reset`, `reason` `enforcement_rate` \| `crash` \| `budget` \| `crash_loop`, the numbers (high when tripped) |
+| `agent_health` | `safe_mode` | `state`, `command_id`, `reason`, `policy_safe_mode` |
+| `agent_health` | `planned_stop` | `purpose`, `token_id`, `until`, `via` |
+| `agent_health` | `restart_required`, `restarted`, `module_disabled`, `module_disable_refused`, `module_crash`, `budget_breach`, `update_rolled_back`, `binary_updated`, `stopping`, `suspend_failed` | as named |
+
+Records written while the agent is down (watchdog, `authorize-uninstall`)
+are queued in `<state>/guard/queue/` (at most 200) and emitted at the next
+start or within the check interval, with `raw_event.source` and
+`recorded_at`.
+
 ### Container image inventory (`container_inventory`, decision 15)
 
 `COLLECT_CONTAINER_IMAGES {scanId}` (`scanId` the server's `cis-<24 hex>`
@@ -1049,6 +1155,7 @@ statically.
 | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` | dlp | yes (user mode; not run on a VM) | yes | yes (not run on a Mac) |
 | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
 | `COLLECT_CONTAINER_IMAGES` | containers | no: Linux container stores only | yes (docker overlay2, containers-storage overlay) | no: Linux container stores only |
+| `SET_SAFE_MODE`, `RESET_CIRCUIT_BREAKER`, `ROLLBACK_AGENT_UPDATE`, `SET_UNINSTALL_CODE` | agentctl | yes | yes | yes |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

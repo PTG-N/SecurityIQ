@@ -19,6 +19,7 @@ import (
 	"github.com/securityiq/agent/internal/agent"
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/config"
+	"github.com/securityiq/agent/internal/guard"
 )
 
 // apply-update swaps the running agent for the binary the agent staged at
@@ -81,6 +82,12 @@ func applyUpdateAt(stateDir, exe string, sc serviceControl, healthTimeout time.D
 	}
 	defer unlock()
 
+	// Lane agentctl: ROLLBACK_AGENT_UPDATE asked to leave the installed
+	// binary for the one this device ran before (AGENT-CONTROL-GUARDRAILS.md B.1).
+	if code, handled := applyRollbackRequest(updDir, exe, sc, logf); handled {
+		return code
+	}
+
 	staged, err := agent.StagedAgentBinary(stateDir)
 	if errors.Is(err, agent.ErrNothingStaged) {
 		logf("nothing staged")
@@ -127,6 +134,7 @@ func applyUpdateAt(stateDir, exe string, sc serviceControl, healthTimeout time.D
 	defer cancel()
 
 	logf("stopping service to install %s", staged.Version)
+	plannedRestart(stateDir)
 	if err := sc.Stop(ctx); err != nil {
 		_ = os.Remove(newPath)
 		logf("stop service: %v", err)
@@ -357,4 +365,77 @@ func parseVersion(v string) ([]int, bool) {
 		out[i] = n
 	}
 	return out, true
+}
+
+// rollbackRequest is <state>/update/rollback-request.json, written by the
+// agent's guard for ROLLBACK_AGENT_UPDATE when the bad build is installed.
+type rollbackRequest struct {
+	Version   string `json:"version"`
+	SHA256    string `json:"sha256"`
+	CommandID string `json:"command_id"`
+}
+
+// applyRollbackRequest restores <exe>.previous when the installed binary is
+// exactly the build the request names. One step back only: the binary this
+// device itself ran before the update; never an older release from the
+// server (SR-07). The bad build's hash is rejected so it is never retried.
+func applyRollbackRequest(updDir, exe string, sc serviceControl, logf func(string, ...any)) (int, bool) {
+	reqPath := filepath.Join(updDir, "rollback-request.json")
+	raw, err := os.ReadFile(reqPath)
+	if err != nil {
+		return 0, false
+	}
+	var req rollbackRequest
+	if json.Unmarshal(raw, &req) != nil || len(req.SHA256) != 64 {
+		logf("rollback request unreadable; removed")
+		_ = os.Remove(reqPath)
+		return 1, true
+	}
+	rejectSHA(updDir, req.SHA256)
+	sum, err := fileSHA256(exe)
+	prevPath := exe + ".previous"
+	if err != nil || sum != req.SHA256 {
+		logf("rollback of %s: the installed binary is not that build; nothing to do", req.Version)
+		_ = os.Remove(reqPath)
+		return 0, true
+	}
+	if prev, err := fileSHA256(prevPath); err != nil || prev == req.SHA256 {
+		logf("rollback of %s: no previous binary to restore (%v); reinstall the previous package", req.Version, err)
+		_ = os.Remove(reqPath)
+		return 1, true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	logf("rolling back %s (command %s): restoring the previous binary", req.Version, req.CommandID)
+	plannedRestart(filepath.Dir(updDir))
+	if err := sc.Stop(ctx); err != nil {
+		logf("stop service: %v", err)
+		return 1, true
+	}
+	_ = os.Remove(exe + ".failed")
+	if err := os.Rename(exe, exe+".failed"); err != nil {
+		logf("rollback: %v", err)
+		_ = sc.Start(ctx)
+		return 1, true
+	}
+	if err := os.Rename(prevPath, exe); err != nil {
+		_ = os.Rename(exe+".failed", exe)
+		logf("rollback: restore previous binary: %v", err)
+		_ = sc.Start(ctx)
+		return 1, true
+	}
+	_ = os.Remove(reqPath)
+	if err := sc.Start(ctx); err != nil {
+		logf("rollback: start service: %v", err)
+		return 1, true
+	}
+	logf("rolled back %s; the previous binary is running", req.Version)
+	return 0, true
+}
+
+// plannedRestart records that the coming stop is a planned restart (lane
+// agentctl): the agent reports planned_stop, not service_stopped.
+func plannedRestart(stateDir string) {
+	now := time.Now().UTC()
+	_ = guard.WritePlannedStop(stateDir, guard.PlannedStop{Purpose: "restart", Until: now.Add(15 * time.Minute), At: now})
 }

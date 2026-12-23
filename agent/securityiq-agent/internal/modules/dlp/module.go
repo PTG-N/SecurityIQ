@@ -110,6 +110,8 @@ type Module struct {
 	winStart   time.Time
 	winCount   int
 	activeMnts int
+	// suspended: audit-only by the agent's guard (lane agentctl; suspend.go).
+	suspended string
 }
 
 // New returns the module.
@@ -228,7 +230,7 @@ func (m *Module) complete(r command.Result) {
 // armedLocked: blocking happens only for the exact section APPLY_DLP_POLICY
 // named, and only when that section asks for it.
 func (m *Module) armedLocked() bool {
-	return m.cfg != nil && m.cfg.cfg.Enabled && m.enf != nil && m.cfg.sha256 != "" && m.enf.PolicySHA256 == m.cfg.sha256 &&
+	return m.suspended == "" && m.cfg != nil && m.cfg.cfg.Enabled && m.enf != nil && m.cfg.sha256 != "" && m.enf.PolicySHA256 == m.cfg.sha256 &&
 		m.cfg.cfg.RemovableMedia.Enabled && m.cfg.cfg.RemovableMedia.Action == ActionBlock
 }
 

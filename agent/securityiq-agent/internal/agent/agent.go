@@ -24,6 +24,7 @@ import (
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/controlplane"
 	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/guard"
 	"github.com/securityiq/agent/internal/identity"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/policy"
@@ -64,7 +65,26 @@ type Config struct {
 	// are accepted and which is current (tests jump it past not_before and
 	// the grace period). Command expiry always uses the real clock.
 	KeyClock func() time.Time
+
+	// Agent control and guardrails (lane agentctl, internal/guard).
+	// GuardFiles are configuration files the guard watches for tamper
+	// (config.json, ca.pem, agent.env). Service, AgentUnit and WatchdogUnit
+	// enable the watchdog check and the planned/unplanned stop report; nil
+	// Service when the agent does not run under a service manager.
+	GuardFiles   []string
+	Service      guard.ServiceControl
+	AgentUnit    string
+	WatchdogUnit string
 }
+
+// ErrRestart is returned by Run when the agent ends for a planned restart
+// (a module was turned on by policy; modules start once per process). The
+// service wrapper exits with ExitRestart so the service manager or the
+// watchdog starts it again.
+var ErrRestart = errors.New("planned restart: a module was turned on by policy")
+
+// ExitRestart is the process exit code for ErrRestart (EX_TEMPFAIL).
+const ExitRestart = 75
 
 // Agent is one running agent.
 type Agent struct {
@@ -103,6 +123,15 @@ type Agent struct {
 	commandsRun sync.WaitGroup
 	// pendingUpdates holds the one not_before update waiting per kind.
 	pendingUpdates map[string]*pendingUpdate
+
+	// guard is the agentctl module (internal/guard): the command gate,
+	// policy overlay, circuit breakers and tamper checks.
+	guard *guard.Guard
+	// policyMu serialises applying policy (session loop, and the guard's
+	// re-apply after safe mode or a breaker changed the overlay).
+	policyMu    sync.Mutex
+	restart     chan struct{}
+	restartOnce sync.Once
 }
 
 // New prepares an agent. It does not touch the network.
@@ -187,19 +216,40 @@ func New(cfg Config) (*Agent, error) {
 			Logger: logger, Pipeline: agentrt.NewPipeline(20000), Governor: agentrt.NewGovernor(),
 		},
 	}
-	a.host.Notify = a.registry.Notify
+	a.restart = make(chan struct{})
+	a.guard = guard.New(guard.Config{
+		StateRoot: cfg.StateDir, DeviceID: id.DeviceID, Registry: a.registry,
+		Reapply: a.reapplyPolicy, Restart: a.requestRestart, Stats: a.guardStats, PolicyVersion: a.policyVersion,
+		Files: cfg.GuardFiles, Service: cfg.Service, AgentUnit: cfg.AgentUnit, WatchdogUnit: cfg.WatchdogUnit,
+		Version: collect.AgentVersion, Logger: logger,
+	})
+	a.registry.OnPanic = a.guard.OnPanic
+	a.host.Notify = func(e events.Event) {
+		a.guard.ObserveEvent(e) // circuit breakers count enforcement per module
+		a.registry.Notify(e)
+	}
 	a.host.Complete = a.addResult
 	a.host.Packages = a.fetchSoftwarePackage
 	a.host.Artefacts = a.readVerifiedArtefact
-	a.host.Quarantine = a.registry.QuarantineDetected // decision 10: prevent → respond
-	a.host.Gateways = a.dialGateway                   // decision 14: access → gateway
-	a.host.Isolation = a.registry.IsolationStatus     // decision 14: access refuses while isolated
+	// decision 10: prevent → respond, unless safe mode, a kill switch, a
+	// breaker or a protected path says no (lane agentctl).
+	a.host.Quarantine = func(ctx context.Context, caller, path, sha256 string, d module.Detection) (string, error) {
+		if err := a.guard.AllowAutoQuarantine(path); err != nil {
+			return "", err
+		}
+		return a.registry.QuarantineDetected(ctx, caller, path, sha256, d)
+	}
+	a.host.Gateways = a.dialGateway               // decision 14: access → gateway
+	a.host.Isolation = a.registry.IsolationStatus // decision 14: access refuses while isolated
 	if cp, err := agentrt.NewControlPlaneResolver(cfg.ServerURL); err == nil {
 		a.host.ControlPlane = cp.Endpoints // respond's isolation agent permit (SR2-03)
 	} else {
 		logger.Printf("control-plane endpoints unavailable to modules: %v", err)
 	}
 	if err := a.registry.Register(&controlModule{a: a}); err != nil {
+		return nil, err
+	}
+	if err := a.registry.Register(a.guard); err != nil {
 		return nil, err
 	}
 	for _, m := range cfg.Modules {
@@ -340,14 +390,21 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err != nil {
 		a.log.Printf("stored policy ignored: %v", err)
 	}
-	if cur := a.policies.Current(); cur != nil {
-		a.applyPolicy(*cur)
-	} else {
-		a.registry.ApplyPolicy(map[string]json.RawMessage{}) // defaults
-	}
+	a.reapplyPolicy() // the stored policy, or defaults
+	// Modules turned off by the agentctl section are never started.
+	a.registry.SetDisabled(a.guard.DisabledAtStart())
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	restarted := false
+	go func() {
+		select {
+		case <-a.restart:
+			restarted = true
+			cancel()
+		case <-runCtx.Done():
+		}
+	}()
 	go a.host.Governor.Run(runCtx)
 	a.registry.StartAll(runCtx, a.host.ForModule)
 	if a.cfg.OnStarted != nil {
@@ -366,8 +423,44 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer stopCancel()
 	a.registry.StopAll(stopCtx)
 	a.enqueueEvents() // keep whatever modules emitted while stopping
+	if restarted && ctx.Err() == nil {
+		return ErrRestart
+	}
 	return nil
 }
+
+// reapplyPolicy applies the policy in force (or defaults) again through the
+// guard's overlay. The guard calls it when safe mode or a circuit breaker
+// changed what the overlay turns off.
+func (a *Agent) reapplyPolicy() {
+	if a.policies != nil {
+		if cur := a.policies.Current(); cur != nil {
+			a.applyPolicy(*cur)
+			return
+		}
+	}
+	a.applyPolicy(policy.Document{Sections: map[string]json.RawMessage{}})
+}
+
+// requestRestart ends Run with ErrRestart (once).
+func (a *Agent) requestRestart() {
+	a.restartOnce.Do(func() { close(a.restart) })
+}
+
+func (a *Agent) policyVersion() string {
+	if a.policies == nil {
+		return ""
+	}
+	return a.policies.CurrentVersion()
+}
+
+func (a *Agent) guardStats() (float64, uint64, float64, uint64) {
+	cpu, mem := a.host.Governor.Stats()
+	return cpu, mem, a.host.Governor.CPULimit * 100, a.host.Governor.MemLimit
+}
+
+// Guard returns the agentctl module (tests, status).
+func (a *Agent) Guard() *guard.Guard { return a.guard }
 
 // Close releases the agent's open files. Safe to call more than once; Run
 // calls it on exit. Call it after New when Run is never called.
@@ -520,6 +613,14 @@ func (a *Agent) handleCommand(ctx context.Context, c command.Command) {
 		return
 	}
 	a.keys.Observe(c.IssuedAt) // server-signed time: high-water mark (SR2-01)
+	// Lane agentctl: safe mode, kill switches, circuit breakers and
+	// protected assets, checked on the device whatever the server decided.
+	if r := a.guard.Gate(c); r != nil {
+		a.log.Printf("command %s (%s) refused by %v", c.ID, c.Type, r)
+		a.addResult(command.Result{CommandID: c.ID, Type: c.Type, Module: guard.Name, Status: command.Rejected,
+			Detail: r.Error(), FinishedAt: time.Now().UTC()})
+		return
+	}
 	a.commandsRun.Add(1)
 	go func() {
 		defer a.commandsRun.Done()
@@ -598,8 +699,16 @@ func (a *Agent) handlePolicy(d policy.Document) {
 }
 
 func (a *Agent) applyPolicy(d policy.Document) map[string]string {
-	errs := a.registry.ApplyPolicy(d.Sections)
+	a.policyMu.Lock()
+	defer a.policyMu.Unlock()
 	out := map[string]string{}
+	// The agentctl section first: the overlay below depends on it.
+	if err := a.guard.ApplyPolicy(d.Sections[guard.Name]); err != nil {
+		out[guard.Name] = err.Error()
+		a.log.Printf("module %s rejected policy %s: %v", guard.Name, d.Version, err)
+	}
+	errs := a.registry.ApplyPolicy(a.guard.Overlay(d.Sections))
+	defer a.guard.Reconcile(true)
 	for name, err := range errs {
 		out[name] = err.Error()
 		a.log.Printf("module %s rejected policy %s: %v", name, d.Version, err)

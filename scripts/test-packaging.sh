@@ -140,11 +140,11 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   cp "$ROOT"/packaging/linux/systemd/securityiq-agent*.service \
      "$ROOT"/packaging/linux/systemd/securityiq-agent-update.{path,timer} "$VR/usr/lib/systemd/system/"
   out="$(cd "$VR/usr/lib/systemd/system" && systemd-analyze verify --root="$VR" \
-          securityiq-agent.service securityiq-agent-update.service \
+          securityiq-agent.service securityiq-agent-watchdog.service securityiq-agent-update.service \
           securityiq-agent-update.path securityiq-agent-update.timer 2>&1 || true)"
   # Without --root support, the only acceptable complaints are missing executables.
   out="$(printf '%s\n' "$out" | grep -v 'is not executable' | grep -v '^$' || true)"
-  if [ -z "$out" ]; then pass "systemd-analyze verify (4 units)"; else fail "systemd-analyze verify: $out"; fi
+  if [ -z "$out" ]; then pass "systemd-analyze verify (5 units)"; else fail "systemd-analyze verify: $out"; fi
   score="$(systemd-analyze security --offline=yes "$UNIT" 2>/dev/null | tail -n 1 || true)"
   [ -n "$score" ] && echo "        $score"
 else

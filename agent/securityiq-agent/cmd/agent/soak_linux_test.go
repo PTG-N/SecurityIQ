@@ -112,7 +112,7 @@ func TestSoakAllModules(t *testing.T) {
 	agentDone := make(chan error, 1)
 	start := time.Now()
 	base := takeUsage()
-	go func() { agentDone <- serveContext(ctx, cfg, filepath.Join(s.cpDir, "ca.pem")) }()
+	go func() { agentDone <- serveContext(ctx, cfg, filepath.Join(s.cpDir, "ca.pem"), false) }()
 	stopAgent := func() {
 		cancel()
 		select {

@@ -77,6 +77,10 @@ param(
   [string]$PackagePath,
   [switch]$SkipInstall,
   [switch]$Uninstall,
+  # Lane agentctl: an uninstall token file or offline code for -Uninstall
+  # (not with -SkipInstall: the MSI checks it itself).
+  [string]$UninstallTokenFile = '',
+  [string]$UninstallCode = '',
   [switch]$PurgeState,
   [switch]$PrepareStateOnly,
   [switch]$RemoveStagedTokenOnly,
@@ -498,6 +502,23 @@ if ($PrepareStateOnly) {
 
 # ── Uninstall ────────────────────────────────────────────────────────────────
 if ($Uninstall) {
+  if (-not $SkipInstall) {
+    $exe = Join-Path $InstallDir 'securityiq-agent.exe'
+    if (Test-Path -LiteralPath $exe) {
+      $authArgs = @('authorize-uninstall', '--state', $StateDir)
+      if ($UninstallTokenFile) { $authArgs += @('--token-file', $UninstallTokenFile) }
+      if ($UninstallCode) { $authArgs += @('--offline-code', $UninstallCode) }
+      & $exe @authArgs
+      if ($LASTEXITCODE -ne 0) {
+        throw 'Uninstall refused: uninstall protection is on. Pass -UninstallTokenFile (a token for this device from the SecurityIQ console) or -UninstallCode (the offline code).'
+      }
+    }
+    $dog = Get-Service -Name 'SecurityIQWatchdog' -ErrorAction SilentlyContinue
+    if ($dog) {
+      if ($dog.Status -ne 'Stopped') { Stop-Service -Name 'SecurityIQWatchdog' -Force }
+      Invoke-Sc 'delete SecurityIQWatchdog'
+    }
+  }
   Remove-StagedToken
   Unregister-UpdateTask
   if (-not $SkipInstall) {

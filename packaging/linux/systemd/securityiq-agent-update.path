@@ -3,6 +3,8 @@ Description=Watch for a staged SecurityIQ agent update
 
 [Path]
 PathChanged=/var/lib/securityiq/artifacts/ARTIFACT_KIND_AGENT_BINARY/current
+# Lane agentctl: ROLLBACK_AGENT_UPDATE of an installed build.
+PathExists=/var/lib/securityiq/update/rollback-request.json
 Unit=securityiq-agent-update.service
 
 [Install]

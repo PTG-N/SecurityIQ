@@ -230,6 +230,11 @@ enum CommandType {
   COLLECT_CONTAINER_IMAGES = 31;  // containers: read-only container image inventory for CVE matching (decision 15)
   APPLY_DLP_POLICY = 32;   // dlp: arm removable-media blocking for the signed `dlp` section with params.policySha256 (decision 15)
   REMOVE_DLP_POLICY = 33;  // dlp: disarm it (audit only again)
+  // Agent control and guardrails (lane agentctl, AGENT-CONTROL-GUARDRAILS.md); module agentctl.
+  SET_SAFE_MODE = 34;          // params.state on|off: monitoring-only safe mode (isolation kept)
+  RESET_CIRCUIT_BREAKER = 35;  // params.module (or "all"): leave audit-only after a circuit breaker tripped
+  ROLLBACK_AGENT_UPDATE = 36;  // params.version, params.sha256: refuse that staged/installed binary, restore the previous one
+  SET_UNINSTALL_CODE = 37;     // params.codeVerifier, params.generation: offline break-glass uninstall code verifier
 }
 
 message Command {

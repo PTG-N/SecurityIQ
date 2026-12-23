@@ -18,6 +18,7 @@ import { AgentKeyResignService } from './agent-key-resign.service';
 import { heldFromStatus } from './wire/key-resign';
 import { CommandKeyUnavailableError } from './keys/command-key.service';
 import type { WireKeyRotation } from './wire/key-rotation';
+import { AGENT_RELEASE_FILTER, ReleaseFilter } from './wire/guard-hooks';
 
 export interface ServerMessage {
   command?: WireCommand;
@@ -83,6 +84,8 @@ export class AgentSessionService {
     @Optional() private readonly releases?: AgentArtifactReleaseService,
     @Optional() private readonly rotations?: AgentKeyRotationService,
     @Optional() private readonly resign?: AgentKeyResignService,
+    // Lane agentctl: update rings, version pins, halted and rolled-back rollouts.
+    @Optional() @Inject(AGENT_RELEASE_FILTER) private readonly releaseFilter?: ReleaseFilter,
   ) {}
 
   async poll(device: AgentDeviceContext, body: unknown, signal?: AbortSignal): Promise<SessionResponse> {
@@ -266,7 +269,10 @@ export class AgentSessionService {
     // device's platform, unless the device already reported it or newer.
     if (this.releases) {
       const agent = agentRow;
-      const rows = agent?.platform ? await this.releases.forDevice(manager, device.tenantId, agent.platform) : [];
+      let rows = agent?.platform ? await this.releases.forDevice(manager, device.tenantId, agent.platform) : [];
+      if (this.releaseFilter && agent?.platform) {
+        rows = await this.releaseFilter.filter(manager, device.tenantId, device.deviceId, agent.deviceGroup ?? null, agent.platform, rows);
+      }
       if (rows.length) {
         const hb = await this.heartbeatRow(manager, device);
         const notices = selectUpdateNotices(rows, agent!.platform, (hb.updateStatus ?? {}) as any, hb.updateNotices ?? {}, now);

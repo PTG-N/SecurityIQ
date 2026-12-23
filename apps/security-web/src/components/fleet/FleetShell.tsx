@@ -31,6 +31,9 @@ const TABS = [
   { href: '/agent-fleet/software', label: 'Software' },
   { href: '/agent-fleet/evidence', label: 'Evidence' },
   { href: '/agent-fleet/key-rotation', label: 'Key rotation' },
+  // Lane agentctl: agent control and guardrails.
+  { href: '/agent-fleet/fleet-control', label: 'Fleet control' },
+  { href: '/agent-fleet/guardrails', label: 'Guardrails' },
 ];
 
 /** Shell + header + the section's own tab bar (the shell has one nav entry). */

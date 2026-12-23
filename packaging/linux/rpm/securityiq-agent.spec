@@ -37,6 +37,13 @@ test -x %{stageroot}/usr/bin/securityiq-agent
 mkdir -p %{buildroot}
 cp -a %{stageroot}/. %{buildroot}/
 
+%pre
+# Lane agentctl: an upgrade replaces the unit files, which `harden` made
+# immutable. $1: 1 = install, 2 = upgrade.
+if [ "$1" -ge 2 ] && [ -x /usr/libexec/securityiq-agent/package-hooks ]; then
+  /usr/libexec/securityiq-agent/package-hooks pre-upgrade || :
+fi
+
 %post
 # $1: 1 = install, 2 = upgrade. SECURITYIQ_* enrolment variables come from
 # the environment of the rpm/dnf command (see package-hooks).
@@ -60,6 +67,7 @@ fi
 %attr(0755,root,root) /usr/libexec/securityiq-agent/secure-dir
 %attr(0755,root,root) /usr/libexec/securityiq-agent/package-hooks
 /usr/lib/systemd/system/securityiq-agent.service
+/usr/lib/systemd/system/securityiq-agent-watchdog.service
 /usr/lib/systemd/system/securityiq-agent-update.service
 /usr/lib/systemd/system/securityiq-agent-update.path
 /usr/lib/systemd/system/securityiq-agent-update.timer

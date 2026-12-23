@@ -45,7 +45,8 @@ LIBEXEC=/usr/libexec/securityiq-agent
 ETC=/etc/securityiq
 STATE=/var/lib/securityiq
 CA_PEM=$ETC/ca.pem
-UNITS="securityiq-agent.service securityiq-agent-update.path securityiq-agent-update.timer"
+UNITS="securityiq-agent.service securityiq-agent-watchdog.service securityiq-agent-update.path securityiq-agent-update.timer"
+BIN=/usr/bin/securityiq-agent
 
 have_systemd() { [ -d /run/systemd/system ]; }
 
@@ -116,12 +117,22 @@ configure() {
     systemctl enable $UNITS >/dev/null 2>&1 || true
     systemctl start securityiq-agent-update.path securityiq-agent-update.timer || true
   fi
+  # Lane agentctl: make the packaged units immutable (pre-upgrade and
+  # remove clear it again). Fixed arguments; a file system without the
+  # attribute is reported and skipped.
+  "$BIN" harden >/dev/null 2>&1 || echo "securityiq-agent: WARNING: could not mark the units immutable" >&2
 
   if [ -s "$STATE/controlplane.json" ] && [ "$have_ca" -eq 1 ]; then
     # Upgrade, or reinstall on an enrolled device: run the new binary.
     # (With the CA only in enrol.env, securityiq-enrol below installs it,
     # sees the enrolment and starts the service.)
-    if have_systemd; then systemctl restart securityiq-agent.service || true; fi
+    if have_systemd; then
+      # An upgrade restarts the agent: record it as a planned restart so
+      # the agent reports it as such (the guard clears the record at start).
+      "$BIN" planned-restart --state "$STATE" >/dev/null 2>&1 || true
+      systemctl restart securityiq-agent.service || true
+      systemctl restart securityiq-agent-watchdog.service || true
+    fi
     return 0
   fi
 
@@ -155,12 +166,50 @@ MSG
   fi
 }
 
+# Lane agentctl (AGENT-CONTROL-GUARDRAILS.md A.3): removing an enrolled
+# agent needs an uninstall token from the console (two people) or the
+# device's offline break-glass code, unless uninstall protection is off by
+# policy. They come from the removing command's environment:
+#   SECURITYIQ_UNINSTALL_TOKEN_FILE   a root-only file holding the token
+#   SECURITYIQ_UNINSTALL_TOKEN        the token itself
+#   SECURITYIQ_UNINSTALL_CODE         the offline code (helpdesk reads it out)
+# A refusal fails the package transaction: nothing is stopped or removed.
+authorize_uninstall() {
+  [ -x "$BIN" ] || return 0
+  if [ -n "${SECURITYIQ_UNINSTALL_TOKEN_FILE:-}" ]; then
+    "$BIN" authorize-uninstall --state "$STATE" --token-file "$SECURITYIQ_UNINSTALL_TOKEN_FILE"
+  elif [ -n "${SECURITYIQ_UNINSTALL_TOKEN:-}" ]; then
+    "$BIN" authorize-uninstall --state "$STATE" --token-env SECURITYIQ_UNINSTALL_TOKEN
+  elif [ -n "${SECURITYIQ_UNINSTALL_CODE:-}" ]; then
+    "$BIN" authorize-uninstall --state "$STATE" --offline-code "$SECURITYIQ_UNINSTALL_CODE"
+  else
+    "$BIN" authorize-uninstall --state "$STATE"
+  fi
+}
+
 remove() {
+  if ! authorize_uninstall >/dev/null; then
+    cat >&2 <<MSG
+securityiq-agent: REFUSED: uninstall protection is on. Removing the agent needs
+an uninstall token for this device from the SecurityIQ console (requested by
+one person, approved by another), or the device's offline code:
+  sudo SECURITYIQ_UNINSTALL_TOKEN_FILE=/root/siq-uninstall.token apt-get remove securityiq-agent
+  sudo SECURITYIQ_UNINSTALL_CODE=XXXXX-XXXXX-XXXXX-XXXXX dnf remove securityiq-agent
+(docs/agent/DEPLOY-INTERNAL.md section 14).
+MSG
+    exit 1
+  fi
+  "$BIN" harden --undo >/dev/null 2>&1 || true
   if have_systemd; then
     # shellcheck disable=SC2086
     systemctl disable --now $UNITS >/dev/null 2>&1 || true
   fi
   warn_if_isolated
+}
+
+# Before an upgrade unpacks new unit files: clear the immutable attribute.
+pre_upgrade() {
+  if [ -x "$BIN" ]; then "$BIN" harden --undo >/dev/null 2>&1 || true; fi
 }
 
 # Removing the agent never releases a network isolation (DEPLOY-INTERNAL.md
@@ -188,7 +237,8 @@ MSG
 }
 
 case "${1:-}" in
-  configure) configure ;;
-  remove)    remove ;;
-  *) echo "usage: package-hooks configure|remove" >&2; exit 2 ;;
+  configure)   configure ;;
+  remove)      remove ;;
+  pre-upgrade) pre_upgrade ;;
+  *) echo "usage: package-hooks configure|remove|pre-upgrade" >&2; exit 2 ;;
 esac

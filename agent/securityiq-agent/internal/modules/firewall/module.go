@@ -102,9 +102,12 @@ type Module struct {
 	rateSec       int64
 	rateN         int
 	obs           chan events.Event
-	tiSet         *tiset.Set
-	tiErr         string
-	tiCache       *tiset.Cache // nil: tiset.Shared
+	// suspended: rules removed from the OS by the agent's guard, record
+	// kept (lane agentctl; suspend.go).
+	suspended string
+	tiSet     *tiset.Set
+	tiErr     string
+	tiCache   *tiset.Cache // nil: tiset.Shared
 
 	// Test seams.
 	now        func() time.Time
@@ -186,6 +189,8 @@ func (m *Module) setHealthLocked() {
 		st, detail = module.Unsupported, m.enfErr.Error()
 	case m.applied == nil:
 		switch {
+		case m.suspended != "":
+			st, detail = module.Degraded, "audit-only ("+m.suspended+"): the managed rule set is removed and kept; it is re-applied on resume"
 		case m.rollback != "":
 			st, detail = module.Degraded, "rolled back, no rule set in force: "+m.rollback
 		case m.failure != "":
@@ -489,6 +494,12 @@ func (m *Module) apply(ctx context.Context, p *policy, cmdID string) (string, er
 	if !p.Enabled {
 		return "", errors.New("the firewall policy has enabled: false; nothing to apply (REMOVE_FIREWALL_POLICY removes the rule set)")
 	}
+	m.mu.Lock()
+	suspended := m.suspended
+	m.mu.Unlock()
+	if suspended != "" {
+		return "", errors.New("firewall enforcement is suspended by the agent's guard (" + suspended + ")")
+	}
 	eps, err := m.endpoints(ctx)
 	m.mu.Lock()
 	m.loadIndicatorsLocked()
@@ -620,6 +631,12 @@ func (m *Module) reapply(ctx context.Context, gen uint64, rec *record, err error
 	m.mu.Unlock()
 	if enf == nil || current != gen || (err == nil && rec == nil) {
 		return // nothing recorded, or a command already changed the state
+	}
+	m.mu.Lock()
+	suspended := m.suspended
+	m.mu.Unlock()
+	if suspended != "" {
+		return // the guard suspended enforcement; resuming re-applies the record
 	}
 	var p *policy
 	if err == nil {

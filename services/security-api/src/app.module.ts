@@ -12,6 +12,7 @@ import { RequestIdMiddleware } from './common/request-id.middleware';
 import { TenancyModule } from './common/tenancy/tenancy.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { PerimeterModule } from './modules/perimeter/perimeter.module';
+import { AgentGuardModule } from './modules/agent-guard/agent-guard.module';
 import { AgentsModule } from './modules/agents/agents.module';
 import { AgentControlModule } from './modules/agent-control/agent-control.module';
 import { CoverageModule } from './modules/coverage/coverage.module';
@@ -96,6 +97,8 @@ import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
     AdminModule,
     // Decision 15: perimeter and endpoint DLP (docs/agent/scope/netdata.md).
     PerimeterModule,
+    // Lane agentctl: agent control and guardrails (docs/agent/AGENT-CONTROL-GUARDRAILS.md).
+    AgentGuardModule,
   ],
   controllers: [HealthController],
 })

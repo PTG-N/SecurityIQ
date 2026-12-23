@@ -212,7 +212,16 @@ export class ProtectionService {
               (SELECT max(s.received_at) FROM security_event s WHERE s.tenant_id = a.tenant_id AND s.device_id = a.device_id
                   AND s.source = 'AGENT' AND s.received_at >= now() - interval '7 days') AS last_event_at,
               (SELECT COUNT(*) FROM security_event s WHERE s.tenant_id = a.tenant_id AND s.device_id = a.device_id
-                  AND s.source = 'AGENT' AND s.event_type = 'agent_tamper' AND s.occurred_at >= now() - interval '7 days')::int AS tamper_7d
+                  AND s.source = 'AGENT' AND s.event_type = 'agent_tamper' AND s.occurred_at >= now() - interval '7 days')::int AS tamper_7d,
+              -- Lane agentctl: tamper kinds, the latest planned stop and guard state.
+              (SELECT array_agg(DISTINCT s.raw_event->>'kind') FROM security_event s WHERE s.tenant_id = a.tenant_id AND s.device_id = a.device_id
+                  AND s.source = 'AGENT' AND s.event_type = 'agent_tamper' AND s.occurred_at >= now() - interval '7 days') AS tamper_kinds,
+              (SELECT s.raw_event FROM security_event s WHERE s.tenant_id = a.tenant_id AND s.device_id = a.device_id AND s.source = 'AGENT'
+                  AND s.event_type = 'agent_health' AND s.raw_event->>'kind' = 'planned_stop' AND s.occurred_at >= now() - interval '7 days'
+                ORDER BY s.occurred_at DESC LIMIT 1) AS planned_stop,
+              (SELECT s.raw_event FROM security_event s WHERE s.tenant_id = a.tenant_id AND s.device_id = a.device_id AND s.source = 'AGENT'
+                  AND s.event_type = 'agent_health' AND s.raw_event->>'kind' = 'guard_state' AND s.occurred_at >= now() - interval '30 days'
+                ORDER BY s.occurred_at DESC LIMIT 1) AS guard_state
          FROM device_agent a
          LEFT JOIN endpoint e ON e.tenant_id = a.tenant_id AND e.device_id = a.device_id
          LEFT JOIN agent_heartbeat h ON h.tenant_id = a.tenant_id AND h.device_id = a.device_id
@@ -224,8 +233,12 @@ export class ProtectionService {
       const ev = r.last_event_at ? new Date(r.last_event_at).getTime() : null;
       const tel = moduleState(r.module_health, 'telemetry');
       const findings: { code: string; severity: string; detail: string }[] = [];
+      const planned = r.planned_stop && typeof r.planned_stop.until === 'string' && Date.parse(r.planned_stop.until) > now ? r.planned_stop : null;
       if (hb === null) findings.push({ code: 'never_reported', severity: 'high', detail: 'Enrolled but no heartbeat ever received.' });
-      else if (now - hb > offlineMin * 60_000) {
+      else if (now - hb > offlineMin * 60_000 && planned) {
+        findings.push({ code: 'planned_stop', severity: 'info',
+          detail: `Stopped with a ${planned.via === 'offline_code' ? 'offline code' : 'token'} (${planned.purpose ?? 'stop'}, ${planned.token_id ?? ''}) until ${planned.until}.` });
+      } else if (now - hb > offlineMin * 60_000) {
         findings.push({ code: 'silent', severity: now - hb > 24 * 3600_000 ? 'high' : 'medium',
           detail: `No heartbeat for ${Math.round((now - hb) / 60_000)} minutes (threshold ${offlineMin}).` });
       }
@@ -238,6 +251,14 @@ export class ProtectionService {
       if (num(r.events_dropped) > 0) findings.push({ code: 'events_dropped', severity: 'low', detail: `${num(r.events_dropped)} events dropped by the agent's governor.` });
       if (Math.abs(num(r.clock_skew_ms)) > 5 * 60_000) findings.push({ code: 'clock_skew', severity: 'low', detail: `Clock off by ${Math.round(num(r.clock_skew_ms) / 1000)} s.` });
       if (num(r.tamper_7d) > 0) findings.push({ code: 'tamper', severity: 'high', detail: `${num(r.tamper_7d)} agent_tamper event(s) in 7 days.` });
+      for (const k of (Array.isArray(r.tamper_kinds) ? r.tamper_kinds : []).filter(Boolean).slice(0, 12)) {
+        findings.push({ code: `tamper:${k}`, severity: 'high', detail: `agent_tamper ${k} in the last 7 days.` });
+      }
+      const off = r.guard_state?.features_off && typeof r.guard_state.features_off === 'object' ? Object.keys(r.guard_state.features_off) : [];
+      if (off.length) {
+        findings.push({ code: 'audit_only', severity: 'medium',
+          detail: `Enforcement off (safe mode, kill switch or circuit breaker): ${off.sort().join(', ')}.` });
+      }
       return {
         deviceId: r.device_id, hostname: r.hostname, platform: r.platform, lastHeartbeatAt: r.last_heartbeat_at, lastEventAt: r.last_event_at,
         telemetry: tel?.state ?? null, spoolDepth: num(r.spool_depth),

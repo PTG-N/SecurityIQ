@@ -410,3 +410,32 @@ func TestAssessPatchesSpec(t *testing.T) {
 		t.Error("ASSESS_PATCHES accepted a parameter")
 	}
 }
+
+// Lane agentctl: the four guard commands need no approval, are bound to
+// typed parameters, and guardOverride is optional on the protected types.
+func TestAgentctlCommands(t *testing.T) {
+	for _, typ := range []Type{SetSafeMode, ResetCircuitBreaker, RollbackAgentUpdate, SetUninstallCode} {
+		s, ok := Lookup(typ)
+		if !ok || s.NeedsApproval {
+			t.Fatalf("%s: lookup %v, needs approval %v", typ, ok, s.NeedsApproval)
+		}
+	}
+	for _, typ := range []Type{TerminateProcess, BlockProcess, BlockHash, QuarantineFile, IsolateEndpoint, ApplyFirewallPolicy} {
+		s, _ := Lookup(typ)
+		found := false
+		for _, p := range s.Params {
+			if p.Name == GuardOverrideParam && p.Kind == KindCatalogID && !p.Required {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s lacks optional %s", typ, GuardOverrideParam)
+		}
+	}
+	if err := checkParams(catalogue[SetSafeMode], map[string]string{"state": "on", "reason": "maintenance window"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkParams(catalogue[SetUninstallCode], map[string]string{"codeVerifier": "ab", "generation": "g1"}); err == nil {
+		t.Fatal("short verifier accepted")
+	}
+}

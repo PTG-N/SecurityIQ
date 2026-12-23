@@ -1,0 +1,43 @@
+# SecurityIQ watchdog (lane agentctl, docs/agent/AGENT-CONTROL-GUARDRAILS.md
+# A.2). Same binary, watchdog mode: every 10 s it asks systemd whether
+# securityiq-agent.service is active and starts it again when it was stopped
+# without an uninstall or stop token (a planned-stop record written by
+# `securityiq-agent authorize-uninstall`). Each such restart is reported as
+# agent_tamper service_stopped. The agent restarts this unit in turn.
+# No network, no commands, no modules: only `systemctl is-active` and
+# `systemctl start --no-block` with fixed arguments.
+[Unit]
+Description=SecurityIQ agent watchdog
+Documentation=file:/usr/share/doc/securityiq-agent/README.md
+ConditionPathExists=/var/lib/securityiq/controlplane.json
+After=securityiq-agent.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/securityiq-agent watchdog --state /var/lib/securityiq
+Restart=always
+RestartSec=5
+OOMScoreAdjust=-900
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/securityiq
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+# Root asks systemd over D-Bus; no capability is needed for that.
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@debug @mount @module @reboot @swap @raw-io @obsolete @cpu-emulation
+
+[Install]
+WantedBy=multi-user.target

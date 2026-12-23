@@ -188,6 +188,9 @@ wait:
 func ctlHandler(ctl, eventType, eventData, userContext uintptr) uintptr {
 	switch uint32(ctl) {
 	case svcControlStop, svcControlShutdown:
+		if uint32(ctl) == svcControlShutdown {
+			systemShutdown.Store(true) // lane agentctl: a shutdown stop is not tamper
+		}
 		svc.mu.Lock()
 		svc.stopping = true
 		svc.status.CurrentState = svcStopPending
@@ -271,7 +274,7 @@ func openServiceLog(stateDir string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "agent.log")
+	path := filepath.Join(dir, serviceLogName)
 	if st, err := os.Stat(path); err == nil && st.Size() > 10<<20 {
 		_ = os.Remove(path + ".1")
 		_ = os.Rename(path, path+".1")

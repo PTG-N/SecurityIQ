@@ -238,6 +238,7 @@ jobs:
         if: always()
         run: |
           echo "::group::agent"; sudo cat agent.log || true; echo "::endgroup::"
+          echo "::group::agent watchdog (lane agentctl)"; sudo cat watchdog.log || true; sudo systemctl status securityiq-agent.service securityiq-agent-watchdog.service --no-pager || true; echo "::endgroup::"
           echo "::group::device-control fixture"; sudo cat "$SIQ_DEVCTL_DIR/enforcement.json" "$SIQ_DEVCTL_DIR/devices.json" || true; echo "::endgroup::"
           echo "::group::remote-assistance fixture"; sudo ls -la "$SIQ_ASSIST_DIR"; sudo cat "$SIQ_ASSIST_DIR/prompt.json" "$SIQ_ASSIST_DIR/indicator.json" "$SIQ_ASSIST_DIR/captures.txt" || true; echo "::endgroup::"
           for s in agentproxy security-api migrate security-web postgres local-pilot-init access-gateway access-app; do
@@ -252,6 +253,7 @@ jobs:
         run: |
           docker compose -f deploy/local-pilot/docker-compose.yml --profile access rm -sf access-gateway access-app || true
           docker volume rm securityiq-local-pilot_gateway-data 2>/dev/null || true
+          sudo systemctl stop securityiq-agent-watchdog.service securityiq-agent.service 2>/dev/null || true
           sudo pkill -f 'securityiq-agent-linux-amd64 serve' || true
           scripts/local-pilot.sh down
 
