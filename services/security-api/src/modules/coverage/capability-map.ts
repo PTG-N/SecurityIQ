@@ -103,11 +103,13 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     monitoringFunction: 'Threat intelligence, IOC matching and retro-hunts',
     securityIq: 'Platform (decision 15, soc lane): an in-house indicator store (hashes, domains, IPs, URLs with confidence, TLP, provenance '
       + 'and expiry) fed by data files on a schedule, Ed25519-signed offline bundles and manual indicators; campaigns and actors; every '
-      + 'agent event matched on the server (file SHA-256, remote IP, DNS name, URL), file-hash retro-hunts over stored events, alerts, incidents.',
-    agentModules: ['telemetry', 'prevent'], status: 'partial', decisionPending: false,
+      + 'agent event matched on the server (file SHA-256, remote IP, DNS name, URL), file-hash retro-hunts over stored events, alerts, incidents. '
+      + 'Production feeds, curation and a signed device-side indicator set (lane ti, docs/agent/THREAT-INTEL.md).',
+    agentModules: ['telemetry', 'prevent', 'webfilter', 'firewall'], status: 'partial', decisionPending: false,
     shortfall: 'No analyst-written intelligence reports or adversary profiles beyond imported STIX. Matching runs on the server about a '
-      + 'minute after the event; indicators are not pushed to devices for blocking (prevent hash sets are separate). MD5 and SHA-1 indicators '
-      + 'only match lookups, since agent events carry SHA-256. Local pilot only, no VM run.',
+      + 'minute after the event. A signed indicator set is pushed to devices (prevent blocks high-confidence hashes; webfilter and firewall '
+      + 'are audit-only by default). No free commercial hash feed is on by default (abuse.ch hash feeds need a licence). Full set versions '
+      + 'only, no deltas. Local pilot only, no VM run.',
     dimension: 'D2',
   },
   {
