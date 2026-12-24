@@ -241,7 +241,7 @@ jobs:
           echo "::group::agent watchdog (lane agentctl)"; sudo cat watchdog.log || true; sudo systemctl status securityiq-agent.service securityiq-agent-watchdog.service --no-pager || true; echo "::endgroup::"
           echo "::group::device-control fixture"; sudo cat "$SIQ_DEVCTL_DIR/enforcement.json" "$SIQ_DEVCTL_DIR/devices.json" || true; echo "::endgroup::"
           echo "::group::remote-assistance fixture"; sudo ls -la "$SIQ_ASSIST_DIR"; sudo cat "$SIQ_ASSIST_DIR/prompt.json" "$SIQ_ASSIST_DIR/indicator.json" "$SIQ_ASSIST_DIR/captures.txt" || true; echo "::endgroup::"
-          for s in agentproxy security-api migrate security-web postgres local-pilot-init access-gateway access-app; do
+          for s in agentproxy security-api migrate security-web postgres local-pilot-init access-gateway access-app pipeline-init nats clickhouse ingest; do
             echo "::group::$s"
             docker compose -f deploy/local-pilot/docker-compose.yml --profile access logs --no-color --tail 400 "$s" 2>&1 | grep -v ' query: ' | tail -n 300 || true
             echo "::endgroup::"
