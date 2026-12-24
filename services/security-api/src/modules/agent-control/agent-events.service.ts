@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, PayloadTooLargeException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional, PayloadTooLargeException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { AgentDeviceContext, withTenant } from './agent-tenancy';
@@ -12,6 +12,11 @@ import { PreparedExperience, prepareExperience, storeExperience } from './experi
 import { ContainerPart, parseContainerPart } from '../vuln-mgmt/containers/inventory';
 import { storeContainerParts } from '../vuln-mgmt/containers/store';
 import { AUTO_QUARANTINE_COLUMNS, INSERT_AUTO_QUARANTINE_SQL, toAutoQuarantineRow } from './wire/auto-quarantine';
+import { eventId } from '../event-store/event-id';
+import { isRawTelemetryRow } from '../event-store/event-query';
+import { EVENT_STORE_CONFIG, EventStoreConfig } from '../event-store/event-store.config';
+import { INGEST_PUBLISHER, recordAgentLoss } from '../event-store/event-pipeline.service';
+import { IngestPublisher } from '../event-store/ingest-publisher';
 
 export interface UploadAck {
   accepted: number;
@@ -21,7 +26,7 @@ export interface UploadAck {
 
 /** security_event columns written for agent telemetry, in insert order. */
 const COLUMNS = [
-  'tenant_id', 'event_key', 'source', 'source_event_id', 'source_rule_id', 'event_type', 'severity',
+  'id', 'tenant_id', 'event_key', 'source', 'source_event_id', 'source_rule_id', 'event_type', 'severity',
   'occurred_at', 'device_id', 'hostname', 'user_name', 'source_ip', 'destination_ip', 'source_port',
   'destination_port', 'process_name', 'process_path', 'command_line', 'file_path', 'file_hash',
   'rule_id', 'rule_description', 'mitre_technique', 'mitre_tactic', 'registry_key', 'registry_value',
@@ -36,6 +41,8 @@ const CHANGE_COLUMNS = [
 ] as const;
 const CHUNK = 500;
 const MAX_REASONS = 20;
+/** Server-only bound (the agent's keys are UUID-like); also the ingest service's limit. */
+export const MAX_EVENT_KEY = 512;
 
 /**
  * EventBatch → security_event (source 'AGENT').
@@ -66,12 +73,24 @@ const MAX_REASONS = 20;
  * `container_inventory` parts (decision 15, container image scans) go to the
  * vuln-mgmt container store in the same transaction, never to
  * security_event; matching runs later, outside the upload path.
+ *
+ * Event pipeline (AGENT_EVENT_STORE=pipeline, docs/agent/EVENT-PIPELINE.md):
+ * every telemetry row is first published to the ingest service (NATS
+ * JetStream -> ClickHouse) and the high-volume raw types are NOT written to
+ * security_event; the signal types still are. A pipeline that cannot take
+ * the batch is a 503: nothing is acknowledged and the agent re-sends it from
+ * its spool. In both modes the batch's `dropped` count and the events
+ * refused by validation are added to agent_event_loss (EDR-01.3).
  */
 @Injectable()
 export class AgentEventsService {
   private readonly logger = new Logger('agent-events');
 
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    @Optional() @Inject(EVENT_STORE_CONFIG) private readonly storeConfig?: EventStoreConfig,
+    @Optional() @Inject(INGEST_PUBLISHER) private readonly publisher?: IngestPublisher | null,
+  ) {}
 
   async upload(device: AgentDeviceContext, body: unknown, rawBytes: number): Promise<UploadAck> {
     if (rawBytes > MAX_BATCH_BYTES) throw new PayloadTooLargeException(`Batches are limited to ${MAX_BATCH_BYTES} bytes.`);
@@ -85,14 +104,28 @@ export class AgentEventsService {
     if (events.length > MAX_EVENTS_PER_BATCH) throw new PayloadTooLargeException(`Batches are limited to ${MAX_EVENTS_PER_BATCH} events.`);
 
     const { rows, changes, autoQuarantines, snapshots, experience, containers, rejected, reasons } = AgentEventsService.prepare(device, batch, events);
-    if (rows.length || changes.length || snapshots.length || experience.length || containers.length) {
+    const dropped = Math.max(0, Math.floor(Number(batch.dropped)) || 0);
+    const pipeline = this.storeConfig?.mode === 'pipeline';
+    if (pipeline && !this.publisher) throw new Error('AGENT_EVENT_STORE=pipeline without an ingest publisher');
+    if (pipeline && rows.length) {
+      // First: only once the pipeline holds the rows does PostgreSQL get
+      // its part. A failure here is a 503 and the agent re-sends the batch.
+      await this.publisher!.publish({
+        tenantId: device.tenantId, deviceId: device.deviceId, receivedAt: new Date(), schemaVersion: String(batch.schema_version ?? ''),
+        agentVersion: String(batch.agent_version ?? ''), dropped, rows,
+      });
+    }
+    const pgRows = pipeline ? rows.filter((r) => !isRawTelemetryRow(r as any)) : rows;
+    if (pgRows.length || changes.length || snapshots.length || experience.length || containers.length || rejected || dropped) {
       await withTenant(this.dataSource, device.tenantId, async (m) => {
-        if (rows.length) await this.insert(m, rows);
+        if (pgRows.length) await this.insert(m, pgRows);
         if (changes.length) await this.insertChanges(m, changes);
         for (const q of autoQuarantines) await m.query(INSERT_AUTO_QUARANTINE_SQL, AUTO_QUARANTINE_COLUMNS.map((c) => q[c] ?? null));
         if (snapshots.length) await storeSnapshotParts(m, device.tenantId, device.deviceId, snapshots);
         if (experience.length) await storeExperience(m, device.tenantId, device.deviceId, experience);
         if (containers.length) await storeContainerParts(m, device.tenantId, device.deviceId, containers);
+        if (dropped) await recordAgentLoss(m, device.tenantId, device.deviceId, 'device_dropped', dropped);
+        if (rejected) await recordAgentLoss(m, device.tenantId, device.deviceId, 'server_rejected', rejected);
       });
     }
     if (autoQuarantines.length) {
@@ -123,6 +156,11 @@ export class AgentEventsService {
         return;
       }
       const ev = e as WireEvent;
+      if (String(ev.event_key).length > MAX_EVENT_KEY) {
+        rejected++;
+        if (reasons.length < MAX_REASONS) reasons.push(`event ${i}: event_key is longer than ${MAX_EVENT_KEY} characters`);
+        return;
+      }
       if (seen.has(ev.event_key as string)) return; // duplicate inside one batch: accepted once
       seen.add(ev.event_key as string);
       const ctx = {
@@ -161,7 +199,7 @@ export class AgentEventsService {
         return;
       }
       if (isInventoryHistory(ev.event_type)) changes.push(toChangeEventRow(ev, ctx));
-      else rows.push(toSecurityEventRow(ev, ctx));
+      else rows.push({ id: eventId(device.tenantId, String(ev.event_key)), ...toSecurityEventRow(ev, ctx) });
       const aq = toAutoQuarantineRow(ev, device.tenantId);
       if (aq) autoQuarantines.push(aq);
     });

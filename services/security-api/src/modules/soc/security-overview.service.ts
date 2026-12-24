@@ -1,3 +1,4 @@
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { Principal } from '../../common/auth/principal';
@@ -33,7 +34,8 @@ export const FEATURE_MAP: Array<{ falcon: string; securityiq: string; modules: s
 
 @Injectable()
 export class SecurityOverviewService {
-  constructor(private readonly ctx: TenantContext, private readonly graph: AttackGraphService) {}
+  constructor(private readonly ctx: TenantContext, private readonly graph: AttackGraphService,
+    private readonly store: AgentEventStore = new PostgresEventStore()) {}
   private get m(): EntityManager { return this.ctx.manager; }
 
   async overview(p: Principal) {
@@ -43,9 +45,13 @@ export class SecurityOverviewService {
               count(*) FILTER (WHERE d.status <> 'revoked' AND d.last_heartbeat_at > now() - interval '15 minutes')::int AS online,
               count(*) FILTER (WHERE h.isolated)::int AS isolated
          FROM device_agent d LEFT JOIN agent_heartbeat h ON h.tenant_id = d.tenant_id AND h.device_id = d.device_id WHERE d.tenant_id = $1`, [t]);
-    const [ev] = await this.m.query(
-      `SELECT count(*)::int AS events_24h, count(*) FILTER (WHERE event_type = 'detection')::int AS detection_events_24h, max(received_at) AS last_event
-         FROM security_event WHERE tenant_id = $1 AND source = 'AGENT' AND received_at > now() - interval '24 hours'`, [t]);
+    // Telemetry counts from the event store (ClickHouse in pipeline mode; docs/agent/EVENT-PIPELINE.md).
+    const day = new Date(Date.now() - 86_400_000);
+    const [all, det] = await Promise.all([
+      this.store.count({ tenantId: t, ingestedAfter: day, limit: 1 }, this.m),
+      this.store.count({ tenantId: t, ingestedAfter: day, types: ['detection'], limit: 1 }, this.m),
+    ]);
+    const ev = { events_24h: all.events, detection_events_24h: det.events, last_event: all.lastReceivedAt };
     const [al] = await this.m.query(
       `SELECT count(*) FILTER (WHERE status IN ('new', 'acknowledged', 'investigating'))::int AS open,
               count(*) FILTER (WHERE status = 'new')::int AS new,
@@ -171,7 +177,7 @@ export class SecurityOverviewService {
          FROM detection d LEFT JOIN alert a ON a.tenant_id = d.tenant_id AND a.alert_key = 'AGENT:' || d.detection_key
         WHERE d.tenant_id = $1 ORDER BY d.detected_at DESC LIMIT ${limit}`, [p.tenantId]);
     const evIds = rows.flatMap((r) => (Array.isArray(r.evidence) ? r.evidence : []).map((e: any) => e?.id)).filter((x: unknown) => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x as string));
-    const evs: any[] = evIds.length ? await this.m.query(`SELECT id, occurred_at, received_at FROM security_event WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, [p.tenantId, evIds]) : [];
+    const evs: any[] = evIds.length ? await this.store.byIds(p.tenantId, evIds, this.m) : [];
     const byId = new Map(evs.map((e) => [e.id, e]));
     const secs = (a: unknown, b: unknown) => (a && b ? Math.round((new Date(b as string).getTime() - new Date(a as string).getTime()) / 1000) : null);
     const items = rows.map((r) => {

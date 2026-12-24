@@ -1,3 +1,5 @@
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
+import { DEVICE_ID_RE, toEntityShape } from '../event-store/event-query';
 import { Injectable, Logger } from '@nestjs/common';
 import {
   Alert, Detection, Endpoint, PostureSnapshot, ResponseAction, RiskCase,
@@ -76,7 +78,7 @@ export interface DeviceCorrelation {
 export class CorrelationService {
   private readonly logger = new Logger('correlation');
 
-  constructor(private readonly ctx: TenantContext) {}
+  constructor(private readonly ctx: TenantContext, private readonly store: AgentEventStore = new PostgresEventStore()) {}
 
   /**
    * Everything every source has said about one device, in time order.
@@ -92,7 +94,11 @@ export class CorrelationService {
     const [endpoint, events, alerts, detections, vulnerabilities, actions, cases, snapshots] =
       await Promise.all([
         m.findOne(Endpoint, { where: { deviceId } }),
-        m.find(SecurityEvent, { where: { deviceId }, order: { occurredAt: 'DESC' }, take: perSourceLimit }),
+        // Agent events from the event store (ClickHouse in pipeline mode; docs/agent/EVENT-PIPELINE.md).
+        this.ctx.tenantId && DEVICE_ID_RE.test(deviceId)
+          ? this.store.find({ tenantId: this.ctx.tenantId, deviceIds: [deviceId], limit: Math.max(1, Math.min(1000, Math.trunc(perSourceLimit))) }, m)
+            .then((r) => r.map((e) => toEntityShape(e, this.ctx.tenantId as string) as unknown as SecurityEvent))
+          : Promise.resolve([] as SecurityEvent[]),
         m.find(Alert, { where: { deviceId }, order: { lastSeenAt: 'DESC' }, take: perSourceLimit }),
         m.find(Detection, { where: { deviceId }, order: { detectedAt: 'DESC' }, take: perSourceLimit }),
         // Agent CVE findings (decision 15); the old scanner table is no longer fed.

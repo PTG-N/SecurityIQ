@@ -1,3 +1,4 @@
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
 import { Injectable } from '@nestjs/common';
 import { Principal } from '../../common/auth/principal';
 import { TenantContext } from '../../common/tenancy/tenant-context';
@@ -49,7 +50,7 @@ export const CORPORATE_ENDPOINT_POLICY: PolicyCapability[] = [
 
 @Injectable()
 export class EndpointPolicyService {
-  constructor(private readonly ctx: TenantContext) {}
+  constructor(private readonly ctx: TenantContext, private readonly store: AgentEventStore = new PostgresEventStore()) {}
 
   /** Device groups with a policy, their newest version and device count (from agent-control). */
   async groups(principal: Principal) {
@@ -83,8 +84,10 @@ export class EndpointPolicyService {
 
     const [enrolled, telemetry, prevent, posture, inventory, patch, respond] = await Promise.all([
       one(`SELECT COUNT(*)::int AS c FROM device_agent WHERE tenant_id = $1 AND status <> 'revoked'`),
-      one(agentEvents(['process_start', 'process_exit', 'file_create', 'file_modify', 'file_delete', 'file_rename', 'fim_change',
-        'network_connect', 'network_listen', 'dns_query', 'registry_set', 'registry_delete', 'logon', 'logoff'])),
+      // Raw telemetry lives in the event store (ClickHouse in pipeline mode; docs/agent/EVENT-PIPELINE.md).
+      this.store.count({ tenantId, since: new Date(Date.now() - 7 * 86_400_000), limit: 1, types: ['process_start', 'process_exit', 'file_create',
+        'file_modify', 'file_delete', 'file_rename', 'fim_change', 'network_connect', 'network_listen', 'dns_query', 'registry_set', 'registry_delete',
+        'logon', 'logoff'] }, m).then((c) => c.devices),
       one(agentEvents(['scan_result', 'detection'])),
       one(`SELECT COUNT(DISTINCT device_id)::int AS c FROM rule_result WHERE tenant_id = $1 AND evaluated_at >= now() - interval '7 days'`),
       one(`SELECT COUNT(DISTINCT subject_id)::int AS c FROM change_event

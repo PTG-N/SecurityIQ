@@ -1,3 +1,5 @@
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
+import { toEntityShape } from '../event-store/event-query';
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import * as crypto from 'crypto';
@@ -61,7 +63,7 @@ export interface AlertFilter {
 export class AlertsService {
   private readonly logger = new Logger('alerts');
 
-  constructor(private readonly ctx: TenantContext) {}
+  constructor(private readonly ctx: TenantContext, private readonly store: AgentEventStore = new PostgresEventStore()) {}
 
   /**
    * Raise an alert from an internal detection.
@@ -306,11 +308,9 @@ export class AlertsService {
   async relatedEvents(id: string): Promise<SecurityEvent[]> {
     const alert = await this.get(id);
     if (alert.eventIds.length === 0) return [];
-    return this.ctx.manager
-      .createQueryBuilder(SecurityEvent, 'e')
-      .where('e.id IN (:...ids)', { ids: alert.eventIds })
-      .orderBy('e.occurredAt', 'DESC')
-      .getMany();
+    // From the event store (ClickHouse in pipeline mode; docs/agent/EVENT-PIPELINE.md).
+    const rows = await this.store.byIds(alert.tenantId, alert.eventIds, this.ctx.manager);
+    return rows.map((e) => toEntityShape(e, alert.tenantId) as unknown as SecurityEvent);
   }
 }
 
