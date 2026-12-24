@@ -51,3 +51,8 @@ a152a06446402b8bb07aaa0b6727f8107a1ddbf9:docker-compose.tools.yml:curl-auth-user
 a152a06446402b8bb07aaa0b6727f8107a1ddbf9:greenbone-report.xml:generic-api-key:156
 # lane/netscan test scan-job id (nsj-...), not a key; constant renamed in febf133
 97c1fd4f034527f7700ed7b3717342d32df13bb8:services/security-api/src/modules/network-scan/wire/results.spec.ts:generic-api-key:3
+
+# Lane pipeline (24 Dec 2026): a placeholder bearer token in a unit test of the
+# event pipeline publish path (agent-events.pipeline.spec.ts); never a real
+# token. Later commits use a value gitleaks does not flag.
+173f0d47fdb41d7ecd336e7fb57f88a6404276a4:services/security-api/src/modules/agent-control/agent-events.pipeline.spec.ts:generic-api-key:14
