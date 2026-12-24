@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"time"
 
 	"github.com/securityiq/agent/internal/collect"
 	"github.com/securityiq/agent/internal/events"
+	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/sigkey"
 )
 
@@ -63,3 +65,11 @@ func (a *Agent) UploadEvents(ctx context.Context, evs []events.Event) (int, erro
 // RenewIfDue renews the client certificate when less than 30% of its
 // lifetime remains (as the session loop does for agents).
 func (a *Agent) RenewIfDue(ctx context.Context) { a.maybeRenew(ctx) }
+
+// DialGateway opens a TLS 1.3 h2 connection to t with the enrolment
+// certificate, trusting only t.CertificatePEM (as module.GatewayDialer does
+// for agent modules). cmd/accessconnector uses it for its links to access
+// brokers (decision 17 item 6, ZTA-BROKER.md 3.2).
+func (a *Agent) DialGateway(ctx context.Context, t module.GatewayTarget) (*tls.Conn, error) {
+	return a.dialGateway(ctx, t)
+}
