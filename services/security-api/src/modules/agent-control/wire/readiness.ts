@@ -244,6 +244,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736101900100-AppControl', marker: `to_regclass('public.app_control_policy') IS NOT NULL AND to_regclass('public.app_control_rollout') IS NOT NULL` },
   // Decision 17 (lane bitransom): BitLocker commands and the gated ENABLE_BITLOCKER action.
   { name: '1736102500000-AgentBitLockerCommands', marker: `${checkMentions('agent_command', 'ENABLE_BITLOCKER')} AND ${checkMentions('response_action', 'ENABLE_BITLOCKER')}` },
+  { name: '1736102500100-BitLockerRansomware', marker: `to_regclass('public.bitlocker_recovery_key') IS NOT NULL AND to_regclass('public.bitlocker_recovery_request') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

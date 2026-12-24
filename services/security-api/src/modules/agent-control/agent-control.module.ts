@@ -48,6 +48,10 @@ import { FirewallAdminController } from './firewall/firewall.controller';
 import { FirewallService } from './firewall/firewall.service';
 import { AppControlController } from './app-control/app-control.controller';
 import { AppControlService } from './app-control/app-control.service';
+import { BitLockerAgentController, BitLockerController } from './bitlocker/bitlocker.controller';
+import { BitLockerService } from './bitlocker/bitlocker.service';
+import { RansomwareController } from './ransomware/ransomware.controller';
+import { RansomwareService } from './ransomware/ransomware.service';
 import { ExperienceAdminController } from './experience/experience.controller';
 import { ExperienceService } from './experience/experience.service';
 
@@ -81,7 +85,9 @@ import { ExperienceService } from './experience/experience.service';
     // View-only remote assistance (decision 14, batch D2, assist/).
     AssistController, AssistRelayController,
     // Windows App Control (decision 17, SME EPP-01, app-control/).
-    AppControlController],
+    AppControlController,
+    // BitLocker escrow and the ransomware guard (decision 17, SME MGT-02.1, EPP-04; bitlocker/, ransomware/).
+    BitLockerController, BitLockerAgentController, RansomwareController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -133,6 +139,8 @@ import { ExperienceService } from './experience/experience.service';
     FirewallService,
     ExperienceService,
     AppControlService,
+    BitLockerService,
+    RansomwareService,
   ],
   // AgentCommandService for the dispatcher. The rest for the network-scan
   // module (decision 14): its scanner routes are agent-control routes
