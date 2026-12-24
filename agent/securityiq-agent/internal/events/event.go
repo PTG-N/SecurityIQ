@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.10.0"
+const SchemaVersion = "2.11.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -134,6 +134,14 @@ const (
 	// matching, never in security_event.
 	ContainerInventory Type = "container_inventory"
 
+	// App Control (SME EPP-01, decision 17; schema 2.11.0;
+	// docs/agent/APP-CONTROL.md). app_control_event requires
+	// file.file_path: the program App Control blocked (response_status
+	// blocked, enforce mode) or would have blocked (detected, audit mode).
+	// app_control_status reports the SecurityIQ policy's state changes.
+	AppControlEvent  Type = "app_control_event"
+	AppControlStatus Type = "app_control_status"
+
 	// Agent self-reporting
 	AgentHealth Type = "agent_health"
 	AgentTamper Type = "agent_tamper"
@@ -154,7 +162,8 @@ var knownTypes = map[Type]bool{
 	ExperienceSample: true, ExperienceProbe: true, DLPMatch: true,
 	AssistSessionConsent: true, AssistSessionStart: true, AssistSessionEnd: true,
 	ContainerInventory: true,
-	AgentHealth:        true, AgentTamper: true,
+	AppControlEvent:    true, AppControlStatus: true,
+	AgentHealth: true, AgentTamper: true,
 }
 
 // Known reports whether t is part of the contract.
@@ -368,7 +377,7 @@ func (e *Event) Validate() error {
 		if e.Process == nil {
 			errs = append(errs, string(e.Type)+" requires process")
 		}
-	case FileCreate, FileModify, FileDelete, FileRename, FIMChange, DLPMatch:
+	case FileCreate, FileModify, FileDelete, FileRename, FIMChange, DLPMatch, AppControlEvent:
 		if e.File == nil || e.File.Path == "" {
 			errs = append(errs, string(e.Type)+" requires file.file_path")
 		}

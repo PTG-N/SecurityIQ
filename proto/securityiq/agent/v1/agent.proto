@@ -377,7 +377,7 @@ message Rule {
 
 message Event {
   string event_key = 1;
-  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift; 2.7.0 experience_sample, experience_probe; 2.8.0 assist_session_consent, _start, _end; 2.9.0 container_inventory; 2.10.0 dlp_match)
+  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift; 2.7.0 experience_sample, experience_probe; 2.8.0 assist_session_consent, _start, _end; 2.9.0 container_inventory; 2.10.0 dlp_match; 2.11.0 app_control_event, app_control_status)
   string severity = 3;
   google.protobuf.Timestamp occurred_at = 4;
   string device_id = 5;
