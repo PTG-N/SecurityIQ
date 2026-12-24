@@ -8,6 +8,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/containers"
+	"github.com/securityiq/agent/internal/modules/detect"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
 	"github.com/securityiq/agent/internal/modules/dlp"
 	"github.com/securityiq/agent/internal/modules/experience"
@@ -48,5 +49,6 @@ func laneModules() []module.Module {
 		assist.New(),        // rassist lane (decision 14, batch D2): view-only remote assistance
 		containers.New(),    // vulnmgmt lane (decision 15): container image inventory, Linux
 		appcontrol.New(),    // appctl lane (decision 17, SME EPP-01): Windows App Control, audit then enforce
+		detect.New(),        // detcontent lane (decision 17, SME EDR-02): Sigma-style behaviour rules on the device
 	}
 }

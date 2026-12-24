@@ -89,7 +89,7 @@ string (CLAUDE.md rule 1). Unknown keys are refused.
 
 | Field | Rule |
 | --- | --- |
-| `id` | `^SIQ-(WIN\|LNX\|ANY)-[A-Z]{2,6}-[0-9]{3}$`, unique |
+| `id` | `^SIQ-(WIN\|LNX\|ANY)-[A-Z][A-Z0-9]{1,5}-[0-9]{3}$`, unique |
 | `title` ≤ 120, `description` ≤ 1000 | plain text |
 | `version` | integer ≥ 1, bumped on every logic change |
 | `platforms` | `windows`, `linux`, `darwin` |
