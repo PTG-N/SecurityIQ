@@ -27,6 +27,7 @@ code wins and this file is the bug.
 | `dlp` | netdata | Endpoint data loss prevention (decision 15; `scope/netdata.md`): typed detectors (built-in classifiers, keyword lists, bounded RE2 expressions) over files copied to removable media (mount points from `devicecontrol`) and files in policy-listed watched folders; `dlp_match` with counts only. Audit by default; removable-media blocking (moving the copy into the agent quarantine) only while `APPLY_DLP_POLICY` holds for the exact section | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` |
 | `assist` | rassist | Remote assistance, **view only** (ManageEngine Endpoint Central Remote Control replacement, decision 14 batch D2; `REMOTE-ASSISTANCE.md`): after the logged-in user accepts a consent prompt, periodic PNG tiles of the changed parts of the screen go outbound to a relay in the access gateway over TLS 1.3 HTTP/2 with a pinned certificate, with an always-on-top indicator and Stop button; no input, files or commands. Windows only (helper started in the user's session) | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` |
 | `containers` | vulnmgmt | Container image inventory for CVE matching (decision 15; Falcon Spotlight container images): reads the docker overlay2 and containers-storage image stores on Linux and the dpkg or apk database inside each image; contacts no daemon and runs nothing ("Container image inventory" below) | `COLLECT_CONTAINER_IMAGES` |
+| `appcontrol` | appctl | Windows App Control for Business (decision 17, SME EPP-01; `APP-CONTROL.md`): deploys the SecurityIQ-owned base and supplemental App Control policies (multiple-policy format, fixed IDs) compiled by the server from typed rules, audit or enforce, only by command; converts on the device with Windows' own ConfigCI and deploys with `CiTool` or the CodeIntegrity WMI provider (runner allow-list); reports CodeIntegrity audit and block events; audit-only under safe mode, kill switch or breaker. Windows 10 1903+ / 11 / Server 2022+ except Home | `APPLY_APP_CONTROL_POLICY`, `REMOVE_APP_CONTROL_POLICY` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -246,7 +247,8 @@ pressure, and has its own rate limits.
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
   `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
   `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`,
-  `END_ASSIST_SESSION`, `ASSESS_PATCHES` and `COLLECT_CONTAINER_IMAGES`
+  `END_ASSIST_SESSION`, `ASSESS_PATCHES`, `COLLECT_CONTAINER_IMAGES`,
+  `APPLY_APP_CONTROL_POLICY` and `REMOVE_APP_CONTROL_POLICY`
   (read-only) do not (the control
   plane requires a second person for a firewall rollout to more than one
   device, and issues the two firewall commands only from a rollout).
@@ -323,6 +325,20 @@ pressure, and has its own rate limits.
   the updater) and never installs an older release; `SET_UNINSTALL_CODE`
   {`codeVerifier` sha256, `generation` catalog_id} stores the verifier of
   the device's offline break-glass uninstall code.
+- App Control (decision 17, `APP-CONTROL.md` 5.2):
+  `APPLY_APP_CONTROL_POLICY` {`policySha256` sha256, `mode` catalog_id
+  `audit` \| `enforce` (`command.AppControlModes`; server mirror
+  `APP_CONTROL_MODES`), `guardOverride` optional} applies the SecurityIQ
+  App Control policy pair of the signed `appcontrol` section with that
+  SHA-256; the module refuses a `mode` that differs from the section's and
+  answers `accepted` for up to 5 minutes until the section arrives.
+  `REMOVE_APP_CONTROL_POLICY` {} removes the pair (switching an enforcing
+  policy to audit first). No `approval_ref`; the control plane issues both
+  only from an App Control rollout, which needs a second person for enforce
+  mode or more than five devices. The guard gates **enforce** only: safe
+  mode, the `app_control` kill switch, a tripped `appcontrol` breaker and a
+  protected device without `guardOverride` refuse `mode: enforce`; audit
+  and removal are never gated.
 - `guardOverride` (catalog_id, optional) on `TERMINATE_PROCESS`,
   `BLOCK_PROCESS`, `BLOCK_HASH`, `QUARANTINE_FILE`, `ISOLATE_ENDPOINT` and
   `APPLY_FIREWALL_POLICY` (`command.GuardOverrideParam`): the id of an

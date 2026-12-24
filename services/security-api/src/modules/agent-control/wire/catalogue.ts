@@ -27,7 +27,9 @@ export type AgentCommandType =
   | 'COLLECT_CONTAINER_IMAGES'
   | 'APPLY_DLP_POLICY' | 'REMOVE_DLP_POLICY'
   // Lane agentctl (docs/agent/AGENT-CONTROL-GUARDRAILS.md): module agentctl.
-  | 'SET_SAFE_MODE' | 'RESET_CIRCUIT_BREAKER' | 'ROLLBACK_AGENT_UPDATE' | 'SET_UNINSTALL_CODE';
+  | 'SET_SAFE_MODE' | 'RESET_CIRCUIT_BREAKER' | 'ROLLBACK_AGENT_UPDATE' | 'SET_UNINSTALL_CODE'
+  // Decision 17, SME EPP-01 (docs/agent/APP-CONTROL.md): module appcontrol.
+  | 'APPLY_APP_CONTROL_POLICY' | 'REMOVE_APP_CONTROL_POLICY';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -186,7 +188,19 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
     params: [p('version', 'catalog_id', true), p('sha256', 'sha256', true)] },
   SET_UNINSTALL_CODE: { type: 'SET_UNINSTALL_CODE', needsApproval: false, reversible: false,
     params: [p('codeVerifier', 'sha256', true), p('generation', 'catalog_id', true)] },
+  // Decision 17 (docs/agent/APP-CONTROL.md): apply the SecurityIQ App Control
+  // policy pair of the signed `appcontrol` section whose SHA-256 is
+  // policySha256, in mode audit|enforce (APP_CONTROL_MODES), and remove it.
+  // No approval at the agent; issued only by an App Control rollout, which
+  // needs a second person for enforce mode or more than five devices.
+  // guardOverride: added by agent-guard for enforce mode on a protected device.
+  APPLY_APP_CONTROL_POLICY: { type: 'APPLY_APP_CONTROL_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_APP_CONTROL_POLICY',
+    params: [p('policySha256', 'sha256', true), p('mode', 'catalog_id', true), p('guardOverride', 'catalog_id', false)] },
+  REMOVE_APP_CONTROL_POLICY: { type: 'REMOVE_APP_CONTROL_POLICY', needsApproval: false, reversible: false, params: [] },
 };
+
+/** Mirror of Go command.AppControlModes. */
+export const APP_CONTROL_MODES = ['audit', 'enforce'] as const;
 
 /** Lane agentctl: issued only by the agent-guard module, never on the generic command route. */
 export const AGENTCTL_ONLY_COMMANDS: AgentCommandType[] = ['SET_SAFE_MODE', 'RESET_CIRCUIT_BREAKER', 'ROLLBACK_AGENT_UPDATE', 'SET_UNINSTALL_CODE'];
@@ -200,7 +214,9 @@ export const ASSIST_ONLY_COMMANDS: AgentCommandType[] = ['START_ASSIST_SESSION',
 /** Issued only by a firewall rollout (firewall.service.ts), never on the generic command route. */
 export const ROLLOUT_ONLY_COMMANDS: AgentCommandType[] = ['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY',
   // Decision 15: issued only by a DLP enforcement rollout.
-  'APPLY_DLP_POLICY', 'REMOVE_DLP_POLICY'];
+  'APPLY_DLP_POLICY', 'REMOVE_DLP_POLICY',
+  // Decision 17: issued only by an App Control rollout (app-control.service.ts).
+  'APPLY_APP_CONTROL_POLICY', 'REMOVE_APP_CONTROL_POLICY'];
 
 /**
  * Remediations of the agent's config module that change something which can
@@ -457,6 +473,10 @@ export function validateAgentParams(type: string, params: Record<string, unknown
   if (type === 'SCAN_DEVICE' && typeof params.scope === 'string' && params.scope !== ''
     && !(SCAN_DEVICE_SCOPES as readonly string[]).includes(params.scope)) {
     errors.push(`parameter "scope": must be one of ${SCAN_DEVICE_SCOPES.join(', ')}`);
+  }
+  if (type === 'APPLY_APP_CONTROL_POLICY' && typeof params.mode === 'string' && params.mode !== ''
+    && !(APP_CONTROL_MODES as readonly string[]).includes(params.mode)) {
+    errors.push(`parameter "mode": must be one of ${APP_CONTROL_MODES.join(', ')}`);
   }
   return errors;
 }

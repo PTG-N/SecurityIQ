@@ -133,7 +133,19 @@ const (
 	// SetUninstallCode stores the verifier of this device's offline
 	// break-glass uninstall code (PBKDF2, never the code) and its generation.
 	SetUninstallCode Type = "SET_UNINSTALL_CODE"
+
+	// App Control (decision 17, SME EPP-01; docs/agent/APP-CONTROL.md):
+	// apply the SecurityIQ Windows App Control policy pair from the signed
+	// `appcontrol` section whose SHA-256 the command names, in the mode it
+	// names, and remove that pair (rule 7: policies change only in a
+	// command).
+	ApplyAppControlPolicy  Type = "APPLY_APP_CONTROL_POLICY"
+	RemoveAppControlPolicy Type = "REMOVE_APP_CONTROL_POLICY"
 )
+
+// AppControlModes are the APPLY_APP_CONTROL_POLICY modes. The module refuses
+// a mode that differs from the section's; the guard gates only enforce.
+var AppControlModes = []string{"audit", "enforce"}
 
 // SafeModeStates are the SET_SAFE_MODE states.
 var SafeModeStates = []string{"on", "off"}
@@ -317,6 +329,18 @@ var catalogue = map[Type]Spec{
 	RollbackAgentUpdate: {Type: RollbackAgentUpdate, Params: []Param{{"version", KindCatalogID, true}, {"sha256", KindSHA256, true}}},
 	SetUninstallCode: {Type: SetUninstallCode,
 		Params: []Param{{"codeVerifier", KindSHA256, true}, {"generation", KindCatalogID, true}}},
+
+	// App Control (decision 17). policySha256 binds the command to one exact
+	// signed `appcontrol` section (the policy XML comes from signed policy,
+	// never from the command); mode repeats the section's mode so the guard
+	// can gate enforce mode on a protected device (guardOverride) and in
+	// safe mode without reading policy. No decision-gate approval at the
+	// agent: the control plane requires a second person for enforce mode
+	// and for more than five devices, and issues both only from a rollout.
+	ApplyAppControlPolicy: {Type: ApplyAppControlPolicy, Reversible: true, ReversedBy: RemoveAppControlPolicy,
+		Params: []Param{{"policySha256", KindSHA256, true}, {"mode", KindCatalogID, true}, {"guardOverride", KindCatalogID, false}}},
+	// Removing only relaxes; never gated.
+	RemoveAppControlPolicy: {Type: RemoveAppControlPolicy},
 }
 
 // ScanScopes are the SCAN_DEVICE scopes (decision 15).

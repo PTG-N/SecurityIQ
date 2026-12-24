@@ -230,6 +230,8 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Lane agentctl: agent control and guardrails commands.
   { name: '1736099000000-AgentGuardCommands', marker: checkMentions('agent_command', 'SET_UNINSTALL_CODE') },
   { name: '1736099100000-AgentGuard', marker: `to_regclass('public.agent_guard_decision') IS NOT NULL AND to_regclass('public.agent_rollout') IS NOT NULL` },
+  // Decision 17 (lane appctl): App Control commands, tables and the app_control kill switch.
+  { name: '1736100000000-AgentAppControlCommands', marker: checkMentions('agent_command', 'APPLY_APP_CONTROL_POLICY') },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */
