@@ -48,7 +48,13 @@ jobs:
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "Run gofmt on:"; echo "$unformatted"; exit 1; fi
       - run: go vet ./...
+      - run: go vet -tags ransomsim ./tools/ransomsim/
       - run: go test -race -count=1 ./...
+      - name: ransomware guard stops the safe simulator, benign bulk tar and copy do not trigger (decision 17, SME EPP-04; root for the close-write sensor)
+        run: |
+          sudo -E env "PATH=$PATH" "HOME=$HOME" SIQ_RANSOMSIM_RUNNER=1 SIQ_RANSOMSIM_OUT="$RUNNER_TEMP/ransomsim-linux.json" \
+            go test -count=1 -v -run 'TestRansomwareSimulationOnDisposableRunner' ./internal/modules/ransomguard/
+          { echo '### Ransomware simulation (Linux runner)'; echo '```json'; cat "$RUNNER_TEMP/ransomsim-linux.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: build ${{ matrix.goos }}/${{ matrix.goarch }}
@@ -114,6 +120,16 @@ jobs:
       - name: agent control - service DACL, recovery actions, watchdog restart and uninstall token on this disposable runner (lane agentctl)
         env: { SIQ_WINDOWS_SERVICE_TESTS: "1" }
         run: go test -count=1 -v -run 'TestWindowsServiceHardeningAndWatchdog|TestAuthorizeUninstallCLI' ./cmd/agent/
+      - name: ransomware guard stops the safe simulator (real ETW telemetry, respond, ransomguard); benign Compress-Archive and robocopy do not trigger (decision 17, SME EPP-04)
+        env: { SIQ_RANSOMSIM_RUNNER: "1" }
+        shell: pwsh
+        run: |
+          $env:SIQ_RANSOMSIM_OUT = Join-Path $env:RUNNER_TEMP 'ransomsim-windows.json'
+          go test -count=1 -v -run 'TestRansomwareSimulationOnDisposableRunner' ./internal/modules/ransomguard/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "### Ransomware simulation (Windows runner)`n``````json" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          Get-Content $env:SIQ_RANSOMSIM_OUT | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
       - name: App Control - real audit, enforce (blocked program, Microsoft-signed runs), hash allow and removal on this disposable runner (decision 17, SME EPP-01)
         # Last Windows step: while enforcing, unsigned binaries are blocked, so it runs alone.
         env: { SIQ_APPCTL_RUNNER_TEST: "1" }
