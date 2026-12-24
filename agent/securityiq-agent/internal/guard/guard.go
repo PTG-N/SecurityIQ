@@ -426,6 +426,9 @@ func (g *Guard) Gate(c command.Command) *Refusal {
 func (g *Guard) gate(c command.Command) *Refusal {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if enforceOnly(c) {
+		return nil
+	}
 	if f := commandFeature[c.Type]; f != "" {
 		if reasons := g.offFeaturesLocked()[f]; len(reasons) > 0 {
 			rule := reasons[0]

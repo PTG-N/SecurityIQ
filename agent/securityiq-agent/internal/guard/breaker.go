@@ -29,7 +29,7 @@ func isEnforcement(e events.Event) bool {
 	switch e.Type {
 	case events.ResponseAction:
 		return e.Automatic || e.ResponseStatus == events.RespBlocked || e.ResponseStatus == events.RespQuarantined
-	case events.DeviceBlocked, events.FirewallBlock:
+	case events.DeviceBlocked, events.FirewallBlock, events.AppControlEvent:
 		return e.ResponseStatus == events.RespBlocked
 	case events.DLPMatch:
 		return e.ResponseStatus == events.RespQuarantined
