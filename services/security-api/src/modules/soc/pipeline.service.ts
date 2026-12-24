@@ -215,6 +215,8 @@ export class SocPipelineService implements OnModuleDestroy {
 
   /** An agent `detection` event becomes a detection (one per device and rule) and an alert. */
   private async agentDetection(m: EntityManager, tenantId: string, e: EventRow): Promise<'raised' | 'suppressed' | null> {
+    // Behaviour-rule hits (raw_event.engine = sdr) belong to the detection-content engine (DETECTION-CONTENT.md 5).
+    if (e.raw_event?.engine === 'sdr') return null;
     const rule = (e.rule_id || e.rule_description || `${e.module ?? 'agent'}.detection`).slice(0, 200);
     const key = `agent:${e.device_id}:${rule}`.slice(0, 400);
     const seen = await m.query(`SELECT 1 FROM detection WHERE tenant_id = $1 AND detection_key = $2 AND evidence @> $3::jsonb`,

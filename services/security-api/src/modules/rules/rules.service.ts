@@ -141,6 +141,9 @@ export class RulesService {
         where: { tenantId: principal.tenantId, ruleKey },
       });
       if (!rule) throw new NotFoundException(`Rule ${ruleKey} not found`);
+      if (rule.domain === 'edr_behaviour') {
+        throw new NotFoundException(`Rule ${ruleKey} is a detection-library rule: change it through /api/v1/detection-content (two-person activation).`);
+      }
 
       const allowed = ALLOWED_TRANSITIONS[rule.status] ?? [];
       if (!allowed.includes(to)) {

@@ -244,6 +244,7 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736101900100-AppControl', marker: `to_regclass('public.app_control_policy') IS NOT NULL AND to_regclass('public.app_control_rollout') IS NOT NULL` },
   // Lane detcontent: the detection rule set artefact kind (proto 11) and the detection content tables.
   { name: '1736102500000-AgentDetectionRulesKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_DETECTION_RULES') },
+  { name: '1736102500100-DetectionContent', marker: `to_regclass('public.detection_content_hit') IS NOT NULL AND to_regclass('public.detection_content_exception') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

@@ -44,6 +44,7 @@ import { ThreatIntelModule } from './modules/threat-intel/threat-intel.module';
 import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
 import { EventStoreModule } from './modules/event-store/event-store.module';
 import { IdpModule } from './modules/idp/idp.module';
+import { DetectionContentModule } from './modules/detection-content/detection-content.module';
 import { IdentityPrincipalMiddleware } from './modules/idp/identity-principal.middleware';
 
 @Module({
@@ -106,6 +107,7 @@ import { IdentityPrincipalMiddleware } from './modules/idp/identity-principal.mi
     AgentGuardModule,
     // Lane idp: identity-provider sign-in, sessions, API tokens (docs/agent/IDENTITY.md).
     IdpModule,
+    DetectionContentModule,
   ],
   controllers: [HealthController],
 })

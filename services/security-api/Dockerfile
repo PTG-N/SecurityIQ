@@ -52,6 +52,8 @@ RUN npm ci --no-audit --no-fund --omit=dev --workspace @securityiq/api --include
  && npm cache clean --force
 COPY --from=build /app/services/security-api/dist services/security-api/dist
 COPY --from=filescan /out/siq-filescan /usr/local/bin/siq-filescan
+# The detection library (docs/agent/DETECTION-CONTENT.md): data only, verified at start-up.
+COPY content/detections/ /app/content/detections/
 # Writable data (filesystem storage backend, rotated dev keys) lives in /data.
 RUN mkdir -p /data && chown node:node /data
 USER node

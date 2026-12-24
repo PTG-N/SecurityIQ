@@ -10,12 +10,14 @@ on:
     branches: [main, "feature/**", "lane/**"]
     paths:
       - "services/security-api/**"
+      - "content/detections/**"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/api.yml"
   pull_request:
     paths:
       - "services/security-api/**"
+      - "content/detections/**"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/api.yml"

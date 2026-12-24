@@ -5,6 +5,7 @@ on:
     branches: [main, "feature/**", "lane/**"]
     paths:
       - "agent/**"
+      - "content/detections/**"
       - "proto/**"
       - "services/security-api/src/modules/response/action-catalogue.ts"
       - ".github/workflows/agent.yml"
@@ -17,6 +18,7 @@ on:
   pull_request:
     paths:
       - "agent/**"
+      - "content/detections/**"
       - "proto/**"
       - "services/security-api/src/modules/response/action-catalogue.ts"
       - ".github/workflows/agent.yml"
