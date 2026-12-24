@@ -6,6 +6,7 @@ on:
     paths:
       - "agent/**"
       - "content/detections/**"
+      - "tools/attack-sim/**"
       - "proto/**"
       - "services/security-api/src/modules/response/action-catalogue.ts"
       - ".github/workflows/agent.yml"
@@ -19,6 +20,7 @@ on:
     paths:
       - "agent/**"
       - "content/detections/**"
+      - "tools/attack-sim/**"
       - "proto/**"
       - "services/security-api/src/modules/response/action-catalogue.ts"
       - ".github/workflows/agent.yml"
@@ -51,6 +53,8 @@ jobs:
           if [ -n "$unformatted" ]; then echo "Run gofmt on:"; echo "$unformatted"; exit 1; fi
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+      - name: attack-simulation harness consistency
+        run: node --test ../../tools/attack-sim/check.mjs
 
   build:
     name: build ${{ matrix.goos }}/${{ matrix.goarch }}
@@ -121,6 +125,38 @@ jobs:
         env: { SIQ_APPCTL_RUNNER_TEST: "1" }
         run: go test -count=1 -v -run 'TestAppControlOnDisposableRunner' ./internal/modules/appcontrol/
 
+  attack-simulation:
+    # SME section 15 / EDR-02 (docs/agent/DETECTION-CONTENT.md 7): safe,
+    # scripted ATT&CK-mapped emulations on this DISPOSABLE runner against the
+    # real agent (ETW telemetry, detect module, rule set signed by devcp). No
+    # external attack framework. Fails when a required scenario is not
+    # detected within 120 s; the detection rate per technique goes to the
+    # step summary and the uploaded attack-sim.json.
+    name: attack simulation on windows (disposable runner)
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: .
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: agent/securityiq-agent/go.mod
+      - name: harness consistency
+        run: node --test tools/attack-sim/check.mjs
+      - name: attack simulation
+        env: { SIQ_DISPOSABLE_MACHINE: "1" }
+        run: .\tools\attack-sim\windows\Invoke-SiqAttackSim.ps1 -RunRoot "$env:RUNNER_TEMP\siq-sim-run"
+      - name: keep the results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: attack-simulation-windows
+          path: ${{ runner.temp }}/siq-sim-run/*/send-back/
+          if-no-files-found: warn
+
   windows-scripts:
     # The Windows scripts we ship must parse under Windows PowerShell 5.1,
     # and the isolation break-glass must remove exactly the SecurityIQ WFP
@@ -137,7 +173,7 @@ jobs:
       - name: parse every .ps1 (Windows PowerShell 5.1)
         run: |
           $bad = 0
-          Get-ChildItem -Recurse -Include *.ps1 -Path scripts, packaging, agent | ForEach-Object {
+          Get-ChildItem -Recurse -Include *.ps1 -Path scripts, packaging, agent, tools\attack-sim | ForEach-Object {
             $t = $null; $e = $null
             [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$e)
             if ($e) { $bad++; Write-Host "::error file=$($_.FullName)::$($e[0].Message) (line $($e[0].Extent.StartLineNumber))" } else { Write-Host "ok    $($_.FullName)" }

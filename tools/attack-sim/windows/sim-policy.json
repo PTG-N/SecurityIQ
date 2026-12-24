@@ -1,0 +1,47 @@
+{
+  "_comment": "Attack-simulation policy (tools/attack-sim): the test policy with process, registry, file, DNS and logon telemetry on, so behaviour rules see what the emulations do. Disposable machines only.",
+  "posture": {
+    "interval_minutes": 60
+  },
+  "telemetry": {
+    "enabled": true,
+    "event_types": [
+      "process_start",
+      "process_exit",
+      "registry_set",
+      "file_create",
+      "dns_query",
+      "network_connect",
+      "logon",
+      "logoff"
+    ],
+    "hash_processes": false
+  },
+  "respond": {
+    "enforce_blocklist": true,
+    "allow_hosts": [
+      "127.0.0.1"
+    ]
+  },
+  "prevent": {
+    "canaries": {
+      "enabled": true,
+      "check_interval": "10s"
+    }
+  },
+  "inventory": {},
+  "patch": {
+    "maintenance_windows": [
+      {
+        "days": [
+          "*"
+        ],
+        "start": "00:00",
+        "end": "24:00"
+      }
+    ],
+    "reboot": "never",
+    "dry_run": true
+  },
+  "software": {}
+}
