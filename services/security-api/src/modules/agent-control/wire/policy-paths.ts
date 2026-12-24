@@ -9,7 +9,8 @@
  * Which keys are paths comes from CONTRACTS.md:
  * - absolute, local (LocalAbs): telemetry `fim.paths`; prevent
  *   `schedule.paths`, `quick_schedule.paths`, `canaries.extra_roots`,
- *   `allow_list.paths`;
+ *   `allow_list.paths`; ransomguard `allow_processes`, `allow_shadow_delete`,
+ *   `linux_watch_roots` (decision 17);
  * - absolute or relative to the module StateDir, or a glob (`hash_sets`,
  *   `rule_sets`, `exclusions`): never a network/device prefix, NUL/CR/LF or
  *   a `..` component, and no ':' unless it is an absolute drive path; an
@@ -33,6 +34,12 @@ const PATH_KEYS: Record<string, Array<{ key: string[]; rule: Rule }>> = {
     { key: ['hash_sets'], rule: 'relative_ok' },
     { key: ['rule_sets'], rule: 'relative_ok' },
     { key: ['exclusions'], rule: 'relative_ok' },
+  ],
+  // Decision 17 (docs/agent/BITLOCKER-RANSOMWARE.md 3.5).
+  ransomguard: [
+    { key: ['allow_processes'], rule: 'local_abs' },
+    { key: ['allow_shadow_delete'], rule: 'local_abs' },
+    { key: ['linux_watch_roots'], rule: 'local_abs' },
   ],
 };
 

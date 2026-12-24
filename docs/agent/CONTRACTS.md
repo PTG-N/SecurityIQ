@@ -399,7 +399,9 @@ rule as the windows lane's interim `etw.CheckLocalVolume`). Errors wrap
 `pathsafe.ErrNetwork`, `ErrRelative`, `ErrDotDot` or
 `ErrChars`. Every module must validate policy paths with `LocalAbs` (prevent
 `hash_sets`, `rule_sets`, `schedule.paths`, `exclusions` that are paths,
-`canaries.extra_roots`; telemetry `fim.paths`) and call `Local` before use.
+`canaries.extra_roots`; telemetry `fim.paths`; ransomguard
+`allow_processes`, `allow_shadow_delete`, `linux_watch_roots`) and call
+`Local` before use.
 
 Not covered by `pathsafe`, kept in the prevent lane for now: patterns
 compared as strings and never opened (exclusion globs: prevent's
@@ -1079,6 +1081,40 @@ guardrail suspension (the enforcing base replaced by its audit variant).
 | `base_xml` | — | Required when enabled, ≤ 1 MiB: the SecurityIQ base policy (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A11}`), parsed strictly (schema subset of `APP-CONTROL.md` 3, unknown element or attribute refused) and checked: Microsoft roots `04`–`08` allowed in user mode, kernel scenario exactly the allow-all rule, the two SecurityIQ path rules, `Disabled:Script Enforcement`, `Enabled:Boot Audit On Failure`, no deny of a well-known root, a Microsoft publisher, a path or a wildcard |
 | `supplemental_xml` | `""` | ≤ 2 MiB, or empty: the supplemental (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A12}`, BasePolicyID the base) with only publisher (TBS + CertPublisher), Authenticode SHA-256 or SHA-1 hash and admin-writable path allow rules; only the option `Enabled:Unsigned System Integrity Policy` |
 | `event_rate_per_minute` | 120 | 10–1000: cap on `app_control_event` per minute; beyond it one `app_control_status` `rate_limited` summary per minute |
+
+### `bitlocker`
+
+Written by the server's BitLocker policy route (decision 17, SME MGT-02.1;
+`BITLOCKER-RANSOMWARE.md` 2): admins set the switches, the server inserts
+the escrow key. Strict: an unknown key refuses the section.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | `false` (or no section): status is still reported; every command fails ("BitLocker escrow is off by policy") |
+| `escrow_public_key` | — | Required when enabled: base64 DER SubjectPublicKeyInfo of a P-256 key (`escrow.ParsePublicKey`). Missing or not P-256: the module is `degraded` and escrow fails closed |
+| `escrow_key_id` | — | Required when enabled: `[A-Za-z0-9._:-]{1,128}`, sent with every sealed message |
+| `allow_add_protector` | `false` | `ESCROW_BITLOCKER_KEY` with `addProtector: yes` may add a recovery password protector only when true |
+| `report_interval` | `6h` | Go duration, 15 m – 24 h: `bitlocker_status` of every volume at least this often (and on change) |
+
+### `ransomguard`
+
+Ransomware guard (decision 17, SME EPP-04; `BITLOCKER-RANSOMWARE.md` 3.5).
+Strict. Thresholds are configurable because the SME left them "[to agree]".
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | |
+| `mode` | `detect` | `detect` (critical detection only) or `protect` (also stop the process tree, quarantine the binary, isolate per `isolate`) |
+| `window` | `10s` | 2 s – 120 s |
+| `min_files` | `10` | 3 – 500 distinct suspicious files of one process tree in `window` |
+| `entropy_threshold` | `7.2` | 6.0 – 7.99 bits per byte |
+| `max_samples_per_tree` | `32` | 0 – 256 content samples (first 4 KiB) per tree per window |
+| `shadow_copy` | `true` | Detect shadow-copy and backup-catalogue deletion command lines |
+| `quarantine_binary` | `true` | Quarantine the tree root's image (decision-10 path) after the stop |
+| `isolate` | `recommend` | `off`, `recommend` (the detection recommends `ISOLATE_ENDPOINT`), `auto` (`module.LocalIsolate`; never on a protected device) |
+| `allow_processes` | `[]` | ≤ 256 absolute local paths never counted (SR-04 checks) |
+| `allow_shadow_delete` | `[]` | ≤ 64 absolute local paths allowed to delete shadow copies |
+| `linux_watch_roots` | `["/home"]` | ≤ 32 absolute local paths: mounts the Linux close-write sensor marks |
 
 ### `agentctl`
 

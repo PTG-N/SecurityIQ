@@ -40,6 +40,8 @@ export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'i
   'assist',
   // Decision 17 (SME EPP-01): Windows App Control, written only by an App Control rollout (docs/agent/APP-CONTROL.md).
   'appcontrol',
+  // Decision 17 (SME MGT-02.1, EPP-04): BitLocker escrow and the ransomware guard (docs/agent/BITLOCKER-RANSOMWARE.md).
+  'bitlocker', 'ransomguard',
   // Lane agentctl: agent control and guardrails (docs/agent/AGENT-CONTROL-GUARDRAILS.md),
   // composed by the agent-guard module.
   'agentctl'];
