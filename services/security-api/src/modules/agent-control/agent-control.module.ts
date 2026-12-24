@@ -46,6 +46,8 @@ import { DeviceControlController } from './device-control/device-control.control
 import { DeviceControlService } from './device-control/device-control.service';
 import { FirewallAdminController } from './firewall/firewall.controller';
 import { FirewallService } from './firewall/firewall.service';
+import { AppControlController } from './app-control/app-control.controller';
+import { AppControlService } from './app-control/app-control.service';
 import { ExperienceAdminController } from './experience/experience.controller';
 import { ExperienceService } from './experience/experience.service';
 
@@ -77,7 +79,9 @@ import { ExperienceService } from './experience/experience.service';
     // Digital experience monitoring (decision 14, batch D1, experience/).
     ExperienceAdminController,
     // View-only remote assistance (decision 14, batch D2, assist/).
-    AssistController, AssistRelayController],
+    AssistController, AssistRelayController,
+    // Windows App Control (decision 17, SME EPP-01, app-control/).
+    AppControlController],
   providers: [
     { provide: AGENT_CONTROL_CONFIG, useFactory: () => loadAgentControlConfig(process.env) },
     // AGENT_STORAGE_BACKEND: local disk (default) or Azure Blob, for both
@@ -128,6 +132,7 @@ import { ExperienceService } from './experience/experience.service';
     DeviceCaService,
     FirewallService,
     ExperienceService,
+    AppControlService,
   ],
   // AgentCommandService for the dispatcher. The rest for the network-scan
   // module (decision 14): its scanner routes are agent-control routes

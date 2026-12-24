@@ -235,7 +235,7 @@ export class AgentControlAdminController {
     // Host firewall commands are issued only by a firewall rollout, which
     // requires a second person for more than one device (batch F2).
     if ((ROLLOUT_ONLY_COMMANDS as string[]).includes(String(body?.type ?? ''))) {
-      throw new BadRequestException(`${String(body?.type)} is issued only by a Host Firewall rollout (POST firewall/rollouts).`);
+      throw new BadRequestException(`${String(body?.type)} is issued only by a rollout (Host Firewall, DLP or App Control).`);
     }
     // Remote assistance commands are issued only by the assist service,
     // which binds them to a session row, a technician and a relay (batch D2).
