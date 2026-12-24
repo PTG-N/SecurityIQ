@@ -44,11 +44,20 @@ networks:
     ipam:
       config:
         - subnet: ${SIQ_INTERNAL_SUBNET:-172.30.232.0/24}
+  # Zero-trust access without VPN (decision 17 item 6, profile "zta"): the
+  # network of an internal app that only an app connector reaches.
+  zta-internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SIQ_ZTA_SUBNET:-172.30.233.0/24}
 
 volumes:
   pgdata:
   api-data:
   gateway-data:
+  broker-data:
+  connector-data:
   nats-data:
   clickhouse-data:
 
@@ -416,4 +425,100 @@ services:
       internal:
         ipv4_address: ${SIQ_INTERNAL_APP_IP:-172.30.232.20}
         aliases: [app.siq-internal.test]
+    restart: unless-stopped
+
+  # ── Zero-trust access without VPN (decision 17 item 6), profile "zta" ──────
+  # docs/agent/ZTA-BROKER.md. Not started by "up": ci/scope-zta.mjs creates the
+  # broker and the connector in the console API and starts these with their
+  # one-time codes and single-use enrolment tokens.
+  #
+  #   access-broker     internet-facing: devices on 8447 (published), connectors
+  #                     on 8448 (pilot network); health on loopback only
+  #   access-connector  pilot network (outbound to the broker and the control
+  #                     plane) + zta-internal; listens on nothing
+  #   zta-app           zta-internal only
+  access-broker:
+    image: securityiq-local-pilot/agentproxy:latest
+    profiles: ["zta"]
+    entrypoint: ["/usr/local/bin/accessbroker"]
+    command:
+      - serve
+      - -server
+      - https://agentproxy:8443
+      - -ca
+      - /state/agent/ca.pem
+      - -state
+      - /var/lib/accessbroker
+      - -listen
+      - :8447
+      - -connector-listen
+      - :8448
+      - -health-listen
+      - 127.0.0.1:8449
+      - -broker-id
+      - ${SIQ_BROKER_ID:-brk-pilot}
+      - -names
+      - ${SIQ_BROKER_NAMES:-localhost,access-broker}
+    environment:
+      SECURITYIQ_ENROLMENT_SECRET: ${SIQ_BROKER_TOKEN:-}
+      SECURITYIQ_BROKER_CODE: ${SIQ_BROKER_CODE:-}
+    volumes:
+      - ./.state/agent/ca.pem:/state/agent/ca.pem:ro
+      - broker-data:/var/lib/accessbroker
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${SIQ_BROKER_PORT:-8447}:8447"
+    networks: [pilot]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8449/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      agentproxy:
+        condition: service_healthy
+    restart: unless-stopped
+
+  access-connector:
+    image: securityiq-local-pilot/agentproxy:latest
+    profiles: ["zta"]
+    entrypoint: ["/usr/local/bin/accessconnector"]
+    command:
+      - serve
+      - -server
+      - https://agentproxy:8443
+      - -ca
+      - /state/agent/ca.pem
+      - -state
+      - /var/lib/accessconnector
+      - -connector-id
+      - ${SIQ_CONNECTOR_ID:-conn-pilot}
+    environment:
+      SECURITYIQ_ENROLMENT_SECRET: ${SIQ_CONNECTOR_TOKEN:-}
+      SECURITYIQ_CONNECTOR_CODE: ${SIQ_CONNECTOR_CODE:-}
+    volumes:
+      - ./.state/agent/ca.pem:/state/agent/ca.pem:ro
+      - connector-data:/var/lib/accessconnector
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [pilot, zta-internal]
+    depends_on:
+      agentproxy:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # The internal app behind the connector: HTTP 8080, TCP echo 7000.
+  zta-app:
+    image: securityiq-local-pilot/api-migrate:latest
+    profiles: ["zta"]
+    command: ["node", "/app/access-app.mjs"]
+    volumes:
+      - ./ci/access-app.mjs:/app/access-app.mjs:ro
+    networks:
+      zta-internal:
+        ipv4_address: ${SIQ_ZTA_APP_IP:-172.30.233.20}
+        aliases: [zta-app.siq-internal.test]
     restart: unless-stopped
