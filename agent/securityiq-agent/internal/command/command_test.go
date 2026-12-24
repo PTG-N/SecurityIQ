@@ -475,3 +475,38 @@ func TestAppControlCommandSpecs(t *testing.T) {
 		t.Fatalf("AppControlModes = %v", AppControlModes)
 	}
 }
+
+// Decision 17 (SME MGT-02.1): the three BitLocker commands; only
+// ENABLE_BITLOCKER needs approval; parameters are catalogue ids whose
+// shape the module checks again (BitLockerVolumeRe, BitLockerProtectorRe).
+func TestBitLockerCommandSpecs(t *testing.T) {
+	esc, ok := Lookup(EscrowBitLockerKey)
+	if !ok || esc.NeedsApproval {
+		t.Fatalf("ESCROW_BITLOCKER_KEY spec: %+v", esc)
+	}
+	for _, p := range []map[string]string{{}, {"volume": "c"}, {"volume": "c", "addProtector": "yes"}} {
+		if err := checkParams(esc, p); err != nil {
+			t.Errorf("escrow %v refused: %v", p, err)
+		}
+	}
+	for _, p := range []map[string]string{{"volume": "C:"}, {"password": "1"}, {"volume": "c", "addProtector": "Yes please"}} {
+		if checkParams(esc, p) == nil {
+			t.Errorf("escrow %v accepted", p)
+		}
+	}
+	rot, ok := Lookup(RotateBitLockerKey)
+	if !ok || rot.NeedsApproval || checkParams(rot, map[string]string{"volume": "c"}) == nil {
+		t.Fatalf("ROTATE_BITLOCKER_KEY spec: %+v", rot)
+	}
+	if err := checkParams(rot, map[string]string{"volume": "c", "protectorId": "6f1d2c3b-0000-4000-8000-00000000000a"}); err != nil {
+		t.Fatal(err)
+	}
+	en, ok := Lookup(EnableBitLocker)
+	if !ok || !en.NeedsApproval || en.Reversible {
+		t.Fatalf("ENABLE_BITLOCKER spec: %+v", en)
+	}
+	if !BitLockerVolumeRe.MatchString("c") || BitLockerVolumeRe.MatchString("cd") ||
+		!BitLockerProtectorRe.MatchString("6f1d2c3b-0000-4000-8000-00000000000a") || BitLockerProtectorRe.MatchString("{6F1D2C3B-0000-4000-8000-00000000000A}") {
+		t.Fatal("BitLocker parameter shapes")
+	}
+}

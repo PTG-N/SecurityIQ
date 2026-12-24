@@ -103,3 +103,16 @@ export const APPCTL_COMMAND_TYPES = ['APPLY_APP_CONTROL_POLICY', 'REMOVE_APP_CON
  * already allowed.
  */
 export const ALL_AGENT_COMMAND_TYPES_APPCTL = [...ALL_AGENT_COMMAND_TYPES_AGENTCTL, ...APPCTL_COMMAND_TYPES];
+
+/** The command types migration 1736102500000 adds (decision 17, BitLocker, SME MGT-02.1). */
+export const BITLOCKER_COMMAND_TYPES = ['ESCROW_BITLOCKER_KEY', 'ROTATE_BITLOCKER_KEY', 'ENABLE_BITLOCKER'];
+
+/**
+ * Every agent command type known when migration 1736102500000 (lane
+ * bitransom) was written: its CHECK holds all of these plus whatever the
+ * constraint already allowed.
+ */
+export const ALL_AGENT_COMMAND_TYPES_BITLOCKER = [...ALL_AGENT_COMMAND_TYPES_APPCTL, ...BITLOCKER_COMMAND_TYPES];
+
+/** The response action type migration 1736102500000 adds (gated ENABLE_BITLOCKER). */
+export const BITLOCKER_RESPONSE_ACTION_TYPES = ['ENABLE_BITLOCKER'];

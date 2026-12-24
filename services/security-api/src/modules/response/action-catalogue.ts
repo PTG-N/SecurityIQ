@@ -40,7 +40,9 @@ export type ActionType =
   // ── Device control (decision 14 F1; docs/agent/DEVICE-CONTROL.md) ─────────
   | 'ALLOW_DEVICE_TEMPORARILY'
   // ── Configuration enforcement (decision 14, batch F3) ─────────────────────
-  | 'APPLY_CONFIG_BASELINE';
+  | 'APPLY_CONFIG_BASELINE'
+  // ── BitLocker (decision 17; docs/agent/BITLOCKER-RANSOMWARE.md 2.6) ──────
+  | 'ENABLE_BITLOCKER';
 
 export type ExecutionMode =
   | 'mdm_delegate' | 'edr_delegate' | 'network_delegate'
@@ -496,6 +498,26 @@ export const ACTION_CATALOGUE: Record<ActionType, ActionSpec> = {
     ],
     userImpact: 'Security settings change (for example account lockout, LSA protection, RDP or SSH sign-in rules). Users or admins relying on the old setting may be unable to sign in the old way.',
   },
+  // Decision 17 (docs/agent/BITLOCKER-RANSOMWARE.md 2.6): turn BitLocker on
+  // with a TPM and a recovery password protector. The agent escrows the
+  // recovery password to SecurityIQ and starts encryption only after the
+  // escrow is acknowledged. A second person approves; the eight gates run.
+  ENABLE_BITLOCKER: {
+    type: 'ENABLE_BITLOCKER',
+    label: 'Turn on BitLocker',
+    description: 'Protect one volume with BitLocker (TPM plus an escrowed recovery password, XTS-AES 256, used space only).',
+    mode: 'agent_operation',
+    capability: 'response:execute',
+    // Initial encryption cannot be cleanly undone.
+    reversible: false,
+    blastRadius: 'device',
+    maxAutomationLevel: 'one_click_approve',
+    parameters: [
+      { name: 'volume', type: 'catalog_id', required: true, description: 'Drive letter in lower case without the colon (c)' },
+    ],
+    userImpact: 'Encryption runs in the background and may slow the laptop for some hours. The recovery password is escrowed first.',
+  },
+
 };
 
 export function isKnownAction(value: string): value is ActionType {

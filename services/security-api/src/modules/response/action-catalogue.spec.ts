@@ -27,6 +27,8 @@ describe('the catalogue is a closed set', () => {
       'APPLY_CONFIG_BASELINE',
       // Device control (decision 14 F1)
       'ALLOW_DEVICE_TEMPORARILY',
+      // BitLocker (decision 17)
+      'ENABLE_BITLOCKER',
     ].sort());
   });
 
@@ -158,7 +160,7 @@ describe('agent operations (software, patches, artefact collection)', () => {
   it('are exactly the agent_operation actions, device-scoped, irreversible, response:execute, one-click at most', () => {
     const ops = Object.values(ACTION_CATALOGUE).filter((a) => a.mode === 'agent_operation' && a.type !== 'ALLOW_DEVICE_TEMPORARILY').map((a) => a.type).sort();
     // Batch F3 adds APPLY_CONFIG_BASELINE (reversible through REVERT_CONFIG; checked below).
-    expect(ops).toEqual([...OPS, 'APPLY_CONFIG_BASELINE'].sort());
+    expect(ops).toEqual([...OPS, 'APPLY_CONFIG_BASELINE', 'ENABLE_BITLOCKER'].sort());
     expect(ACTION_CATALOGUE.APPLY_CONFIG_BASELINE).toMatchObject({
       mode: 'agent_operation', capability: 'response:execute', blastRadius: 'device', maxAutomationLevel: 'one_click_approve', reversible: true,
     });

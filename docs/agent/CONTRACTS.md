@@ -28,6 +28,7 @@ code wins and this file is the bug.
 | `assist` | rassist | Remote assistance, **view only** (ManageEngine Endpoint Central Remote Control replacement, decision 14 batch D2; `REMOTE-ASSISTANCE.md`): after the logged-in user accepts a consent prompt, periodic PNG tiles of the changed parts of the screen go outbound to a relay in the access gateway over TLS 1.3 HTTP/2 with a pinned certificate, with an always-on-top indicator and Stop button; no input, files or commands. Windows only (helper started in the user's session) | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` |
 | `containers` | vulnmgmt | Container image inventory for CVE matching (decision 15; Falcon Spotlight container images): reads the docker overlay2 and containers-storage image stores on Linux and the dpkg or apk database inside each image; contacts no daemon and runs nothing ("Container image inventory" below) | `COLLECT_CONTAINER_IMAGES` |
 | `appcontrol` | appctl | Windows App Control for Business (decision 17, SME EPP-01; `APP-CONTROL.md`): deploys the SecurityIQ-owned base and supplemental App Control policies (multiple-policy format, fixed IDs) compiled by the server from typed rules, audit or enforce, only by command; converts on the device with Windows' own ConfigCI and deploys with `CiTool` or the CodeIntegrity WMI provider (runner allow-list); reports CodeIntegrity audit and block events; audit-only under safe mode, kill switch or breaker. Windows 10 1903+ / 11 / Server 2022+ except Home | `APPLY_APP_CONTROL_POLICY`, `REMOVE_APP_CONTROL_POLICY` |
+| `bitlocker` | bitransom | BitLocker status and recovery-key escrow (decision 17, SME MGT-02.1; `BITLOCKER-RANSOMWARE.md` 2): reports every volume's protection, method and protectors (never a password) through the `Win32_EncryptableVolume` WMI provider with one embedded fixed script; escrows recovery passwords in a sealed message over mTLS (`module.KeyEscrow`); rotates a viewed password; turns BitLocker on (TPM + recovery password) only after the escrow is acknowledged, with two-person approval. Windows only (fixture backend with `-tags bitlockerfixture` for the local pilot) | `ESCROW_BITLOCKER_KEY`, `ROTATE_BITLOCKER_KEY`, `ENABLE_BITLOCKER` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -251,12 +252,30 @@ pressure, and has its own rate limits.
   `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
   `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`,
   `END_ASSIST_SESSION`, `ASSESS_PATCHES`, `COLLECT_CONTAINER_IMAGES`,
-  `APPLY_APP_CONTROL_POLICY` and `REMOVE_APP_CONTROL_POLICY`
+  `APPLY_APP_CONTROL_POLICY`, `REMOVE_APP_CONTROL_POLICY`,
+  `ESCROW_BITLOCKER_KEY` and `ROTATE_BITLOCKER_KEY`
   (read-only) do not (the control
   plane requires a second person for a firewall rollout to more than one
   device, and issues the two firewall commands only from a rollout).
   `ALLOW_DEVICE_TEMPORARILY` does (a gated agent operation: requested by one
-  person, approved by another, single use).
+  person, approved by another, single use), and so does `ENABLE_BITLOCKER`
+  (decision 17: a gated agent operation, irreversible).
+- BitLocker (decision 17, `BITLOCKER-RANSOMWARE.md` 2.2, 2.5, 2.6): every
+  parameter is a catalogue id in a stricter shape the module and the server
+  check again (`command.BitLockerVolumeRe`, `BitLockerProtectorRe`):
+  `volume` the drive letter in lower case without the colon (`c`),
+  `protectorId` a protector GUID in lower case without braces.
+  `ESCROW_BITLOCKER_KEY` {`volume`?, `addProtector`? only `yes`} escrows
+  every recovery password protector of the volume (every fixed and OS
+  volume without `volume`); `addProtector: yes` adds one first when none
+  exists, only if the `bitlocker` section's `allow_add_protector` is true.
+  `ROTATE_BITLOCKER_KEY` {`volume`, `protectorId`} adds and escrows a new
+  recovery password and deletes `protectorId` only after the escrow was
+  acknowledged. `ENABLE_BITLOCKER` {`volume`} (approval) adds a TPM and a
+  recovery password protector where missing, escrows, and starts
+  encryption (XTS-AES 256, used space) only when every escrow was
+  acknowledged; it answers `accepted` and completes when the volume is
+  protected. The guard gates it as `config_enforce`.
 - Device control (decision 14 F1): `APPLY_DEVICE_CONTROL.policySha256` is the
   SHA-256 of the exact signed `devicecontrol` section bytes to enforce; the
   module answers `accepted` until that section arrives (at most 30 minutes)
@@ -1197,6 +1216,7 @@ statically.
 | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
 | `COLLECT_CONTAINER_IMAGES` | containers | no: Linux container stores only | yes (docker overlay2, containers-storage overlay) | no: Linux container stores only |
 | `SET_SAFE_MODE`, `RESET_CIRCUIT_BREAKER`, `ROLLBACK_AGENT_UPDATE`, `SET_UNINSTALL_CODE` | agentctl | yes | yes | yes |
+| `ESCROW_BITLOCKER_KEY`, `ROTATE_BITLOCKER_KEY`, `ENABLE_BITLOCKER` | bitlocker | yes (BitLocker WMI provider through one fixed script; not run on hardware with a TPM: the CI runner has none) | no: BitLocker only | no: BitLocker only |
 | `APPLY_APP_CONTROL_POLICY`, `REMOVE_APP_CONTROL_POLICY` | appcontrol | yes (Windows 10 1903+, 11, Server 2022+, not Home: ConfigCI to convert, CiTool or the CodeIntegrity WMI provider to deploy; run on a CI runner only) | no: Windows App Control only | no: Windows App Control only |
 
 Within a supported command some catalogue ids are platform specific (for

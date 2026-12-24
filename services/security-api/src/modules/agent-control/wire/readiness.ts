@@ -242,6 +242,8 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 17 (lane appctl): App Control commands, tables and the app_control kill switch.
   { name: '1736101900000-AgentAppControlCommands', marker: checkMentions('agent_command', 'APPLY_APP_CONTROL_POLICY') },
   { name: '1736101900100-AppControl', marker: `to_regclass('public.app_control_policy') IS NOT NULL AND to_regclass('public.app_control_rollout') IS NOT NULL` },
+  // Decision 17 (lane bitransom): BitLocker commands and the gated ENABLE_BITLOCKER action.
+  { name: '1736102500000-AgentBitLockerCommands', marker: `${checkMentions('agent_command', 'ENABLE_BITLOCKER')} AND ${checkMentions('response_action', 'ENABLE_BITLOCKER')}` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

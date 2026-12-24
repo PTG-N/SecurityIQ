@@ -29,7 +29,9 @@ export type AgentCommandType =
   // Lane agentctl (docs/agent/AGENT-CONTROL-GUARDRAILS.md): module agentctl.
   | 'SET_SAFE_MODE' | 'RESET_CIRCUIT_BREAKER' | 'ROLLBACK_AGENT_UPDATE' | 'SET_UNINSTALL_CODE'
   // Decision 17, SME EPP-01 (docs/agent/APP-CONTROL.md): module appcontrol.
-  | 'APPLY_APP_CONTROL_POLICY' | 'REMOVE_APP_CONTROL_POLICY';
+  | 'APPLY_APP_CONTROL_POLICY' | 'REMOVE_APP_CONTROL_POLICY'
+  // Decision 17 (docs/agent/BITLOCKER-RANSOMWARE.md 2): module bitlocker.
+  | 'ESCROW_BITLOCKER_KEY' | 'ROTATE_BITLOCKER_KEY' | 'ENABLE_BITLOCKER';
 
 export type ParamKind =
   | 'pid' | 'process_name'
@@ -197,7 +199,21 @@ export const AGENT_COMMAND_CATALOGUE: Record<AgentCommandType, AgentCommandSpec>
   APPLY_APP_CONTROL_POLICY: { type: 'APPLY_APP_CONTROL_POLICY', needsApproval: false, reversible: true, reversedBy: 'REMOVE_APP_CONTROL_POLICY',
     params: [p('policySha256', 'sha256', true), p('mode', 'catalog_id', true), p('guardOverride', 'catalog_id', false)] },
   REMOVE_APP_CONTROL_POLICY: { type: 'REMOVE_APP_CONTROL_POLICY', needsApproval: false, reversible: false, params: [] },
+  // Decision 17 (docs/agent/BITLOCKER-RANSOMWARE.md 2): escrow and rotation
+  // need no approval (they only copy a key to its escrow, or replace a viewed
+  // one); ENABLE_BITLOCKER is a gated agent operation (two people). volume:
+  // lower-case drive letter (BITLOCKER_VOLUME_RE); protectorId: lower-case
+  // GUID (BITLOCKER_PROTECTOR_RE); addProtector: only 'yes'.
+  ESCROW_BITLOCKER_KEY: { type: 'ESCROW_BITLOCKER_KEY', needsApproval: false, reversible: false,
+    params: [p('volume', 'catalog_id', false), p('addProtector', 'catalog_id', false)] },
+  ROTATE_BITLOCKER_KEY: { type: 'ROTATE_BITLOCKER_KEY', needsApproval: false, reversible: false,
+    params: [p('volume', 'catalog_id', true), p('protectorId', 'catalog_id', true)] },
+  ENABLE_BITLOCKER: { type: 'ENABLE_BITLOCKER', needsApproval: true, reversible: false, params: [p('volume', 'catalog_id', true)] },
 };
+
+/** Mirrors of Go command.BitLockerVolumeRe and BitLockerProtectorRe. */
+export const BITLOCKER_VOLUME_RE = /^[a-z]$/;
+export const BITLOCKER_PROTECTOR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Mirror of Go command.AppControlModes. */
 export const APP_CONTROL_MODES = ['audit', 'enforce'] as const;
@@ -309,6 +325,8 @@ export const AGENT_GATED_OPERATIONS: AgentCommandType[] = [
   'ALLOW_DEVICE_TEMPORARILY',
   // Batch F3: gated only when it enforces a high-impact item (commandNeedsApproval).
   'APPLY_CONFIG_BASELINE',
+  // Decision 17: turning BitLocker on (escrow first at the agent; irreversible).
+  'ENABLE_BITLOCKER',
 ];
 
 /**
@@ -325,6 +343,7 @@ export const GATED_OPERATION_MODULE: Record<string, string> = {
   COLLECT_ARTEFACT: 'collect',
   ALLOW_DEVICE_TEMPORARILY: 'devicecontrol',
   APPLY_CONFIG_BASELINE: 'config',
+  ENABLE_BITLOCKER: 'bitlocker',
 };
 
 /**
@@ -351,6 +370,9 @@ export const LONG_RUNNING_DEADLINE_SECONDS: Partial<Record<AgentCommandType, num
   SCAN_DEVICE: 3 * 3600,
   // A Windows Update search can take many minutes on a slow link.
   ASSESS_PATCHES: 3600,
+  // Decision 17: bitlocker answers `accepted` and completes when the volume
+  // is protected (used-space encryption of a laptop disk).
+  ENABLE_BITLOCKER: 12 * 3600,
 };
 
 /** Decision 15: the scopes SCAN_DEVICE accepts (Go command.ScanScopes). */
@@ -477,6 +499,17 @@ export function validateAgentParams(type: string, params: Record<string, unknown
   if (type === 'APPLY_APP_CONTROL_POLICY' && typeof params.mode === 'string' && params.mode !== ''
     && !(APP_CONTROL_MODES as readonly string[]).includes(params.mode)) {
     errors.push(`parameter "mode": must be one of ${APP_CONTROL_MODES.join(', ')}`);
+  }
+  if (type === 'ESCROW_BITLOCKER_KEY' || type === 'ROTATE_BITLOCKER_KEY' || type === 'ENABLE_BITLOCKER') {
+    if (typeof params.volume === 'string' && params.volume !== '' && !BITLOCKER_VOLUME_RE.test(params.volume)) {
+      errors.push('parameter "volume": must be one drive letter in lower case, without the colon');
+    }
+    if (typeof params.protectorId === 'string' && params.protectorId !== '' && !BITLOCKER_PROTECTOR_RE.test(params.protectorId)) {
+      errors.push('parameter "protectorId": must be a protector GUID in lower case, without braces');
+    }
+    if (typeof params.addProtector === 'string' && params.addProtector !== '' && params.addProtector !== 'yes') {
+      errors.push('parameter "addProtector": must be yes');
+    }
   }
   return errors;
 }

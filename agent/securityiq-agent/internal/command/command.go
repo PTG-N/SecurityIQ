@@ -141,6 +141,24 @@ const (
 	// command).
 	ApplyAppControlPolicy  Type = "APPLY_APP_CONTROL_POLICY"
 	RemoveAppControlPolicy Type = "REMOVE_APP_CONTROL_POLICY"
+
+	// BitLocker (decision 17, SME MGT-02.1; docs/agent/BITLOCKER-RANSOMWARE.md 2):
+	// escrow the recovery password protectors of a volume to the control
+	// plane, rotate a viewed recovery password (new protector escrowed
+	// before the old one is deleted), and turn BitLocker on (TPM plus a
+	// recovery password, escrow first; two-person approval).
+	EscrowBitLockerKey Type = "ESCROW_BITLOCKER_KEY"
+	RotateBitLockerKey Type = "ROTATE_BITLOCKER_KEY"
+	EnableBitLocker    Type = "ENABLE_BITLOCKER"
+)
+
+// BitLocker command parameters are catalogue ids: `volume` is the drive
+// letter in lower case without the colon ("c"), `protectorId` a protector
+// GUID in lower case without braces, `addProtector` only "yes". The
+// bitlocker module (and the server) check these shapes on top of the kind.
+var (
+	BitLockerVolumeRe    = regexp.MustCompile(`^[a-z]$`)
+	BitLockerProtectorRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 // AppControlModes are the APPLY_APP_CONTROL_POLICY modes. The module refuses
@@ -341,6 +359,20 @@ var catalogue = map[Type]Spec{
 		Params: []Param{{"policySha256", KindSHA256, true}, {"mode", KindCatalogID, true}, {"guardOverride", KindCatalogID, false}}},
 	// Removing only relaxes; never gated.
 	RemoveAppControlPolicy: {Type: RemoveAppControlPolicy},
+
+	// BitLocker (decision 17, SME MGT-02.1). Escrow only copies a recovery
+	// password to the control plane over mTLS in a sealed message; adding
+	// a protector needs addProtector=yes AND the policy's
+	// allow_add_protector. Rotation adds and escrows a new recovery
+	// password before it deletes the viewed one. ENABLE_BITLOCKER starts
+	// encryption only after every escrow was acknowledged; it cannot be
+	// undone cleanly, so it needs a second person (decision-gate approval).
+	EscrowBitLockerKey: {Type: EscrowBitLockerKey,
+		Params: []Param{{"volume", KindCatalogID, false}, {"addProtector", KindCatalogID, false}}},
+	RotateBitLockerKey: {Type: RotateBitLockerKey,
+		Params: []Param{{"volume", KindCatalogID, true}, {"protectorId", KindCatalogID, true}}},
+	EnableBitLocker: {Type: EnableBitLocker, NeedsApproval: true,
+		Params: []Param{{"volume", KindCatalogID, true}}},
 }
 
 // ScanScopes are the SCAN_DEVICE scopes (decision 15).

@@ -8,7 +8,7 @@ import {
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
 import {
-  AGENTCTL_COMMAND_TYPES, APPCTL_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_APPCTL, ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_AGENTCTL, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_AGENT_COMMAND_TYPES_ITOPS, ALL_RESPONSE_ACTION_TYPES_D2,
+  AGENTCTL_COMMAND_TYPES, APPCTL_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_APPCTL, ALL_AGENT_COMMAND_TYPES_BITLOCKER, BITLOCKER_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_AGENTCTL, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_AGENT_COMMAND_TYPES_ITOPS, ALL_RESPONSE_ACTION_TYPES_D2,
   ASSIST_COMMAND_TYPES, DLP_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, ITOPS_COMMAND_TYPES, SCAN_DEVICE_COMMAND_TYPES, checkValues,
 } from './check-values';
 
@@ -102,6 +102,7 @@ describe('agent operations in the server catalogue', () => {
       INSTALL_SOFTWARE: 'software', UNINSTALL_SOFTWARE: 'software', INSTALL_PATCHES: 'patch', COLLECT_ARTEFACT: 'collect',
       ALLOW_DEVICE_TEMPORARILY: 'devicecontrol',
       APPLY_CONFIG_BASELINE: 'config',
+      ENABLE_BITLOCKER: 'bitlocker',
     });
   });
 });
@@ -215,7 +216,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
     // 1736064000000 listed every type known then; 1736099000000 (agentctl) lists every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('APPLY_DLP_POLICY');
-    expect([...ALL_AGENT_COMMAND_TYPES_APPCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES_BITLOCKER].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
 
   it('DLP commands (decision 15): only the section hash, rollout only', () => {
@@ -232,7 +233,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(ALL_AGENT_COMMAND_TYPES_D2).not.toContain('APPLY_DLP_POLICY');
     // Decision 15: 1736091000000 (detect) adds SCAN_DEVICE, 1736093000000 (itops) ASSESS_PATCHES, 1736095000000 (netdata)
     // the DLP commands; 1736099000000 (agentctl) lists every catalogue type.
-    expect([...ALL_AGENT_COMMAND_TYPES_APPCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES_BITLOCKER].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
     expect(ALL_AGENT_COMMAND_TYPES_DLP).toEqual(expect.arrayContaining([...SCAN_DEVICE_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES]));
     expect([...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES]).not.toContain('ASSESS_PATCHES');
     expect(ALL_AGENT_COMMAND_TYPES_ITOPS).not.toContain('APPLY_DLP_POLICY');
@@ -313,7 +314,7 @@ describe('remote assistance commands (decision 14 D2)', () => {
     // 1736064000000 listed every type known then; 1736093000000 (itops) every type known then,
     // 1736095000000 (DLP) every type known then, and 1736099000000 (agentctl) every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('ASSESS_PATCHES');
-    expect([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES, ...AGENTCTL_COMMAND_TYPES, ...APPCTL_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES, ...AGENTCTL_COMMAND_TYPES, ...APPCTL_COMMAND_TYPES, ...BITLOCKER_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
 });
 
@@ -438,5 +439,24 @@ describe('SCAN_DEVICE (decision 15, detect lane)', () => {
     expect(validateAgentParams('SCAN_DEVICE', { scope: 'everything' })).toEqual(['parameter "scope": must be one of quick, full']);
     expect(validateAgentParams('SCAN_DEVICE', { scope: 'full', path: '/etc' })).toEqual(['undeclared parameter "path"']);
     expect(SCAN_DEVICE_COMMAND_TYPES).toEqual(['SCAN_DEVICE']);
+  });
+});
+
+describe('BitLocker commands (decision 17, SME MGT-02.1)', () => {
+  it('escrow and rotation need no approval; ENABLE_BITLOCKER is a gated agent operation', () => {
+    expect(commandNeedsApproval('ESCROW_BITLOCKER_KEY', {})).toBe(false);
+    expect(commandNeedsApproval('ROTATE_BITLOCKER_KEY', { volume: 'c', protectorId: '6f1d2c3b-0000-4000-8000-00000000000a' })).toBe(false);
+    expect(commandNeedsApproval('ENABLE_BITLOCKER', { volume: 'c' })).toBe(true);
+    expect(AGENT_GATED_OPERATIONS).toContain('ENABLE_BITLOCKER');
+    expect(GATED_OPERATION_MODULE.ENABLE_BITLOCKER).toBe('bitlocker');
+  });
+  it('checks the stricter parameter shapes', () => {
+    expect(validateAgentParams('ESCROW_BITLOCKER_KEY', {})).toEqual([]);
+    expect(validateAgentParams('ESCROW_BITLOCKER_KEY', { volume: 'c', addProtector: 'yes' })).toEqual([]);
+    expect(validateAgentParams('ESCROW_BITLOCKER_KEY', { volume: 'cd' })).toHaveLength(1);
+    expect(validateAgentParams('ESCROW_BITLOCKER_KEY', { addProtector: 'no' })).toHaveLength(1);
+    expect(validateAgentParams('ROTATE_BITLOCKER_KEY', { volume: 'c', protectorId: '6f1d2c3b-0000-4000-8000-00000000000a' })).toEqual([]);
+    expect(validateAgentParams('ROTATE_BITLOCKER_KEY', { volume: 'c', protectorId: 'abc' })).toHaveLength(1);
+    expect(validateAgentParams('ENABLE_BITLOCKER', { volume: 'c', password: 'x' })).toHaveLength(1);
   });
 });

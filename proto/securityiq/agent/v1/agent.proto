@@ -238,6 +238,10 @@ enum CommandType {
   // App Control (decision 17, SME EPP-01, APP-CONTROL.md); module appcontrol.
   APPLY_APP_CONTROL_POLICY = 38;   // params.policySha256 (signed `appcontrol` section), params.mode audit|enforce, optional guardOverride
   REMOVE_APP_CONTROL_POLICY = 39;  // remove the SecurityIQ App Control policy pair
+  // BitLocker (decision 17, SME MGT-02.1, BITLOCKER-RANSOMWARE.md 2); module bitlocker.
+  ESCROW_BITLOCKER_KEY = 40;  // optional params.volume (drive letter, lower case, no colon), optional params.addProtector=yes
+  ROTATE_BITLOCKER_KEY = 41;  // params.volume, params.protectorId (lower-case GUID): new recovery password escrowed, then the viewed one deleted
+  ENABLE_BITLOCKER = 42;      // params.volume; approval_ref (two-person): TPM + recovery password, escrow first, then encrypt
 }
 
 message Command {
