@@ -9,6 +9,7 @@ import { guardHealth, measurements, shapeDetection, validateRansomguardPolicy } 
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 const DEVICE_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const FILE_TYPES = ['file_modify', 'file_rename', 'file_delete'];
 
 function group(v: unknown) {
   try {
@@ -92,6 +93,20 @@ export class RansomwareService {
     const sections: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(current?.sections ?? {})) sections[k] = v;
     sections.ransomguard = JSON.stringify(b.policy);
+    // On Windows the guard reads telemetry's attributed file events: say so
+    // when the group's telemetry does not collect them, or add them when asked.
+    const warnings: string[] = [];
+    let tel: any = null;
+    try { tel = typeof sections.telemetry === 'string' ? JSON.parse(sections.telemetry as string) : null; } catch { tel = null; }
+    const missing = FILE_TYPES.filter((t) => !(Array.isArray(tel?.event_types) && tel.event_types.includes(t)));
+    if ((b.policy as any).enabled === true && missing.length) {
+      if (b.ensure_file_telemetry === true && tel && Array.isArray(tel.event_types)) {
+        tel.event_types = [...tel.event_types, ...missing];
+        sections.telemetry = JSON.stringify(tel);
+      } else {
+        warnings.push(`telemetry does not collect ${missing.join(', ')}: on Windows the guard sees no file activity (send ensure_file_telemetry: true to add them); Linux uses the guard's own sensor`);
+      }
+    }
     const pol = await this.policies.publish(m, p.tenantId, p.userId, sections, g);
     const pp = b.policy as Record<string, any>;
     await this.audit.append(m, {
@@ -99,6 +114,6 @@ export class RansomwareService {
       payload: { deviceGroup: g, enabled: pp.enabled === true, mode: pp.mode ?? 'detect', minFiles: pp.min_files ?? 10, window: pp.window ?? '10s',
         isolate: pp.isolate ?? 'recommend', allowProcesses: (pp.allow_processes ?? []).length },
     });
-    return { device_group: g, version: String(pol.version), sections: Object.keys(sections) };
+    return { device_group: g, version: String(pol.version), sections: Object.keys(sections), warnings };
   }
 }

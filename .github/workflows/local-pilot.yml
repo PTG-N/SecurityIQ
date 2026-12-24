@@ -47,6 +47,7 @@ jobs:
       # devices from here (devctlfixture build tag; release builds cannot).
       SIQ_DEVCTL_DIR: /tmp/siq-devctl
       SIQ_APPCTL_DIR: /tmp/siq-appctl
+      SIQ_BITLOCKER_DIR: /tmp/siq-bitlocker
       # Remote assistance (decision 14 D2): the CI agent's fake desktop
       # (assistfixture build tag; release builds cannot).
       SIQ_ASSIST_DIR: /tmp/siq-assist
@@ -143,10 +144,10 @@ jobs:
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/devctl-agent" "$SIQ_ASSIST_DIR"
-          CGO_ENABLED=0 go build -tags devctlfixture,assistfixture,containersfixture,appctlfixture -trimpath \
+          CGO_ENABLED=0 go build -tags devctlfixture,assistfixture,containersfixture,appctlfixture,bitlockerfixture -trimpath \
             -ldflags "-s -w -X github.com/securityiq/agent/internal/collect.AgentVersion=local-pilot-devctl" \
             -o "$RUNNER_TEMP/devctl-agent/securityiq-agent-linux-amd64" ./cmd/agent
-          mkdir -p "$SIQ_DEVCTL_DIR" "$SIQ_APPCTL_DIR/codeintegrity"
+          mkdir -p "$SIQ_DEVCTL_DIR" "$SIQ_APPCTL_DIR/codeintegrity" "$SIQ_BITLOCKER_DIR"
           echo '[]' > "$SIQ_DEVCTL_DIR/devices.json"
           mkdir -p "$SIQ_CONTAINERS_DIR"
           node "$GITHUB_WORKSPACE/deploy/local-pilot/ci/container-fixture.mjs" "$SIQ_CONTAINERS_DIR"
@@ -159,7 +160,7 @@ jobs:
           token="$(cat deploy/local-pilot/.state/enrolment-token.txt)"
           # The kit's agent built with the devctlfixture tag (previous step);
           # everything else is the same binary the pilot hands out.
-          sudo nohup ip netns exec "$SIQ_NETNS" env SECURITYIQ_ENROLMENT_SECRET="$token" SECURITYIQ_DEVCTL_FIXTURE="$SIQ_DEVCTL_DIR" SECURITYIQ_APPCTL_FIXTURE="$SIQ_APPCTL_DIR" SECURITYIQ_ASSIST_FIXTURE="$SIQ_ASSIST_DIR" \
+          sudo nohup ip netns exec "$SIQ_NETNS" env SECURITYIQ_ENROLMENT_SECRET="$token" SECURITYIQ_DEVCTL_FIXTURE="$SIQ_DEVCTL_DIR" SECURITYIQ_APPCTL_FIXTURE="$SIQ_APPCTL_DIR" SECURITYIQ_BITLOCKER_FIXTURE="$SIQ_BITLOCKER_DIR" SECURITYIQ_ASSIST_FIXTURE="$SIQ_ASSIST_DIR" \
             SECURITYIQ_CONTAINERS_FIXTURE="$SIQ_CONTAINERS_DIR" \
             "$RUNNER_TEMP/devctl-agent/securityiq-agent-linux-amd64" serve --server "$SIQ_PROXY_URL" \
             --ca "$PWD/$kit/ca.pem" --rules "$PWD/$kit/rules/baseline.json" --state /var/tmp/siq-agent-state \
@@ -245,6 +246,15 @@ jobs:
               `### Remote assistance (view only, fake desktop)\n\n- declined: nothing captured; replayed START: ${a.replay.detail}\n- accepted: ${a.accepted.session.frames} frames to the viewer, Stop ended it; audit: ${a.audit.actions.length} entries\n`);
           '
 
+      - name: decision 17 gap 5 - BitLocker escrow and the ransomware guard (measured)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const r = JSON.parse(fs.readFileSync(`${process.env.SIQ_OUT}/ransomware.json`, "utf8"));
+            console.log(JSON.stringify(r, null, 2));
+            if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              `### Ransomware guard (Linux agent, local pilot)\n\n` + r.results.map((x) => `- ${x.name}: stopped=${x.stopped}, files changed on disk ${x.files_changed_on_disk}, stop ${x.stop_ms} ms (detect ${x.detect_ms} ms), binary ${x.quarantine}`).join("\n") + `\n- benign tar and copy of 2,000 files: ${r.benign_detections} detections\n`);
+          '
       - name: scripts/local-pilot.sh status
         if: always()
         run: scripts/local-pilot.sh status || true

@@ -29,6 +29,7 @@ import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
 import { scopeAgentctl } from './scope-agentctl.mjs';
 import { scopeTi } from './scope-ti.mjs';
 import { scopeAppctl } from './scope-appctl.mjs';
+import { scopeBitransom } from './scope-bitransom.mjs';
 import { scopeIdp } from './scope-idp.mjs';
 import { scopePipeline } from './scope-pipeline.mjs';
 
@@ -821,6 +822,9 @@ async function main() {
   await socScope({ call, until, prove, log, fail, API, ADMIN, WEB, admin, approver, dev, login, waitCommand, MARKER_DIR });
   // 7d. Lane ti: threat intelligence end to end with the real agent (scope-ti.mjs).
   await scopeTi({ call, until, inNs, prove, log, fail, sleep, admin, dev, API, ADMIN, OUT, waitCommand });
+
+  // 7d. Lane bitransom: BitLocker escrow and the ransomware guard with the real agent (scope-bitransom.mjs).
+  await scopeBitransom({ call, until, prove, log, fail, sleep, admin, approver, dev, API, ADMIN, OUT, waitCommand, responseAction });
 
   // 7d. Lane appctl: Windows App Control with the agent's fixture backend (scope-appctl.mjs).
   await scopeAppctl({ call, until, prove, log, fail, sleep, admin, approver, dev, API, ADMIN, OUT, waitCommand });

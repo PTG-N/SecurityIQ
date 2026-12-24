@@ -242,6 +242,9 @@ services:
       AGENT_APPROVAL_MAX_AGE_MINUTES: "30"
       AGENT_STORAGE_BACKEND: filesystem
       AGENT_ARTIFACT_DIR: /data/artifacts
+      # Decision 17 (BITLOCKER-RANSOMWARE.md 2.4): pilot escrow keys in the data volume (refused in production).
+      SIQ_BITLOCKER_KEYS: local
+      SIQ_BITLOCKER_KEY_DIR: /data/bitlocker-keys
       AGENT_ARTEFACT_UPLOAD_DIR: /data/uploads
       # Local pilot only (wire/dev-identity.ts): test VMs have no CMDB owner,
       # business unit or zone, so the identity gate (>= 75) could never pass.
