@@ -88,9 +88,15 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     for (const gap of [/path trace/, /call-quality/, /macOS/, /not run on real machines/]) expect(d.shortfall).toMatch(gap);
   });
 
+  it('claims App Control (SME EPP-01) only as partial, naming the gaps (decision 17)', () => {
+    const a = find('Application Control Plus (App Control, SME EPP-01)');
+    expect(a).toMatchObject({ status: 'partial', decisionPending: false, agentModules: ['appcontrol'] });
+    for (const gap of [/not Home/, /scripts are not restricted/, /EPP-03/, /restart/, /not run on a pilot laptop/]) expect(a.shortfall).toMatch(gap);
+  });
+
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience', 'netdetect', 'dlp', 'assist', 'containers']);
+      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience', 'netdetect', 'dlp', 'assist', 'containers', 'appcontrol']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

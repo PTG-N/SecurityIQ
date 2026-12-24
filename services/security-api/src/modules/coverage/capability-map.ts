@@ -41,7 +41,9 @@ export type AgentModule =
   // Decision 14 (batch D2): view-only remote assistance.
   | 'assist'
   // Decision 15 (lane vulnmgmt): container image inventory.
-  | 'containers';
+  | 'containers'
+  // Decision 17 (SME EPP-01): Windows App Control.
+  | 'appcontrol';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -156,6 +158,22 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       + 'would-be blocks in audit mode only). Windows drift detection sees removed filters, not filters added to our sublayer. '
       + 'Proven end to end on Linux in the local pilot; Windows filters only on a disposable CI runner, macOS pf not run at all.',
     dimension: 'D1',
+  },
+  {
+    domain: 'endpoint_security', incumbent: 'ManageEngine Endpoint Central', module: 'Application Control Plus (App Control, SME EPP-01)',
+    monitoringFunction: 'Block unapproved programs before they run (allow-listing)',
+    securityIq: 'Decision 17, SME EPP-01 (docs/agent/APP-CONTROL.md). appcontrol module: Windows App Control for Business policies '
+      + 'compiled by the server from typed rules (publisher, Authenticode hash, admin-writable folder; publisher and hash deny), '
+      + 'Windows, Microsoft-signed code, all drivers and the agent always allowed; SecurityIQ-owned multiple-policy IDs, applied '
+      + 'only by a signed command after the agent re-checks the XML; audit then enforce; removal returns the device to its previous '
+      + 'policies. Safe mode, the app_control kill switch and the breaker switch enforcement to audit. Console: App Control, with '
+      + 'two-person approval for enforce mode, audit ("would have been blocked") and block events, and rules suggested from audit.',
+    agentModules: ['appcontrol'], status: 'partial', decisionPending: false,
+    shortfall: 'Windows 10 1903+, Windows 11 and Server 2022+ only (not Home, no macOS or Linux); scripts are not restricted; no '
+      + 'driver hold or scan before start (EPP-03 not built); removal needs a restart before Windows 11 24H2; a local administrator '
+      + 'can remove the policy (reported). Proven end to end with a fixture backend in the local pilot and on a disposable GitHub '
+      + 'Windows runner; not run on a pilot laptop or the compatibility suite.',
+    dimension: 'D2',
   },
   {
     domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Device Control',
