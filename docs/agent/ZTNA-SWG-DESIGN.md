@@ -22,7 +22,7 @@ Read this first. These are real gaps, not roadmap promises.
 | Zscaler has | SecurityIQ batch Z | Consequence |
 | --- | --- | --- |
 | A global network of points of presence (PoPs) | Gateways we deploy ourselves, inside our own networks | No anycast, no "nearest PoP"; latency is whatever the path to our gateway is. We operate, patch, scale and monitor gateways ourselves |
-| A cloud broker in the middle (ZPA): neither user nor app connector has inbound ports | **Phase 1: direct device → gateway** connections, reachable on the corporate network or VPN. The relay (section 4.5) that gives the ZPA model is designed here and is **phase 2** | In phase 1 the gateway listens on one TCP port inside the network. Remote users without VPN cannot reach it until the relay ships |
+| A cloud broker in the middle (ZPA): neither user nor app connector has inbound ports | **Direct device → gateway** connections on the corporate network or VPN; **without VPN** (decision 17 item 6): our own internet-facing access broker and outbound-only app connectors (`ZTA-BROKER.md`) | Direct mode: the gateway listens on one TCP port inside the network. Broker mode: no inbound port into internal networks; we run the broker zone ourselves |
 | Cloud TLS inspection, DLP, sandboxing, file-type control (ZIA) | **None.** DNS answers and the TLS SNI / CONNECT host name only | Anything decided by URL path, content or file is invisible. A site on an allowed domain that serves malware is allowed |
 | CASB (SaaS tenant control, shadow-IT discovery by API) | **None** | No "allow only our Microsoft 365 tenant", no SaaS posture |
 | Protection for unmanaged devices (browser access, PAC in the cloud) | **Managed devices with the SecurityIQ agent only** | A personal phone or contractor laptop gets nothing; it also cannot reach private apps (correct, but it means no clientless access) |
@@ -241,8 +241,10 @@ needs a signed policy change.
 
 ### 3.5 Relay (phase 2: the ZPA model, no inbound ports)
 
-Not built in this batch. The design, so phase 1 does not paint us into a
-corner:
+**Superseded (decision 17 item 6):** built as the access broker and app
+connectors in `ZTA-BROKER.md`, with the decision at the internet-facing
+broker (SME ZTA-01/02) instead of a blind relay; section 3.4 there says why.
+The original sketch, for the record:
 
 - `accessgw` opens an **outbound** mTLS connection to a relay service on the
   control plane's edge (`relay.<cp>:443`) and keeps it open (HTTP/2,

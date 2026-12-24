@@ -31,7 +31,7 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     expect(z.status).toBe('partial');
     expect(z.decisionPending).toBe(false);
     expect(z.agentModules).toEqual(['access', 'webfilter']);
-    for (const gap of [/PoP/, /no TLS/, /DLP/, /CASB/, /Managed devices only/, /relay is phase 2/]) expect(z.shortfall).toMatch(gap);
+    for (const gap of [/PoP/, /no TLS/, /DLP/, /CASB/, /Managed devices only/, /penetration test before go-live/]) expect(z.shortfall).toMatch(gap);
     expect(find('Cyber Threat Protection').status).toBe('partial');
     expect(find('Cyber Threat Protection').shortfall).toMatch(/No file sandbox and no IPS/);
     expect(find('Browser Isolation').status).toBe('gap');

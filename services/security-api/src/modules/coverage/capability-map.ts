@@ -202,16 +202,19 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     securityIq: 'Decision 14, batch Z (docs/agent/ZTNA-SWG-DESIGN.md). Private access: access module (loopback PAC/CONNECT, SOCKS5 '
       + 'and per-app forwards; each connection one HTTP/2 stream over mTLS to a SecurityIQ access gateway) and accessgw, which '
       + 'decides every connection from command-key-signed policy (app, device group, signed-in users, isolation, posture, agent '
-      + 'health) and closes open connections a refresh denies. Web filtering: webfilter module (loopback DNS filter with block '
+      + 'health) and closes open connections a refresh denies. Without VPN (decision 17 item 6, SME ZTA-01/02, docs/agent/ZTA-BROKER.md): '
+      + 'an internet-facing accessbroker decides every stream (IdP user with MFA, posture, isolation, rules, default deny) and joins it '
+      + 'to an outbound-only accessconnector beside the app, so internal networks open no inbound port; open streams are withdrawn '
+      + 'within the configured time when posture fails, and every attempt is logged with user, laptop, app and decision. Web filtering: webfilter module (loopback DNS filter with block '
       + 'and allow lists, signed category lists, safe search, CNAME-cloaking check; optional SNI check). Console: Access.',
     agentModules: ['access', 'webfilter'], status: 'partial', decisionPending: false,
-    shortfall: 'No global PoP network: we run our own gateways, and phase 1 needs the device to reach the gateway directly '
-      + '(corporate network or VPN); the no-inbound-port relay is phase 2. TCP apps only, and only for clients that use the proxy, '
+    shortfall: 'No global PoP network: we run our own brokers and gateways (the broker sees tunnelled bytes; app TLS stays end to end). '
+      + 'The broker needs its hardening review and an independent penetration test before go-live (R16, SEC-08). TCP apps only, and only for clients that use the proxy, '
       + 'SOCKS or a forward (no transparent capture without a network driver). Web filtering is DNS and SNI only: no TLS '
       + 'inspection, URL paths, sandboxing or CASB, and an application with its own DNS-over-HTTPS bypasses it. DLP is endpoint '
       + 'DLP only (decision 15, dlp module: removable media and watched folders; no browser uploads, email or cloud apps). Per-user '
-      + 'rules use the users logged in on the device, not an IdP login per connection. Managed devices only. Category data is '
-      + 'only as good as the list we publish. Unit, integration and local-pilot tests only; no VM run.',
+      + 'rules can name IdP users and groups with MFA (access tickets bound to the device certificate). Managed devices only. Category data is '
+      + 'only as good as the list we publish. Unit, integration and local-pilot tests only (broker and connector as containers); no VM run.',
     dimension: 'D4',
   },
   {

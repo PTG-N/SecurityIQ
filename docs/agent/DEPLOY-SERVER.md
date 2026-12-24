@@ -36,6 +36,7 @@ Keep one API instance for the pilot (see "Limits of the pilot set-up").
 - [ ] 10. Devices installed (`packaging/README.md`), enrolled, events arriving
 - [ ] 11. ISOLATE and release rehearsed on one test VM (section 11)
 - [ ] 12. Backups and monitoring in place
+- [ ] 13. Phase 2 only: access broker in its own internet-facing zone, connectors beside the apps (section 14)
 
 ---
 
@@ -682,6 +683,120 @@ must be published at a version higher than any device applied.
 | Storage | Blob 403/5xx in the API log; disk space (filesystem backend) | any |
 | Event pipeline | `GET /api/v1/event-pipeline/status`; ingest `GET /status` | oldest pending message older than 2 minutes (NFR-04); any `queue_expired`; `natsConnected` or `clickhouseOk` false; `loss.totals` growing |
 | ClickHouse | disk use, parts count, merges, query errors | disk above 70 %; insert errors in the ingest log |
+
+## 14. Zero-trust access without VPN: access broker and app connectors
+
+Decision 17 item 6, SME ZTA-01/02 and R16. Design and threat model:
+`docs/agent/ZTA-BROKER.md`. Skip this section until the first internal
+applications are agreed with IT (SME section 7).
+
+### 14a. Where each part sits
+
+| Part | Zone | Inbound | Outbound |
+| --- | --- | --- | --- |
+| `accessbroker` | **Its own internet-facing zone** (a dedicated VNet/subnet, nothing else in it) | TCP 443 from the internet (laptops), TCP 8443 from the connectors' egress addresses | TCP 443 to the agent hostname (`agents.securityiq.corp.example`, mTLS) only |
+| `accessconnector` | Beside each group of internal apps (data centre, office, Azure VNet) | **None** | TCP 8443 to the broker; TCP 443 to the agent hostname; the app ports it serves |
+| Control plane | Private (unchanged) | The broker's and connectors' mTLS calls arrive on the existing agent hostname | — |
+
+The broker never needs a route into an internal network: it holds no target
+dialer. Firewall the broker zone so that it can reach only the agent
+hostname, and the connector so that it can reach only the broker, the agent
+hostname and its apps.
+
+Azure options, in order of preference:
+
+1. **Two Azure Container Apps or AKS pods** in a dedicated subnet, one per
+   availability zone, each with its own state volume (Azure Files), behind a
+   **TCP pass-through** load balancer (Azure Standard Load Balancer). The broker
+   terminates TLS itself; **do not put a TLS-terminating gateway or WAF in
+   front** (Application Gateway, Front Door HTTP): it would break the
+   client-certificate check.
+2. **A small Linux VM scale set** (2 instances, B2s or D2s v5) with the
+   broker as a systemd service, when containers are not yet operated there.
+3. **Azure DDoS Network Protection** on the broker's public IP (T2 in the
+   threat model); NSG allowing only 443 and 8443.
+
+Sizing: the pilot load test (section 10 of the design) runs hundreds of
+concurrent streams on one broker in a container; for People Tech (about
+1,500 laptops) start with two brokers of 2 vCPU / 2 GB each; scale by
+concurrent streams and bandwidth (the broker relays every byte).
+
+### 14b. DNS and certificates
+
+- Laptops dial a public name, for example `access.securityiq.example.com`
+  (A record to the load balancer's public IP). Connectors may dial a second
+  name, `connectors.securityiq.example.com`, on port 8443 (same or separate
+  IP; a separate IP lets you allow only corporate egress addresses).
+- Each broker generates its own ECDSA P-256 key and a **self-signed**
+  certificate for the names given with `-names` at first start; the control
+  plane records it and devices and connectors trust **exactly** that
+  certificate from their signed policy. No public CA is involved and none
+  should be added. With several brokers behind one name, each broker is a
+  separate record with its own certificate, or the brokers share one state
+  volume (one key) for the shared name: decide one model per deployment.
+- Client certificates: laptops and connectors present their enrolment
+  certificates (device CA, section 1a); the broker checks the fingerprint
+  against its signed document inside the TLS handshake.
+
+### 14c. Start a broker
+
+1. Console, Access → Zero trust → Add an access broker: id, the address
+   laptops dial (`access.securityiq.example.com:443`), the address
+   connectors dial (`connectors.securityiq.example.com:8443`), withdrawal
+   time (ZTA-02.2; default 60 s). Copy the enrolment token and registration
+   code (shown once).
+2. On the broker host:
+
+   ```bash
+   SECURITYIQ_ENROLMENT_SECRET=<token> SECURITYIQ_BROKER_CODE=<code> \
+   accessbroker serve -server https://agents.securityiq.corp.example -ca /etc/securityiq/ca.pem \
+     -state /var/lib/accessbroker -broker-id brk-in-1 \
+     -names access.securityiq.example.com,connectors.securityiq.example.com \
+     -listen :443 -connector-listen :8443 -health-listen 127.0.0.1:8449
+   ```
+
+   Run as an unprivileged user (grant `CAP_NET_BIND_SERVICE` for 443, or map
+   443 at the load balancer to a high port), read-only root file system,
+   only `/var/lib/accessbroker` writable. The secrets are needed only at the
+   first start.
+3. The console shows the broker `online` within one poll. Its health on the
+   host: `curl -s http://127.0.0.1:8449/healthz` (503 when its signed
+   document is stale: it then refuses every stream).
+
+### 14d. Start a connector
+
+1. Access → Apps: set the app's route to **Access broker**. Access → Zero
+   trust → Add an app connector with the apps it serves; copy the token and
+   code.
+2. On a Linux host beside the apps (no inbound port is needed):
+
+   ```bash
+   SECURITYIQ_ENROLMENT_SECRET=<token> SECURITYIQ_CONNECTOR_CODE=<code> \
+   accessconnector serve -server https://agents.securityiq.corp.example -ca /etc/securityiq/ca.pem \
+     -state /var/lib/accessconnector -connector-id conn-blr-1
+   ```
+
+3. Run two connectors per app group (different hosts) for availability; the
+   broker spreads streams over the live ones.
+4. Access → Policy → Publish to devices: laptops receive the broker (kind
+   `broker`) with its pinned certificate for the apps routed through it.
+
+### 14e. Monitor
+
+| Signal | Where | Act when |
+| --- | --- | --- |
+| Broker state | Access → Zero trust, `GET $API/access/brokers` | not `online`; `policy_version` not advancing |
+| Connector state | `GET $API/access/connectors` (`state`, `last_health.brokers`) | `no_broker_link`, `config_stale` or offline |
+| App availability | `GET $API/access/zta` (`apps[].available`) | false for an app routed through the broker |
+| Refusals | Access → Access log; broker JSON log lines `"event":"access_attempt"` | spikes of `unknown_device`, `rate_limited`, connector `not_an_app` (a connector refusal means a broker asked for something it should not: investigate the broker) |
+| Edge pressure | broker `last_stats.edge_refused`, `rate_limited` | sustained growth (scanning or flooding) |
+
+### 14f. Before go-live (R16)
+
+- Hardening review of the broker host and zone against `ZTA-BROKER.md` 4.4.
+- Independent penetration test with the scope in `ZTA-BROKER.md` section 9
+  (SEC-08), on a staging broker and connector.
+- Agree the ZTA-02.2 withdrawal time with People Tech and set it per broker.
 
 ---
 
