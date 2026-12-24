@@ -25,6 +25,7 @@
  * token → PrincipalMiddleware → CapabilitiesGuard → TenancyInterceptor, as in
  * main.ts. Twenty concurrent enrolments check the audit chain under load.
  */
+import { EventStoreModule } from '../event-store/event-store.module';
 import { INestApplication, Logger } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -187,6 +188,8 @@ describeDb('agent-control e2e (Postgres)', () => {
         AuthModule,
         // Global in AppModule; the response module's DataSecurityModule needs it.
         PolicyEngineModule,
+        // Global in AppModule: every reader of agent events (AGENT_EVENT_STORE unset: PostgreSQL).
+        EventStoreModule,
         AgentControlModule,
       ],
     }).compile();

@@ -29,6 +29,7 @@ import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
 import { scopeAgentctl } from './scope-agentctl.mjs';
 import { scopeTi } from './scope-ti.mjs';
 import { scopeAppctl } from './scope-appctl.mjs';
+import { scopePipeline } from './scope-pipeline.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
 const WEB = process.env.SIQ_WEB || 'http://127.0.0.1:3100';
@@ -648,6 +649,8 @@ async function main() {
 
   // 1b. Decision 13: every console page reads the SecurityIQ agent only.
   await consoleOnAgent(admin, dev);
+  // 1c. Lane pipeline: ingest service, NATS JetStream, ClickHouse (scope-pipeline.mjs).
+  await scopePipeline({ call, until, prove, log, fail, sleep, admin, dev, API, OUT });
 
   // 2. RUN_APPROVED_QUERY (no approval needed: agent_command:issue).
   {

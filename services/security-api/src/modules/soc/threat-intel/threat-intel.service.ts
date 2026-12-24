@@ -6,7 +6,9 @@ import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../../../common/audit/audit.service';
 import { Principal } from '../../../common/auth/principal';
 import { TenantContext } from '../../../common/tenancy/tenant-context';
-import { EventRow, SocPipelineService } from '../pipeline.service';
+import { EventRow, SocPipelineService, toEventRow } from '../pipeline.service';
+import { AgentEventStore, PostgresEventStore } from '../../event-store/event-store';
+import { EventQuery } from '../../event-store/event-query';
 import { bad, bindTenant, intIn, oneOf, optStr, reqStr, rowsOf, SEVERITIES, tags as parseTags, Tlp, TLP_RANK, TLPS, uuid } from '../util';
 import {
   FeedFormat, listBundleDirs, OnlineFeed, parseFeed, parseFeedConfig, ParsedFeed, parsePublicKey, readBundleDir,
@@ -51,6 +53,7 @@ export class ThreatIntelService implements OnModuleDestroy {
     private readonly ctx: TenantContext,
     private readonly audit: AuditService,
     private readonly pipeline: SocPipelineService,
+    private readonly store: AgentEventStore = new PostgresEventStore(),
   ) {}
 
   onModuleDestroy() { this.stopped = true; }
@@ -560,22 +563,24 @@ export class ThreatIntelService implements OnModuleDestroy {
 
   // ── Lookups ────────────────────────────────────────────────────────────────
 
+  /** Sightings in agent events, from the event store (ClickHouse in pipeline mode; docs/agent/EVENT-PIPELINE.md). */
   private async sightings(p: Principal, type: IndicatorType, value: string, days = 30) {
-    let where: string;
-    const params: unknown[] = [p.tenantId, days];
-    if (type === 'sha256') { params.push(value); where = 'file_hash = $3'; }
-    else if (type === 'ipv4' || type === 'ipv6') { params.push(value); where = '(destination_ip = $3::inet OR (event_type = \'logon\' AND source_ip = $3::inet))'; }
-    else if (type === 'domain') { params.push(value, `%.${value}`); where = `(lower(metadata->'agent'->'network'->>'domain') = $3 OR lower(metadata->'agent'->'network'->>'domain') LIKE $4)`; }
-    else if (type === 'url') { params.push(value); where = 'url = $3'; }
+    const base: EventQuery = { tenantId: p.tenantId, since: new Date(Date.now() - days * 86_400_000) };
+    let q: EventQuery;
+    if (type === 'sha256') q = { ...base, fileHashes: [value] };
+    else if (type === 'ipv4' || type === 'ipv6') q = { ...base, remoteIps: [value] };
+    else if (type === 'domain') q = { ...base, domainOrSubdomainOf: value };
+    else if (type === 'url') return { searched: false, reason: 'agent events carry no URL; url indicators are sighted by their host (domain)', events: 0, devices: 0, first_seen: null, last_seen: null, recent: [] };
     else return { searched: false, reason: `agent events carry SHA-256 file hashes only; ${type} cannot be sighted`, events: 0, devices: 0, first_seen: null, last_seen: null, recent: [] };
-    const [s] = await this.m.query(
-      `SELECT count(*)::int AS events, count(DISTINCT device_id)::int AS devices, min(occurred_at) AS first_seen, max(occurred_at) AS last_seen
-         FROM security_event WHERE tenant_id = $1 AND source = 'AGENT' AND occurred_at >= now() - ($2::int * interval '1 day') AND ${where}`, params);
-    const recent = await this.m.query(
-      `SELECT id, event_key, event_type, device_id, hostname, occurred_at, file_path, process_name
-         FROM security_event WHERE tenant_id = $1 AND source = 'AGENT' AND occurred_at >= now() - ($2::int * interval '1 day') AND ${where}
-        ORDER BY occurred_at DESC LIMIT 20`, params);
-    return { searched: true, days, ...s, recent };
+    const [count, recent, oldest] = await Promise.all([
+      this.store.count({ ...q, limit: 1 }, this.m),
+      this.store.find({ ...q, limit: 20 }, this.m),
+      this.store.find({ ...q, limit: 1, order: 'asc' }, this.m),
+    ]);
+    return { searched: true, days, events: count.events, devices: count.devices, first_seen: oldest[0]?.occurred_at ?? null,
+      last_seen: recent[0]?.occurred_at ?? null,
+      recent: recent.map((e) => ({ id: e.id, event_key: e.event_key, event_type: e.event_type, device_id: e.device_id, hostname: e.hostname,
+        occurred_at: e.occurred_at, file_path: e.file_path, process_name: e.process_name })) };
   }
 
   async reputation(p: Principal, q: any) {
@@ -764,14 +769,12 @@ export class ThreatIntelService implements OnModuleDestroy {
       `INSERT INTO ti_retro_hunt (tenant_id, requested_by, status, lookback_days, hashes, params) VALUES ($1, $2, 'running', $3, $4, $5::jsonb) RETURNING id`,
       [p.tenantId, actorOf(p), days, hashes.length, JSON.stringify({ all_active_indicators: body?.all_active_indicators === true, sample: hashes.slice(0, 20) })]);
     await this.audit.append(this.m, { tenantId: p.tenantId, actor: actorOf(p), action: 'threat_intel.retro_hunt', targetType: 'ti_retro_hunt', targetId: hunt.id, payload: { hashes: hashes.length, days } });
+    // From the event store (ClickHouse in pipeline mode); hashes only, as before.
     const rows: EventRow[] = [];
+    const since = new Date(Date.now() - days * 86_400_000);
     for (let off = 0; off < hashes.length && rows.length < 50000; off += 5000) {
-      rows.push(...await this.m.query(
-        `SELECT id, event_key, event_type, severity, occurred_at::text AS occurred_at, received_at::text AS rat, device_id, hostname, user_name,
-                NULL AS destination_ip, NULL AS source_ip, file_hash, file_path, process_name, rule_id, rule_description, mitre_technique, mitre_tactic,
-                NULL AS url, NULL AS domain, metadata->'agent'->>'module' AS module, NULL AS raw_event
-           FROM security_event WHERE tenant_id = $1 AND source = 'AGENT' AND file_hash = ANY($2) AND occurred_at >= now() - ($3::int * interval '1 day')
-          ORDER BY occurred_at DESC LIMIT 50000`, [p.tenantId, hashes.slice(off, off + 5000), days]));
+      const found = await this.store.find({ tenantId: p.tenantId, fileHashes: hashes.slice(off, off + 5000), since, limit: Math.min(20000, 50000 - rows.length) }, this.m);
+      rows.push(...found.map((e) => ({ ...toEventRow(e), destination_ip: null, source_ip: null, domain: null, url: null, raw_event: null })));
     }
     const res = await this.pipeline.matchIndicators(this.m, p.tenantId, rows, 'retro', hunt.id);
     const per = new Map<string, { hash: string; events: number; devices: Set<string>; first_seen: string; last_seen: string }>();

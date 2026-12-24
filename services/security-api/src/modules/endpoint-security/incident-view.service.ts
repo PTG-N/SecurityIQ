@@ -1,3 +1,5 @@
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
+import { DEVICE_ID_RE, toEntityShape } from '../event-store/event-query';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Principal } from '../../common/auth/principal';
 import { TenantContext } from '../../common/tenancy/tenant-context';
@@ -48,6 +50,7 @@ export class IncidentViewService {
   constructor(
     private readonly ctx: TenantContext,
     private readonly correlation: CorrelationService,
+    private readonly store: AgentEventStore = new PostgresEventStore(),
   ) {}
 
   /**
@@ -297,16 +300,14 @@ export class IncidentViewService {
     };
   }
 
+  /** The device's agent events in the window, from the event store (docs/agent/EVENT-PIPELINE.md). */
   private async eventsInWindow(
     tenantId: string, deviceId: string, window: { from: Date; to: Date },
   ): Promise<SecurityEvent[]> {
-    return this.ctx.manager.createQueryBuilder(SecurityEvent, 'e')
-      .where('e.tenantId = :tenantId', { tenantId })
-      .andWhere('e.deviceId = :deviceId', { deviceId })
-      .andWhere('e.occurredAt BETWEEN :from AND :to', window)
-      .orderBy('e.occurredAt', 'DESC')
-      .limit(200)
-      .getMany();
+    if (!DEVICE_ID_RE.test(deviceId)) return [];
+    const rows = await this.store.find({ tenantId, deviceIds: [deviceId], since: window.from, until: new Date(window.to.getTime() + 1), limit: 200 },
+      this.ctx.manager);
+    return rows.map((e) => toEntityShape(e, tenantId) as unknown as SecurityEvent);
   }
 
   private async processesFor(
@@ -375,12 +376,8 @@ export class IncidentViewService {
 
   /** Process tree from the last 24 h of agent process telemetry (still-running processes only). */
   private async processesFromTelemetry(tenantId: string, deviceId: string): Promise<{ tree: ProcessNode[]; note: string | null }> {
-    const rows: any[] = await this.ctx.manager.query(
-      `SELECT event_type, occurred_at, process_name, process_path, command_line, user_name, file_hash,
-              metadata -> 'agent' -> 'process' AS process
-         FROM security_event WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT'
-          AND event_type IN ('process_start', 'process_exit') AND occurred_at >= now() - interval '24 hours'
-        ORDER BY occurred_at ASC LIMIT 5000`, [tenantId, deviceId]);
+    const rows: any[] = DEVICE_ID_RE.test(deviceId) ? await this.store.find({ tenantId, deviceIds: [deviceId],
+      types: ['process_start', 'process_exit'], since: new Date(Date.now() - 86_400_000), limit: 5000, order: 'asc' }, this.ctx.manager) : [];
     const nodes = new Map<number, ProcessNode>();
     for (const r of rows ?? []) {
       const p = typeof r.process === 'string' ? JSON.parse(r.process) : (r.process ?? {});

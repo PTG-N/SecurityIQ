@@ -1,0 +1,135 @@
+name: pipeline
+
+# Event pipeline (decision 17, docs/agent/EVENT-PIPELINE.md): the Go ingest
+# service (format, vet, race tests, govulncheck), its integration with a real
+# NATS JetStream and ClickHouse configured like the local pilot, the API's
+# ClickHouse tenant-isolation spec against the same server, and a load test
+# of 1,500 simulated devices. The end-to-end proof with the real agent is in
+# local-pilot.yml (deploy/local-pilot/ci/scope-pipeline.mjs).
+
+on:
+  push:
+    branches: [main, "feature/**", "lane/**"]
+    paths:
+      - "services/ingest/**"
+      - "services/security-api/src/modules/event-store/**"
+      - "deploy/local-pilot/clickhouse/**"
+      - ".github/workflows/pipeline.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ingest:
+    name: ingest service, NATS + ClickHouse integration, tenant isolation, load test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: services/ingest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # go.mod says the minimum (1.24); the service is built and scanned with
+      # the latest patch of a supported release, so govulncheck sees no
+      # standard-library vulnerability that a toolchain update already fixes.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: gofmt, vet, build
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::gofmt"; exit 1; }
+          go vet ./...
+          go build ./...
+      - name: unit tests (race)
+        run: go test -race -count=1 ./...
+      - name: dependency scan (govulncheck; the service has no third-party modules)
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+          go list -m all
+
+      - name: NATS JetStream and ClickHouse, configured like the local pilot
+        run: |
+          set -eu
+          go build -o "$RUNNER_TEMP/ingest" ./cmd/ingest
+          go build -o "$RUNNER_TEMP/loadgen" ./cmd/loadgen
+          st="$RUNNER_TEMP/state"
+          sudo "$RUNNER_TEMP/ingest" pilot-init -state "$st"
+          docker run -d --name siq-nats -p 4222:4222 -p 8222:8222 \
+            -v "$st/pipeline/nats/nats.conf:/etc/nats-siq/nats.conf:ro" --tmpfs /data \
+            nats:2.10-alpine nats-server --config /etc/nats-siq/nats.conf
+          docker run -d --name siq-clickhouse -p 8123:8123 --ulimit nofile=262144:262144 -e CLICKHOUSE_SKIP_USER_SETUP=1 \
+            -v "$GITHUB_WORKSPACE/deploy/local-pilot/clickhouse/siq-config.xml:/etc/clickhouse-server/config.d/siq-config.xml:ro" \
+            -v "$st/pipeline/clickhouse/users.xml:/etc/clickhouse-server/users.d/siq-users.xml:ro" \
+            clickhouse/clickhouse-server:24.8-alpine
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8123/ping >/dev/null 2>&1 && curl -fsS 'http://127.0.0.1:8222/healthz?js-enabled-only=true' >/dev/null 2>&1 && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8123/ping
+          # The passwordless default user is gone.
+          if curl -fsS 'http://127.0.0.1:8123/?query=SELECT+1' >/dev/null 2>&1; then echo "::error::default user still works"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/secrets"
+          for f in ingest/ingest-token ingest/nats-token ingest/clickhouse-writer-password api/clickhouse-reader-password; do
+            sudo cat "$st/pipeline/$f" > "$RUNNER_TEMP/secrets/$(basename "$f")"
+          done
+          chmod 600 "$RUNNER_TEMP/secrets/"*
+          {
+            echo "SIQ_TEST_NATS_URL=nats://127.0.0.1:4222"
+            echo "SIQ_TEST_CH_URL=http://127.0.0.1:8123"
+          } >> "$GITHUB_ENV"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/secrets/nats-token")"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/secrets/clickhouse-writer-password")"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/secrets/clickhouse-reader-password")"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/secrets/ingest-token")"
+
+      - name: integration tests against the real servers
+        run: |
+          export SIQ_TEST_NATS_TOKEN="$(cat "$RUNNER_TEMP/secrets/nats-token")"
+          export SIQ_TEST_CH_WRITER_PASSWORD="$(cat "$RUNNER_TEMP/secrets/clickhouse-writer-password")"
+          export SIQ_TEST_CH_READER_PASSWORD="$(cat "$RUNNER_TEMP/secrets/clickhouse-reader-password")"
+          go test -race -count=1 -v -run 'Integration|JetStream|WrongToken' ./... 2>&1 | grep -v 'retrying in' | tail -n 60
+          go test -race -count=1 -run 'Integration|JetStream|WrongToken' ./...
+
+      - name: API event store against the real ClickHouse (tenant isolation, row policy)
+        working-directory: .
+        run: |
+          npm ci
+          export SIQ_TEST_CH_WRITER_PASSWORD="$(cat "$RUNNER_TEMP/secrets/clickhouse-writer-password")"
+          export SIQ_TEST_CH_READER_PASSWORD="$(cat "$RUNNER_TEMP/secrets/clickhouse-reader-password")"
+          npm test -w @securityiq/api -- --ci --testPathPattern 'modules/event-store/'
+
+      - name: load test - 1,500 simulated devices for 3 minutes
+        run: |
+          set -eu
+          s="$RUNNER_TEMP/secrets"
+          INGEST_LISTEN=127.0.0.1:8080 INGEST_TOKEN_FILE="$s/ingest-token" NATS_URL=nats://127.0.0.1:4222 NATS_TOKEN_FILE="$s/nats-token" \
+            CLICKHOUSE_URL=http://127.0.0.1:8123 CLICKHOUSE_PASSWORD_FILE="$s/clickhouse-writer-password" \
+            nohup "$RUNNER_TEMP/ingest" serve > "$RUNNER_TEMP/ingest.log" 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break; sleep 1; done
+          nproc; free -m
+          "$RUNNER_TEMP/loadgen" -url http://127.0.0.1:8080 -token-file "$s/ingest-token" -devices 1500 -duration 3m \
+            -interval 10s -events 20 -ch-url http://127.0.0.1:8123 -ch-password-file "$s/clickhouse-writer-password" \
+            -max-pipeline-p95 120s -out "$RUNNER_TEMP/load-1500.json"
+          curl -fsS -H "Authorization: Bearer $(cat "$s/ingest-token")" http://127.0.0.1:8080/status
+
+      - name: logs
+        if: always()
+        run: |
+          echo "::group::ingest"; tail -n 200 "$RUNNER_TEMP/ingest.log" 2>/dev/null | grep -v 'retrying in' || true; echo "::endgroup::"
+          echo "::group::clickhouse"; docker logs --tail 100 siq-clickhouse 2>&1 || true; echo "::endgroup::"
+          echo "::group::nats"; docker logs --tail 100 siq-nats 2>&1 || true; echo "::endgroup::"
+          docker stats --no-stream || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: load-test
+          path: ${{ runner.temp }}/load-1500.json
+          if-no-files-found: ignore

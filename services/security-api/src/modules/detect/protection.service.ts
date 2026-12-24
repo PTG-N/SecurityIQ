@@ -1,3 +1,4 @@
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { AV_DEVICES_SQL, deviceAvRow } from './av.service';
@@ -67,6 +68,8 @@ function shapeDetection(r: any) {
  */
 @Injectable()
 export class ProtectionService {
+  constructor(private readonly store: AgentEventStore = new PostgresEventStore()) {}
+
   async detections(m: EntityManager, tenantId: string, days = 30): Promise<any[]> {
     return (await m.query(`${DETECTIONS_SQL} ORDER BY at DESC LIMIT 5000`, [tenantId, since(days)])) ?? [];
   }
@@ -227,6 +230,14 @@ export class ProtectionService {
          LEFT JOIN agent_heartbeat h ON h.tenant_id = a.tenant_id AND h.device_id = a.device_id
         WHERE a.tenant_id = $1 AND a.status <> 'revoked'
         ORDER BY a.last_heartbeat_at ASC NULLS FIRST`, [tenantId]);
+    if (this.store.backend === 'clickhouse' && (rows ?? []).length) {
+      // Pipeline mode: raw telemetry is only in the event store (docs/agent/EVENT-PIPELINE.md).
+      const latest = await this.store.latestByDevice({ tenantId, since: new Date(Date.now() - 7 * 86_400_000) }, m);
+      for (const r of rows) {
+        const t = latest.get(r.device_id);
+        if (t && (!r.last_event_at || t > new Date(r.last_event_at))) r.last_event_at = t;
+      }
+    }
     const now = Date.now();
     const items = (rows ?? []).map((r: any) => {
       const hb = r.last_heartbeat_at ? new Date(r.last_heartbeat_at).getTime() : null;

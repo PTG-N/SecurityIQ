@@ -1,3 +1,4 @@
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { Principal } from '../../common/auth/principal';
@@ -54,43 +55,56 @@ const nodeKey = (id: string) => id.slice(id.indexOf(':') + 1);
 
 @Injectable()
 export class AttackGraphService {
-  constructor(private readonly ctx: TenantContext) {}
+  constructor(private readonly ctx: TenantContext, private readonly store: AgentEventStore = new PostgresEventStore()) {}
   private get m(): EntityManager { return this.ctx.manager; }
 
-  /** Observed relationships in the window, as one bounded query. */
+  /**
+   * Observed relationships in the window, from the event store (ClickHouse
+   * in pipeline mode; docs/agent/EVENT-PIPELINE.md): bounded pair
+   * aggregations, joined here on the address each device alone used.
+   */
   async edges(tenantId: string): Promise<{ edges: Edge[]; truncated: boolean }> {
-    const rows: Edge[] = await this.m.query(
-      `WITH ips AS (
-         SELECT DISTINCT device_id, host(source_ip) AS ip FROM security_event
-          WHERE tenant_id = $1 AND source = 'AGENT' AND event_type IN ('network_connect', 'network_listen') AND source_ip IS NOT NULL
-            AND device_id IS NOT NULL AND occurred_at > now() - interval '7 days'
-            AND NOT (source_ip <<= '127.0.0.0/8'::inet OR source_ip = '::1'::inet OR source_ip = '0.0.0.0'::inet OR source_ip = '::'::inet)
-       ), owner AS (
-         SELECT ip, min(device_id) AS device_id FROM ips GROUP BY ip HAVING count(DISTINCT device_id) = 1
-       )
-       SELECT * FROM (
-         SELECT 'logged_on' AS kind, 'user:' || lower(e.user_name) AS src, 'device:' || e.device_id AS dst, count(*)::int AS count,
-                max(e.occurred_at)::text AS last_seen, (array_agg(e.id ORDER BY e.occurred_at DESC))[1]::text AS event_id
-           FROM security_event e
-          WHERE e.tenant_id = $1 AND e.source = 'AGENT' AND e.event_type = 'logon' AND e.user_name IS NOT NULL AND e.device_id IS NOT NULL
-            AND coalesce(e.raw_event->>'outcome', 'success') <> 'failure' AND e.occurred_at > now() - interval '${EDGE_WINDOW_DAYS} days'
-          GROUP BY 2, 3
-         UNION ALL
-         SELECT 'remote_logon', 'device:' || o.device_id, 'device:' || e.device_id, count(*)::int, max(e.occurred_at)::text,
-                (array_agg(e.id ORDER BY e.occurred_at DESC))[1]::text
-           FROM security_event e JOIN owner o ON o.ip = host(e.source_ip)
-          WHERE e.tenant_id = $1 AND e.source = 'AGENT' AND e.event_type = 'logon' AND e.device_id IS NOT NULL AND o.device_id <> e.device_id
-            AND coalesce(e.raw_event->>'outcome', 'success') <> 'failure' AND e.occurred_at > now() - interval '${EDGE_WINDOW_DAYS} days'
-          GROUP BY 2, 3
-         UNION ALL
-         SELECT 'connected_to', 'device:' || e.device_id, 'device:' || o.device_id, count(*)::int, max(e.occurred_at)::text,
-                (array_agg(e.id ORDER BY e.occurred_at DESC))[1]::text
-           FROM security_event e JOIN owner o ON o.ip = host(e.destination_ip)
-          WHERE e.tenant_id = $1 AND e.source = 'AGENT' AND e.event_type = 'network_connect' AND e.device_id IS NOT NULL AND o.device_id <> e.device_id
-            AND e.occurred_at > now() - interval '${EDGE_WINDOW_DAYS} days'
-          GROUP BY 2, 3
-       ) x LIMIT ${MAX_EDGES + 1}`, [tenantId]);
-    return { edges: rows.slice(0, MAX_EDGES), truncated: rows.length > MAX_EDGES };
+    const m = this.m;
+    const since = new Date(Date.now() - EDGE_WINDOW_DAYS * 86_400_000);
+    const ipSince = new Date(Date.now() - 7 * 86_400_000);
+    const [ipPairs, logons, remote, conns] = await Promise.all([
+      this.store.pairs({ tenantId, types: ['network_connect', 'network_listen'], since: ipSince, limit: 20000 }, 'device_id', 'source_ip', m),
+      this.store.pairs({ tenantId, types: ['logon'], successOnly: true, since, limit: MAX_EDGES + 1 }, 'user_name', 'device_id', m),
+      this.store.pairs({ tenantId, types: ['logon'], successOnly: true, since, limit: 20000 }, 'source_ip', 'device_id', m),
+      this.store.pairs({ tenantId, types: ['network_connect'], since, limit: 20000 }, 'device_id', 'destination_ip', m),
+    ]);
+    // An address belongs to a device when exactly one device used it as its source.
+    const users = new Map<string, Set<string>>();
+    for (const p of ipPairs) {
+      if (isUnspecifiedOrLoopback(p.b)) continue;
+      const set = users.get(p.b) ?? new Set<string>();
+      set.add(p.a);
+      users.set(p.b, set);
+    }
+    const owner = new Map<string, string>();
+    for (const [ip, devs] of users) if (devs.size === 1) owner.set(ip, [...devs][0]);
+    const out: Edge[] = [];
+    const edge = (kind: Edge['kind'], src: string, dst: string, p: { events: number; lastSeen: Date; lastId: string }) =>
+      out.push({ kind, src, dst, count: p.events, last_seen: p.lastSeen.toISOString(), event_id: p.lastId } as Edge);
+    for (const p of logons) edge('logged_on', `user:${p.a.toLowerCase()}`, `device:${p.b}`, p);
+    const merge = (kind: Edge['kind'], items: { src: string; dst: string; events: number; lastSeen: Date; lastId: string }[]) => {
+      const acc = new Map<string, { src: string; dst: string; events: number; lastSeen: Date; lastId: string }>();
+      for (const it of items) {
+        const k = `${it.src}|${it.dst}`;
+        const cur = acc.get(k);
+        if (!cur) acc.set(k, { ...it });
+        else {
+          cur.events += it.events;
+          if (it.lastSeen > cur.lastSeen) { cur.lastSeen = it.lastSeen; cur.lastId = it.lastId; }
+        }
+      }
+      for (const v of acc.values()) edge(kind, v.src, v.dst, v);
+    };
+    merge('remote_logon', remote.filter((p) => owner.has(p.a) && owner.get(p.a) !== p.b)
+      .map((p) => ({ src: `device:${owner.get(p.a)}`, dst: `device:${p.b}`, events: p.events, lastSeen: p.lastSeen, lastId: p.lastId })));
+    merge('connected_to', conns.filter((p) => owner.has(p.b) && owner.get(p.b) !== p.a)
+      .map((p) => ({ src: `device:${p.a}`, dst: `device:${owner.get(p.b)}`, events: p.events, lastSeen: p.lastSeen, lastId: p.lastId })));
+    return { edges: out.slice(0, MAX_EDGES), truncated: out.length > MAX_EDGES };
   }
 
   /** Device facts for the nodes of a result: hostname, platform, open alerts, recent IOC matches. */
@@ -123,7 +137,7 @@ export class AttackGraphService {
     const dev = checkDevice(device);
     const hops = intIn(q?.hops, 'hops', 1, 5, 3);
     const [known] = await this.m.query(`SELECT device_id, hostname FROM device_agent WHERE tenant_id = $1 AND device_id = $2`, [p.tenantId, dev]);
-    const seen = known ?? (await this.m.query(`SELECT device_id FROM security_event WHERE tenant_id = $1 AND device_id = $2 LIMIT 1`, [p.tenantId, dev]))[0];
+    const seen = known ?? ((await this.store.count({ tenantId: p.tenantId, deviceIds: [dev], limit: 1 }, this.m)).events > 0 ? { device_id: dev } : null);
     if (!seen) throw new NotFoundException(`No device ${dev}`);
     const { edges, truncated } = await this.edges(p.tenantId);
     const paths = bfs(adjacency(edges), `device:${dev}`, hops);
@@ -219,18 +233,12 @@ export class AttackGraphService {
     link(det, dev, 'detected_on', d.detected_at);
 
     const evidenceIds = (Array.isArray(d.evidence) ? d.evidence : []).map((e: any) => e?.id).filter((x: unknown) => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x as string));
-    const evidence: any[] = evidenceIds.length ? await this.m.query(
-      `SELECT id, event_key, event_type, occurred_at, process_name, process_path, command_line, file_path, file_hash, host(destination_ip) AS destination_ip,
-              user_name, metadata->'agent'->'process' AS process, metadata->'agent'->'network'->>'domain' AS domain
-         FROM security_event WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, [p.tenantId, evidenceIds]) : [];
+    // Evidence and the events around it, from the event store (docs/agent/EVENT-PIPELINE.md).
+    const evidence: any[] = evidenceIds.length ? await this.store.byIds(p.tenantId, evidenceIds, this.m) : [];
     const anchor = evidence.length ? new Date(Math.min(...evidence.map((e) => new Date(e.occurred_at).getTime()))) : new Date(d.detected_at);
-    const near: any[] = await this.m.query(
-      `SELECT id, event_key, event_type, occurred_at, process_name, process_path, file_path, file_hash, host(destination_ip) AS destination_ip, user_name,
-              metadata->'agent'->'process' AS process, metadata->'agent'->'network'->>'domain' AS domain, url
-         FROM security_event WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT'
-          AND occurred_at BETWEEN $3::timestamptz - interval '30 minutes' AND $3::timestamptz + interval '30 minutes'
-          AND event_type IN ('process_start', 'network_connect', 'dns_query', 'file_create', 'file_modify', 'file_rename', 'registry_set', 'logon', 'response_action', 'scan_result', 'detection')
-        ORDER BY occurred_at LIMIT 300`, [p.tenantId, d.device_id, anchor.toISOString()]);
+    const near: any[] = await this.store.find({ tenantId: p.tenantId, deviceIds: [d.device_id], order: 'asc', limit: 300,
+      since: new Date(anchor.getTime() - 30 * 60_000), until: new Date(anchor.getTime() + 30 * 60_000 + 1),
+      types: ['process_start', 'network_connect', 'dns_query', 'file_create', 'file_modify', 'file_rename', 'registry_set', 'logon', 'response_action', 'scan_result', 'detection'] }, this.m);
     const all = [...evidence, ...near.filter((n) => !evidence.some((e) => e.id === n.id))];
     // Process chain: the engine's chain when present, else parent links from agent process facts.
     const chain: any[] = Array.isArray(d.process_chain) ? d.process_chain : [];
@@ -315,4 +323,9 @@ export class AttackGraphService {
         incidents: incidents.length, responses: responses.length },
     };
   }
+}
+
+/** Loopback and unspecified addresses never identify a device. */
+function isUnspecifiedOrLoopback(ip: string): boolean {
+  return ip === '::1' || ip === '0.0.0.0' || ip === '::' || /^127\./.test(ip);
 }
