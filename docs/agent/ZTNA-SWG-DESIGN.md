@@ -139,6 +139,15 @@ expired refuses **every** connection (`policy_stale`) until it gets a new
 one: fail closed. A gateway never accepts a document with a lower version
 than the one it holds (rollback), nor one for another gateway id.
 
+**Format v2 (lane idp, `IDENTITY.md` section 8):** when an enabled rule
+names IdP users or groups, requires a signed-in user or MFA, or sets
+`require.max_posture_age_seconds`, the document is
+`securityiq.access-policy/v2`: rules carry `idp_users`, `idp_groups` and
+the new `require` keys, and each device row lists its live access tickets
+(`user_tickets: [{sha256, user, subject, groups, mfa, cert_sha256,
+expires_at}]`). A gateway that knows only v1 refuses v2 (fail closed).
+Without such rules the document stays v1.
+
 **Trade-off against ZPA:** ZPA's app connectors keep serving with cached
 policy through a broker outage. We choose 15 minutes because the document
 is also the gateway's only view of isolation and posture; a longer cache
@@ -161,7 +170,14 @@ those that are now denied. In order, the first match wins:
 | …allow, but device state older than `max_state_age_seconds` (default 300) | `posture_stale` |
 | …allow, `healthy_agent` and the agent reported a failed module or no heartbeat | `agent_unhealthy` |
 | …allow, `posture_pass` and the latest posture has failing critical controls | `posture_failed` |
+| …allow, `require.mfa` and the access ticket has no MFA (v2) | `mfa_required` |
+| No rule matched, but an IdP rule needed a sign-in (v2) | `user_signin_required` |
+| No rule matched; a ticket came but its user matched no IdP rule (v2) | `user_not_permitted` |
 | No rule matched | `no_matching_rule` (default deny) |
+
+IdP rules (v2) are evaluated as `IDENTITY.md` 8.4 describes: an allow rule
+whose IdP user is unknown is skipped, a deny rule for named IdP users
+applies when no live ticket came.
 
 `device state` comes from the control plane: the last heartbeat (isolation
 report, module health), the latest posture report (critical failing rules)
@@ -197,6 +213,7 @@ The framing, per application connection:
 x-siq-app:     <app id>
 x-siq-target:  <host>:<port>        (host as the user typed it: name or IP literal)
 x-siq-user:    <local user, optional, informational>
+x-siq-access-ticket: <the IdP user's access ticket, optional (IDENTITY.md 8)>
 DATA frames →  client bytes (END_STREAM = client half-close)
 
 ← :status 200                       connection open; DATA frames carry server bytes

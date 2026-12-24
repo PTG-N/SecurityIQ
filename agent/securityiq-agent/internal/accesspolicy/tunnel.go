@@ -7,6 +7,7 @@ package accesspolicy
 //	POST /v1/tunnel
 //	x-siq-app:    app id
 //	x-siq-target: host:port
+//	x-siq-access-ticket: optional, the IdP user's access ticket (v2)
 //	DATA →        client bytes; END_STREAM = client half-close
 //	← 200         open; DATA carries server bytes
 //	← 403         x-siq-deny: <reason>
@@ -21,4 +22,7 @@ const (
 	HeaderError  = "X-Siq-Error"
 	HeaderRule   = "X-Siq-Rule"
 	HeaderConnID = "X-Siq-Connection"
+	// HeaderTicket carries the user's access ticket (lane idp). A bearer
+	// secret for this device: never logged; the gateway compares its SHA-256.
+	HeaderTicket = "X-Siq-Access-Ticket"
 )

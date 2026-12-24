@@ -208,6 +208,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req := accesspolicy.Request{
 		DeviceID: leaf.Subject.CommonName, CertSHA256: hex.EncodeToString(sum[:]),
 		AppID: r.Header.Get(accesspolicy.HeaderApp), Host: host, Port: port, GatewayID: s.GatewayID,
+		Ticket: r.Header.Get(accesspolicy.HeaderTicket),
 	}
 	started := s.now()
 	ev := &connEvent{req: req, started: started, peer: r.RemoteAddr}
@@ -382,6 +383,12 @@ func (s *Server) emit(ev *connEvent, up, down int64) {
 	}
 	if ev.decision.RuleID != "" {
 		raw["rule_id"] = ev.decision.RuleID
+	}
+	// ZTA-02.3: every attempt names the IdP user when a live ticket came.
+	if ev.decision.User != "" {
+		raw["user"], raw["mfa"], raw["ticket"] = ev.decision.User, ev.decision.MFA, ev.decision.TicketRef
+	} else if ev.req.Ticket != "" {
+		raw["ticket"] = "not_live"
 	}
 	if ev.err != "" {
 		raw["error"] = ev.err

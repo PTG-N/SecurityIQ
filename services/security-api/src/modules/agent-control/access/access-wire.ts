@@ -14,6 +14,12 @@ import { lengthPrefixed } from '../wire/canonical';
 
 export const ACCESS_POLICY_SIGNING_DOMAIN = 'securityiq-access-policy-v1';
 export const ACCESS_POLICY_FORMAT = 'securityiq.access-policy/v1';
+/**
+ * v2 (lane idp, docs/agent/IDENTITY.md 8.4): IdP rules and user access
+ * tickets. Sent only when an enabled rule needs it, so a v1-only gateway
+ * refuses the document instead of ignoring the IdP fields.
+ */
+export const ACCESS_POLICY_FORMAT_V2 = 'securityiq.access-policy/v2';
 /** A document lives 15 minutes; the gateway refuses every connection after that (fail closed). */
 export const ACCESS_POLICY_TTL_SECONDS = 15 * 60;
 /** How often the gateway should poll. */
@@ -112,10 +118,26 @@ export function parseAppInput(body: unknown): AppInput {
   return { app_key: key, name, hosts, ports, gateways, enabled: body.enabled !== false };
 }
 
-export interface RuleRequire { max_state_age_seconds?: number; healthy_agent?: boolean; posture_pass?: boolean }
+export interface RuleRequire {
+  max_state_age_seconds?: number; healthy_agent?: boolean; posture_pass?: boolean;
+  /** v2: a live access ticket for the device (any IdP user). */
+  idp_user?: boolean;
+  /** v2: the ticket's sign-in passed MFA. */
+  mfa?: boolean;
+  /** v2: the latest posture report is at most this old. */
+  max_posture_age_seconds?: number;
+}
 export interface RuleInput {
   rule_key: string; app_key: string; priority: number; action: 'allow' | 'deny';
   device_groups: string[]; users: string[]; require: RuleRequire; enabled: boolean;
+  /** v2: IdP user names / object ids, and IdP role or group values. */
+  idp_users: string[]; idp_groups: string[];
+}
+
+/** Go accesspolicy.Rule.NeedsV2. */
+export function ruleNeedsV2(r: { idp_users?: string[] | null; idp_groups?: string[] | null; require?: RuleRequire | null }): boolean {
+  const q = r.require ?? {};
+  return !!(r.idp_users?.length || r.idp_groups?.length || q.idp_user || q.mfa || q.max_posture_age_seconds);
 }
 
 export function parseRuleInput(body: unknown): RuleInput {
@@ -137,7 +159,19 @@ export function parseRuleInput(body: unknown): RuleInput {
   }
   if (r.healthy_agent === true) require.healthy_agent = true;
   if (r.posture_pass === true) require.posture_pass = true;
-  return { rule_key: key, app_key: body.app_key, priority, action: body.action, device_groups, users, require, enabled: body.enabled !== false };
+  if (r.idp_user === true) require.idp_user = true;
+  if (r.mfa === true) require.mfa = true;
+  if (r.max_posture_age_seconds !== undefined) {
+    const n = Number(r.max_posture_age_seconds);
+    if (!Number.isInteger(n) || n < 30 || n > 604800) throw new AccessInputError('require.max_posture_age_seconds must be 30-604800');
+    require.max_posture_age_seconds = n;
+  }
+  const idp_users = stringList(body.idp_users, 'idp_users', 256, (u) => (USER_RE.test(u) ? null : `"${u}" is not a user name`));
+  const idp_groups = stringList(body.idp_groups, 'idp_groups', 64, (g) => (USER_RE.test(g) ? null : `"${g}" is not a group or role value`));
+  return {
+    rule_key: key, app_key: body.app_key, priority, action: body.action, device_groups, users, require, enabled: body.enabled !== false,
+    idp_users, idp_groups,
+  };
 }
 
 export interface GatewayInput { gateway_key: string; name: string; address: string; server_name: string }
@@ -191,7 +225,22 @@ export function registrationCodeMatches(code: unknown, hash: string | null | und
 export interface AppRow { app_key: string; name: string; hosts: string[]; ports: string[]; gateways: string[] }
 export interface RuleRow {
   rule_key: string; app_key: string; priority: number; action: string; device_groups: string[]; users: string[];
-  require: RuleRequire | null;
+  require: RuleRequire | null; idp_users?: string[] | null; idp_groups?: string[] | null;
+}
+
+/** A live access ticket (lane idp): access_user_ticket row. */
+export interface TicketRow {
+  device_id: string; ticket_sha256: string; user_name: string; subject: string | null; idp_groups: string[] | null;
+  mfa: boolean; cert_sha256: string; expires_at: number | string | Date;
+}
+
+export function ticketEntry(t: TicketRow) {
+  const exp = t.expires_at instanceof Date ? Math.floor(t.expires_at.getTime() / 1000) : num(t.expires_at);
+  return {
+    sha256: t.ticket_sha256, user: t.user_name, ...(t.subject ? { subject: t.subject } : {}),
+    ...(t.idp_groups?.length ? { groups: t.idp_groups.slice(0, 256) } : {}),
+    mfa: t.mfa === true, cert_sha256: t.cert_sha256, expires_at: exp,
+  };
 }
 export interface DeviceStateRow {
   device_id: string; device_group: string | null; certs: string[] | null; isolated: boolean | null;
@@ -246,6 +295,7 @@ export interface BuiltDocument { document: Buffer; version: string; issuedAt: nu
  */
 export function buildAccessDocument(
   gatewayKey: string, apps: AppRow[], rules: RuleRow[], devices: DeviceStateRow[], now: Date, held?: string | null,
+  tickets: TicketRow[] = [],
 ): BuiltDocument {
   const issuedAt = Math.floor(now.getTime() / 1000);
   const expiresAt = issuedAt + ACCESS_POLICY_TTL_SECONDS;
@@ -253,16 +303,35 @@ export function buildAccessDocument(
   if (typeof held === 'string' && /^\d{1,20}$/.test(held) && BigInt(held) >= v) v = BigInt(held) + 1n;
   const version = v.toString();
   const appKeys = new Set(apps.map((a) => a.app_key));
+  const live = rules.filter((r) => appKeys.has(r.app_key));
+  const v2 = live.some(ruleNeedsV2);
+  const nowSec = issuedAt;
+  const byDevice = new Map<string, ReturnType<typeof ticketEntry>[]>();
+  if (v2) {
+    for (const t of tickets) {
+      const e = ticketEntry(t);
+      if (!/^[0-9a-f]{64}$/.test(e.sha256) || e.expires_at <= nowSec) continue;
+      const list = byDevice.get(t.device_id) ?? [];
+      if (list.length < 16) list.push(e);
+      byDevice.set(t.device_id, list);
+    }
+  }
   const doc = {
-    format: ACCESS_POLICY_FORMAT, gateway_id: gatewayKey, version, issued_at: issuedAt, expires_at: expiresAt,
+    format: v2 ? ACCESS_POLICY_FORMAT_V2 : ACCESS_POLICY_FORMAT, gateway_id: gatewayKey, version, issued_at: issuedAt, expires_at: expiresAt,
     apps: apps.map((a) => ({ id: a.app_key, name: a.name, hosts: a.hosts, ports: a.ports, ...(a.gateways?.length ? { gateways: a.gateways } : {}) })),
-    rules: rules.filter((r) => appKeys.has(r.app_key)).map((r) => ({
+    rules: live.map((r) => ({
       id: r.rule_key, app_id: r.app_key, priority: r.priority, action: r.action,
       ...(r.device_groups?.length ? { device_groups: r.device_groups } : {}),
       ...(r.users?.length ? { users: r.users } : {}),
+      ...(v2 && r.idp_users?.length ? { idp_users: r.idp_users } : {}),
+      ...(v2 && r.idp_groups?.length ? { idp_groups: r.idp_groups } : {}),
       require: r.require ?? {},
     })),
-    devices: devices.map(deviceState),
+    devices: devices.map((d) => {
+      const st = deviceState(d);
+      const ut = byDevice.get(d.device_id);
+      return ut?.length ? { ...st, user_tickets: ut } : st;
+    }),
   };
   const document = Buffer.from(JSON.stringify(doc), 'utf8');
   if (document.length > MAX_DOCUMENT_BYTES) throw new AccessInputError(`access policy document exceeds ${MAX_DOCUMENT_BYTES} bytes`);

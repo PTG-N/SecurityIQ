@@ -230,6 +230,8 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Lane agentctl: agent control and guardrails commands.
   { name: '1736099000000-AgentGuardCommands', marker: checkMentions('agent_command', 'SET_UNINSTALL_CODE') },
   { name: '1736099100000-AgentGuard', marker: `to_regclass('public.agent_guard_decision') IS NOT NULL AND to_regclass('public.agent_rollout') IS NOT NULL` },
+  // Lane idp: sessions, API tokens, access tickets (docs/agent/IDENTITY.md).
+  { name: '1736101700000-IdentitySignIn', marker: `to_regclass('public.auth_session') IS NOT NULL AND to_regclass('public.access_user_ticket') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

@@ -63,7 +63,7 @@ func (e *dialError) Error() string { return e.reason + ": " + e.err.Error() }
 
 // open asks the gateway for a tunnel to host:port of app. On success the
 // returned conn carries the application bytes.
-func (g *gatewayClient) open(ctx context.Context, app, host string, port uint16, timeout time.Duration) (*tunnelConn, string, error) {
+func (g *gatewayClient) open(ctx context.Context, app, host string, port uint16, timeout time.Duration, ticket string) (*tunnelConn, string, error) {
 	pr, pw := io.Pipe()
 	// The stream lives as long as the connection, not the dial: the
 	// request context must outlive this call.
@@ -75,6 +75,9 @@ func (g *gatewayClient) open(ctx context.Context, app, host string, port uint16,
 	}
 	req.Header.Set(accesspolicy.HeaderApp, app)
 	req.Header.Set(accesspolicy.HeaderTarget, net.JoinHostPort(host, strconv.Itoa(int(port))))
+	if ticket != "" {
+		req.Header.Set(accesspolicy.HeaderTicket, ticket) // lane idp: the IdP user (IDENTITY.md 8.4)
+	}
 	req.ContentLength = -1
 	type result struct {
 		resp *http.Response
