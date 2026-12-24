@@ -15,6 +15,7 @@ import (
 	"github.com/securityiq/agent/internal/command"
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
+	"github.com/securityiq/agent/internal/modules/appcontrol"
 	"github.com/securityiq/agent/internal/modules/assist"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
@@ -121,6 +122,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"netdetect":     netdetect.Config{},
 		"dlp":           dlp.Config{},
 		"assist":        assist.Config{},
+		"appcontrol":    appcontrol.Config{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
@@ -209,6 +211,9 @@ var commandSupport = map[command.Type]struct {
 	command.ResetCircuitBreaker: {"agentctl", all},
 	command.RollbackAgentUpdate: {"agentctl", all},
 	command.SetUninstallCode:    {"agentctl", all},
+	// Decision 17 (SME EPP-01): Windows App Control only (APP-CONTROL.md 4).
+	command.ApplyAppControlPolicy:  {"appcontrol", windowsOnly},
+	command.RemoveAppControlPolicy: {"appcontrol", windowsOnly},
 }
 
 var (

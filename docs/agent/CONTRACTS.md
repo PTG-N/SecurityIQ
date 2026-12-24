@@ -1194,6 +1194,7 @@ statically.
 | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
 | `COLLECT_CONTAINER_IMAGES` | containers | no: Linux container stores only | yes (docker overlay2, containers-storage overlay) | no: Linux container stores only |
 | `SET_SAFE_MODE`, `RESET_CIRCUIT_BREAKER`, `ROLLBACK_AGENT_UPDATE`, `SET_UNINSTALL_CODE` | agentctl | yes | yes | yes |
+| `APPLY_APP_CONTROL_POLICY`, `REMOVE_APP_CONTROL_POLICY` | appcontrol | yes (Windows 10 1903+, 11, Server 2022+, not Home: ConfigCI to convert, CiTool or the CodeIntegrity WMI provider to deploy; run on a CI runner only) | no: Windows App Control only | no: Windows App Control only |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

@@ -78,12 +78,16 @@ field it does not know.
 | --- | --- |
 | `policy_key` | `[a-z0-9][a-z0-9._-]{0,63}` |
 | `mode` | `audit` or `enforce` |
-| `allow.publishers[]` | ≤ 256. `issuer_tbs_sha256` (64 lowercase hex, the TBS hash of the issuing CA certificate as App Control identifies it; CodeIntegrity event 3089 reports it as `IssuerTBSHash`), `issuer_cn` (display, ≤ 256 printable), `publisher_cn` (leaf certificate CN, required, ≤ 256 printable, no `"`, `<`, `>`, `&`), optional `product_name`, `file_name` (bare name, no path), `min_version` (`a.b.c.d`, each 0–65535). `file_name` and `product_name` need `min_version` or stand alone; App Control matches `FileName` against the original file name in the version resource |
-| `allow.hashes[]` | ≤ 2048. `sha256`: the **Authenticode** SHA-256 of the PE image, as CodeIntegrity events 3076/3077 report it (`SHA256 Hash`); not the flat file hash. Optional `file_name`, `note` (display only) |
+| `allow.publishers[]` | ≤ 128. `issuer_tbs_sha256` (64 lowercase hex, the TBS hash of the issuing CA certificate as App Control identifies it; CodeIntegrity event 3089 reports it as `IssuerTBSHash`), `issuer_cn` (display, ≤ 256 printable), `publisher_cn` (leaf certificate CN, required, ≤ 256 printable, no `"`, `<`, `>`, `&`), optional `product_name`, `file_name` (bare name, no path), `min_version` (`a.b.c.d`, each 0–65535). `file_name` and `product_name` need `min_version` or stand alone; App Control matches `FileName` against the original file name in the version resource |
+| `allow.hashes[]` | ≤ 500. `sha256`: the **Authenticode** SHA-256 of the PE image, as CodeIntegrity events 3076/3077 report it (`SHA256 Hash`); not the flat file hash. Optional `file_name`, `note` (display only) |
 | `allow.paths[]` | ≤ 64. Must start with `%OSDRIVE%\Program Files\`, `%OSDRIVE%\Program Files (x86)\` or `%WINDIR%\`, and may end in `\*`. No `..`, no other wildcards, no user-writable places (`Users`, `ProgramData`, `Temp`, `Downloads`, `AppData`). App Control also checks at run time that the folder is writable by administrators only (runtime FilePath rule protection stays on) |
-| `deny.publishers[]` | ≤ 128, as allow; may not name a Microsoft root or a publisher CN containing `Microsoft` |
-| `deny.hashes[]` | ≤ 2048, as allow |
+| `deny.publishers[]` | ≤ 64, as allow; may not name a Microsoft root or a publisher CN containing `Microsoft` |
+| `deny.hashes[]` | ≤ 500, as allow |
 | `id` (every rule) | `[a-z0-9][a-z0-9._-]{0,63}`, unique in the policy |
+
+The limits keep the compiled section under 200 KiB, its share of the
+256 KiB signed agent policy document; the server refuses a policy whose
+compiled section is larger.
 
 **Base template (always present, cannot be edited or removed):**
 

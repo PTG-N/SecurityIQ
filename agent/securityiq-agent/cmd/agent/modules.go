@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/securityiq/agent/internal/module"
 	"github.com/securityiq/agent/internal/modules/access"
+	"github.com/securityiq/agent/internal/modules/appcontrol"
 	"github.com/securityiq/agent/internal/modules/assist"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
@@ -46,5 +47,6 @@ func laneModules() []module.Module {
 		dlp.New(),           // netdata lane (decision 15)
 		assist.New(),        // rassist lane (decision 14, batch D2): view-only remote assistance
 		containers.New(),    // vulnmgmt lane (decision 15): container image inventory, Linux
+		appcontrol.New(),    // appctl lane (decision 17, SME EPP-01): Windows App Control, audit then enforce
 	}
 }
