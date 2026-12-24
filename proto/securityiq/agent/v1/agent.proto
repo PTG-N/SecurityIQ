@@ -302,6 +302,7 @@ enum ArtifactKind {
   ARTIFACT_KIND_HASH_SET = 8; // prevent hash set (proposals/prevent-policy.md); modules read it through module.VerifiedArtefacts
   ARTIFACT_KIND_WEB_CATEGORIES = 9; // webfilter category lists, format securityiq.web-categories/v1 (ZTNA-SWG-DESIGN.md 5.4); read through module.VerifiedArtefacts
   ARTIFACT_KIND_INDICATOR_SET = 10; // threat-intelligence indicator set, format securityiq.indicator-set/v1 (THREAT-INTEL.md 3.1); read through module.VerifiedArtefacts
+  ARTIFACT_KIND_DETECTION_RULES = 11; // Sigma-style behaviour rule set, format securityiq.detection-rules/v1 (DETECTION-CONTENT.md 3); read by the detect module through module.VerifiedArtefacts
 }
 
 message UpdateNotice {

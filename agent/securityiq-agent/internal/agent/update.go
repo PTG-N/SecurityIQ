@@ -33,6 +33,7 @@ const (
 	kindHashSet        = "ARTIFACT_KIND_HASH_SET"
 	kindWebCategories  = "ARTIFACT_KIND_WEB_CATEGORIES"
 	kindIndicatorSet   = "ARTIFACT_KIND_INDICATOR_SET"
+	kindDetectionRules = "ARTIFACT_KIND_DETECTION_RULES"
 	// Software packages are fetched on demand by fetchSoftwarePackage,
 	// never pushed through an UpdateNotice.
 	kindSoftware = "ARTIFACT_KIND_SOFTWARE_PACKAGE"
@@ -50,6 +51,7 @@ var artifactLimits = map[string]int64{
 	kindHashSet:        50 << 20,
 	kindWebCategories:  50 << 20,
 	kindIndicatorSet:   48 << 20,
+	kindDetectionRules: 4 << 20,
 }
 
 // DefaultMaxPackageBytes caps a software package (Config.MaxPackageBytes).

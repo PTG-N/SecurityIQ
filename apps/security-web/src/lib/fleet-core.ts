@@ -32,7 +32,7 @@ export const DEVICE_GROUP_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const PUSHED_ARTIFACT_KINDS = [
   'ARTIFACT_KIND_RULE_BUNDLE', 'ARTIFACT_KIND_YARA_SET', 'ARTIFACT_KIND_HASH_SET',
   'ARTIFACT_KIND_PATCH_CATALOGUE', 'ARTIFACT_KIND_QUERY_CATALOGUE', 'ARTIFACT_KIND_AGENT_BINARY',
-  'ARTIFACT_KIND_WEB_CATEGORIES', 'ARTIFACT_KIND_INDICATOR_SET',
+  'ARTIFACT_KIND_WEB_CATEGORIES', 'ARTIFACT_KIND_INDICATOR_SET', 'ARTIFACT_KIND_DETECTION_RULES',
 ] as const;
 export type PushedArtifactKind = (typeof PUSHED_ARTIFACT_KINDS)[number];
 export const ARTIFACT_KIND_LABELS: Record<PushedArtifactKind, string> = {
@@ -44,6 +44,7 @@ export const ARTIFACT_KIND_LABELS: Record<PushedArtifactKind, string> = {
   ARTIFACT_KIND_AGENT_BINARY: 'Agent binary',
   ARTIFACT_KIND_WEB_CATEGORIES: 'Web categories',
   ARTIFACT_KIND_INDICATOR_SET: 'Indicator set',
+  ARTIFACT_KIND_DETECTION_RULES: 'Detection rules',
 };
 /** artifacts/artifact-ref.ts ARTIFACT_MAX_BYTES (pushed kinds) */
 export const ARTIFACT_MAX_BYTES: Record<PushedArtifactKind, number> = {
@@ -55,6 +56,7 @@ export const ARTIFACT_MAX_BYTES: Record<PushedArtifactKind, number> = {
   ARTIFACT_KIND_HASH_SET: 50 * 1024 * 1024,
   ARTIFACT_KIND_WEB_CATEGORIES: 50 * 1024 * 1024,
   ARTIFACT_KIND_INDICATOR_SET: 48 * 1024 * 1024,
+  ARTIFACT_KIND_DETECTION_RULES: 4 * 1024 * 1024,
 };
 export const PLATFORMS = ['windows', 'darwin', 'linux', 'any'] as const;
 export const ARCHES = ['amd64', 'arm64', 'any'] as const;

@@ -242,6 +242,8 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 17 (lane appctl): App Control commands, tables and the app_control kill switch.
   { name: '1736101900000-AgentAppControlCommands', marker: checkMentions('agent_command', 'APPLY_APP_CONTROL_POLICY') },
   { name: '1736101900100-AppControl', marker: `to_regclass('public.app_control_policy') IS NOT NULL AND to_regclass('public.app_control_rollout') IS NOT NULL` },
+  // Lane detcontent: the detection rule set artefact kind (proto 11) and the detection content tables.
+  { name: '1736102500000-AgentDetectionRulesKind', marker: checkMentions('agent_artifact_release', 'ARTIFACT_KIND_DETECTION_RULES') },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

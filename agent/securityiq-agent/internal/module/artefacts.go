@@ -17,13 +17,16 @@ const (
 	// ArtefactIndicatorSet: threat-intelligence indicators for prevent,
 	// webfilter and firewall (docs/agent/THREAT-INTEL.md 3.1).
 	ArtefactIndicatorSet = "ARTIFACT_KIND_INDICATOR_SET"
+	// ArtefactDetectionRules: Sigma-style behaviour rule set for the detect
+	// module (docs/agent/DETECTION-CONTENT.md 3).
+	ArtefactDetectionRules = "ARTIFACT_KIND_DETECTION_RULES"
 )
 
 // ReadableArtefactKinds lists every kind ReadVerifiedArtefact may be asked
 // for. Any other kind is refused.
 var ReadableArtefactKinds = []string{
 	ArtefactRuleBundle, ArtefactYaraSet, ArtefactPatchCatalogue, ArtefactQueryCatalogue, ArtefactHashSet,
-	ArtefactWebCategories, ArtefactIndicatorSet,
+	ArtefactWebCategories, ArtefactIndicatorSet, ArtefactDetectionRules,
 }
 
 // ErrNoArtefact means no artefact of the kind has been installed yet. A

@@ -28,6 +28,7 @@ code wins and this file is the bug.
 | `assist` | rassist | Remote assistance, **view only** (ManageEngine Endpoint Central Remote Control replacement, decision 14 batch D2; `REMOTE-ASSISTANCE.md`): after the logged-in user accepts a consent prompt, periodic PNG tiles of the changed parts of the screen go outbound to a relay in the access gateway over TLS 1.3 HTTP/2 with a pinned certificate, with an always-on-top indicator and Stop button; no input, files or commands. Windows only (helper started in the user's session) | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` |
 | `containers` | vulnmgmt | Container image inventory for CVE matching (decision 15; Falcon Spotlight container images): reads the docker overlay2 and containers-storage image stores on Linux and the dpkg or apk database inside each image; contacts no daemon and runs nothing ("Container image inventory" below) | `COLLECT_CONTAINER_IMAGES` |
 | `appcontrol` | appctl | Windows App Control for Business (decision 17, SME EPP-01; `APP-CONTROL.md`): deploys the SecurityIQ-owned base and supplemental App Control policies (multiple-policy format, fixed IDs) compiled by the server from typed rules, audit or enforce, only by command; converts on the device with Windows' own ConfigCI and deploys with `CiTool` or the CodeIntegrity WMI provider (runner allow-list); reports CodeIntegrity audit and block events; audit-only under safe mode, kill switch or breaker. Windows 10 1903+ / 11 / Server 2022+ except Home | `APPLY_APP_CONTROL_POLICY`, `REMOVE_APP_CONTROL_POLICY` |
+| `detect` | detcontent | Sigma-style behaviour rules on the device (decision 17, SME EDR-02; `DETECTION-CONTENT.md`): evaluates the signed rule set (`ARTIFACT_KIND_DETECTION_RULES`) over other modules' process, image-load, file, registry, network, DNS and logon events, with short per-device correlation windows; emits `detection` with `raw_event.engine: "sdr"`. Typed matching only (no rule language that runs code); never changes the device; no policy section | — |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -35,7 +36,10 @@ Each command type has exactly one owning module; the registry refuses a second.
 A module may also implement `module.EventObserver` to receive other modules'
 validated events of chosen types (no lane imports another). `prevent`
 observes `file_create`, `file_modify`, `file_rename`, `file_delete` and
-`fim_change` for on-access scanning and ransomware heuristics. Observers
+`fim_change` for on-access scanning and ransomware heuristics. `detect`
+observes `process_start`, `image_load`, `file_create`, `file_modify`,
+`file_delete`, `file_rename`, `registry_set`, `registry_delete`,
+`network_connect`, `dns_query` and `logon` for behaviour rules. Observers
 never see their own events; a panicking observer is marked failed.
 
 A module may implement `module.IsolationReporter`
@@ -1234,3 +1238,42 @@ previous one stays. Allow entries win over indicators in every layer.
 Health details carry `indicators:<version>` so the console can show what
 each device holds; the heartbeat's update status reports the install.
 
+## Detection rule set (`ARTIFACT_KIND_DETECTION_RULES`, lane detcontent)
+
+Pushed and signed like every pushed kind (the command key signs the
+`securityiq-artifact-v1` bytes, which include the kind); read only through
+`module.VerifiedArtefacts` by the `detect` module, re-read on
+`module.ArtefactWatcher`. Agent cap 4 MiB. No policy section changes.
+
+Body: JSON, `format` `securityiq.detection-rules/v1`, `version`,
+`issued_at` (RFC 3339), `library_version`, `rules` (at most 2,000; each a
+`securityiq.detection-rule/v1` rule as in `DETECTION-CONTENT.md` 2 plus
+`lifecycle` `shadow` | `active`) and `exceptions` (at most 5,000: `id`,
+`rule`, `field` from the field catalogue, `op` `equals` | `contains` |
+`startswith` | `endswith`, `value`, `expires_at`). Unknown keys, an invalid
+rule or exception, or a cap exceeded refuse the whole set; the previous set
+stays. With no verified set the module evaluates nothing and reports
+`degraded`.
+
+A behaviour-rule hit is a `detection` event (no schema change):
+
+| Field | Value |
+| --- | --- |
+| `rule.rule_id` | the library rule id (`SIQ-WIN-EXEC-001`) |
+| `rule.rule_description` | the rule title |
+| `rule.mitre_technique`, `rule.mitre_tactic` | the rule's ATT&CK technique and tactic |
+| `severity` | the rule severity |
+| `process`, `file`, `registry`, `network`, `user_name` | copied from the anchor event (the last event of a correlation) |
+| `response_status` | `detected` |
+| `raw_event.engine` | `sdr` |
+| `raw_event.rule_version`, `ruleset_version`, `lifecycle` (`shadow` \| `active`), `confidence` | from the rule set |
+| `raw_event.anchor_event_key`, `anchor_event_type`, `anchor_occurred_at` | the anchor event |
+| `raw_event.correlation` | correlation rules only: `type`, `count`, `timespan_s`, `group` |
+
+The server takes these events in the detection-content engine, never in the
+SOC pipeline's generic agent-detection path, and computes the detection key
+`sdr:<device>:<rule>:<hour of anchor_occurred_at>` so the device's hit and
+the server's own evaluation of the same event are one detection.
+
+Health details carry `ruleset:<version> rules:<n>`, and counters for
+`suppressed`, `capped` and `queue_dropped`.
