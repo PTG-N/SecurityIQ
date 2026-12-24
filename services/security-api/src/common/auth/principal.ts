@@ -14,6 +14,13 @@ export interface Principal {
   capabilities: Set<string>;
   /** Set when the caller is a device agent rather than a human. */
   deviceId?: string;
+  /**
+   * How the caller authenticated (lane idp): an identity-provider session
+   * cookie, a scoped API token, or a development token (pilot mode only).
+   */
+  authMethod?: 'session' | 'api_token' | 'dev_token';
+  sessionId?: string;
+  apiTokenId?: string;
 }
 
 export const CurrentUser = createParamDecorator(

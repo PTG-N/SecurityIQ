@@ -34,6 +34,18 @@ function requireInProduction(key: keyof typeof DEV_DEFAULTS): string {
   return value ?? DEV_DEFAULTS[key];
 }
 
+/**
+ * Lane idp (docs/agent/IDENTITY.md 2): AUTH_MODE=dev only when set
+ * explicitly, and never in production. Unset means oidc.
+ */
+function authMode(): 'dev' | 'oidc' {
+  const mode = (process.env.AUTH_MODE ?? '').trim().toLowerCase() === 'dev' ? 'dev' : 'oidc';
+  if (mode === 'dev' && process.env.NODE_ENV === 'production') {
+    throw new Error('AUTH_MODE=dev (development sign-in) is refused when NODE_ENV=production. Use AUTH_MODE=oidc.');
+  }
+  return mode;
+}
+
 export default registerAs('app', () => ({
   env: process.env.NODE_ENV ?? 'development',
   port: parseInt(process.env.PORT ?? '8000', 10),
@@ -45,7 +57,7 @@ export default registerAs('app', () => ({
     enabled: (process.env.GRAPH_PROJECTION_ENABLED ?? 'true') === 'true',
   },
   auth: {
-    mode: process.env.AUTH_MODE ?? 'dev',
+    mode: authMode(),
     devSecret: requireInProduction('JWT_DEV_SECRET'),
   },
   agent: {

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { api, getToken } from '@/lib/api';
+import { api, isSignedIn } from '@/lib/api';
 import { PageHeader, Shell } from '@/components/Shell';
 import { hasCap } from '@/lib/fleet-core';
 
@@ -16,7 +16,7 @@ export function useCaps() {
   const { data, isLoading } = useQuery({
     queryKey: ['me'],
     queryFn: () => api('/api/v1/auth/me'),
-    enabled: typeof window !== 'undefined' && !!getToken(),
+    enabled: typeof window !== 'undefined' && isSignedIn(),
   });
   const caps: string[] = data?.capabilities ?? [];
   return { caps, loading: isLoading, can: (c: string) => hasCap(caps, c) };

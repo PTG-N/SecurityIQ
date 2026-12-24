@@ -53,6 +53,10 @@ jobs:
       # Decision 15: the agent reads a fixture container image store from here
       # (containersfixture build tag; release builds cannot).
       SIQ_CONTAINERS_DIR: /tmp/siq-containers
+      # Lane idp: the CI-only test identity provider (ci/test-idp.mjs) on the
+      # host's namespace-side address, reachable by the API container.
+      SIQ_OIDC_ISSUER: http://10.200.1.1:9400
+      SIQ_OIDC_CLIENT_ID: securityiq-ci
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -90,6 +94,16 @@ jobs:
           nohup node deploy/local-pilot/ci/fake-dns.mjs 10.200.2.1 5300 10.200.2.1 > fake-dns.log 2>&1 &
           sleep 1
           python3 deploy/local-pilot/ci/dnsq.py probe.siq-test.example 10.200.2.1 5300
+
+      - name: CI-only test identity provider (lane idp; runs on the runner, never in an image)
+        run: |
+          secret="$(openssl rand -hex 24)"
+          echo "::add-mask::$secret"
+          echo "SIQ_OIDC_CLIENT_SECRET=$secret" >> "$GITHUB_ENV"
+          TEST_IDP_ISSUER="$SIQ_OIDC_ISSUER" TEST_IDP_LISTEN=0.0.0.0:9400 TEST_IDP_CLIENT_ID="$SIQ_OIDC_CLIENT_ID" TEST_IDP_CLIENT_SECRET="$secret" \
+            TEST_IDP_REDIRECT_URIS=http://localhost:8000/auth/callback nohup node deploy/local-pilot/ci/test-idp.mjs > test-idp.log 2>&1 &
+          sleep 1
+          curl -fsS "$SIQ_OIDC_ISSUER/.well-known/openid-configuration"; echo
 
       - name: scripts/local-pilot.sh up
         run: scripts/local-pilot.sh up 2>&1 | tee up.log; test "${PIPESTATUS[0]}" -eq 0
@@ -248,6 +262,7 @@ jobs:
             echo "::endgroup::"
           done
           echo "::group::fake-dns"; tail -n 100 fake-dns.log || true; echo "::endgroup::"
+          echo "::group::test identity provider (lane idp)"; tail -n 100 test-idp.log || true; echo "::endgroup::"
 
       - name: scripts/local-pilot.sh down
         if: always()

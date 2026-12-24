@@ -29,7 +29,7 @@ type Env = Record<string, string | undefined>;
 
 export const READINESS_CHECKS = [
   'environment', 'command_key', 'device_ca', 'mtls', 'approval_max_age', 'dev_flags', 'storage_config',
-  'storage_reachable', 'migrations', 'tenant_keys',
+  'storage_reachable', 'migrations', 'tenant_keys', 'identity',
 ] as const;
 export type ReadinessCheck = typeof READINESS_CHECKS[number];
 
@@ -110,8 +110,13 @@ export function configProblems(config: AgentControlConfig, env: Env): ReadinessP
   }
 
   // Development-only switches.
-  const authMode = (env.AUTH_MODE ?? 'dev').trim().toLowerCase();
-  if (authMode === 'dev') err('dev_flags', 'AUTH_MODE is dev (the default): locally issued development tokens are accepted.');
+  // Lane idp (IDENTITY.md 2): dev only when set explicitly; unset means oidc.
+  const authMode = (env.AUTH_MODE ?? '').trim().toLowerCase() === 'dev' ? 'dev' : 'oidc';
+  if (authMode === 'dev') err('dev_flags', 'AUTH_MODE is dev (pilot mode): locally issued development tokens are accepted.');
+  if (authMode === 'oidc' && (!set(env, 'OIDC_ISSUER') || !set(env, 'OIDC_CLIENT_ID') || !set(env, 'OIDC_REDIRECT_URI')
+    || (!set(env, 'OIDC_CLIENT_SECRET_FILE') && !set(env, 'OIDC_CLIENT_SECRET')))) {
+    err('identity', 'No identity provider configured (OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_REDIRECT_URI, OIDC_CLIENT_SECRET_FILE): nobody can sign in to the console.');
+  }
   if ((env.AGENT_REQUIRE_CLIENT_CERT ?? '').trim().toLowerCase() === 'false') err('dev_flags', 'AGENT_REQUIRE_CLIENT_CERT=false.');
   if ((env.AGENT_AZURE_KV_REQUIRE_HSM ?? '').trim().toLowerCase() === 'false') {
     err('dev_flags', 'AGENT_AZURE_KV_REQUIRE_HSM=false: software-protected Key Vault keys would be accepted outside production.');
@@ -230,11 +235,13 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Lane agentctl: agent control and guardrails commands.
   { name: '1736099000000-AgentGuardCommands', marker: checkMentions('agent_command', 'SET_UNINSTALL_CODE') },
   { name: '1736099100000-AgentGuard', marker: `to_regclass('public.agent_guard_decision') IS NOT NULL AND to_regclass('public.agent_rollout') IS NOT NULL` },
-  // Decision 17 (lane appctl): App Control commands, tables and the app_control kill switch.
-  { name: '1736100000000-AgentAppControlCommands', marker: checkMentions('agent_command', 'APPLY_APP_CONTROL_POLICY') },
-  { name: '1736100100000-AppControl', marker: `to_regclass('public.app_control_policy') IS NOT NULL AND to_regclass('public.app_control_rollout') IS NOT NULL` },
   // Lane pipeline: event loss counters and the event-store cursor (docs/agent/EVENT-PIPELINE.md).
   { name: '1736101700000-EventPipeline', marker: `to_regclass('public.agent_event_loss') IS NOT NULL AND to_regclass('public.event_store_cursor') IS NOT NULL` },
+  // Lane idp: sessions, API tokens, access tickets (docs/agent/IDENTITY.md).
+  { name: '1736101800000-IdentitySignIn', marker: `to_regclass('public.auth_session') IS NOT NULL AND to_regclass('public.access_user_ticket') IS NOT NULL` },
+  // Decision 17 (lane appctl): App Control commands, tables and the app_control kill switch.
+  { name: '1736101900000-AgentAppControlCommands', marker: checkMentions('agent_command', 'APPLY_APP_CONTROL_POLICY') },
+  { name: '1736101900100-AppControl', marker: `to_regclass('public.app_control_policy') IS NOT NULL AND to_regclass('public.app_control_rollout') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

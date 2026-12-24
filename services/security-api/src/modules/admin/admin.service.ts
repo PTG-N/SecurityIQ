@@ -24,9 +24,10 @@ export class AdminService {
   /**
    * Development sign-in.
    *
-   * There is no password: this endpoint exists so the stack runs without an
-   * Entra tenant, and it refuses to work outside development. Production uses
-   * MSAL in the browser and Entra JWT validation in the API.
+   * There is no password: this endpoint exists so the local pilot runs
+   * without an identity provider (pilot mode: AUTH_MODE=dev set explicitly),
+   * and it refuses to work otherwise. Production signs in through the
+   * identity provider (modules/idp, docs/agent/IDENTITY.md).
    */
   async devLogin(email: string, tenantSlug = 'default') {
     if (this.config.get('app.env') === 'production' || this.config.get('app.auth.mode') !== 'dev') {
@@ -43,7 +44,13 @@ export class AdminService {
 
     const user = await this.dataSource.transaction(async (manager) => {
       await manager.query('SELECT set_config($1, $2, true)', ['app.tenant_id', tenant.id]);
-      return manager.findOne(AppUser, { where: { tenantId: tenant.id, email } });
+      const u = await manager.findOne(AppUser, { where: { tenantId: tenant.id, email } });
+      // Lane idp (IDENTITY.md 7): development sign-ins are audited too.
+      if (u && u.active) {
+        await this.audit.append(manager, { tenantId: tenant.id, actor: u.id, action: 'auth.dev_login', targetType: 'app_user', targetId: u.id,
+          payload: { email: u.email, method: 'dev' } });
+      }
+      return u;
     });
     if (!user || !user.active) throw new UnauthorizedException(`No active user ${email}`);
 

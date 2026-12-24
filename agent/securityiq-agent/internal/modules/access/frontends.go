@@ -185,6 +185,9 @@ func (m *Module) serveHTTP(l net.Listener) {
 func denyText(err error) (int, string, string) {
 	var de *denyError
 	if errors.As(err, &de) {
+		if de.reason == accesspolicy.ReasonSignInRequired || de.reason == accesspolicy.ReasonMFARequired {
+			return http.StatusForbidden, de.reason, fmt.Sprintf("SecurityIQ private access: denied (%s). Sign in with MFA: open /signin on this device's access proxy (default http://127.0.0.1:3128/signin)\n", de.reason)
+		}
 		return http.StatusForbidden, de.reason, fmt.Sprintf("SecurityIQ private access: denied (%s)\n", de.reason)
 	}
 	var dl *dialError
@@ -200,6 +203,8 @@ func (m *Module) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleConnect(w, r)
 	case r.URL.IsAbs():
 		m.handleForwardHTTP(w, r)
+	case isSignInPath(r.URL.Path):
+		m.handleSignIn(w, r)
 	case r.Method == http.MethodGet && (r.URL.Path == "/proxy.pac" || r.URL.Path == "/wpad.dat"):
 		m.mu.Lock()
 		pac := buildPAC(m.cfg, m.httpAddr)

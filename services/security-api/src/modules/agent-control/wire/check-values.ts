@@ -94,11 +94,11 @@ export const AGENTCTL_COMMAND_TYPES = ['SET_SAFE_MODE', 'RESET_CIRCUIT_BREAKER',
  */
 export const ALL_AGENT_COMMAND_TYPES_AGENTCTL = [...ALL_AGENT_COMMAND_TYPES_DLP, ...AGENTCTL_COMMAND_TYPES];
 
-/** The command types migration 1736100000000 adds (decision 17, App Control, SME EPP-01). */
+/** The command types migration 1736101900000 adds (decision 17, App Control, SME EPP-01). */
 export const APPCTL_COMMAND_TYPES = ['APPLY_APP_CONTROL_POLICY', 'REMOVE_APP_CONTROL_POLICY'];
 
 /**
- * Every agent command type known when migration 1736100000000 (lane appctl)
+ * Every agent command type known when migration 1736101900000 (lane appctl)
  * was written: its CHECK holds all of these plus whatever the constraint
  * already allowed.
  */

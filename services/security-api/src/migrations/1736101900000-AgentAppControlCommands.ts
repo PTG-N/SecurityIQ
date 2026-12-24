@@ -11,8 +11,8 @@ import { APPCTL_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_APPCTL, checkValues } fro
  * constraint's CURRENT values (other lanes widen it in parallel). Still no
  * RUN_COMMAND.
  */
-export class AgentAppControlCommands1736100000000 implements MigrationInterface {
-  name = 'AgentAppControlCommands1736100000000';
+export class AgentAppControlCommands1736101900000 implements MigrationInterface {
+  name = 'AgentAppControlCommands1736101900000';
 
   private async current(q: QueryRunner): Promise<string[]> {
     const rows = await q.query(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint

@@ -13,13 +13,13 @@ import { CommandKeyService, CommandKeyUnavailableError } from '../keys/command-k
 import {
   APP_EXISTS_SQL, CREATE_GATEWAY_SQL, DELETE_APP_SQL, DELETE_RULE_SQL, DEVICE_STATES_SQL, ENABLED_APPS_SQL,
   ENABLED_RULES_SQL, GATEWAY_FOR_DEVICE_SQL, GATEWAY_FOR_REGISTRATION_SQL, GATEWAY_SEEN_SQL, LIST_APPS_SQL,
-  LIST_GATEWAYS_SQL, LIST_RULES_SQL, RECENT_EVENTS_SQL, REGISTER_GATEWAY_SQL, SET_GATEWAY_ENABLED_SQL,
+  LIST_GATEWAYS_SQL, LIST_RULES_SQL, LIVE_TICKETS_SQL, RECENT_EVENTS_SQL, REGISTER_GATEWAY_SQL, SET_GATEWAY_ENABLED_SQL,
   UPSERT_APP_SQL, UPSERT_RULE_SQL,
 } from './access-sql';
 import {
   ACCESS_POLL_SECONDS, AccessInputError, AppRow, GATEWAY_DEVICE_GROUP, GatewayRow, ID_RE, REGISTRATION_TTL_HOURS,
   RuleRow, SectionOptions, accessPolicySigningBytes, agentAccessSection, buildAccessDocument, newRegistrationCode,
-  parseAppInput, parseGatewayInput, parseRuleInput, registrationCodeMatches,
+  parseAppInput, parseGatewayInput, parseRuleInput, registrationCodeMatches, ruleNeedsV2,
 } from './access-wire';
 
 function badRequest<T>(fn: () => T): T {
@@ -83,6 +83,7 @@ export class AccessService {
     if (!((await m.query(APP_EXISTS_SQL, [tenantId, r.app_key])) ?? []).length) throw new BadRequestException(`No app ${r.app_key}.`);
     const [row] = returningRows(await m.query(UPSERT_RULE_SQL, [
       tenantId, r.rule_key, r.app_key, r.priority, r.action, r.device_groups, r.users, JSON.stringify(r.require), r.enabled, actor,
+      r.idp_users, r.idp_groups,
     ]));
     await this.audit.append(m, { tenantId, actor, action: 'access.rule_saved', targetType: 'access_rule', targetId: r.rule_key, payload: r });
     return row;
@@ -240,7 +241,9 @@ export class AccessService {
       const apps: AppRow[] = (await m.query(ENABLED_APPS_SQL, [device.tenantId])) ?? [];
       const rules: RuleRow[] = (await m.query(ENABLED_RULES_SQL, [device.tenantId])) ?? [];
       const devices = (await m.query(DEVICE_STATES_SQL, [device.tenantId])) ?? [];
-      const built = badRequest(() => buildAccessDocument(key, apps, rules, devices, new Date(), held));
+      // Lane idp: live access tickets, listed only when a rule needs the IdP user (format v2).
+      const tickets = rules.some(ruleNeedsV2) ? ((await m.query(LIVE_TICKETS_SQL, [device.tenantId])) ?? []) : [];
+      const built = badRequest(() => buildAccessDocument(key, apps, rules, devices, new Date(), held, tickets));
       let signature: Buffer;
       try {
         const { signer } = await this.keys.signerForDevice(m, device.tenantId, device.deviceId);

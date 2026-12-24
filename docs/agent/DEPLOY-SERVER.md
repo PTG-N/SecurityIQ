@@ -11,9 +11,9 @@ Placeholders used below:
 | Placeholder | Example | Meaning |
 | --- | --- | --- |
 | `agents.securityiq.corp.example` | | Hostname the agents use (mTLS) |
-| `securityiq.corp.example` | | Hostname of the console and admin API (Entra sign-in, no client certificate) |
-| `$TENANT` | `3f0c…` | SecurityIQ tenant id = the Entra tenant id (`tid`) of your users |
-| `$TOKEN` | | An Entra access token for the SecurityIQ API (Bearer) |
+| `securityiq.corp.example` | | Hostname of the console, its `/auth/*` sign-in routes and the admin API (identity-provider sign-in with MFA, no client certificate) |
+| `$TENANT` | `default` | SecurityIQ tenant slug the identity-provider users belong to (`AUTH_TENANT`) |
+| `$TOKEN` | | A SecurityIQ API token (`siqat1.…`, Bearer), created by an administrator in Identity → API tokens (`docs/agent/IDENTITY.md` 6) |
 | `$API` | `https://securityiq.corp.example/api/v1/agent-control/admin` | Admin API base |
 
 Keep one API instance for the pilot (see "Limits of the pilot set-up").
@@ -29,6 +29,7 @@ Keep one API instance for the pilot (see "Limits of the pilot set-up").
 - [ ] 4. Migrations run, in order
 - [ ] 5. Reverse proxy with mTLS in front of the API; agent hostname and its TLS certificate
 - [ ] 6. API started; **readiness** shows `"ready": true`
+- [ ] 7. Identity provider: Entra app registration, app roles, Conditional Access MFA (`docs/agent/IDENTITY.md` section 9); a test sign-in with and without MFA
 - [ ] 7. Fleet enrolment token created
 - [ ] 8. First signed policy published (tenant default and/or per device group)
 - [ ] 9. Rule bundle and hash set published (optional for the first devices)
@@ -201,18 +202,30 @@ Security, whatever the hosting:
 
 ## 2. Before the first start: the tenant
 
-The admin API takes the tenant from the Entra token (`tid`). The SecurityIQ
-`tenant` row with that id must exist (platform set-up, outside agent-control).
-Users need these Entra app roles:
+Users sign in to the console through the identity provider (Microsoft
+Entra ID for People Tech; any OIDC provider works) with MFA:
+`docs/agent/IDENTITY.md`, section 9 has the step-by-step Entra app
+registration (redirect URI `https://securityiq.corp.example/auth/callback`,
+app roles, group claims, the Conditional Access MFA policy). Sessions are
+server-side cookies; automation uses scoped, expiring API tokens. The
+`tenant` row named by `AUTH_TENANT` (default `default`) must exist
+(platform set-up, outside agent-control).
 
-| Task | Role(s) | Capability checked |
+Entra app roles (values) map onto SecurityIQ roles (`AUTH_ROLE_MAP`,
+IDENTITY.md 5.3); the capability each task checks:
+
+| Task | Role(s) (app role value) | Capability checked |
 | --- | --- | --- |
-| Tokens, devices, revoke, artefacts, readiness | `IT_OPERATIONS`, `ENDPOINT_SECURITY` or `PLATFORM_ADMIN` | `endpoint:agent_manage` |
-| Publish policy | `ENDPOINT_SECURITY` | `agent_policy:publish` |
+| Tokens, devices, revoke, artefacts, readiness | `ADMINISTRATOR` (`SecurityIQ.Administrator`), `IT_OPERATIONS` (`SecurityIQ.ITOperator`), `ENDPOINT_SECURITY` or `PLATFORM_ADMIN` | `endpoint:agent_manage` |
+| Publish policy | `ADMINISTRATOR`, `ENDPOINT_SECURITY` | `agent_policy:publish` |
 | Command-key rotation | `PLATFORM_ADMIN` | `config:write` **and** `endpoint:agent_manage` |
-| Propose a response action | `SOC_ANALYST`, `ENDPOINT_SECURITY` | `response:recommend` |
-| Approve it (never your own) | `CISO`, `BUSINESS_OWNER` | `response:approve` |
-| Execute it, release it | `ENDPOINT_SECURITY`, `IT_OPERATIONS` | `response:execute` |
+| Propose a response action | `ANALYST` (`SecurityIQ.Analyst`), `SOC_ANALYST`, `ENDPOINT_SECURITY` | `response:recommend` |
+| Approve it (never your own) | `RESPONSE_APPROVER` (`SecurityIQ.ResponseApprover`, the SME's "second analyst"), `CISO`, `BUSINESS_OWNER` | `response:approve` |
+| Execute it, release it | `ANALYST`, `ENDPOINT_SECURITY`, `IT_OPERATIONS` | `response:execute` |
+| Read and verify the audit log | `ADMINISTRATOR`, `COMPLIANCE_AUDIT` (`SecurityIQ.Auditor`) | `audit:read` |
+| Activate a detection rule (never your own) | `DETECTION_ENGINEER` (`SecurityIQ.DetectionEngineer`) | `rule:approve` |
+| Read-only console | `VIEWER` (`SecurityIQ.Viewer`) | `endpoint:read`, `report:read`, … |
+| API tokens, sessions | `ADMINISTRATOR`, `PLATFORM_ADMIN` | `api_token:manage`, `user:write` |
 
 ---
 
@@ -226,7 +239,20 @@ the pilot:
 | Variable | Pilot value |
 | --- | --- |
 | `NODE_ENV` | `production` |
-| `AUTH_MODE` | `entra` (+ `ENTRA_TENANT_ID`, `ENTRA_AUDIENCE`) |
+| `AUTH_MODE` | `oidc` (the default; `entra` is accepted). `dev` stops the API in production |
+| `OIDC_ISSUER` | `https://login.microsoftonline.com/<directory id>/v2.0` |
+| `OIDC_CLIENT_ID` | the app registration's application (client) id |
+| `OIDC_CLIENT_SECRET_FILE` | path of the client secret mounted from Key Vault (never in an env file) |
+| `OIDC_REDIRECT_URI` | `https://securityiq.corp.example/auth/callback`, exactly as registered |
+| `OIDC_EXPECTED_TID` | the directory (tenant) id: tokens from other directories are refused |
+| `AUTH_MFA_MODE` / `AUTH_MFA_VALUES` | `acrs` / `c1` with the Entra authentication context (IDENTITY.md 9.5), or `amr` / `mfa` |
+| `WEB_ORIGIN` / `AUTH_CONSOLE_URL` | `https://securityiq.corp.example` (CSRF origin check, where the browser lands after sign-in) |
+
+Optional: `AUTH_ROLE_MAP` (JSON, IdP claim value → role), `AUTH_SESSION_IDLE_MINUTES`
+(30), `AUTH_SESSION_ABSOLUTE_HOURS` (12), `ACCESS_TICKET_MINUTES` (240),
+`API_TOKEN_MAX_DAYS` (30); the full list is IDENTITY.md section 10. A missing or
+invalid OIDC configuration means **nobody can sign in** (readiness reports
+`identity`); there is never a fallback to development users.
 | `DATABASE_URL` / `DATABASE_OWNER_URL` | see 1c (owner only where migrations run) |
 | `AGENT_ENROLMENT_SECRET` | a long random value (legacy v1 ingest; the API will not start in production without one; agent-control does not use it) |
 | `AGENT_COMMAND_KEY_PROVIDER` | `azure-keyvault` |

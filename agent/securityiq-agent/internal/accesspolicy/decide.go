@@ -1,6 +1,9 @@
 package accesspolicy
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"strings"
 	"time"
 )
@@ -19,6 +22,10 @@ const (
 	ReasonAgentUnhealthy = "agent_unhealthy"
 	ReasonPostureFailed  = "posture_failed"
 	ReasonNoRule         = "no_matching_rule"
+	// IdP rules (lane idp, docs/agent/IDENTITY.md 8.4):
+	ReasonSignInRequired = "user_signin_required" // an IdP rule needed a live access ticket
+	ReasonUserNotAllowed = "user_not_permitted"   // the ticket's user matched no IdP rule
+	ReasonMFARequired    = "mfa_required"
 	// Raised outside Decide, by the gateway or the agent:
 	ReasonBlockedTarget = "blocked_target" // a name resolved to a forbidden address
 	ReasonDialFailed    = "dial_failed"
@@ -34,6 +41,9 @@ type Request struct {
 	Host       string // name or IP literal, as the device asked
 	Port       uint16
 	GatewayID  string
+	// Ticket is the access ticket the device sent (X-Siq-Access-Ticket);
+	// "" when none. Only its SHA-256 is compared.
+	Ticket string
 }
 
 // Decision is the outcome.
@@ -42,6 +52,11 @@ type Decision struct {
 	Reason string
 	AppID  string
 	RuleID string
+	// User and MFA describe the live ticket presented, if any; TicketRef
+	// is the first 12 hex characters of its SHA-256 (for logs).
+	User      string
+	MFA       bool
+	TicketRef string
 }
 
 // Decide evaluates a request at now (docs/agent/ZTNA-SWG-DESIGN.md 3.3).
@@ -71,6 +86,11 @@ func (p *Policy) Decide(r Request, now time.Time) Decision {
 		return Decision{Reason: ReasonNotAnApp, AppID: r.AppID}
 	}
 	d := Decision{AppID: app.App.ID}
+	ticket := liveTicket(dev, r, now)
+	if ticket != nil {
+		d.User, d.MFA, d.TicketRef = ticket.User, ticket.MFA, ticket.SHA256[:12]
+	}
+	needSignIn, notPermitted := false, false
 	if !app.OnGateway(r.GatewayID) {
 		d.Reason = ReasonWrongGateway
 		return d
@@ -82,6 +102,18 @@ func (p *Policy) Decide(r Request, now time.Time) Decision {
 	for _, rule := range p.rules[app.App.ID] {
 		if !subjectMatches(rule, dev) {
 			continue
+		}
+		if rule.IsIdPRule() {
+			switch {
+			case ticket == nil && rule.Action == "deny":
+				// A deny for named users must not be escaped by not signing in.
+			case ticket == nil:
+				needSignIn = true
+				continue
+			case !idpMatches(rule, ticket):
+				notPermitted = true
+				continue
+			}
 		}
 		d.RuleID = rule.ID
 		if rule.Action == "deny" {
@@ -100,8 +132,16 @@ func (p *Policy) Decide(r Request, now time.Time) Decision {
 			d.Reason = ReasonAgentUnhealthy
 			return d
 		}
+		postureAge := 7 * 24 * time.Hour
+		if rule.Require.MaxPostureAgeSeconds > 0 {
+			postureAge = time.Duration(rule.Require.MaxPostureAgeSeconds) * time.Second
+			if dev.PostureAt <= 0 || now.Sub(time.Unix(dev.PostureAt, 0)) > postureAge {
+				d.Reason = ReasonPostureStale
+				return d
+			}
+		}
 		if rule.Require.PosturePass {
-			if dev.PostureAt <= 0 || now.Sub(time.Unix(dev.PostureAt, 0)) > 7*24*time.Hour {
+			if dev.PostureAt <= 0 || now.Sub(time.Unix(dev.PostureAt, 0)) > postureAge {
 				d.Reason = ReasonPostureStale
 				return d
 			}
@@ -110,11 +150,56 @@ func (p *Policy) Decide(r Request, now time.Time) Decision {
 				return d
 			}
 		}
+		if rule.Require.MFA && (ticket == nil || !ticket.MFA) {
+			d.Reason = ReasonMFARequired
+			return d
+		}
 		d.Allow, d.Reason = true, ReasonAllowed
 		return d
 	}
-	d.Reason = ReasonNoRule
+	d.RuleID = ""
+	switch {
+	case notPermitted:
+		d.Reason = ReasonUserNotAllowed
+	case needSignIn:
+		d.Reason = ReasonSignInRequired
+	default:
+		d.Reason = ReasonNoRule
+	}
 	return d
+}
+
+// liveTicket returns the device's ticket matching r.Ticket: listed under
+// this device, issued for the presented certificate, not expired.
+func liveTicket(dev *DeviceState, r Request, now time.Time) *UserTicket {
+	if r.Ticket == "" || len(r.Ticket) > 512 {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(r.Ticket))
+	h := hex.EncodeToString(sum[:])
+	for i := range dev.UserTickets {
+		t := &dev.UserTickets[i]
+		if subtle.ConstantTimeCompare([]byte(t.SHA256), []byte(h)) == 1 &&
+			strings.EqualFold(t.CertSHA256, r.CertSHA256) && now.Unix() < t.ExpiresAt {
+			return t
+		}
+	}
+	return nil
+}
+
+func idpMatches(r Rule, t *UserTicket) bool {
+	if len(r.IdPUsers) > 0 && !hasFold(r.IdPUsers, t.User) && !hasFold(r.IdPUsers, t.Subject) {
+		return false
+	}
+	if len(r.IdPGroups) > 0 {
+		for _, g := range t.Groups {
+			if hasFold(r.IdPGroups, g) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 func subjectMatches(r Rule, dev *DeviceState) bool {

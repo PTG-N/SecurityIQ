@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +23,12 @@ const SigningDomain = "securityiq-access-policy-v1"
 
 // Format is the document's format string.
 const Format = "securityiq.access-policy/v1"
+
+// FormatV2 adds IdP rules and user access tickets (lane idp,
+// docs/agent/IDENTITY.md 8.4). The control plane sends it only when an
+// enabled rule is an IdP rule, so a gateway that knows only v1 refuses the
+// document (fail closed) instead of ignoring the IdP fields.
+const FormatV2 = "securityiq.access-policy/v2"
 
 // MaxDocumentBytes bounds one document (about 20,000 devices; the
 // control-plane client reads at most 8 MiB of JSON, base64 included).
@@ -51,6 +58,13 @@ type Require struct {
 	HealthyAgent bool `json:"healthy_agent,omitempty"`
 	// PosturePass: no failing critical control in the latest posture report.
 	PosturePass bool `json:"posture_pass,omitempty"`
+	// IdPUser: the connection must carry a live access ticket (v2).
+	IdPUser bool `json:"idp_user,omitempty"`
+	// MFA: the ticket's sign-in passed MFA (v2).
+	MFA bool `json:"mfa,omitempty"`
+	// MaxPostureAgeSeconds: the latest posture report must be at most this
+	// old (0: 7 days, as before; v2).
+	MaxPostureAgeSeconds int `json:"max_posture_age_seconds,omitempty"`
 }
 
 // DefaultMaxStateAge applies when a rule sets no max_state_age_seconds.
@@ -64,7 +78,34 @@ type Rule struct {
 	Action       string   `json:"action"`                  // allow | deny
 	DeviceGroups []string `json:"device_groups,omitempty"` // empty: any group
 	Users        []string `json:"users,omitempty"`         // empty: any user; case-insensitive
-	Require      Require  `json:"require"`
+	// IdPUsers and IdPGroups (v2) restrict the rule to the identity-provider
+	// user of the connection's access ticket: user name / object id, or
+	// role and group values. Case-insensitive.
+	IdPUsers  []string `json:"idp_users,omitempty"`
+	IdPGroups []string `json:"idp_groups,omitempty"`
+	Require   Require  `json:"require"`
+}
+
+// IsIdPRule reports whether the rule needs the connection's IdP user.
+func (r Rule) IsIdPRule() bool {
+	return len(r.IdPUsers) > 0 || len(r.IdPGroups) > 0 || r.Require.IdPUser || r.Require.MFA
+}
+
+// NeedsV2 reports whether a v1-only gateway would misread the rule (IdP
+// fields, posture age), so the document must be v2.
+func (r Rule) NeedsV2() bool { return r.IsIdPRule() || r.Require.MaxPostureAgeSeconds > 0 }
+
+// UserTicket is one live access ticket of a device (v2): the control
+// plane's record of an IdP sign-in on that device. The ticket value itself
+// is never in the document, only its SHA-256.
+type UserTicket struct {
+	SHA256     string   `json:"sha256"`            // lowercase hex SHA-256 of the ticket
+	User       string   `json:"user"`              // UPN / email
+	Subject    string   `json:"subject,omitempty"` // provider object id
+	Groups     []string `json:"groups,omitempty"`
+	MFA        bool     `json:"mfa"`
+	CertSHA256 string   `json:"cert_sha256"` // the device certificate it was issued for
+	ExpiresAt  int64    `json:"expires_at"`
 }
 
 // DeviceState is the control plane's view of one device.
@@ -79,6 +120,8 @@ type DeviceState struct {
 	AgentHealthy            bool  `json:"agent_healthy"`
 	PostureCriticalFailures int   `json:"posture_critical_failures"`
 	PostureAt               int64 `json:"posture_at,omitempty"`
+	// UserTickets are the device's live access tickets (v2).
+	UserTickets []UserTicket `json:"user_tickets,omitempty"`
 }
 
 // Document is the signed access policy one gateway receives.
@@ -119,6 +162,8 @@ type Policy struct {
 	devices map[string]*DeviceState
 }
 
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // ErrStale is returned by Verify for an expired document.
 var ErrStale = errors.New("access policy document has expired")
 
@@ -141,8 +186,8 @@ func Verify(env Envelope, key sigkey.Verifier, gatewayID, minVersion string, now
 	if err := dec.Decode(&d); err != nil {
 		return nil, fmt.Errorf("access policy document: %w", err)
 	}
-	if d.Format != Format {
-		return nil, fmt.Errorf("access policy format %q, want %q", d.Format, Format)
+	if d.Format != Format && d.Format != FormatV2 {
+		return nil, fmt.Errorf("access policy format %q, want %q or %q", d.Format, Format, FormatV2)
 	}
 	if d.GatewayID != gatewayID || d.Version != env.Version || d.IssuedAt != env.IssuedAt || d.ExpiresAt != env.ExpiresAt {
 		return nil, errors.New("access policy document does not match its signed fields")
@@ -196,6 +241,9 @@ func Compile(d Document) (*Policy, error) {
 		if r.Action != "allow" && r.Action != "deny" {
 			return nil, fmt.Errorf("access policy: rule %s action %q", r.ID, r.Action)
 		}
+		if r.NeedsV2() && d.Format != FormatV2 {
+			return nil, fmt.Errorf("access policy: rule %s uses v2 fields but the document is not %s", r.ID, FormatV2)
+		}
 		p.rules[r.AppID] = append(p.rules[r.AppID], r)
 	}
 	for id := range p.rules {
@@ -209,6 +257,11 @@ func Compile(d Document) (*Policy, error) {
 	}
 	for i := range d.Devices {
 		s := &d.Devices[i]
+		for _, t := range s.UserTickets {
+			if !sha256Hex.MatchString(t.SHA256) {
+				return nil, fmt.Errorf("access policy: device %s has a ticket that is not a SHA-256", s.DeviceID)
+			}
+		}
 		p.devices[s.DeviceID] = s
 	}
 	return p, nil

@@ -114,7 +114,12 @@ export type Capability =
    * requires it, a different person with `response:approve` approves first.
    * There is no remote control, shell or file access behind it.
    */
-  | 'assist:request';
+  | 'assist:request'
+  /**
+   * Create and revoke scoped, expiring API tokens for automation (lane idp,
+   * docs/agent/IDENTITY.md section 6). Administrators only.
+   */
+  | 'api_token:manage';
 
 export const ROLE_LABELS: Record<string, string> = {
   SOC_ANALYST: 'SOC Analyst',
@@ -127,6 +132,11 @@ export const ROLE_LABELS: Record<string, string> = {
   CISO: 'CISO / Risk',
   COMPLIANCE_AUDIT: 'Compliance / Audit',
   PLATFORM_ADMIN: 'Platform Administrator',
+  // SME design v1.3 roles (lane idp, docs/agent/IDENTITY.md section 5).
+  ADMINISTRATOR: 'Administrator',
+  ANALYST: 'Analyst',
+  VIEWER: 'Viewer',
+  RESPONSE_APPROVER: 'Response Approver (second analyst)',
   DEVICE_AGENT: 'Device Agent (service principal)',
 };
 
@@ -191,6 +201,11 @@ export const ROLE_CAPABILITIES: Record<string, Capability[]> = {
     // Rule authors must be able to test a rule against real endpoint state,
     // otherwise tuning is guesswork against production.
     'endpoint:live_query',
+    // Lane idp (IDENTITY.md 5.2): peer approval of detection rules. Nobody
+    // held rule:approve before, so no rule could be activated. Separation
+    // of duties is by identity (RulesService.transition): a detection
+    // engineer can never activate their own rule.
+    'rule:approve',
   ],
   COMPLIANCE_AUDIT: [
     'endpoint:read', 'agent:read', 'risk:read', 'policy:read', 'case:read',
@@ -206,6 +221,35 @@ export const ROLE_CAPABILITIES: Record<string, Capability[]> = {
     'user:write', 'role:write', 'config:write', 'integration:read', 'integration:write',
     'audit:read', 'endpoint:read', 'agent:read', 'risk:read', 'report:read',
     'endpoint:agent_manage',
+    // Lane idp: automation tokens (IDENTITY.md 6).
+    'api_token:manage',
+  ],
+
+  // ── SME design v1.3 roles (lane idp, docs/agent/IDENTITY.md 5.1) ───────
+  // The SME's IT operator and auditor are IT_OPERATIONS and COMPLIANCE_AUDIT.
+  ADMINISTRATOR: [
+    'user:write', 'role:write', 'config:write', 'integration:read', 'integration:write',
+    'audit:read', 'endpoint:read', 'endpoint:agent_manage', 'agent:read',
+    'behavior:read', 'risk:read', 'report:read', 'policy:read', 'policy:author', 'case:read',
+    'agent_policy:publish', 'api_token:manage',
+  ],
+  ANALYST: [
+    'endpoint:read', 'behavior:read', 'agent:read', 'comms:read', 'risk:read', 'case:read',
+    'case:write', 'graph:query', 'policy:read', 'report:read', 'integration:read',
+    'response:recommend', 'response:execute', 'exception:request',
+    'endpoint:live_query', 'malware:scan', 'agent_command:issue',
+    // No response:approve: no role holds both approve and execute
+    // (separation of duties). The SME's "second analyst" who approves a
+    // high-impact action also holds RESPONSE_APPROVER; approvals still check
+    // that the approver is not the proposer.
+  ],
+  RESPONSE_APPROVER: [
+    'endpoint:read', 'behavior:read', 'risk:read', 'case:read', 'policy:read', 'report:read',
+    'response:approve',
+  ],
+  VIEWER: [
+    'endpoint:read', 'behavior:read', 'agent:read', 'risk:read', 'case:read',
+    'policy:read', 'report:read', 'integration:read',
   ],
 
   // ── Service principal used by the endpoint agent ─────────────────────────

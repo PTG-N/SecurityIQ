@@ -41,7 +41,19 @@ export class CapabilitiesGuard implements CanActivate {
 
     // A route with no declared capability is readable by any authenticated
     // caller. Deliberate: forgetting @Requires must not silently open a write.
-    if (!required) return true;
+    // API tokens are the exception (lane idp, IDENTITY.md 6): a token reaches
+    // only routes guarded by a capability in its scope, never the open ones.
+    if (!required) {
+      if (principal.authMethod === 'api_token') {
+        throw new ForbiddenException({
+          type: 'https://securityiq/errors/missing-capability',
+          title: 'Not reachable with an API token',
+          status: 403,
+          detail: 'API tokens reach only routes guarded by a capability in their scope.',
+        });
+      }
+      return true;
+    }
 
     if (!can(principal.capabilities, required)) {
       throw new ForbiddenException({

@@ -20,8 +20,8 @@ const KILL_SWITCH_FEATURES = ['process_block', 'quarantine', 'isolation', 'firew
  * ADDITIVE ONLY: two new tables with FORCED row-level security, one
  * sequence, one partial index on security_event, one WIDENED CHECK.
  */
-export class AppControl1736100100000 implements MigrationInterface {
-  name = 'AppControl1736100100000';
+export class AppControl1736101900100 implements MigrationInterface {
+  name = 'AppControl1736101900100';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`CREATE SEQUENCE app_control_compile_seq START 1`);

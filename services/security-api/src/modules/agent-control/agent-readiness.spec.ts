@@ -12,6 +12,10 @@ import {
 const GOOD: Record<string, string> = {
   NODE_ENV: 'production',
   AUTH_MODE: 'entra',
+  OIDC_ISSUER: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0',
+  OIDC_CLIENT_ID: '11111111-1111-1111-1111-111111111111',
+  OIDC_REDIRECT_URI: 'https://securityiq.corp.example/auth/callback',
+  OIDC_CLIENT_SECRET_FILE: '/run/secrets/oidc-client-secret',
   AGENT_ENROLMENT_SECRET: 'a-random-value-from-the-vault',
   AGENT_COMMAND_KEY_PROVIDER: 'azure-keyvault',
   AGENT_DEVICE_CA_PROVIDER: 'azure-keyvault',
@@ -79,7 +83,7 @@ describe('pilot readiness: configuration rules', () => {
 
   it.each([
     [{ AUTH_MODE: 'dev' }, /AUTH_MODE is dev/],
-    [{ AUTH_MODE: undefined }, /AUTH_MODE is dev/],
+    [{ AUTH_MODE: 'DEV' }, /AUTH_MODE is dev/],
     [{ AGENT_AZURE_KV_REQUIRE_HSM: 'false' }, /REQUIRE_HSM=false/],
     [{ AGENT_DEVICE_CA_KEY_FILE: '/tmp/ca.key' }, /AGENT_DEVICE_CA_KEY_FILE/],
     [{ AGENT_ENROLMENT_SECRET: 'dev-enrolment-secret' }, /AGENT_ENROLMENT_SECRET/],
@@ -222,5 +226,10 @@ describe('AgentReadinessService', () => {
     const without = new AgentControlAdminController({ manager: {} } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       loadAgentControlConfig({ NODE_ENV: 'test' }));
     await expect(without.getReadiness({ tenantId: 't-9' } as any)).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('flags a production server without an identity provider (lane idp)', () => {
+    const e = errors({ ...GOOD, OIDC_ISSUER: undefined });
+    expect(e.some((p) => p.check === 'identity' && /identity provider/.test(p.detail))).toBe(true);
   });
 });
