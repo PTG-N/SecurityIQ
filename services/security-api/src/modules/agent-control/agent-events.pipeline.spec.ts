@@ -11,7 +11,7 @@ const ev = (i: number, type: string, patch: Record<string, unknown> = {}) => ({
   network: type.startsWith('network') || type === 'dns_query' ? { destination_ip: '10.0.0.1', domain: 'x.example' } : undefined,
   ...patch,
 });
-const cfg = { mode: 'pipeline', ingestUrl: 'http://ingest:8080', ingestToken: 'tok-0123456789abcdef' } as EventStoreConfig;
+const cfg = { mode: 'pipeline', ingestUrl: 'http://ingest:8080', ingestToken: 'x'.repeat(24) } as EventStoreConfig;
 
 function build(fetchImpl: any) {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
@@ -38,7 +38,7 @@ describe('event upload, pipeline mode', () => {
     expect(ack.accepted).toBe(5);
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe('http://ingest:8080/v1/publish');
-    expect(calls[0].init.headers.Authorization).toBe('Bearer tok-0123456789abcdef');
+    expect(calls[0].init.headers.Authorization).toBe(`Bearer ${'x'.repeat(24)}`);
     const env = calls[0].body;
     expect(env).toMatchObject({ v: 1, tenant_id: device.tenantId, device_id: device.deviceId, dropped: 7, schema_version: '2.10.0' });
     expect(env.rows.map((r: any) => r.event_key)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);

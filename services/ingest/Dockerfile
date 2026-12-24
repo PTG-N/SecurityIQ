@@ -5,7 +5,7 @@
 #
 # Standard-library Go only; no module download. Runs as uid 10002 except
 # "pilot-init", which the local pilot runs as root to set file owners.
-ARG GO_IMAGE=golang:1.24-alpine
+ARG GO_IMAGE=golang:1.26-alpine
 FROM ${GO_IMAGE} AS build
 WORKDIR /src
 COPY go.mod ./
