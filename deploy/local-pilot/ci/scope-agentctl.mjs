@@ -16,7 +16,7 @@ const ROUTES = [
   ['decisions', (d) => Array.isArray(d.items) && typeof d.total === 'number'],
   ['protected-assets', (d) => Array.isArray(d.items) && Array.isArray(d.protected_tags) && Array.isArray(d.protected_devices)],
   ['requests', (d) => Array.isArray(d.items) && typeof d.total === 'number'],
-  ['kill-switches', (d) => Array.isArray(d.items) && d.items.length === 9 && d.items.every((k) => typeof k.engaged === 'boolean')],
+  ['kill-switches', (d) => Array.isArray(d.items) && d.items.length === 10 && d.items.every((k) => typeof k.engaged === 'boolean')],
   ['safe-mode', (d) => Array.isArray(d.items)],
   ['modules', (d) => Array.isArray(d.toggles) && Array.isArray(d.devices)],
   ['breakers', (d) => Array.isArray(d.items) && typeof d.tripped === 'number'],

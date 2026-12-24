@@ -28,6 +28,7 @@ import { socScope } from './scope-soc.mjs';
 import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
 import { scopeAgentctl } from './scope-agentctl.mjs';
 import { scopeTi } from './scope-ti.mjs';
+import { scopeAppctl } from './scope-appctl.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
 const WEB = process.env.SIQ_WEB || 'http://127.0.0.1:3100';
@@ -814,6 +815,9 @@ async function main() {
   await socScope({ call, until, prove, log, fail, API, ADMIN, WEB, admin, approver, dev, login, waitCommand, MARKER_DIR });
   // 7d. Lane ti: threat intelligence end to end with the real agent (scope-ti.mjs).
   await scopeTi({ call, until, inNs, prove, log, fail, sleep, admin, dev, API, ADMIN, OUT, waitCommand });
+
+  // 7d. Lane appctl: Windows App Control with the agent's fixture backend (scope-appctl.mjs).
+  await scopeAppctl({ call, until, prove, log, fail, sleep, admin, approver, dev, API, ADMIN, OUT, waitCommand });
 
   // 7d. Lane agentctl: agent control and guardrails (scope-agentctl.mjs; ends with the agent under systemd units).
   await scopeAgentctl({ call, until, prove, log, fail, sleep, admin, approver, dev, API, ADMIN, OUT, waitCommand, device, commands });
