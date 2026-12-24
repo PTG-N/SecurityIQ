@@ -169,7 +169,7 @@ model; four roles are new (`ADMINISTRATOR`, `ANALYST`, `RESPONSE_APPROVER`,
 | Administrator | `ADMINISTRATOR` (new) | Users and roles, configuration, integrations, agent policy publishing, agent rollout, enrolment tokens, device revoke, API tokens, read and verify the audit log | Issue, approve or execute response actions; approve rules, policies or exceptions; edit device data |
 | Analyst | `ANALYST` (new) | Everything a viewer can, cases, dispositions, propose and **execute** response actions, live queries, malware scans, low-risk agent commands | Approve (no role holds both `response:approve` and `response:execute`); forensic collection (incident response, `ENDPOINT_SECURITY`); policy, users, audit log |
 | Analyst who approves ("a second analyst", B.2) | `RESPONSE_APPROVER` (new, app role `SecurityIQ.ResponseApprover`) | Approve another person's high-impact action (`response:approve`) and read the context | Execute; approve their own proposal (the approval checks identity) |
-| IT operator | `IT_OPERATIONS` (existing) | Device inventory and data edits, agent rollout, view-only remote assistance, response execution of approved actions | Approve; audit log |
+| IT operator | `IT_OPERATIONS` (existing) | Device inventory and data edits, agent rollout, view-only remote assistance, response execution of approved actions, BitLocker recovery-key requests and the one view after a second person approved (`bitlocker:recover`, decision 17) | Approve; audit log |
 | Auditor | `COMPLIANCE_AUDIT` (existing) | Read everything evidential, **read and verify the audit chain**, reports | Change anything |
 | Viewer | `VIEWER` (new) | Devices, alerts, cases, response history, policies, compliance, reports (read) | Change anything; the audit log (B.2: auditors and administrators only) |
 
@@ -183,6 +183,12 @@ roles); they still cannot approve their own proposal, because
 The existing roles (SOC analyst, endpoint security, CISO, detection
 engineer, business owner, …) stay available as mapping targets, so the
 compendium personas keep working.
+
+`bitlocker:recover` (decision 17, `BITLOCKER-RANSOMWARE.md` 2.5) is held
+by `IT_OPERATIONS` and `ENDPOINT_SECURITY` only, never with
+`response:approve` (`bitlocker-rbac.spec.ts`): a recovery password is shown
+once to the requester after another person approved, with a reason, a rate
+limit and an audit record.
 
 ### 5.2 `rule:approve` (open gap from the soc lane)
 

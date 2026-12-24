@@ -119,7 +119,15 @@ export type Capability =
    * Create and revoke scoped, expiring API tokens for automation (lane idp,
    * docs/agent/IDENTITY.md section 6). Administrators only.
    */
-  | 'api_token:manage';
+  | 'api_token:manage'
+  /**
+   * Request and, after a different person with `response:approve`
+   * approved, view once a device's escrowed BitLocker recovery password
+   * (decision 17, SME MGT-02.1; docs/agent/BITLOCKER-RANSOMWARE.md 2.5).
+   * Needs a reason; rate-limited; every view audited. Never held with
+   * `response:approve`.
+   */
+  | 'bitlocker:recover';
 
 export const ROLE_LABELS: Record<string, string> = {
   SOC_ANALYST: 'SOC Analyst',
@@ -165,6 +173,8 @@ export const ROLE_CAPABILITIES: Record<string, Capability[]> = {
     'scan:execute',
     // Remote assistance, view only (decision 14, batch D2).
     'assist:request',
+    // BitLocker recovery with a second person's approval (decision 17).
+    'bitlocker:recover',
   ],
   IDENTITY_TEAM: [
     'endpoint:read', 'behavior:read', 'agent:read', 'risk:read', 'case:read',
@@ -182,6 +192,8 @@ export const ROLE_CAPABILITIES: Record<string, Capability[]> = {
     'endpoint:agent_manage',
     // The help desk: view-only remote assistance (decision 14, batch D2).
     'assist:request',
+    // The help desk unlocks laptops: BitLocker recovery, two people (decision 17).
+    'bitlocker:recover',
   ],
 
   // ── Strategic / approval ─────────────────────────────────────────────────
