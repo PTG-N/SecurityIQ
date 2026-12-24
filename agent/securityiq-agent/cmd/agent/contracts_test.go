@@ -17,6 +17,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/access"
 	"github.com/securityiq/agent/internal/modules/appcontrol"
 	"github.com/securityiq/agent/internal/modules/assist"
+	"github.com/securityiq/agent/internal/modules/bitlocker"
 	"github.com/securityiq/agent/internal/modules/collect"
 	cfgmod "github.com/securityiq/agent/internal/modules/config"
 	"github.com/securityiq/agent/internal/modules/devicecontrol"
@@ -123,6 +124,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"dlp":           dlp.Config{},
 		"assist":        assist.Config{},
 		"appcontrol":    appcontrol.Config{},
+		"bitlocker":     bitlocker.Policy{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
@@ -214,6 +216,10 @@ var commandSupport = map[command.Type]struct {
 	// Decision 17 (SME EPP-01): Windows App Control only (APP-CONTROL.md 4).
 	command.ApplyAppControlPolicy:  {"appcontrol", windowsOnly},
 	command.RemoveAppControlPolicy: {"appcontrol", windowsOnly},
+	// Decision 17 (SME MGT-02.1): BitLocker only (BITLOCKER-RANSOMWARE.md 2).
+	command.EscrowBitLockerKey: {"bitlocker", windowsOnly},
+	command.RotateBitLockerKey: {"bitlocker", windowsOnly},
+	command.EnableBitLocker:    {"bitlocker", windowsOnly},
 }
 
 var (

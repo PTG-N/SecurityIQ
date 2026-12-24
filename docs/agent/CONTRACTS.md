@@ -450,6 +450,8 @@ and fails if a key is missing from the table of its section below.
 | `assist` | rassist lane | **refused** | `rassist-contracts.md` |
 | `agentctl` | agentctl lane | **refused** | `AGENT-CONTROL-GUARDRAILS.md` |
 | `appcontrol` | appctl lane | **refused** | `APP-CONTROL.md` |
+| `bitlocker` | bitransom lane | **refused** | `BITLOCKER-RANSOMWARE.md` |
+| `ransomguard` | bitransom lane | **refused** | `BITLOCKER-RANSOMWARE.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
