@@ -232,10 +232,12 @@ No decision-gate approval at the agent; the server requires a second
 person for enforce mode and for rollouts above N devices (section 6). The
 generic command route refuses both: they are issued only by a rollout.
 
-The device changes only in: the two handlers, the start-up check that
-re-applies what a command applied (only if Windows lost it, e.g. a
-restored image), and the guardrail suspension (5.5). Removing a policy
-also deletes the module's records, so start-up never re-applies it.
+The device changes only in: the two handlers (including the rollback
+that is part of an apply) and the guardrail suspension (5.5). Nothing is
+re-applied at start: if Windows lost the policy (break-glass, a restored
+image, a local administrator), the module reports `app_control_status`
+`lost`, drops its record and waits for a new command (checked at start and
+every 5 minutes).
 
 ### 5.3 Apply
 
@@ -318,8 +320,10 @@ of SecurityIQ's two IDs (another policy's audits are not ours to report):
 | 3076 | Audit: would have been blocked | `app_control_event`, `response_status: detected`, severity `low` |
 | 3077 | Enforce: blocked | `app_control_event`, `response_status: blocked`, severity `medium` |
 | 3089 | Signature details for a 3076/3077 (correlated by `ActivityID`) | merged into that event's `raw_event.signers` (publisher CN, issuer CN, issuer TBS hash) |
-| 3033, 3034 | Image not loaded / would not load (signing level) | `app_control_event` with `raw_event.reason: signing_level` |
 | 3099 | Policy activated | `app_control_status` `activated` |
+
+3033/3034 (signing-level failures) carry no policy ID and are not
+collected in this version.
 
 `app_control_event` (new, schema 2.11.0) requires `file.file_path`:
 `file.file_path` (the blocked file, converted from the NT device path),
@@ -332,11 +336,14 @@ not the file hash), `process` (the requesting process path and name), and
 
 `app_control_status` (new) has `raw_event.state` one of `applied`,
 `refused`, `failed`, `rolled_back`, `removed`, `suspended`, `resumed`,
-`activated`, `lost` (a policy we applied is no longer active), with
+`activated`, `lost` (a policy we applied is no longer active),
+`rate_limited` (summary of events over the cap), with
 `policy_sha256`, `mode`, `method`, `restart_required`, `reason`.
 
-Rate limit: `event_rate_per_minute`; the guard sees every block event for
-the breaker before the limit drops any (a summary event carries the count).
+Rate limit: `event_rate_per_minute` (default 120); events over it are
+counted into one `rate_limited` summary per minute. The default is above
+the breaker's default threshold (60 blocks a minute), so the breaker trips
+before the cap drops block events; keep it that way when changing either.
 
 ## 6. Server
 
@@ -346,16 +353,22 @@ change audited (`app_control.*`).
 
 | Route | What |
 | --- | --- |
-| `GET /api/v1/agent-control/app-control/policies` | Policies with rule counts and the compiled hash |
-| `PUT /api/v1/agent-control/app-control/policies/:key` | Save typed policy (validated, compiled, version bumped on change) |
-| `GET /api/v1/agent-control/app-control/policies/:key/compiled` | The compiled base and supplemental XML (read-only preview) |
-| `GET /api/v1/agent-control/app-control/rollouts` | Rollouts |
-| `POST /api/v1/agent-control/app-control/rollouts` | Request apply/remove for a group |
-| `POST /api/v1/agent-control/app-control/rollouts/:id/approve` / `reject` | Second person |
-| `GET /api/v1/agent-control/app-control/devices` | Per-device status: module health, last `app_control_status`, counts of audits and blocks in 24 h |
-| `GET /api/v1/agent-control/app-control/events` | `app_control_event` list (filter: device, mode `audit`/`enforce`, since) |
-| `GET /api/v1/agent-control/app-control/suggestions` | Proposed allow rules from audit events (below) |
-| `POST /api/v1/agent-control/app-control/policies/:key/suggestions/accept` | Add the chosen suggestions as allow rules (new policy version, audited) |
+All under `/api/v1/agent-control/admin/app-control` (next to the host
+firewall's `admin/firewall`); reads need `endpoint:read`.
+
+| Route | What |
+| --- | --- |
+| `GET policies`, `GET policies/:key` | Policies with mode, rule counts and the compiled hash |
+| `PUT policies/:key` | Save typed policy (validated, compiled, version bumped; `config:write`) |
+| `GET policies/:key/compiled` | The compiled base and supplemental XML (read-only preview) |
+| `GET rollouts` | Rollouts |
+| `POST rollouts` | Request apply/remove for a group (`config:write`) |
+| `POST rollouts/:id/approve`, `reject` | Second person (`response:approve`, never the requester) |
+| `POST rollouts/:id/dispatch` | Re-issue to devices not in sync (`config:write`) |
+| `GET devices` | Per-device status: module health, last `app_control_status`, counts of audits and blocks in 24 h |
+| `GET events` | `app_control_event` list (filter: device, mode `audit`/`enforce`, since hours) |
+| `GET suggestions` | Proposed allow rules from audit events (below) |
+| `POST policies/:key/suggestions/accept` | Add the chosen suggestions as allow rules (new policy version, audited; `config:write`) |
 
 **Two-person rule:** a rollout needs a different person's approval when it
 applies an **enforce** policy (any number of devices) or reaches more than
@@ -433,18 +446,21 @@ needs, an administrator at the device:
    break-glass in the agent kit). It removes exactly the two SecurityIQ
    policy IDs: `CiTool --remove-policy {ID} -json` where CiTool exists,
    otherwise deletes `C:\Windows\System32\CodeIntegrity\CiPolicies\Active\{ID}.cip`
-   for the two IDs only, then asks for a restart. It also writes a marker
-   the agent reports as `app_control_status` `lost` at its next start, and
-   the agent does not re-apply until a new command (the record is
-   dropped).
+   for the two IDs only, and says whether a restart is needed. It leaves a
+   record in `C:\ProgramData\SecurityIQ\appcontrol-breakglass.json`, a
+   log under `C:\Windows\Logs\SecurityIQ\` and an Application log event
+   (9111/9112/9113). The agent notices its policy is gone, reports
+   `app_control_status` `lost` and does not re-apply until a new command.
 2. If Windows itself does not boot (should not happen: kernel mode is not
    restricted and `Enabled:Boot Audit On Failure` drops to audit on a
    boot-critical failure), the `Enabled:Advanced Boot Options Menu` option
    lets the administrator reach the recovery environment and delete the
    same two files from `\Windows\System32\CodeIntegrity\CiPolicies\Active\`.
 
-The script is idempotent, touches nothing else, and is documented in
-`DEPLOY-INTERNAL.md`. Running it is reported, not prevented.
+The script (`scripts/windows/release-app-control-breakglass.ps1`, copied
+into the local-pilot agent kit) is idempotent, touches nothing else, and is
+referenced in `DEPLOY-INTERNAL.md` section 7. Running it is reported, not
+prevented.
 
 ## 9. Tests
 

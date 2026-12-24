@@ -114,6 +114,10 @@ jobs:
       - name: agent control - service DACL, recovery actions, watchdog restart and uninstall token on this disposable runner (lane agentctl)
         env: { SIQ_WINDOWS_SERVICE_TESTS: "1" }
         run: go test -count=1 -v -run 'TestWindowsServiceHardeningAndWatchdog|TestAuthorizeUninstallCLI' ./cmd/agent/
+      - name: App Control - real audit, enforce (blocked program, Microsoft-signed runs), hash allow and removal on this disposable runner (decision 17, SME EPP-01)
+        # Last Windows step: while enforcing, unsigned binaries are blocked, so it runs alone.
+        env: { SIQ_APPCTL_RUNNER_TEST: "1" }
+        run: go test -count=1 -v -run 'TestAppControlOnDisposableRunner' ./internal/modules/appcontrol/
 
   windows-scripts:
     # The Windows scripts we ship must parse under Windows PowerShell 5.1,
