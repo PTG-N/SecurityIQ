@@ -103,7 +103,11 @@ function stringList(v: unknown, what: string, max: number, check: (s: string) =>
   });
 }
 
-export interface AppInput { app_key: string; name: string; hosts: string[]; ports: string[]; gateways: string[]; enabled: boolean }
+export interface AppInput {
+  app_key: string; name: string; hosts: string[]; ports: string[]; gateways: string[]; enabled: boolean;
+  /** gateway (direct mode) or broker (zero-trust access without VPN, ZTA-BROKER.md). */
+  route: 'gateway' | 'broker';
+}
 
 export function parseAppInput(body: unknown): AppInput {
   if (!isObj(body)) throw new AccessInputError('body must be an object');
@@ -115,7 +119,10 @@ export function parseAppInput(body: unknown): AppInput {
   if (!hosts.length) throw new AccessInputError('hosts: at least one');
   if (!ports.length) throw new AccessInputError('ports: at least one');
   const gateways = stringList(body.gateways, 'gateways', 16, (g) => (ID_RE.test(g) ? null : `"${g}" is not a gateway id`));
-  return { app_key: key, name, hosts, ports, gateways, enabled: body.enabled !== false };
+  const route = body.route === undefined || body.route === null || body.route === '' ? 'gateway' : body.route;
+  if (route !== 'gateway' && route !== 'broker') throw new AccessInputError('route must be gateway or broker');
+  if (route === 'broker' && gateways.length) throw new AccessInputError('an app routed through the broker names no gateways');
+  return { app_key: key, name, hosts, ports, gateways, enabled: body.enabled !== false, route };
 }
 
 export interface RuleRequire {
@@ -222,7 +229,7 @@ export function registrationCodeMatches(code: unknown, hash: string | null | und
 
 // ── Document ───────────────────────────────────────────────────────────────
 
-export interface AppRow { app_key: string; name: string; hosts: string[]; ports: string[]; gateways: string[] }
+export interface AppRow { app_key: string; name: string; hosts: string[]; ports: string[]; gateways: string[]; route?: string | null }
 export interface RuleRow {
   rule_key: string; app_key: string; priority: number; action: string; device_groups: string[]; users: string[];
   require: RuleRequire | null; idp_users?: string[] | null; idp_groups?: string[] | null;
@@ -355,18 +362,31 @@ export interface SectionOptions { http_listen?: string; socks_listen?: string; p
  * app (restricted to registered gateways). Options are checked as the
  * agent would (loopback listeners, PAC terms).
  */
-export function agentAccessSection(gateways: GatewayRow[], apps: AppRow[], opts: SectionOptions = {}): Record<string, unknown> {
+export function agentAccessSection(gateways: GatewayRow[], apps: AppRow[], opts: SectionOptions = {},
+  brokers: Array<{ id: string; kind: string; address: string; server_name: string; certificate_pem: string | null }> = []): Record<string, unknown> {
   const gws = gateways.filter((g) => g.enabled && g.device_id && g.certificate_pem);
   const known = new Set(gws.map((g) => g.gateway_key));
+  const brokerIds = brokers.map((b) => b.id).filter((id) => !known.has(id));
+  const direct = apps.filter((a) => (a.route ?? 'gateway') !== 'broker');
+  const viaBroker = apps.filter((a) => a.route === 'broker');
   const section: Record<string, unknown> = {
     enabled: true,
-    gateways: gws.map((g) => ({ id: g.gateway_key, address: g.address, server_name: g.server_name, certificate_pem: g.certificate_pem })),
+    gateways: [
+      ...gws.map((g) => ({ id: g.gateway_key, address: g.address, server_name: g.server_name, certificate_pem: g.certificate_pem })),
+      // Decision 17 item 6: access brokers are gateway entries of kind broker.
+      ...brokers.filter((b) => brokerIds.includes(b.id)),
+    ],
     // The agent refuses apps without any gateway, so none are sent then.
-    apps: gws.length === 0 ? [] : apps.flatMap((a) => {
-      const bound = (a.gateways ?? []).filter((g) => known.has(g));
-      if ((a.gateways ?? []).length > 0 && bound.length === 0) return []; // bound only to unregistered gateways
-      return [{ id: a.app_key, name: a.name, hosts: a.hosts, ports: a.ports, ...(bound.length ? { gateways: bound } : {}) }];
-    }),
+    apps: [
+      ...(gws.length === 0 ? [] : direct.flatMap((a) => {
+        const bound = (a.gateways ?? []).filter((g) => known.has(g));
+        if ((a.gateways ?? []).length > 0 && bound.length === 0) return []; // bound only to unregistered gateways
+        // Unbound apps name the gateways explicitly once brokers are listed, so they are never tried at a broker.
+        const via = bound.length ? bound : brokerIds.length ? [...known] : [];
+        return [{ id: a.app_key, name: a.name, hosts: a.hosts, ports: a.ports, ...(via.length ? { gateways: via } : {}) }];
+      })),
+      ...(brokerIds.length === 0 ? [] : viaBroker.map((a) => ({ id: a.app_key, name: a.name, hosts: a.hosts, ports: a.ports, gateways: brokerIds }))),
+    ],
   };
   for (const k of ['http_listen', 'socks_listen'] as const) {
     if (opts[k] !== undefined) {

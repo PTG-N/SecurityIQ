@@ -242,6 +242,8 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Decision 17 (lane appctl): App Control commands, tables and the app_control kill switch.
   { name: '1736101900000-AgentAppControlCommands', marker: checkMentions('agent_command', 'APPLY_APP_CONTROL_POLICY') },
   { name: '1736101900100-AppControl', marker: `to_regclass('public.app_control_policy') IS NOT NULL AND to_regclass('public.app_control_rollout') IS NOT NULL` },
+  // Decision 17 item 6 (lane zta): access brokers, app connectors, access_app.route.
+  { name: '1736102900000-AccessBrokerConnector', marker: `to_regclass('public.access_broker') IS NOT NULL AND to_regclass('public.access_connector_app') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

@@ -44,20 +44,21 @@ export const DEVICE_STATES_SQL = `
    LIMIT 20000`;
 
 export const LIST_APPS_SQL = `
-  SELECT app_key, name, hosts, ports, gateways, enabled, created_by, created_at, updated_at
+  SELECT app_key, name, hosts, ports, gateways, route, enabled, created_by, created_at, updated_at
     FROM access_app WHERE tenant_id = $1 ORDER BY app_key`;
 
 export const ENABLED_APPS_SQL = `
-  SELECT app_key, name, hosts, ports, gateways FROM access_app WHERE tenant_id = $1 AND enabled ORDER BY app_key`;
+  SELECT app_key, name, hosts, ports, gateways, route FROM access_app WHERE tenant_id = $1 AND enabled ORDER BY app_key`;
 
-/** $1 tenant, $2 key, $3 name, $4 hosts, $5 ports, $6 gateways, $7 enabled, $8 actor. */
+/** $1 tenant, $2 key, $3 name, $4 hosts, $5 ports, $6 gateways, $7 enabled, $8 actor,
+ *  $9 route (gateway | broker; decision 17 item 6, ZTA-BROKER.md). */
 export const UPSERT_APP_SQL = `
-  INSERT INTO access_app (tenant_id, app_key, name, hosts, ports, gateways, enabled, created_by)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  INSERT INTO access_app (tenant_id, app_key, name, hosts, ports, gateways, enabled, created_by, route)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
   ON CONFLICT (tenant_id, app_key) DO UPDATE
      SET name = EXCLUDED.name, hosts = EXCLUDED.hosts, ports = EXCLUDED.ports, gateways = EXCLUDED.gateways,
-         enabled = EXCLUDED.enabled, updated_at = now()
-  RETURNING app_key, name, hosts, ports, gateways, enabled, created_at, updated_at`;
+         enabled = EXCLUDED.enabled, route = EXCLUDED.route, updated_at = now()
+  RETURNING app_key, name, hosts, ports, gateways, route, enabled, created_at, updated_at`;
 
 export const DELETE_APP_SQL = `DELETE FROM access_app WHERE tenant_id = $1 AND app_key = $2 RETURNING app_key`;
 

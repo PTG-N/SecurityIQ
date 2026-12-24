@@ -38,6 +38,8 @@ import { AgentKeyResignService } from './agent-key-resign.service';
 import { DeviceCaService } from './keys/device-ca.service';
 import { AccessAdminController, AccessGatewayController } from './access/access.controller';
 import { AccessService } from './access/access.service';
+import { ZtaAdminController, ZtaDeviceController } from './access/zta.controller';
+import { ZtaService } from './access/zta.service';
 import { ConfigAdminController } from './config/config.controller';
 import { ConfigEnforcementService } from './config/config.service';
 import { AssistController, AssistRelayController } from './assist/assist.controller';
@@ -73,6 +75,8 @@ import { ExperienceService } from './experience/experience.service';
   // Access*: private access and web filtering (decision 14, access/).
   // DeviceControl*: device control (decision 14 F1, device-control/); FirewallAdminController: host firewall (batch F2, firewall/).
   controllers: [AgentControlController, AgentControlAdminController, AgentFleetController, AccessAdminController, AccessGatewayController,
+    // Zero-trust access without VPN: access brokers and app connectors (decision 17 item 6, access/zta*).
+    ZtaAdminController, ZtaDeviceController,
     DeviceControlController, FirewallAdminController,
     // Configuration enforcement (decision 14, batch F3, config/).
     ConfigAdminController,
@@ -107,6 +111,7 @@ import { ExperienceService } from './experience/experience.service';
     SerialisedAuditService,
     { provide: AuditService, useExisting: SerialisedAuditService },
     AccessService,
+    ZtaService,
     DeviceControlService,
     ConfigEnforcementService,
     AssistService,

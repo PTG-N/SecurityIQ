@@ -50,7 +50,7 @@ describe('app, rule and gateway input', () => {
 
   it('parses an app and refuses bad ones', () => {
     expect(parseAppInput({ app_key: 'wiki', hosts: ['wiki.corp.test'], ports: [443] })).toEqual({
-      app_key: 'wiki', name: 'wiki', hosts: ['wiki.corp.test'], ports: ['443'], gateways: [], enabled: true,
+      app_key: 'wiki', name: 'wiki', hosts: ['wiki.corp.test'], ports: ['443'], gateways: [], enabled: true, route: 'gateway',
     });
     expect(() => parseAppInput({ app_key: 'Wiki', hosts: ['a.test'], ports: [1] })).toThrow(AccessInputError);
     expect(() => parseAppInput({ app_key: 'w', hosts: [], ports: [1] })).toThrow(/hosts/);

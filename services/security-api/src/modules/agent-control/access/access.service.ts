@@ -21,6 +21,8 @@ import {
   RuleRow, SectionOptions, accessPolicySigningBytes, agentAccessSection, buildAccessDocument, newRegistrationCode,
   parseAppInput, parseGatewayInput, parseRuleInput, registrationCodeMatches, ruleNeedsV2,
 } from './access-wire';
+import { LIST_BROKERS_SQL } from './zta-sql';
+import { agentBrokerEntries } from './zta-wire';
 
 function badRequest<T>(fn: () => T): T {
   try {
@@ -59,7 +61,7 @@ export class AccessService {
 
   async upsertApp(m: EntityManager, tenantId: string, actor: string, body: unknown) {
     const a = badRequest(() => parseAppInput(body));
-    const [row] = returningRows(await m.query(UPSERT_APP_SQL, [tenantId, a.app_key, a.name, a.hosts, a.ports, a.gateways, a.enabled, actor]));
+    const [row] = returningRows(await m.query(UPSERT_APP_SQL, [tenantId, a.app_key, a.name, a.hosts, a.ports, a.gateways, a.enabled, actor, a.route]));
     await this.audit.append(m, { tenantId, actor, action: 'access.app_saved', targetType: 'access_app', targetId: a.app_key, payload: a });
     return row;
   }
@@ -147,7 +149,9 @@ export class AccessService {
   async agentSection(m: EntityManager, tenantId: string, opts: SectionOptions = {}) {
     const gateways: GatewayRow[] = (await m.query(LIST_GATEWAYS_SQL, [tenantId])) ?? [];
     const apps: AppRow[] = (await m.query(ENABLED_APPS_SQL, [tenantId])) ?? [];
-    return badRequest(() => agentAccessSection(gateways, apps, opts));
+    // Decision 17 item 6: registered access brokers (kind broker) for apps routed through them.
+    const brokers = agentBrokerEntries((await m.query(LIST_BROKERS_SQL, [tenantId])) ?? []);
+    return badRequest(() => agentAccessSection(gateways, apps, opts, brokers));
   }
 
   /**
@@ -238,7 +242,8 @@ export class AccessService {
       const [g] = (await m.query(GATEWAY_FOR_DEVICE_SQL, [device.tenantId, key, device.deviceId])) ?? [];
       if (!g) throw new ForbiddenException('This device is not that gateway.');
       if (!g.enabled) throw new ForbiddenException('This gateway is disabled.');
-      const apps: AppRow[] = (await m.query(ENABLED_APPS_SQL, [device.tenantId])) ?? [];
+      // Apps routed through the access broker are not served by gateways (ZTA-BROKER.md).
+      const apps: AppRow[] = ((await m.query(ENABLED_APPS_SQL, [device.tenantId])) ?? []).filter((a: AppRow) => a.route !== 'broker');
       const rules: RuleRow[] = (await m.query(ENABLED_RULES_SQL, [device.tenantId])) ?? [];
       const devices = (await m.query(DEVICE_STATES_SQL, [device.tenantId])) ?? [];
       // Lane idp: live access tickets, listed only when a rule needs the IdP user (format v2).
