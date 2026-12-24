@@ -26,6 +26,9 @@ var (
 	_ module.GatewayDialer         = (*Runtime)(nil)
 	_ module.IsolationView         = (*Runtime)(nil)
 	_ module.UserSignIn            = (*Runtime)(nil)
+	_ module.KeyEscrow             = (*Runtime)(nil)
+	_ module.LocalTerminate        = (*Runtime)(nil)
+	_ module.LocalIsolate          = (*Runtime)(nil)
 )
 
 // Artefact is a pushed artefact the test pretends the agent has verified.
@@ -66,6 +69,15 @@ type Runtime struct {
 	// SignIn serves module.UserSignIn (a fake control plane). Nil returns
 	// module.ErrNoUserSignIn, as the real runtime does before enrolment.
 	SignIn module.UserSignIn
+	// Escrow serves module.KeyEscrow (a fake control plane that opens the
+	// sealed message with the test escrow key). Nil returns
+	// module.ErrNoKeyEscrow, as the real runtime does before enrolment.
+	Escrow func(ctx context.Context, req module.EscrowRequest) (module.EscrowAck, error)
+	// Terminator and Isolator serve module.LocalTerminate and
+	// module.LocalIsolate (a started respond module or a fake). Nil returns
+	// module.ErrNoTerminate / module.ErrNoIsolate.
+	Terminator module.TerminateProvider
+	Isolator   module.IsolateProvider
 	// isolation is served by CurrentIsolation; set it with SetIsolation.
 	isolation *module.IsolationStatus
 	mu        sync.Mutex
@@ -103,6 +115,42 @@ func (r *Runtime) QuarantineDetected(ctx context.Context, path, sha256 string, d
 		return "", errors.New("moduletest: quarantine provider returned no id")
 	}
 	return id, err
+}
+
+// EscrowRecoveryKey implements module.KeyEscrow through Escrow.
+func (r *Runtime) EscrowRecoveryKey(ctx context.Context, req module.EscrowRequest) (module.EscrowAck, error) {
+	if r.Escrow == nil {
+		return module.EscrowAck{}, module.ErrNoKeyEscrow
+	}
+	return r.Escrow(ctx, req)
+}
+
+// TerminateTreeDetected implements module.LocalTerminate like the real
+// runtime: module stamped, request validated, forwarded to Terminator.
+func (r *Runtime) TerminateTreeDetected(ctx context.Context, root module.ProcessRef, d module.Detection) ([]module.TreeKill, error) {
+	if r.Terminator == nil {
+		return nil, module.ErrNoTerminate
+	}
+	d.Module = r.ModuleName()
+	if err := d.ValidateAction(); err != nil {
+		return nil, err
+	}
+	if root.PID <= 4 || root.Path == "" {
+		return nil, errors.New("refused: the tree root needs a user-space pid and its image path")
+	}
+	return r.Terminator.TerminateTreeDetected(ctx, root, d)
+}
+
+// IsolateDetected implements module.LocalIsolate through Isolator.
+func (r *Runtime) IsolateDetected(ctx context.Context, d module.Detection) error {
+	if r.Isolator == nil {
+		return module.ErrNoIsolate
+	}
+	d.Module = r.ModuleName()
+	if err := d.ValidateAction(); err != nil {
+		return err
+	}
+	return r.Isolator.IsolateDetected(ctx, d)
 }
 
 // CompleteCommand records late results so tests can assert on them.

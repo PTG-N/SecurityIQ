@@ -134,6 +134,16 @@ type Host struct {
 	// in production; module.LocalQuarantine, decision 10). Unset means
 	// modules are refused.
 	Quarantine func(ctx context.Context, caller, path, sha256 string, d module.Detection) (string, error)
+	// Escrow, when set, sends a sealed BitLocker recovery password over the
+	// control-plane channel (module.KeyEscrow, decision 17). Unset means
+	// modules are refused.
+	Escrow func(ctx context.Context, req module.EscrowRequest) (module.EscrowAck, error)
+	// Terminate and Isolate, when set, route an automatic tree termination
+	// or isolation from the named module (module.LocalTerminate,
+	// module.LocalIsolate, decision 17; Registry routes in production,
+	// behind the guard). Unset means modules are refused.
+	Terminate func(ctx context.Context, caller string, root module.ProcessRef, d module.Detection) ([]module.TreeKill, error)
+	Isolate   func(ctx context.Context, caller string, d module.Detection) error
 	// Gateways, when set, dials an access gateway with the device
 	// certificate (module.GatewayDialer, decision 14). Unset means modules
 	// are refused.
@@ -182,7 +192,35 @@ var (
 	_ module.GatewayDialer         = (*moduleRuntime)(nil)
 	_ module.IsolationView         = (*moduleRuntime)(nil)
 	_ module.UserSignIn            = (*moduleRuntime)(nil)
+	_ module.KeyEscrow             = (*moduleRuntime)(nil)
+	_ module.LocalTerminate        = (*moduleRuntime)(nil)
+	_ module.LocalIsolate          = (*moduleRuntime)(nil)
 )
+
+// EscrowRecoveryKey implements module.KeyEscrow; fails closed without a route.
+func (r *moduleRuntime) EscrowRecoveryKey(ctx context.Context, req module.EscrowRequest) (module.EscrowAck, error) {
+	if r.host.Escrow == nil {
+		return module.EscrowAck{}, module.ErrNoKeyEscrow
+	}
+	return r.host.Escrow(ctx, req)
+}
+
+// TerminateTreeDetected implements module.LocalTerminate; the caller is
+// always this runtime's module.
+func (r *moduleRuntime) TerminateTreeDetected(ctx context.Context, root module.ProcessRef, d module.Detection) ([]module.TreeKill, error) {
+	if r.host.Terminate == nil {
+		return nil, module.ErrNoTerminate
+	}
+	return r.host.Terminate(ctx, r.name, root, d)
+}
+
+// IsolateDetected implements module.LocalIsolate.
+func (r *moduleRuntime) IsolateDetected(ctx context.Context, d module.Detection) error {
+	if r.host.Isolate == nil {
+		return module.ErrNoIsolate
+	}
+	return r.host.Isolate(ctx, r.name, d)
+}
 
 // StartUserSignIn implements module.UserSignIn; it fails closed when the
 // agent has no sign-in route.

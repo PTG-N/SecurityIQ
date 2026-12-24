@@ -25,6 +25,9 @@ type Registry struct {
 	watchers map[events.Type][]string
 	// quarantiner is the module implementing QuarantineProvider, if any.
 	quarantiner string
+	// terminator and isolator implement TerminateProvider and
+	// IsolateProvider (decision 17, respond), if any.
+	terminator, isolator string
 	log         *log.Logger
 	// disabled holds modules turned off by policy (agentctl.modules):
 	// StartAll skips them and they report Disabled.
@@ -150,6 +153,18 @@ func (r *Registry) Register(m Module) error {
 		}
 		r.quarantiner = name
 	}
+	if _, ok := m.(TerminateProvider); ok {
+		if r.terminator != "" {
+			return fmt.Errorf("process termination is provided by both %q and %q", r.terminator, name)
+		}
+		r.terminator = name
+	}
+	if _, ok := m.(IsolateProvider); ok {
+		if r.isolator != "" {
+			return fmt.Errorf("isolation is provided by both %q and %q", r.isolator, name)
+		}
+		r.isolator = name
+	}
 	r.modules[name] = m
 	r.order = append(r.order, name)
 	return nil
@@ -191,6 +206,63 @@ func (r *Registry) QuarantineDetected(ctx context.Context, caller, path, sha256 
 		return "", errors.New("quarantine provider returned no id")
 	}
 	return id, nil
+}
+
+// TerminateTreeDetected routes an automatic tree termination
+// (module.LocalTerminate) from module caller to the registered
+// TerminateProvider, like QuarantineDetected: the caller is stamped as the
+// detecting module and everything fails closed.
+func (r *Registry) TerminateTreeDetected(ctx context.Context, caller string, root ProcessRef, d Detection) ([]TreeKill, error) {
+	r.mu.RLock()
+	owner := r.terminator
+	r.mu.RUnlock()
+	if owner == "" {
+		return nil, ErrNoTerminate
+	}
+	if caller == "" || caller == owner {
+		return nil, errors.New("refused: automatic termination must be requested by a detecting module")
+	}
+	d.Module = caller
+	if err := d.ValidateAction(); err != nil {
+		return nil, err
+	}
+	if root.PID <= 4 || root.Path == "" {
+		return nil, errors.New("refused: the tree root needs a user-space pid and its image path")
+	}
+	if st := r.statusOf(owner); st == Failed || st == Unsupported || st == Disabled {
+		return nil, fmt.Errorf("%w (module %s is %s)", ErrNoTerminate, owner, st)
+	}
+	p := r.get(owner).(TerminateProvider)
+	var out []TreeKill
+	err := r.guard(owner, func() error {
+		var e error
+		out, e = p.TerminateTreeDetected(ctx, root, d)
+		return e
+	})
+	return out, err
+}
+
+// IsolateDetected routes an automatic isolation (module.LocalIsolate) from
+// module caller to the registered IsolateProvider; fails closed.
+func (r *Registry) IsolateDetected(ctx context.Context, caller string, d Detection) error {
+	r.mu.RLock()
+	owner := r.isolator
+	r.mu.RUnlock()
+	if owner == "" {
+		return ErrNoIsolate
+	}
+	if caller == "" || caller == owner {
+		return errors.New("refused: automatic isolation must be requested by a detecting module")
+	}
+	d.Module = caller
+	if err := d.ValidateAction(); err != nil {
+		return err
+	}
+	if st := r.statusOf(owner); st == Failed || st == Unsupported || st == Disabled {
+		return fmt.Errorf("%w (module %s is %s)", ErrNoIsolate, owner, st)
+	}
+	p := r.get(owner).(IsolateProvider)
+	return r.guard(owner, func() error { return p.IsolateDetected(ctx, d) })
 }
 
 // Notify fans a validated event out to the modules observing its type,

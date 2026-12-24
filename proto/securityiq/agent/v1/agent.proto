@@ -43,6 +43,11 @@ service AgentControl {
   // Downloads a signed artefact: agent binary, rule bundle, YARA set,
   // patch catalogue. The agent verifies the signature before use.
   rpc FetchArtifact(ArtifactRequest) returns (stream ArtifactChunk);
+
+  // Escrows one BitLocker recovery password, sealed to the control plane's
+  // escrow key (decision 17, SME MGT-02.1; BITLOCKER-RANSOMWARE.md 2.3).
+  // HTTP: POST api/v1/agent-control/bitlocker/escrow (WIRE.md).
+  rpc EscrowBitLockerKey(BitLockerEscrowRequest) returns (BitLockerEscrowAck);
 }
 
 // ── Enrolment ────────────────────────────────────────────────────────────
@@ -426,4 +431,30 @@ message UploadAck {
   uint32 accepted = 1;
   uint32 rejected = 2;
   repeated string rejection_reasons = 3;
+}
+
+// ── BitLocker key escrow (decision 17, SME MGT-02.1) ─────────────────────
+
+// One recovery password sealed with ECDH P-256 (ephemeral key) + HKDF-SHA256
+// + AES-256-GCM to the escrow public key from the signed `bitlocker` policy
+// section. The additional data binds device_id, command_id, volume,
+// protector_id and key_id (Go internal/escrow.AdditionalData), so the
+// message cannot be replayed for another device, command or protector.
+message BitLockerEscrowRequest {
+  string device_id = 1;
+  string command_id = 2;             // ESCROW_BITLOCKER_KEY, ROTATE_BITLOCKER_KEY or ENABLE_BITLOCKER
+  string volume = 3;                 // "C:"
+  string protector_id = 4;           // "{GUID}", upper case
+  string key_id = 5;                 // the section's escrow_key_id
+  bytes ephemeral_public_key = 6;    // uncompressed P-256 point, 65 bytes
+  bytes nonce = 7;                   // 12 bytes
+  bytes ciphertext = 8;              // AES-256-GCM of {"protector_id","recovery_password"}, tag appended
+}
+
+message BitLockerEscrowAck {
+  bool stored = 1;
+  string escrow_id = 2;
+  // HMAC-SHA256 with the message's MAC key over protector_id || 0x00 ||
+  // recovery_password: proves the stored value without echoing it.
+  bytes fingerprint = 3;
 }

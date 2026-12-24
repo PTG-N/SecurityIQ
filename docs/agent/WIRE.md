@@ -687,3 +687,31 @@ The ticket is sent to gateways on every tunnel stream in
 `X-Siq-Access-Ticket`; the gateway's signed access policy lists the
 SHA-256 of each live ticket under its device (`ZTNA-SWG-DESIGN.md` 3.2,
 format v2).
+
+## BitLocker key escrow (decision 17, lane bitransom)
+
+`docs/agent/BITLOCKER-RANSOMWARE.md` 2.3. One agent call, authenticated like
+every other (client certificate + request signature), JSON with base64
+`bytes` (proto `BitLockerEscrowRequest` / `BitLockerEscrowAck`):
+
+| Path (`/api/v1/agent-control/…`) | Request | Answer |
+| --- | --- | --- |
+| `bitlocker/escrow` | `{device_id, command_id, volume, protector_id, key_id, ephemeral_public_key, nonce, ciphertext}` | `{stored, escrow_id, fingerprint}` |
+
+The server refuses (`403`) a `device_id` other than the authenticated
+device's, a `command_id` that is not an open `ESCROW_BITLOCKER_KEY`,
+`ROTATE_BITLOCKER_KEY` or `ENABLE_BITLOCKER` of that device, an unknown
+`key_id`, and a message that does not open. The body is at most 8 KiB, is
+never logged, and never enters the event pipeline. The agent compares
+`fingerprint` with its own (`escrow.Fingerprint`) and treats a mismatch or
+`stored: false` as a failed escrow.
+
+Sealing: an ephemeral P-256 key; `ECDH(ephemeral, escrow key)`;
+`HKDF-SHA256(salt = ephemeral public key ‖ escrow public key (both
+uncompressed points), info = "securityiq-bitlocker-escrow/v1", 64 bytes)` →
+AES-256-GCM key (first 32) and MAC key (last 32); AES-256-GCM with a random
+12-byte nonce over the JSON `{"protector_id","recovery_password"}`;
+additional data = for each of `"securityiq-bitlocker-escrow/v1"`,
+`device_id`, `command_id`, `volume`, `protector_id`, `key_id`: a big-endian
+uint16 length then the bytes. `fingerprint = HMAC-SHA256(MAC key,
+protector_id ‖ 0x00 ‖ recovery_password)`.
