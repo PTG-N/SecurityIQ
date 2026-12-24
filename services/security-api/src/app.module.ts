@@ -42,6 +42,7 @@ import { DetectModule } from './modules/detect/detect.module';
 import { SocModule } from './modules/soc/soc.module';
 import { ThreatIntelModule } from './modules/threat-intel/threat-intel.module';
 import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
+import { EventStoreModule } from './modules/event-store/event-store.module';
 import { IdpModule } from './modules/idp/idp.module';
 import { IdentityPrincipalMiddleware } from './modules/idp/identity-principal.middleware';
 
@@ -66,6 +67,8 @@ import { IdentityPrincipalMiddleware } from './modules/idp/identity-principal.mi
     CommonModule,
     ScoringModule,
     IngestModule,
+    // Before every reader of agent events (docs/agent/EVENT-PIPELINE.md).
+    EventStoreModule,
     AgentControlModule,
     // Before IdentityModule: its api/v1/endpoints/:deviceId would otherwise
     // take endpoints/config-baselines and endpoints/firewall-status (decision 15, itops).

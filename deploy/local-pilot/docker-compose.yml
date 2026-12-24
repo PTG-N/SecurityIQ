@@ -21,6 +21,9 @@
 #   SIQ_API_PORT      8000   console -> API, bound to 127.0.0.1
 #   SIQ_WEB_PORT      3100   console, bound to 127.0.0.1
 #   SIQ_PROXY_PORT    8443   agents -> proxy, on every interface (VMs)
+#   SIQ_EVENT_STORE   pipeline (default: ingest service, NATS JetStream,
+#                     ClickHouse; docs/agent/EVENT-PIPELINE.md) or postgres
+#                     (everything in PostgreSQL, as before)
 #   SIQ_PILOT_SUBNET  172.30.231.0/24 and SIQ_PROXY_IP 172.30.231.10: the
 #                     proxy's fixed address, the only one the API trusts
 #                     X-Client-Cert-Sha256 from. Change both if the subnet
@@ -46,6 +49,8 @@ volumes:
   pgdata:
   api-data:
   gateway-data:
+  nats-data:
+  clickhouse-data:
 
 services:
   # One-shot: keys, CAs, passwords, proxy certificate, agent binaries.
@@ -90,6 +95,93 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # ── Event pipeline (decision 17, docs/agent/EVENT-PIPELINE.md) ─────────────
+  # One-shot: tokens, NATS configuration and ClickHouse users into
+  # .state/pipeline (generated here, never in the repository).
+  pipeline-init:
+    build:
+      context: ../../services/ingest
+    image: securityiq-local-pilot/ingest:latest
+    user: "0"
+    command: ["pilot-init", "-state", "/state"]
+    volumes:
+      - ./.state:/state
+    network_mode: none
+    depends_on:
+      local-pilot-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  nats:
+    image: nats:2.10-alpine
+    command: ["nats-server", "--config", "/etc/nats-siq/nats.conf"]
+    volumes:
+      - ./.state/pipeline/nats/nats.conf:/etc/nats-siq/nats.conf:ro
+      - nats-data:/data
+    networks: [pilot]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    depends_on:
+      pipeline-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+    volumes:
+      - ./clickhouse/siq-config.xml:/etc/clickhouse-server/config.d/siq-config.xml:ro
+      - ./.state/pipeline/clickhouse/users.xml:/etc/clickhouse-server/users.d/siq-users.xml:ro
+      - clickhouse-data:/var/lib/clickhouse
+    networks: [pilot]
+    mem_limit: 1g
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      pipeline-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Publish API for agent-control and the ClickHouse writer.
+  ingest:
+    image: securityiq-local-pilot/ingest:latest
+    command: ["serve"]
+    environment:
+      INGEST_LISTEN: ":8080"
+      INGEST_TOKEN_FILE: /run/siq/ingest-token
+      NATS_URL: nats://nats:4222
+      NATS_TOKEN_FILE: /run/siq/nats-token
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: siq_writer
+      CLICKHOUSE_PASSWORD_FILE: /run/siq/clickhouse-writer-password
+      STREAM_MAX_BYTES: "1073741824"
+      STREAM_MAX_AGE: 168h
+    volumes:
+      - ./.state/pipeline/ingest:/run/siq:ro
+    networks: [pilot]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/ingest", "healthcheck"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    depends_on:
+      nats:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    restart: unless-stopped
+
   # One-shot: migrations as the owner, application role password, seed,
   # the two local pilot users. Runs on every "up"; all steps are idempotent.
   migrate:
@@ -131,6 +223,13 @@ services:
       AI_MODE: rules
       WEB_ORIGIN: http://localhost:${SIQ_WEB_PORT:-3100},http://127.0.0.1:${SIQ_WEB_PORT:-3100}
       INGEST_V1_AGENT_REPORT_ENABLED: "false"
+      # Event pipeline (docs/agent/EVENT-PIPELINE.md); SIQ_EVENT_STORE=postgres for the old path.
+      AGENT_EVENT_STORE: ${SIQ_EVENT_STORE:-pipeline}
+      INGEST_URL: http://ingest:8080
+      INGEST_TOKEN_FILE: /state/pipeline-api/ingest-token
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: siq_reader
+      CLICKHOUSE_PASSWORD_FILE: /state/pipeline-api/clickhouse-reader-password
       # Agent control plane (docs/agent/DEPLOY-SERVER.md section 3)
       AGENT_COMMAND_KEY_PROVIDER: file
       AGENT_COMMAND_KEY_FILE: /state/api/command-key.pem
@@ -172,6 +271,7 @@ services:
       AUTH_COOKIE_SECURE: "false"   # http://localhost only; refused in production
     volumes:
       - ./.state/api:/state/api:ro
+      - ./.state/pipeline/api:/state/pipeline-api:ro
       - ./.state/vuln-bundles:/vuln-bundles:ro
       - ./node:/local-pilot:ro
       - api-data:/data
@@ -187,6 +287,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      ingest:
+        condition: service_healthy
     restart: unless-stopped
 
   security-web:

@@ -6,6 +6,17 @@ import { AlertsService } from '../alerts/alerts.service';
 import { raiseForDetection, raiseForVulnerability } from './alert-raiser';
 import { cidrContains, urlHost } from './threat-intel/indicators';
 import { bindTenant, SEV_RANK } from './util';
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
+import { RAW_TELEMETRY_TYPES, StoredEvent, isRawTelemetryRow } from '../event-store/event-query';
+
+/** A stored event in the pipeline's row shape. */
+export function toEventRow(e: StoredEvent): EventRow {
+  return { id: e.id, event_key: e.event_key, event_type: e.event_type, severity: e.severity, occurred_at: e.occurred_at.toISOString(),
+    rat: e.received_at.toISOString(), device_id: e.device_id, hostname: e.hostname, user_name: e.user_name, destination_ip: e.destination_ip,
+    source_ip: e.source_ip, file_hash: e.file_hash, file_path: e.file_path, process_name: e.process_name, rule_id: e.rule_id,
+    rule_description: e.rule_description, mitre_technique: e.mitre_technique, mitre_tactic: e.mitre_tactic, url: null, domain: e.domain,
+    module: e.module, raw_event: e.raw_event };
+}
 
 /**
  * The SOC pipeline (docs/agent/scope/soc.md): agent detection events to
@@ -18,6 +29,10 @@ import { bindTenant, SEV_RANK } from './util';
  * none is read twice).
  */
 export const SETTLE_SECONDS = 60;
+/** Pipeline mode: raw events are read this long after they became searchable, in windows of at most RAW_WINDOW_MS. */
+export const RAW_SETTLE_SECONDS = 15;
+const RAW_WINDOW_MS = 10 * 60_000;
+const RAW_BATCH = 20000;
 const BATCH = 5000;
 const FIRST_RUN_LOOKBACK = '24 hours';
 
@@ -67,7 +82,8 @@ export class SocPipelineService implements OnModuleDestroy {
   private stopped = false;
   lastRun: { at: Date; tookMs: number; error: string | null } | null = null;
 
-  constructor(@InjectDataSource() private readonly ds: DataSource, private readonly alerts: AlertsService) {}
+  constructor(@InjectDataSource() private readonly ds: DataSource, private readonly alerts: AlertsService,
+    private readonly store: AgentEventStore = new PostgresEventStore()) {}
 
   onModuleDestroy() { this.stopped = true; }
 
@@ -103,6 +119,14 @@ export class SocPipelineService implements OnModuleDestroy {
       totals.events += r.events; totals.detections += r.detections; totals.iocMatches += r.iocMatches;
       totals.alerts += r.alerts; totals.suppressed += r.suppressed;
       if (!r.more) break;
+    }
+    if (this.store.backend === 'clickhouse') {
+      // Pipeline mode: raw telemetry is only in the event store; match it there too.
+      for (let round = 0; round < 20; round++) {
+        const r = await this.ds.transaction(async (m) => { await bindTenant(m, tenantId); return this.rawEventsBatch(m, tenantId); });
+        totals.events += r.events; totals.iocMatches += r.iocMatches; totals.alerts += r.alerts; totals.suppressed += r.suppressed;
+        if (!r.more) break;
+      }
     }
     const v = await this.ds.transaction(async (m) => { await bindTenant(m, tenantId); return this.vulnAndEngine(m, tenantId); });
     totals.vulnAlerts = v.vulnAlerts; totals.engineAlerts = v.engineAlerts; totals.suppressed += v.suppressed;
@@ -147,6 +171,45 @@ export class SocPipelineService implements OnModuleDestroy {
        VALUES ($1, 'events', $2::timestamptz, now(), NULL, $3)
        ON CONFLICT (tenant_id, pipeline) DO UPDATE SET cursor_at = EXCLUDED.cursor_at, last_run_at = now(), last_error = NULL,
          processed = soc_pipeline_cursor.processed + EXCLUDED.processed`, [tenantId, next, rows.length]);
+    return out;
+  }
+
+  /**
+   * Pipeline mode (docs/agent/EVENT-PIPELINE.md): live IOC matching over the
+   * raw telemetry that is stored only in ClickHouse. The cursor is the time
+   * the event became searchable (ingested_at), settled by RAW_SETTLE_SECONDS;
+   * a window that holds more than RAW_BATCH events is halved until it fits,
+   * so no event is skipped or read twice.
+   */
+  async rawEventsBatch(m: EntityManager, tenantId: string) {
+    const out = { events: 0, iocMatches: 0, alerts: 0, suppressed: 0, more: false };
+    const [cur] = await m.query(`SELECT cursor_at FROM event_store_cursor WHERE tenant_id = $1 AND pipeline = 'ioc_raw' FOR UPDATE`, [tenantId]);
+    const from: Date = cur?.cursor_at ? new Date(cur.cursor_at) : new Date(Date.now() - 24 * 3600_000);
+    const settled = Date.now() - RAW_SETTLE_SECONDS * 1000;
+    if (from.getTime() >= settled) return out;
+    let to = Math.min(from.getTime() + RAW_WINDOW_MS, settled);
+    let rows: StoredEvent[] = [];
+    for (;;) {
+      rows = await this.store.find({ tenantId, types: [...RAW_TELEMETRY_TYPES], ingestedAfter: from, ingestedUntil: new Date(to),
+        orderBy: 'ingested', order: 'asc', limit: RAW_BATCH + 1 }, m);
+      if (rows.length <= RAW_BATCH) break;
+      if (to - from.getTime() <= 1) {
+        this.logger.warn(`tenant ${tenantId}: more than ${RAW_BATCH} raw events became searchable in one millisecond; matching the first ${RAW_BATCH}`);
+        rows = rows.slice(0, RAW_BATCH);
+        break;
+      }
+      to = from.getTime() + Math.max(1, Math.floor((to - from.getTime()) / 2));
+    }
+    out.more = to < settled;
+    const live = rows.filter((e) => isRawTelemetryRow(e)).map(toEventRow);
+    out.events = live.length;
+    const ioc = await this.matchIndicators(m, tenantId, live, 'live', null);
+    out.iocMatches += ioc.matches; out.alerts += ioc.alerts; out.suppressed += ioc.suppressed;
+    await m.query(
+      `INSERT INTO event_store_cursor (tenant_id, pipeline, cursor_at, last_run_at, last_error, processed)
+       VALUES ($1, 'ioc_raw', $2, now(), NULL, $3)
+       ON CONFLICT (tenant_id, pipeline) DO UPDATE SET cursor_at = EXCLUDED.cursor_at, last_run_at = now(), last_error = NULL,
+         processed = event_store_cursor.processed + EXCLUDED.processed`, [tenantId, new Date(to), live.length]);
     return out;
   }
 

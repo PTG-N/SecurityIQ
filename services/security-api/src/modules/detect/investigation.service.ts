@@ -8,6 +8,7 @@ import {
   DeviceRow, intParam, moduleState, mustDevice, num, offlineAfterMinutes, parseJson, sinceParam,
 } from './detect-common';
 import { buildZip } from './zip';
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
 
 /** Which agent module performs each command (cmd/agent/contracts_test.go). */
 export const COMMAND_MODULE: Record<string, string> = {
@@ -29,11 +30,6 @@ const PERSISTENCE_PATH = /(\\Start Menu\\Programs\\Startup\\|\/etc\/cron|\/var\/
 const PERSISTENCE_TABLES = ['startup_items', 'scheduled_tasks', 'services', 'kernel_modules', 'browser_extensions'];
 export const EXPORT_MAX_EVENTS = 20000;
 export const EXPORT_MAX_BYTES = 25 * 1024 * 1024;
-
-const EVENT_COLUMNS = `event_key, event_type, severity, occurred_at, received_at, user_name, host(source_ip) AS source_ip,
-  host(destination_ip) AS destination_ip, source_port, destination_port, process_name, process_path, command_line, file_path, file_hash,
-  rule_id, rule_description, mitre_technique, mitre_tactic, registry_key, registry_value, response_status,
-  metadata -> 'agent' ->> 'module' AS module, metadata -> 'agent' -> 'process' AS process, metadata -> 'agent' -> 'network' AS network, raw_event`;
 
 function shapeEvent(r: any) {
   return {
@@ -58,22 +54,14 @@ function shapeEvent(r: any) {
  */
 @Injectable()
 export class InvestigationService {
-  constructor(private readonly audit: AuditService) {}
+  constructor(private readonly audit: AuditService, private readonly store: AgentEventStore = new PostgresEventStore()) {}
 
+  /** The device's agent events from the event store (ClickHouse in pipeline mode; docs/agent/EVENT-PIPELINE.md). */
   private async events(m: EntityManager, tenantId: string, deviceId: string, q: any, types?: string[], defHours = 24 * 7) {
     const limit = intParam(q?.limit, 200, 1, 500);
-    const params: unknown[] = [tenantId, deviceId, sinceParam(q?.since, defHours), limit];
-    let filter = '';
-    const typeList = types ?? (typeof q?.type === 'string' && q.type ? q.type.split(',').slice(0, 20) : null);
-    if (typeList) {
-      if (typeList.some((t: string) => !/^[a-z_]{1,40}$/.test(t))) throw new BadRequestException('type: comma-separated event types.');
-      params.push(typeList); filter = `AND event_type = ANY ($${params.length})`;
-    }
-    const rows = await m.query(
-      `SELECT ${EVENT_COLUMNS} FROM security_event
-        WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT' AND occurred_at >= $3 ${filter}
-        ORDER BY occurred_at DESC LIMIT $4`, params);
-    return rows ?? [];
+    const typeList = types ?? (typeof q?.type === 'string' && q.type ? q.type.split(',').slice(0, 20) : undefined);
+    if (typeList && typeList.some((t: string) => !/^[a-z_]{1,40}$/.test(t))) throw new BadRequestException('type: comma-separated event types.');
+    return this.store.find({ tenantId, deviceIds: [deviceId], types: typeList, since: sinceParam(q?.since, defHours), limit }, m);
   }
 
   async eventsView(m: EntityManager, tenantId: string, deviceId: string, q: any) {
@@ -112,15 +100,10 @@ export class InvestigationService {
   async iocs(m: EntityManager, tenantId: string, deviceId: string, q: any) {
     const d = await mustDevice(m, tenantId, deviceId);
     const since = sinceParam(q?.since, 24 * 30);
-    const [obs] = (await m.query(
-      `SELECT array(SELECT DISTINCT file_hash FROM security_event WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT'
-                      AND occurred_at >= $3 AND file_hash IS NOT NULL LIMIT 2000) AS hashes,
-              array(SELECT DISTINCT host(destination_ip) FROM security_event WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT'
-                      AND occurred_at >= $3 AND destination_ip IS NOT NULL LIMIT 2000) AS ips,
-              array(SELECT DISTINCT lower(metadata -> 'agent' -> 'network' ->> 'domain') FROM security_event
-                     WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT' AND occurred_at >= $3
-                       AND metadata -> 'agent' -> 'network' ->> 'domain' IS NOT NULL LIMIT 2000) AS domains`,
-      [tenantId, d.device_id, since])) ?? [{}];
+    const scope = { tenantId, deviceIds: [d.device_id], since, limit: 2000 };
+    const [hashes, ips, domains] = await Promise.all([
+      this.store.distinct(scope, 'file_hash', m), this.store.distinct(scope, 'destination_ip', m), this.store.distinct(scope, 'domain', m)]);
+    const obs = { hashes, ips, domains };
     const values = [...(obs?.hashes ?? []), ...(obs?.ips ?? []), ...(obs?.domains ?? [])].filter(Boolean);
     const matches = values.length ? await m.query(
       `SELECT ioc_type, value, source, severity, confidence, malware, threat_actor, description, last_seen
@@ -225,11 +208,8 @@ export class InvestigationService {
   async persistence(m: EntityManager, tenantId: string, deviceId: string, q: any) {
     const d = await mustDevice(m, tenantId, deviceId);
     const since = sinceParam(q?.since, 24 * 30);
-    const ev = await m.query(
-      `SELECT ${EVENT_COLUMNS} FROM security_event
-        WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT' AND occurred_at >= $3
-          AND event_type IN ('registry_set', 'file_create', 'file_rename', 'fim_change', 'file_modify')
-        ORDER BY occurred_at DESC LIMIT 5000`, [tenantId, d.device_id, since]);
+    const ev = await this.store.find({ tenantId, deviceIds: [d.device_id], since, limit: 5000,
+      types: ['registry_set', 'file_create', 'file_rename', 'fim_change', 'file_modify'] }, m);
     const mechanisms = (ev ?? []).filter((r: any) => (r.registry_key && PERSISTENCE_RUN_KEY.test(r.registry_key))
       || (r.file_path && PERSISTENCE_PATH.test(r.file_path))).slice(0, 200).map(shapeEvent);
     const engine = await m.query(
@@ -430,9 +410,7 @@ export class InvestigationService {
   async export(m: EntityManager, tenantId: string, actor: string, deviceId: string, q: any): Promise<{ name: string; zip: Buffer; manifest: any }> {
     const d = await mustDevice(m, tenantId, deviceId);
     const since = sinceParam(q?.since, 24 * 7);
-    const events = await m.query(
-      `SELECT ${EVENT_COLUMNS} FROM security_event WHERE tenant_id = $1 AND device_id = $2 AND source = 'AGENT' AND occurred_at >= $3
-        ORDER BY occurred_at DESC LIMIT $4`, [tenantId, d.device_id, since, EXPORT_MAX_EVENTS + 1]);
+    const events = await this.store.find({ tenantId, deviceIds: [d.device_id], since, limit: EXPORT_MAX_EVENTS + 1 }, m);
     const truncated = (events ?? []).length > EXPORT_MAX_EVENTS;
     const evList = (events ?? []).slice(0, EXPORT_MAX_EVENTS);
     const [detections, commands, artefacts, quarantines, rules] = await Promise.all([

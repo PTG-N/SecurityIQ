@@ -111,8 +111,8 @@ jobs:
           done
           psql -tAc "SELECT rolname FROM pg_roles WHERE rolname = 'securityiq_app'" | grep -qx securityiq_app
 
-      - name: agent-control, vuln-intel, detect, itops, soc, vuln-mgmt and threat-intel and idp specs (Postgres)
-        run: npm test -w @securityiq/api -- --ci --runInBand --testPathPattern 'modules/(agent-control|vuln-intel|detect|itops|soc|vuln-mgmt|threat-intel|idp)/'
+      - name: agent-control, vuln-intel, detect, itops, soc, vuln-mgmt, threat-intel, event-store and idp specs (Postgres)
+        run: npm test -w @securityiq/api -- --ci --runInBand --testPathPattern 'modules/(agent-control|vuln-intel|detect|itops|soc|vuln-mgmt|threat-intel|event-store|idp)/'
 
       - name: build API
         run: npm run build -w @securityiq/api

@@ -19,8 +19,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * with defaults. No DELETE grant: rows end by state (used_at, ended_at,
  * revoked_at), so the history stays.
  */
-export class IdentitySignIn1736101700000 implements MigrationInterface {
-  name = 'IdentitySignIn1736101700000';
+export class IdentitySignIn1736101800000 implements MigrationInterface {
+  name = 'IdentitySignIn1736101800000';
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`
