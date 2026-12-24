@@ -313,4 +313,109 @@ Measured numbers from the CI load test are in "As built".
 
 ## As built
 
-Filled in when the code lands.
+### Code
+
+| Part | Where |
+| --- | --- |
+| Ingest service (publish API, writer, `pilot-init`, `healthcheck`) | `services/ingest/cmd/ingest`, `internal/{service,envelope,chstore,natsjs}` |
+| Load generator | `services/ingest/cmd/loadgen` |
+| Repository interface and both stores | `services/security-api/src/modules/event-store/` (`AgentEventStore`, `event-query.ts`) |
+| Publish from agent-control, loss counters | `agent-control/agent-events.service.ts`, `event-store/ingest-publisher.ts`, `event-pipeline.service.ts` |
+| Status | `GET /api/v1/event-pipeline/status` (`endpoint:read`) |
+| Migration | `1736101700000-EventPipeline` (`agent_event_loss`, `event_store_cursor`; forced RLS) |
+| Local pilot | `deploy/local-pilot/docker-compose.yml` (`pipeline-init`, `nats`, `clickhouse`, `ingest`), `clickhouse/siq-config.xml`, `ci/scope-pipeline.mjs` |
+| CI | `.github/workflows/pipeline.yml`; `local-pilot.yml` runs `scope-pipeline.mjs` |
+
+Readers switched to `AgentEventStore`: investigation (events, network,
+processes, users, timeline, persistence, IOCs, export ZIP), hunting (search,
+asset pivot, facets), correlation timeline, alert related events, incident
+view (window events, process tree from telemetry), attack graph (edges,
+evidence, nearby events), SOC threat-intel sightings and retro-hunt, SOC live
+IOC matching (new raw-telemetry pass over the event store), security overview
+counts and evidence timings, endpoint-policy telemetry coverage, protection
+silence check. Readers of signal events only (detections, response actions,
+patch, access, web, firewall, device control, config, DLP, assist, agent
+health and tamper, the web filter's DNS log) keep reading PostgreSQL, where
+those events still are.
+
+### Differences from the design above
+
+- **No third-party Go modules.** The official NATS client could not be
+  fetched in the build environment (Go module proxy blocked), so
+  `internal/natsjs` implements the small part of the NATS and JetStream
+  protocols needed (CONNECT with token, PUB/HPUB, SUB, request-reply,
+  stream and consumer create/info, pull fetch, ack/nak/in-progress/term,
+  reconnect with re-subscribe, PING). It is tested against a real
+  nats-server in CI. ClickHouse is used over its HTTP interface with the
+  standard library. Licences: the service itself has no dependencies
+  (`go list -m all` shows only the module); the containers are NATS server
+  (Apache-2.0) and ClickHouse server (Apache-2.0). Replacing `natsjs` with
+  `github.com/nats-io/nats.go` (Apache-2.0) is an architect decision;
+  `natsjs` sits behind the `Publisher` and `Fetcher` interfaces.
+- Go toolchain: `go.mod` keeps 1.24 as the minimum; CI and the image build
+  with the latest Go 1.26 patch, because govulncheck flagged standard-library
+  issues in 1.24.13 that later patches fix.
+- The ClickHouse reader's row policy (section 5, layer 2) is in the pilot's
+  generated `users.xml`; production statements are in DEPLOY-SERVER.md 1d.
+
+### Measured
+
+CI load test (`pipeline.yml`, run 51540296959, GitHub `ubuntu-latest`:
+4 vCPU, 16 GB, NATS + ClickHouse in Docker, ingest service and load
+generator on the same runner). 1,500 simulated devices, a 20-event batch
+every 10 s each (3,000 events/s, about twice the 1,500-device peak estimate
+of section 7), 3 minutes:
+
+| Measure | Value |
+| --- | --- |
+| Events accepted / stored | 539,980 / 539,980 (none lost, no 503) |
+| Throughput accepted / stored | 3,000 / 3,011 events/s |
+| Publish (API -> JetStream ack) p50 / p95 / p99 | 1.0 / 2.4 / 3.8 ms |
+| Publish -> searchable in ClickHouse p50 / p95 / p99 / max | 1.16 / 2.15 / 2.24 / 2.28 s |
+| Drain after the generator stopped | 1.1 s |
+| ClickHouse, compressed bytes per event | 78 |
+| Wire bytes per event (envelope JSON) | 929 |
+
+Development sandbox (2 vCPU shared by NATS, ClickHouse, the ingest service
+and the load generator; not representative hardware), 60 s each:
+
+| Simulated devices, rate | Accepted / stored events/s | Publish p95 | Publish -> searchable p95 | Result |
+| --- | --- | --- | --- | --- |
+| 1,500, 3,000 ev/s | 2,999 / 2,959 | 8.6 ms | 2.4 s | all stored |
+| 10,000, 10,000 ev/s | 9,981 / 8,531 | 269 ms | 14.6 s | all stored, writer behind by seconds |
+| 25,000, 25,000 ev/s offered | 13,298 / 7,693 | 791 ms | 105 s | saturated: clients slowed (back-pressure), queue grew, drained in 71 s after the stop, nothing lost |
+
+The single writer did about 7,700–8,500 events/s on 2 shared vCPU; the
+1,500-device pilot needs about 140 events/s on average and 1,400 at peak.
+With 78 bytes per event the 180-day storage estimate of section 7 halves
+(12 M events/day -> about 170 GB for 1,500 devices; 200 M/day -> about
+2.8 TB for 25,000).
+
+End to end with the real Linux agent: `local-pilot.yml`
+(`scope-pipeline.mjs`) measures the time from a connection on the device to
+its row in the device timeline (NFR-04 limit 120 s) and reports the
+pipeline's last-hour latency from `/api/v1/event-pipeline/status` in the job
+summary.
+
+### Running the load test at 10,000 and 25,000 devices
+
+On proper hardware (suggested: NATS 3 nodes, ClickHouse as in section 7,
+the ingest service on its own 4 vCPU host, the generator on another):
+
+```bash
+cd services/ingest && go build -o loadgen ./cmd/loadgen
+# 10,000 devices, peak-like rate (a 10-event batch per device every 10 s = 10,000 ev/s)
+./loadgen -url http://ingest:8080 -token-file ingest-token -devices 10000 -duration 15m \
+  -interval 10s -events 10 -concurrency 512 -ch-url https://clickhouse:8443 \
+  -ch-password-file clickhouse-writer-password -max-pipeline-p95 120s -out load-10k.json
+# 25,000 devices (25,000 ev/s offered; run 2+ generator hosts with -devices 12500 each)
+./loadgen ... -devices 25000 -events 10 -concurrency 1024 -out load-25k.json
+```
+
+Pass criteria: `batch_errors` 0, `events_stored` = `events_accepted`,
+pipeline p95 under 120 s. Scale the writer before the API: one writer
+stores about 8,000 events/s on 2 vCPU, so 25,000 devices at peak need
+several writer replicas (`WRITER_SINGLE=false`) or a stream split by
+subject partition. The generator exercises the hop after agent-control's
+authentication; the API's `/events` path (device certificate and signature
+checks, two PostgreSQL look-ups per batch) is not in this measurement.
