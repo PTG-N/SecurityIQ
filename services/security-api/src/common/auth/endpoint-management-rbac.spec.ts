@@ -27,7 +27,8 @@ describe('endpoint management reuses existing capabilities', () => {
     const granted = Object.entries(ROLE_CAPABILITIES)
       .filter(([, caps]) => caps.includes('endpoint:agent_manage'))
       .map(([role]) => role).sort();
-    expect(granted).toEqual(['ENDPOINT_SECURITY', 'IT_OPERATIONS', 'PLATFORM_ADMIN']);
+    // Lane idp: the SME administrator issues enrolment tokens and revokes devices.
+    expect(granted).toEqual(['ADMINISTRATOR', 'ENDPOINT_SECURITY', 'IT_OPERATIONS', 'PLATFORM_ADMIN']);
   });
 
   it('lets an analyst read the fleet without being able to deploy to it', () => {
@@ -55,7 +56,8 @@ describe('existing grants are unchanged by this work', () => {
     const granted = Object.entries(ROLE_CAPABILITIES)
       .filter(([, caps]) => caps.includes('response:execute'))
       .map(([role]) => role).sort();
-    expect(granted).toEqual(['ENDPOINT_SECURITY', 'IT_OPERATIONS']);
+    // Lane idp: the SME analyst issues response actions (B.2).
+    expect(granted).toEqual(['ANALYST', 'ENDPOINT_SECURITY', 'IT_OPERATIONS']);
   });
 
   it('does not widen endpoint:write', () => {

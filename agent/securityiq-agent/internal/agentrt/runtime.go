@@ -141,6 +141,10 @@ type Host struct {
 	// Isolation, when set, reports the merged isolation status
 	// (module.IsolationView; Registry.IsolationStatus in production).
 	Isolation func() *module.IsolationStatus
+	// UserSignIn, when set, starts and redeems user sign-ins for private
+	// access over the control-plane channel (module.UserSignIn, lane idp).
+	// Unset means modules are refused.
+	UserSignIn module.UserSignIn
 }
 
 // ForModule returns the Runtime handed to one module.
@@ -177,7 +181,33 @@ var (
 	_ module.LocalQuarantine       = (*moduleRuntime)(nil)
 	_ module.GatewayDialer         = (*moduleRuntime)(nil)
 	_ module.IsolationView         = (*moduleRuntime)(nil)
+	_ module.UserSignIn            = (*moduleRuntime)(nil)
 )
+
+// StartUserSignIn implements module.UserSignIn; it fails closed when the
+// agent has no sign-in route.
+func (r *moduleRuntime) StartUserSignIn(ctx context.Context, req module.UserSignInStart) (module.UserSignInStarted, error) {
+	if r.host.UserSignIn == nil {
+		return module.UserSignInStarted{}, module.ErrNoUserSignIn
+	}
+	return r.host.UserSignIn.StartUserSignIn(ctx, req)
+}
+
+// RedeemUserSignIn implements module.UserSignIn.
+func (r *moduleRuntime) RedeemUserSignIn(ctx context.Context, req module.UserSignInRedeem) (module.UserAccessTicket, error) {
+	if r.host.UserSignIn == nil {
+		return module.UserAccessTicket{}, module.ErrNoUserSignIn
+	}
+	return r.host.UserSignIn.RedeemUserSignIn(ctx, req)
+}
+
+// EndUserSignIn implements module.UserSignIn.
+func (r *moduleRuntime) EndUserSignIn(ctx context.Context, ticketID string) error {
+	if r.host.UserSignIn == nil {
+		return module.ErrNoUserSignIn
+	}
+	return r.host.UserSignIn.EndUserSignIn(ctx, ticketID)
+}
 
 // QuarantineDetected implements module.LocalQuarantine. The caller is
 // always this runtime's module, so a module cannot ask on behalf of

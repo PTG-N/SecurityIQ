@@ -28,6 +28,7 @@ import { socScope } from './scope-soc.mjs';
 import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
 import { scopeAgentctl } from './scope-agentctl.mjs';
 import { scopeTi } from './scope-ti.mjs';
+import { scopeIdp } from './scope-idp.mjs';
 import { scopePipeline } from './scope-pipeline.mjs';
 
 const API = process.env.SIQ_API || 'http://127.0.0.1:8000';
@@ -663,6 +664,8 @@ async function main() {
 
   // 2b. Private access and web filtering (decision 14).
   await accessAndWebFilter(admin, dev);
+  // 2b1. Lane idp: identity-provider sign-in with MFA, roles, tokens, user-bound private access (scope-idp.mjs).
+  await scopeIdp({ call, until, prove, log, fail, inNs, sleep, admin, dev, API, ADMIN, WEB, OUT });
 
   // 2b2. View-only remote assistance through the gateway's relay (decision 14,
   // batch D2): deploy/local-pilot/ci/assist-e2e.mjs.

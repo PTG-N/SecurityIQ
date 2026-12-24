@@ -256,6 +256,19 @@ services:
       # indicator set is republished at most every minute in the pilot.
       TI_FEED_ONLINE: ${SIQ_TI_FEED_ONLINE:-false}
       TI_PUBLISH_MIN_MINUTES: "1"
+      # Identity provider (docs/agent/IDENTITY.md 11), optional in the pilot:
+      # empty SIQ_OIDC_ISSUER means development sign-in only. CI points it at
+      # the test provider (ci/test-idp.mjs); the owner may use a test app
+      # registration with redirect URI http://localhost:8000/auth/callback.
+      OIDC_ISSUER: ${SIQ_OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${SIQ_OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${SIQ_OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: http://localhost:${SIQ_API_PORT:-8000}/auth/callback
+      OIDC_PROVIDER_NAME: ${SIQ_OIDC_PROVIDER_NAME:-}
+      AUTH_MFA_MODE: ${SIQ_AUTH_MFA_MODE:-amr}
+      AUTH_MFA_VALUES: ${SIQ_AUTH_MFA_VALUES:-}
+      AUTH_CONSOLE_URL: http://localhost:${SIQ_WEB_PORT:-3100}
+      AUTH_COOKIE_SECURE: "false"   # http://localhost only; refused in production
     volumes:
       - ./.state/api:/state/api:ro
       - ./.state/pipeline/api:/state/pipeline-api:ro

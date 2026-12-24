@@ -271,8 +271,10 @@ export async function socScope(h) {
   if (dev && !rules.items.some((r) => r.agentResults?.devices > 0)) fail('GET rules shows no agent rule results');
   if (ruleKey) {
     shape('GET rules/:key/shadow-metrics', await get(`/rules/${encodeURIComponent(ruleKey)}/shadow-metrics`, detection), ['evaluated', 'failRate'], fail);
-    // rule:approve is held by no role today: the lifecycle route answers 403, never 404/5xx.
-    await post(`/rules/${encodeURIComponent(ruleKey)}/transition/shadow`, {}, detection, [403]);
+    // Lane idp (IDENTITY.md 5.2): detection engineers hold rule:approve. Moving an
+    // active rule back to shadow is not a legal transition: 404 naming the allowed ones, never 403 or 5xx.
+    const tr = await call('POST', `${V1}/rules/${encodeURIComponent(ruleKey)}/transition/shadow`, { token: detection, ok: [200, 201, 404] });
+    if (tr.status === 404 && !/Allowed/.test(JSON.stringify(tr.data))) fail(`rule transition 404 without the allowed transitions: ${JSON.stringify(tr.data)}`);
   }
   hit('GET', '/api/v1/rules/:ruleKey/shadow-metrics'); hit('POST', '/api/v1/rules/:ruleKey/transition/:to');
   const bundle = await call('GET', `${V1}/rules/bundle`, { ok: [200, 404] });

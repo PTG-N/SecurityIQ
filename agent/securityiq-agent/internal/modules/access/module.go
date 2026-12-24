@@ -51,13 +51,14 @@ type Module struct {
 	open      map[*tunnelConn]struct{}
 	dedupe    map[string]time.Time
 	now       func() time.Time
+	signin    signInState // lane idp: the user's access ticket (memory only)
 }
 
 // New returns the module, disabled until policy enables it.
 func New() *Module {
 	c, _ := parseConfig(nil)
 	return &Module{cfg: c, clients: map[string]*gatewayClient{}, open: map[*tunnelConn]struct{}{},
-		dedupe: map[string]time.Time{}, now: time.Now,
+		dedupe: map[string]time.Time{}, now: time.Now, signin: signInState{pending: map[string]pendingSignIn{}},
 		health: module.Health{State: module.Disabled, Detail: "no access policy", Since: time.Now()}}
 }
 
@@ -228,7 +229,7 @@ func (m *Module) dial(ctx context.Context, info *connInfo) (*tunnelConn, error) 
 			continue
 		}
 		info.gateway = gw.ID
-		tc, rule, err := gc.open(ctx, app.App.ID, info.host, info.port, cfg.connectTimeout)
+		tc, rule, err := gc.open(ctx, app.App.ID, info.host, info.port, cfg.connectTimeout, m.currentTicket())
 		info.rule = rule
 		if err == nil {
 			info.reason, info.by = accesspolicy.ReasonAllowed, "gateway"

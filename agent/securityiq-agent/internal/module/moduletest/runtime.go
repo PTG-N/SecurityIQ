@@ -25,6 +25,7 @@ var (
 	_ module.LocalQuarantine       = (*Runtime)(nil)
 	_ module.GatewayDialer         = (*Runtime)(nil)
 	_ module.IsolationView         = (*Runtime)(nil)
+	_ module.UserSignIn            = (*Runtime)(nil)
 )
 
 // Artefact is a pushed artefact the test pretends the agent has verified.
@@ -62,6 +63,9 @@ type Runtime struct {
 	// Nil returns module.ErrNoGatewayDialer, as the real runtime does before
 	// enrolment.
 	Gateway func(ctx context.Context, t module.GatewayTarget) (*tls.Conn, error)
+	// SignIn serves module.UserSignIn (a fake control plane). Nil returns
+	// module.ErrNoUserSignIn, as the real runtime does before enrolment.
+	SignIn module.UserSignIn
 	// isolation is served by CurrentIsolation; set it with SetIsolation.
 	isolation *module.IsolationStatus
 	mu        sync.Mutex
@@ -236,4 +240,28 @@ func (r *Runtime) CurrentIsolation() *module.IsolationStatus {
 	}
 	c := *r.isolation
 	return &c
+}
+
+// StartUserSignIn implements module.UserSignIn from SignIn.
+func (r *Runtime) StartUserSignIn(ctx context.Context, req module.UserSignInStart) (module.UserSignInStarted, error) {
+	if r.SignIn == nil {
+		return module.UserSignInStarted{}, module.ErrNoUserSignIn
+	}
+	return r.SignIn.StartUserSignIn(ctx, req)
+}
+
+// RedeemUserSignIn implements module.UserSignIn from SignIn.
+func (r *Runtime) RedeemUserSignIn(ctx context.Context, req module.UserSignInRedeem) (module.UserAccessTicket, error) {
+	if r.SignIn == nil {
+		return module.UserAccessTicket{}, module.ErrNoUserSignIn
+	}
+	return r.SignIn.RedeemUserSignIn(ctx, req)
+}
+
+// EndUserSignIn implements module.UserSignIn from SignIn.
+func (r *Runtime) EndUserSignIn(ctx context.Context, ticketID string) error {
+	if r.SignIn == nil {
+		return module.ErrNoUserSignIn
+	}
+	return r.SignIn.EndUserSignIn(ctx, ticketID)
 }

@@ -49,8 +49,8 @@ async function bootstrap() {
   logger.log(`SecurityIQ API listening on http://localhost:${port}`);
   logger.log(`OpenAPI docs at http://localhost:${port}/docs`);
 
-  if ((process.env.AUTH_MODE ?? 'dev') === 'dev') {
-    logger.warn('AUTH_MODE=dev — development tokens are accepted. Never use this in a shared environment.');
+  if ((process.env.AUTH_MODE ?? '').trim().toLowerCase() === 'dev') {
+    logger.warn('AUTH_MODE=dev (pilot mode): development sign-in and tokens are accepted. Never use this in a shared environment.');
   }
 }
 

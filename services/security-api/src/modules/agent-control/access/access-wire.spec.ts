@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { SIGNING_DOMAINS, hasSigningDomain } from '../wire/canonical';
 import {
-  ACCESS_POLICY_FORMAT, ACCESS_POLICY_TTL_SECONDS, AccessInputError, GOLDEN_ACCESS_POLICY, GOLDEN_ACCESS_POLICY_BYTES,
+  ACCESS_POLICY_FORMAT, ACCESS_POLICY_FORMAT_V2, ACCESS_POLICY_TTL_SECONDS, AccessInputError, GOLDEN_ACCESS_POLICY, GOLDEN_ACCESS_POLICY_BYTES,
   accessPolicySigningBytes, agentAccessSection, buildAccessDocument, checkHostPattern, checkPort, deviceState,
   newRegistrationCode, parseAppInput, parseGatewayInput, parseRuleInput, registrationCodeMatches, usersFromRows,
 } from './access-wire';
@@ -61,7 +61,7 @@ describe('app, rule and gateway input', () => {
     expect(parseRuleInput({ rule_key: 'r1', app_key: 'wiki', action: 'allow', device_groups: ['staff'],
       require: { healthy_agent: true, posture_pass: true, max_state_age_seconds: 120 } })).toEqual({
       rule_key: 'r1', app_key: 'wiki', priority: 100, action: 'allow', device_groups: ['staff'], users: [],
-      require: { healthy_agent: true, posture_pass: true, max_state_age_seconds: 120 }, enabled: true,
+      require: { healthy_agent: true, posture_pass: true, max_state_age_seconds: 120 }, enabled: true, idp_users: [], idp_groups: [],
     });
     expect(() => parseRuleInput({ rule_key: 'r1', app_key: 'wiki', action: 'permit' })).toThrow(/action/);
     expect(() => parseRuleInput({ rule_key: 'r1', app_key: 'wiki', action: 'deny', require: { max_state_age_seconds: 5 } })).toThrow(/max_state_age/);
@@ -109,6 +109,30 @@ describe('access policy document', () => {
     });
     const later = buildAccessDocument('gw-1', apps, rules, devices, now, '99999999999999');
     expect(later.version).toBe('100000000000000');
+  });
+
+  it('becomes v2 with live tickets only when a rule needs the IdP user (lane idp)', () => {
+    const tickets = [
+      { device_id: 'DEV-A', ticket_sha256: 'cd'.repeat(32), user_name: 'alice@corp.test', subject: 'oid-a', idp_groups: ['SecurityIQ.PrivateApps'],
+        mfa: true, cert_sha256: 'ab'.repeat(32), expires_at: Math.floor(now.getTime() / 1000) + 600 },
+      { device_id: 'DEV-A', ticket_sha256: 'ef'.repeat(32), user_name: 'old@corp.test', subject: null, idp_groups: [],
+        mfa: true, cert_sha256: 'ab'.repeat(32), expires_at: Math.floor(now.getTime() / 1000) - 1 },
+    ];
+    // No IdP rule: v1, no tickets, byte-for-byte as before.
+    const v1 = JSON.parse(buildAccessDocument('gw-1', apps, rules, devices, now, null, tickets).document.toString('utf8'));
+    expect(v1.format).toBe(ACCESS_POLICY_FORMAT);
+    expect(v1.devices[0].user_tickets).toBeUndefined();
+    const idpRule = parseRuleInput({ rule_key: 'staff', app_key: 'wiki', action: 'allow', idp_groups: ['SecurityIQ.PrivateApps'],
+      require: { mfa: true, max_posture_age_seconds: 900 } });
+    expect(idpRule.idp_groups).toEqual(['SecurityIQ.PrivateApps']);
+    const v2 = JSON.parse(buildAccessDocument('gw-1', apps, [{ ...idpRule }], devices, now, null, tickets).document.toString('utf8'));
+    expect(v2.format).toBe(ACCESS_POLICY_FORMAT_V2);
+    expect(v2.rules[0]).toEqual({ id: 'staff', app_id: 'wiki', priority: 100, action: 'allow', idp_groups: ['SecurityIQ.PrivateApps'],
+      require: { mfa: true, max_posture_age_seconds: 900 } });
+    expect(v2.devices[0].user_tickets).toEqual([{ sha256: 'cd'.repeat(32), user: 'alice@corp.test', subject: 'oid-a',
+      groups: ['SecurityIQ.PrivateApps'], mfa: true, cert_sha256: 'ab'.repeat(32), expires_at: Math.floor(now.getTime() / 1000) + 600 }]);
+    expect(() => parseRuleInput({ rule_key: 'x', app_key: 'wiki', action: 'allow', require: { max_posture_age_seconds: 5 } }))
+      .toThrow(AccessInputError);
   });
 
   it('signs and verifies with Ed25519 over the signing bytes', () => {

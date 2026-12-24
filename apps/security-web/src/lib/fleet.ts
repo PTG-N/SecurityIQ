@@ -70,6 +70,7 @@ export async function downloadArtefact(artefactRef: string, fileName: string): P
   const res = await fetch(`${BASE}${r.path}`, {
     method: 'GET',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: 'include',
     cache: 'no-store',
   });
   if (!res.ok) {

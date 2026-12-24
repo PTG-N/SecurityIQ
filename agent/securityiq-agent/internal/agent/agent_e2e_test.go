@@ -83,6 +83,27 @@ func newFakeCP(t *testing.T) *fakeCP {
 	mux.HandleFunc("/api/v1/agent-control/enrol", f.enrol)
 	mux.HandleFunc("/api/v1/agent-control/session", f.authed(f.session))
 	mux.HandleFunc("/api/v1/agent-control/events", f.authed(f.events))
+	// Lane idp: user sign-in for private access (module.UserSignIn).
+	mux.HandleFunc("/api/v1/agent-control/access-user/start", f.authed(func(w http.ResponseWriter, body []byte) {
+		var req module.UserSignInStart
+		_ = json.Unmarshal(body, &req)
+		if !module.ValidLoopbackRedirect(req.RedirectURI) {
+			http.Error(w, "bad redirect", http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(module.UserSignInStarted{RequestID: "req-1", SignInURL: "https://cp.example/auth/device-login?request=req-1",
+			ExpiresAt: time.Now().Add(10 * time.Minute)})
+	}))
+	mux.HandleFunc("/api/v1/agent-control/access-user/redeem", f.authed(func(w http.ResponseWriter, body []byte) {
+		var req module.UserSignInRedeem
+		_ = json.Unmarshal(body, &req)
+		if req.Code != "code-1" || req.CodeVerifier == "" {
+			http.Error(w, "refused", http.StatusForbidden)
+			return
+		}
+		json.NewEncoder(w).Encode(module.UserAccessTicket{Ticket: "ticket-secret", TicketID: "t1", User: "a@example.test", MFA: true,
+			ExpiresAt: time.Now().Add(time.Hour)})
+	}))
 	f.srv = httptest.NewUnstartedServer(mux)
 	pool := x509.NewCertPool()
 	pool.AddCert(f.caCert)

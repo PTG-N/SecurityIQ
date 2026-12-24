@@ -62,22 +62,33 @@ export const UPSERT_APP_SQL = `
 export const DELETE_APP_SQL = `DELETE FROM access_app WHERE tenant_id = $1 AND app_key = $2 RETURNING app_key`;
 
 export const LIST_RULES_SQL = `
-  SELECT rule_key, app_key, priority, action, device_groups, users, require, enabled, created_by, created_at, updated_at
+  SELECT rule_key, app_key, priority, action, device_groups, users, idp_users, idp_groups, require, enabled, created_by, created_at, updated_at
     FROM access_rule WHERE tenant_id = $1 ORDER BY app_key, priority, rule_key`;
 
 export const ENABLED_RULES_SQL = `
-  SELECT rule_key, app_key, priority, action, device_groups, users, require
+  SELECT rule_key, app_key, priority, action, device_groups, users, idp_users, idp_groups, require
     FROM access_rule WHERE tenant_id = $1 AND enabled ORDER BY app_key, priority, rule_key`;
 
-/** $1 tenant, $2 key, $3 app, $4 priority, $5 action, $6 groups, $7 users, $8 require, $9 enabled, $10 actor. */
+/** $1 tenant, $2 key, $3 app, $4 priority, $5 action, $6 groups, $7 users, $8 require, $9 enabled, $10 actor,
+ *  $11 IdP users, $12 IdP groups (lane idp). */
 export const UPSERT_RULE_SQL = `
-  INSERT INTO access_rule (tenant_id, rule_key, app_key, priority, action, device_groups, users, require, enabled, created_by)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
+  INSERT INTO access_rule (tenant_id, rule_key, app_key, priority, action, device_groups, users, require, enabled, created_by,
+                           idp_users, idp_groups)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)
   ON CONFLICT (tenant_id, rule_key) DO UPDATE
      SET app_key = EXCLUDED.app_key, priority = EXCLUDED.priority, action = EXCLUDED.action,
          device_groups = EXCLUDED.device_groups, users = EXCLUDED.users, require = EXCLUDED.require,
-         enabled = EXCLUDED.enabled, updated_at = now()
-  RETURNING rule_key, app_key, priority, action, device_groups, users, require, enabled`;
+         enabled = EXCLUDED.enabled, idp_users = EXCLUDED.idp_users, idp_groups = EXCLUDED.idp_groups, updated_at = now()
+  RETURNING rule_key, app_key, priority, action, device_groups, users, idp_users, idp_groups, require, enabled`;
+
+/** Live access tickets of tenant $1 (lane idp, IDENTITY.md 8.2). */
+export const LIVE_TICKETS_SQL = `
+  SELECT device_id, ticket_sha256, user_name, subject, idp_groups, mfa, cert_sha256,
+         EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at
+    FROM access_user_ticket
+   WHERE tenant_id = $1 AND revoked_at IS NULL AND expires_at > now()
+   ORDER BY device_id, issued_at DESC
+   LIMIT 50000`;
 
 export const DELETE_RULE_SQL = `DELETE FROM access_rule WHERE tenant_id = $1 AND rule_key = $2 RETURNING rule_key`;
 
