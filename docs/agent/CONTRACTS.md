@@ -212,6 +212,17 @@ facts. An automatic quarantine carries:
 | `raw_event.detection_event_key` | the detection event's `event_key`, when known |
 | `raw_event.sha256` | the detected SHA-256 |
 
+Decision 17 (`BITLOCKER-RANSOMWARE.md` 3.3): `respond` also emits automatic
+`response_action` events for the ransomware guard: `TERMINATE_PROCESS`, one
+per process of a stopped tree (`process` the process; `response_status`
+`blocked`, `none` when it had already exited, `failed` when refused or
+failed with `raw_event.error`; `raw_event.outcome` `terminated` \| `gone` \|
+`refused` \| `failed`, `tree_root` {`pid`, `name`, `path`},
+`tree_root_process`, `detection`, `detection_severity`, `detected_by`
+`ransomguard`, `detection_event_key`), and `ISOLATE_ENDPOINT` for an
+automatic isolation (`response_status` `isolated`). Both carry `automatic:
+true` and `command_id` `auto-<event_key>`.
+
 ### Event shedding
 
 `Runtime.Emit` sheds **optional** event types first (`agentrt.Optional`):
