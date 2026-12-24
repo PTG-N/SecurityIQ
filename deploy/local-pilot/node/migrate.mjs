@@ -26,6 +26,9 @@ const { Client } = require('pg');
 export const PILOT_USERS = [
   { email: 'pilot-admin@securityiq.dev', name: 'Pilot Admin', roles: ['ENDPOINT_SECURITY', 'IT_OPERATIONS', 'PLATFORM_ADMIN'] },
   { email: 'pilot-approver@securityiq.dev', name: 'Pilot Approver', roles: ['CISO'] },
+  // Lane detcontent: two detection engineers, so rule activation can be requested by one and approved by the other.
+  { email: 'pilot-detection-1@securityiq.dev', name: 'Pilot Detection Engineer 1', roles: ['DETECTION_ENGINEER'] },
+  { email: 'pilot-detection-2@securityiq.dev', name: 'Pilot Detection Engineer 2', roles: ['DETECTION_ENGINEER'] },
 ];
 
 async function connect() {

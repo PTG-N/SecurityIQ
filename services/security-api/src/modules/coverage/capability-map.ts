@@ -43,7 +43,9 @@ export type AgentModule =
   // Decision 15 (lane vulnmgmt): container image inventory.
   | 'containers'
   // Decision 17 (SME EPP-01): Windows App Control.
-  | 'appcontrol';
+  | 'appcontrol'
+  // Decision 17 (SME EDR-02): Sigma-style behaviour rules on the device.
+  | 'detect';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -82,6 +84,21 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     agentModules: ['telemetry', 'respond'], status: 'partial', decisionPending: false,
     shortfall: 'No machine-learning threat graph. macOS telemetry is polled and has no DNS or image-load events. One Windows VM run so far; '
       + 'WFP isolation and Linux and macOS telemetry have not run on a VM.',
+    dimension: 'D2',
+  },
+  {
+    domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Falcon Insight detections (behaviour rules, SME EDR-02)',
+    monitoringFunction: 'Behaviour detections mapped to MITRE ATT&CK, scored and tuned',
+    securityIq: 'Decision 17, SME EDR-02 and NFR-11 (docs/agent/DETECTION-CONTENT.md). A Sigma-style rule library (77 Windows, 11 Linux rules), '
+      + 'each with an ATT&CK technique, severity, confidence and a test case run in CI by both evaluators; detect module on the device and the '
+      + 'detection-content engine on the server over the event store; signed per-tenant rule sets; draft, shadow and active with two-person '
+      + 'activation; typed expiring exceptions; alerts with a risk score that includes asset criticality; weekly false-positive review from '
+      + 'dispositions; ATT&CK coverage matrix; in-house attack-simulation harness.',
+    agentModules: ['detect', 'telemetry'], status: 'partial', decisionPending: false,
+    shortfall: 'No kernel callbacks: LSASS access is seen from command lines and dump files, not handle opens (EPP-03 not built); account, '
+      + 'service and log-clear events come from command lines, not Security log events 4720/7045/1102; correlation is per device and at most '
+      + '10 minutes; no machine-learning detections. The false-positive target is measured in the pilot, not yet. Windows simulation on a '
+      + 'disposable CI runner and Linux in the local pilot only; not run on a pilot laptop.',
     dimension: 'D2',
   },
   {

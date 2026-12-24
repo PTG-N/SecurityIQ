@@ -29,6 +29,7 @@ import { scopeVulnmgmtAgent } from './scope-vulnmgmt.mjs';
 import { scopeAgentctl } from './scope-agentctl.mjs';
 import { scopeTi } from './scope-ti.mjs';
 import { scopeAppctl } from './scope-appctl.mjs';
+import { scopeDetcontent } from './scope-detcontent.mjs';
 import { scopeIdp } from './scope-idp.mjs';
 import { scopePipeline } from './scope-pipeline.mjs';
 
@@ -824,6 +825,9 @@ async function main() {
 
   // 7d. Lane appctl: Windows App Control with the agent's fixture backend (scope-appctl.mjs).
   await scopeAppctl({ call, until, prove, log, fail, sleep, admin, approver, dev, API, ADMIN, OUT, waitCommand });
+
+  // 7d. Lane detcontent: detection rules, signed rule set, Linux attack simulation (scope-detcontent.mjs).
+  await scopeDetcontent({ call, until, prove, log, fail, sleep, inNs, login, admin, approver, dev, API, OUT });
 
   // 7d. Lane agentctl: agent control and guardrails (scope-agentctl.mjs; ends with the agent under systemd units).
   await scopeAgentctl({ call, until, prove, log, fail, sleep, admin, approver, dev, API, ADMIN, OUT, waitCommand, device, commands });

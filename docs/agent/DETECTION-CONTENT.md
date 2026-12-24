@@ -211,7 +211,7 @@ every read (`module.VerifiedArtefacts`), fail closed.
 Body, `securityiq.detection-rules/v1` (JSON, ≤ 4 MiB):
 
 ```json
-{ "format": "securityiq.detection-rules/v1", "version": "dr-12", "issued_at": "...",
+{ "format": "securityiq.detection-rules/v1", "version": "1.1766570000000", "issued_at": "...",
   "library_version": "1.0.0",
   "rules": [ { ...rule..., "lifecycle": "shadow" | "active" } ],
   "exceptions": [ { "id": "...", "rule": "SIQ-...", "field": "process.parent_path", "op": "equals",
@@ -301,7 +301,8 @@ above, a few MB at worst).
   (shadow hits can be dispositioned too). The weekly review shows every rule
   over 5 %.
 - **Rule set publishing**: on any lifecycle or exception change (debounced
-  30 s) and on demand; `dr-<n>` per tenant.
+  30 s) and on demand; version `1.<milliseconds>` per tenant (release
+  versions must increase).
 - **Simulation runs**: the harness posts which scenarios it ran on which
   device and when; the **server** decides which expected rules fired (from
   `detection_content_hit`) and stores the detection rate per technique. A
@@ -332,6 +333,8 @@ release kind CHECK is widened for kind 11.
 | GET | `fp-review` (`weeks` 1–12) | behavior:read |
 | GET | `alerts` | behavior:read |
 | POST | `alerts/:alertId/disposition` `{disposition, note}` | case:write |
+| GET | `hits` (filters `rule_id`, `lifecycle`, `device_id`) | behavior:read |
+| POST | `hits/:hitId/disposition` `{disposition, note}` | case:write |
 | GET | `devices` (criticality) | endpoint:read |
 | PUT | `devices/:deviceId/criticality` `{criticality, reason}` | endpoint:write |
 | GET | `ruleset` | behavior:read |
@@ -366,7 +369,9 @@ release kind CHECK is widened for kind 11.
   `file://` URL into the temp folder, a scheduled task that runs `cmd /c exit`
   (deleted after), `whoami`/`net`/`nltest` read-only discovery.
 - `windows/Invoke-SiqAttackSim.ps1`: refuses to run unless
-  `SIQ_DISPOSABLE_MACHINE=1` and elevated; builds the agent and the test
+  `SIQ_DISPOSABLE_MACHINE=1` and elevated; scenarios marked `required`
+  (process-telemetry ones) fail the job when missed, the others (file,
+  registry, DNS telemetry, or a tool the runner may lack) are reported; builds the agent and the test
   control plane (`devcp`), enrols, installs a rule set with every library rule
   `active`, runs each scenario, cleans up, then reads the detection events the
   control plane received and writes the detection rate per technique (JSON and
@@ -378,7 +383,11 @@ release kind CHECK is widened for kind 11.
   server raises the alerts, and the server-side simulation route computes the
   rate; each must alert within 120 s.
 
-No external attack framework, binaries or tool names are used.
+No external attack framework, binaries or tool names are used. The Go test
+`TestAttackSimScenarios` checks that every scenario's emulated process
+starts (`emulates` in scenarios.json) fire its expected rules in the
+evaluator and that the harness names no external tool; `check.mjs` checks
+the runners implement exactly the named steps.
 
 ## 8. Library at first release
 

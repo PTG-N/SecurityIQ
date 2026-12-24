@@ -94,9 +94,15 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     for (const gap of [/not Home/, /scripts are not restricted/, /EPP-03/, /restart/, /not run on a pilot laptop/]) expect(a.shortfall).toMatch(gap);
   });
 
+  it('claims behaviour detections (SME EDR-02) only as partial, naming the gaps (decision 17)', () => {
+    const d = find('Falcon Insight detections (behaviour rules, SME EDR-02)');
+    expect(d).toMatchObject({ status: 'partial', decisionPending: false, agentModules: ['detect', 'telemetry'] });
+    for (const gap of [/LSASS/, /EPP-03/, /4720/, /measured in the pilot/, /not run on a pilot laptop/]) expect(d.shortfall).toMatch(gap);
+  });
+
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience', 'netdetect', 'dlp', 'assist', 'containers', 'appcontrol']);
+      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience', 'netdetect', 'dlp', 'assist', 'containers', 'appcontrol', 'detect']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 
