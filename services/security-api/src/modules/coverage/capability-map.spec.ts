@@ -94,9 +94,19 @@ describe('incumbent → SecurityIQ agent coverage map', () => {
     for (const gap of [/not Home/, /scripts are not restricted/, /EPP-03/, /restart/, /not run on a pilot laptop/]) expect(a.shortfall).toMatch(gap);
   });
 
+  it('claims BitLocker escrow (MGT-02.1) and the ransomware guard (EPP-04) only as partial, naming the gaps (decision 17)', () => {
+    const b = find('BitLocker Management (SME MGT-02.1)');
+    expect(b).toMatchObject({ status: 'partial', agentModules: ['bitlocker'] });
+    for (const gap of [/Windows only/, /no continuous enforcement/, /TPM/]) expect(b.shortfall).toMatch(gap);
+    const r = find('Ransomware protection (SME EPP-04)');
+    expect(r).toMatchObject({ status: 'partial', agentModules: ['ransomguard', 'respond', 'prevent'] });
+    for (const gap of [/no driver/, /to agree/, /not on\s+a pilot laptop|not on a pilot laptop/, /root/]) expect(r.shortfall).toMatch(gap);
+  });
+
   it('only names agent modules that exist', () => {
     const modules = new Set(['telemetry', 'prevent', 'respond', 'inventory', 'patch', 'software', 'collect', 'posture', 'agent',
-      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience', 'netdetect', 'dlp', 'assist', 'containers', 'appcontrol']);
+      'access', 'webfilter', 'devicecontrol', 'config', 'firewall', 'experience', 'netdetect', 'dlp', 'assist', 'containers', 'appcontrol',
+      'bitlocker', 'ransomguard']);
     for (const m of CAPABILITY_MAP) for (const a of m.agentModules) expect(modules.has(a)).toBe(true);
   });
 

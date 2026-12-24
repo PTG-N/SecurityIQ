@@ -43,7 +43,9 @@ export type AgentModule =
   // Decision 15 (lane vulnmgmt): container image inventory.
   | 'containers'
   // Decision 17 (SME EPP-01): Windows App Control.
-  | 'appcontrol';
+  | 'appcontrol'
+  // Decision 17 (SME MGT-02.1, EPP-04): BitLocker escrow and the ransomware guard.
+  | 'bitlocker' | 'ransomguard';
 
 export interface CapabilityMapping {
   domain: 'endpoint_security' | 'network_web_security' | 'patch_asset_management';
@@ -72,6 +74,20 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
     agentModules: ['prevent', 'respond'], status: 'partial', decisionPending: false,
     shortfall: 'No machine-learning prevention; no pre-execution blocking (blocked programs are killed after they start; macOS needs the '
       + 'Endpoint Security entitlement); no rar, 7z, OLE2 or PDF parsing and no unpacking. Unit tests and the local pilot only, no VM run.',
+    dimension: 'D2',
+  },
+  {
+    domain: 'endpoint_security', incumbent: 'CrowdStrike Falcon', module: 'Ransomware protection (SME EPP-04)',
+    monitoringFunction: 'Detect mass encryption and stop the process tree; shadow-copy deletion',
+    securityIq: 'Decision 17, SME EPP-04 (docs/agent/BITLOCKER-RANSOMWARE.md 3). ransomguard: one process tree encrypting or renaming '
+      + 'min_files files within a window (content sampled: no longer matching its type), shadow-copy or backup-catalogue deletion, or a '
+      + 'canary touch raises a critical detection; protect mode stops the whole tree (respond), quarantines its program and isolates '
+      + 'when policy says auto. Allow-list of backup, compression and build tools by image and folder; safe mode, the ransomware_guard '
+      + 'kill switch and the breaker leave it detecting only. Console: Endpoint Security -> Ransomware with measured stop times.',
+    agentModules: ['ransomguard', 'respond', 'prevent'], status: 'partial', decisionPending: false,
+    shortfall: 'User mode, no driver: it reacts after file telemetry (about 1 s on Windows), so some files change before the stop; '
+      + 'thresholds are SME "[to agree]" values measured with the safe simulator on CI runners (Windows ETW, Linux fanotify), not on '
+      + 'a pilot laptop; Linux needs root for its close-write sensor; macOS has no file attribution.',
     dimension: 'D2',
   },
   {
@@ -306,6 +322,21 @@ export const CAPABILITY_MAP: CapabilityMapping[] = [
       + 'not supported. No recording, chat or clipboard. Low frame rate (up to 5 per second). Real capture, bar and prompt ran on a '
       + 'CI Windows runner only; the helper started from the agent service in a user session has not run on a real laptop.',
     dimension: 'D5',
+  },
+  {
+    // Decision 17 (docs/agent/BITLOCKER-RANSOMWARE.md 2).
+    domain: 'patch_asset_management', incumbent: 'ManageEngine Endpoint Central', module: 'BitLocker Management (SME MGT-02.1)',
+    monitoringFunction: 'Disk encryption status, recovery-key escrow and retrieval',
+    securityIq: 'bitlocker: per-volume protection, method and protectors through the BitLocker WMI provider (one fixed script); '
+      + 'recovery passwords escrowed in a sealed message over mTLS and stored envelope-encrypted (local key in the pilot, Key Vault '
+      + 'in production); control MGT-02.1 "disk encrypted and recovery key escrowed" per device (RPT-01 CSV, ZTA-02 posture input); '
+      + 'automatic escrow; retrieval needs bitlocker:recover, a reason and a second person, is shown once, audited and rotated; '
+      + 'turning BitLocker on is a two-person command that escrows before it encrypts.',
+    agentModules: ['bitlocker'], status: 'partial', decisionPending: false,
+    shortfall: 'Windows only; no continuous enforcement (turning on is a one-shot gated command, never on drift); no PIN or '
+      + 'startup-key protectors, no removable-drive (To Go) policy; enable and rotation have not run on hardware with a TPM: the '
+      + 'CI runner has neither TPM nor the BitLocker feature, the local pilot uses a fixture.',
+    dimension: 'D1',
   },
   {
     // Decision 14, batch F3 (docs/agent/CONFIG-ENFORCEMENT.md).
