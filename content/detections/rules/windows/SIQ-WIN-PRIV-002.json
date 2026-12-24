@@ -1,0 +1,47 @@
+{
+  "id": "SIQ-WIN-PRIV-002",
+  "title": "UAC bypass through a shell open-command hijack",
+  "description": "The ms-settings, mscfile, exefile or Folder shell\\open\\command key was written under the user's classes, the fodhelper/eventvwr UAC bypass.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "privilege_escalation",
+    "technique": "T1548.002",
+    "technique_name": "Bypass User Account Control"
+  },
+  "severity": "high",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "registry_set",
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_reg": {
+      "event_type": "registry_set",
+      "registry.registry_key|contains": [
+        "\\ms-settings\\shell\\open\\command",
+        "\\mscfile\\shell\\open\\command",
+        "\\exefile\\shell\\open\\command",
+        "\\folder\\shell\\open\\command"
+      ]
+    },
+    "sel_cmd": {
+      "event_type": "process_start",
+      "process.command_line|contains": [
+        "\\ms-settings\\shell\\open\\command",
+        "\\mscfile\\shell\\open\\command",
+        "\\exefile\\shell\\open\\command",
+        "\\folder\\shell\\open\\command"
+      ]
+    },
+    "condition": "sel_reg or sel_cmd"
+  },
+  "falsepositives": [
+    "None known in normal use."
+  ],
+  "test": "SIQ-WIN-PRIV-002"
+}

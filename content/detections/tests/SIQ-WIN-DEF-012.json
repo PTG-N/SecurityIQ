@@ -1,0 +1,44 @@
+{
+  "rule": "SIQ-WIN-DEF-012",
+  "fire": [
+    {
+      "name": "wscript ADS",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wscript.exe",
+            "command_line": "wscript.exe C:\\Users\\Public\\readme.txt:hidden.vbs",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wscript.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-EXEC-006"
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "drive letter colon",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "notepad.exe",
+            "command_line": "notepad.exe C:\\notes\\todo.txt",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\notepad.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

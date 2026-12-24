@@ -1,0 +1,54 @@
+{
+  "id": "SIQ-LNX-PRIV-001",
+  "title": "Local account or sudo rights added",
+  "description": "useradd/adduser created an account, usermod added a group, or a shell wrote into /etc/sudoers or /etc/sudoers.d.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "privilege_escalation",
+    "technique": "T1136.001",
+    "technique_name": "Local Account"
+  },
+  "severity": "high",
+  "confidence": 0.7,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_user": [
+      {
+        "process.process_name": [
+          "useradd",
+          "adduser"
+        ]
+      },
+      {
+        "process.process_name": "usermod",
+        "process.command_line|re": "\\s-a?G\\s"
+      }
+    ],
+    "sel_sudoers": {
+      "process.command_line|contains": "/etc/sudoers"
+    },
+    "sel_write": {
+      "process.command_line|contains": [
+        ">",
+        "tee ",
+        "cp ",
+        "mv ",
+        "install ",
+        "printf ",
+        "echo "
+      ]
+    },
+    "condition": "sel_user or (sel_sudoers and sel_write)"
+  },
+  "falsepositives": [
+    "Provisioning of new administrators."
+  ],
+  "test": "SIQ-LNX-PRIV-001"
+}

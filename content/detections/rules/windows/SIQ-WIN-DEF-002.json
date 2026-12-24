@@ -1,0 +1,55 @@
+{
+  "id": "SIQ-WIN-DEF-002",
+  "title": "Microsoft Defender settings tampered with from PowerShell",
+  "description": "Set-MpPreference switched off a Defender protection, or Add-MpPreference added an exclusion.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1562.001",
+    "technique_name": "Disable or Modify Tools"
+  },
+  "severity": "high",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_set": {
+      "process.command_line|contains": "set-mppreference"
+    },
+    "sel_opt": {
+      "process.command_line|contains": [
+        "disablerealtimemonitoring",
+        "disableioavprotection",
+        "disablebehaviormonitoring",
+        "disableblockatfirstseen",
+        "disablescriptscanning",
+        "disablearchivescanning"
+      ]
+    },
+    "sel_other": [
+      {
+        "process.command_line|contains|all": [
+          "add-mppreference",
+          "exclusion"
+        ]
+      },
+      {
+        "process.encoded_command|contains": [
+          "set-mppreference",
+          "add-mppreference"
+        ]
+      }
+    ],
+    "condition": "(sel_set and sel_opt) or sel_other"
+  },
+  "falsepositives": [
+    "Build servers with documented exclusions set by IT."
+  ],
+  "test": "SIQ-WIN-DEF-002"
+}

@@ -1,0 +1,56 @@
+{
+  "rule": "SIQ-WIN-PRIV-002",
+  "fire": [
+    {
+      "name": "ms-settings hijack",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKU\\S-1-5-21-1-2-3-1001_Classes\\ms-settings\\shell\\open\\command",
+            "registry_value": "DelegateExecute"
+          },
+          "process": {
+            "process_name": "powershell.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    },
+    {
+      "name": "reg add mscfile",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg add HKCU\\Software\\Classes\\mscfile\\shell\\open\\command /d cmd.exe /f",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "htmlfile association",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKU\\S-1-5-21-1-2-3-1001_Classes\\htmlfile\\shell\\open\\command",
+            "registry_value": ""
+          },
+          "process": {
+            "process_name": "msedge.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    }
+  ]
+}

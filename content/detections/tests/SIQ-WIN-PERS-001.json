@@ -1,0 +1,71 @@
+{
+  "rule": "SIQ-WIN-PERS-001",
+  "fire": [
+    {
+      "name": "HKCU Run value",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKU\\S-1-5-21-1-2-3-1001\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "registry_value": "updater"
+          },
+          "process": {
+            "process_name": "powershell.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    },
+    {
+      "name": "HKLM RunOnce",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+            "registry_value": "x"
+          },
+          "process": {
+            "process_name": "reg.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "msiexec installs a Run value",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "registry_value": "VendorTray"
+          },
+          "process": {
+            "process_name": "msiexec.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    },
+    {
+      "name": "unrelated key",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKU\\S-1-5-21-1-2-3-1001\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+            "registry_value": "HideFileExt"
+          },
+          "process": {
+            "process_name": "reg.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    }
+  ]
+}

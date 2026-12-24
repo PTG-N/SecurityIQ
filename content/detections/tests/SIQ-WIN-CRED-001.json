@@ -1,0 +1,61 @@
+{
+  "rule": "SIQ-WIN-CRED-001",
+  "fire": [
+    {
+      "name": "MiniDump lsass",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "rundll32.exe",
+            "command_line": "rundll32.exe C:\\windows\\System32\\comsvcs.dll, MiniDump 624 C:\\Users\\Public\\l.dmp full",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\rundll32.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-DEF-011"
+      ]
+    },
+    {
+      "name": "ordinal 24",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "rundll32.exe",
+            "command_line": "rundll32 comsvcs.dll #24 624 C:\\temp\\x.dmp full",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\rundll32.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "comsvcs registration",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "regsvr32.exe",
+            "command_line": "regsvr32 /s comsvcs.dll",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\regsvr32.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

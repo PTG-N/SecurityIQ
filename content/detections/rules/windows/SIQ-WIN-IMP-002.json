@@ -1,0 +1,37 @@
+{
+  "id": "SIQ-WIN-IMP-002",
+  "title": "Ransom notes dropped in many folders",
+  "description": "Ransom-note-named files created in at least 3 different places within 60 seconds: encryption in progress.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "impact",
+    "technique": "T1486",
+    "technique_name": "Data Encrypted for Impact"
+  },
+  "severity": "critical",
+  "confidence": 0.9,
+  "logsource": {
+    "event_types": [
+      "file_create"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "file.file_path|re": "\\\\[^\\\\]*(?:decrypt|ransom|recover_files|restore_files|how_to_back|readme_for_decrypt|your_files)[^\\\\]*\\.(?:txt|hta|html|htm)$"
+    },
+    "condition": "sel"
+  },
+  "correlation": {
+    "type": "value_count",
+    "field": "file.file_path",
+    "timespan_s": 60,
+    "gte": 3
+  },
+  "falsepositives": [
+    "None known."
+  ],
+  "test": "SIQ-WIN-IMP-002"
+}

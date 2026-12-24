@@ -1,0 +1,39 @@
+{
+  "id": "SIQ-WIN-EXEC-016",
+  "title": "certutil decoding a file",
+  "description": "certutil.exe -decode or -decodehex turns a base64 or hex text file into a binary: often the second step after a text-only download.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1140",
+    "technique_name": "Deobfuscate/Decode Files or Information"
+  },
+  "severity": "medium",
+  "confidence": 0.65,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_cert": {
+      "process.process_name": "certutil.exe"
+    },
+    "sel_dec": {
+      "process.command_line|contains": [
+        "-decode",
+        "/decode",
+        "-decodehex",
+        "/decodehex"
+      ]
+    },
+    "condition": "sel_cert and sel_dec"
+  },
+  "falsepositives": [
+    "Certificate tooling that converts PEM files with certutil -decode."
+  ],
+  "test": "SIQ-WIN-EXEC-016"
+}

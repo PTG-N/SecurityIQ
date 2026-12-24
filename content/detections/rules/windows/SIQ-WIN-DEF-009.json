@@ -1,0 +1,54 @@
+{
+  "id": "SIQ-WIN-DEF-009",
+  "title": "System process name running from the wrong folder",
+  "description": "A process named like svchost, lsass, csrss, winlogon, services or smss ran from outside System32 or SysWOW64.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1036.005",
+    "technique_name": "Match Legitimate Name or Location"
+  },
+  "severity": "high",
+  "confidence": 0.7,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_name": {
+      "process.process_name": [
+        "svchost.exe",
+        "lsass.exe",
+        "csrss.exe",
+        "winlogon.exe",
+        "services.exe",
+        "smss.exe",
+        "wininit.exe",
+        "lsm.exe"
+      ]
+    },
+    "sel_path": {
+      "process.process_path|exists": true
+    },
+    "filter_ok": {
+      "process.process_path|startswith": [
+        "c:\\windows\\system32\\",
+        "c:\\windows\\syswow64\\",
+        "\\systemroot\\system32\\",
+        "\\??\\c:\\windows\\system32\\"
+      ]
+    },
+    "condition": "sel_name and sel_path and not filter_ok"
+  },
+  "falsepositives": [
+    "None known."
+  ],
+  "supersedes": [
+    "R-EDR-004"
+  ],
+  "test": "SIQ-WIN-DEF-009"
+}

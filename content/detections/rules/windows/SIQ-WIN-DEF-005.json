@@ -1,0 +1,76 @@
+{
+  "id": "SIQ-WIN-DEF-005",
+  "title": "Shadow copies deleted",
+  "description": "vssadmin, wmic, PowerShell or diskshadow deleted volume shadow copies, typically right before ransomware encryption.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "impact",
+    "technique": "T1490",
+    "technique_name": "Inhibit System Recovery"
+  },
+  "severity": "critical",
+  "confidence": 0.9,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.process_name": "vssadmin.exe",
+        "process.command_line|contains|all": [
+          "delete",
+          "shadows"
+        ]
+      },
+      {
+        "process.process_name": "vssadmin.exe",
+        "process.command_line|contains|all": [
+          "resize",
+          "shadowstorage"
+        ]
+      },
+      {
+        "process.process_name": "wmic.exe",
+        "process.command_line|contains|all": [
+          "shadowcopy",
+          "delete"
+        ]
+      },
+      {
+        "process.process_name": [
+          "powershell.exe",
+          "pwsh.exe",
+          "powershell_ise.exe"
+        ],
+        "process.command_line|contains|all": [
+          "win32_shadowcopy",
+          "delete"
+        ]
+      },
+      {
+        "process.process_name": [
+          "powershell.exe",
+          "pwsh.exe",
+          "powershell_ise.exe"
+        ],
+        "process.command_line|contains|all": [
+          "win32_shadowcopy",
+          "remove-"
+        ]
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Backup products pruning their own snapshots; except their exact command line."
+  ],
+  "supersedes": [
+    "R-EDR-009"
+  ],
+  "test": "SIQ-WIN-DEF-005"
+}

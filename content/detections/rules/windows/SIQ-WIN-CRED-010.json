@@ -1,0 +1,41 @@
+{
+  "id": "SIQ-WIN-CRED-010",
+  "title": "Failed logon burst from one source (brute force)",
+  "description": "At least 10 failed logons from the same remote address within 2 minutes (repeats the agent de-duplicated count through repeat_count). Covers RDP and SMB password guessing.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1110.001",
+    "technique_name": "Password Guessing"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "logon"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "raw.outcome": "failure",
+      "network.source_ip|exists": true
+    },
+    "condition": "sel"
+  },
+  "correlation": {
+    "type": "event_count",
+    "group_by": [
+      "network.source_ip"
+    ],
+    "timespan_s": 120,
+    "gte": 10,
+    "weight_field": "raw.repeat_count"
+  },
+  "falsepositives": [
+    "A user with a stale saved password on a mapped drive or a phone; raise the threshold with an exception on the source address."
+  ],
+  "test": "SIQ-WIN-CRED-010"
+}

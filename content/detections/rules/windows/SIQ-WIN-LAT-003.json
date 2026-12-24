@@ -1,0 +1,32 @@
+{
+  "id": "SIQ-WIN-LAT-003",
+  "title": "Service created on a remote computer",
+  "description": "sc \\\\host create registered a service on another machine, the core of PsExec-style lateral movement.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "lateral_movement",
+    "technique": "T1021.002",
+    "technique_name": "SMB/Windows Admin Shares"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.process_name": "sc.exe",
+      "process.command_line|re": "\\\\\\\\[^\\\\\\s]+\\s+create"
+    },
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Deployment scripts installing agents remotely."
+  ],
+  "test": "SIQ-WIN-LAT-003"
+}

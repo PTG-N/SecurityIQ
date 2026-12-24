@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-CRED-005",
+  "fire": [
+    {
+      "name": "ntdsutil ifm",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ntdsutil.exe",
+            "command_line": "ntdsutil \"ac i ntds\" \"ifm\" \"create full C:\\temp\\ifm\" q q",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ntdsutil.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "copy from shadow",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd /c copy \\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1\\Windows\\NTDS\\ntds.dit C:\\temp\\n.dit",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "ntdsutil metadata cleanup",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ntdsutil.exe",
+            "command_line": "ntdsutil \"metadata cleanup\" q",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ntdsutil.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

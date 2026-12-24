@@ -1,0 +1,41 @@
+{
+  "id": "SIQ-LNX-CRED-002",
+  "title": "SSH password guessing (failed logon burst)",
+  "description": "At least 10 failed logons from one remote address within 2 minutes.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1110.001",
+    "technique_name": "Password Guessing"
+  },
+  "severity": "high",
+  "confidence": 0.7,
+  "logsource": {
+    "event_types": [
+      "logon"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "raw.outcome": "failure",
+      "network.source_ip|exists": true
+    },
+    "condition": "sel"
+  },
+  "correlation": {
+    "type": "event_count",
+    "group_by": [
+      "network.source_ip"
+    ],
+    "timespan_s": 120,
+    "gte": 10,
+    "weight_field": "raw.repeat_count"
+  },
+  "falsepositives": [
+    "Monitoring systems with a wrong password."
+  ],
+  "test": "SIQ-LNX-CRED-002"
+}

@@ -1,0 +1,50 @@
+{
+  "id": "SIQ-LNX-DISC-001",
+  "title": "Burst of discovery commands",
+  "description": "At least 4 different reconnaissance commands (id, whoami, uname, hostname, ip, ifconfig, netstat, ss, ps) within 60 seconds.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "discovery",
+    "technique": "T1082",
+    "technique_name": "System Information Discovery"
+  },
+  "severity": "medium",
+  "confidence": 0.55,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.process_name": [
+        "id",
+        "whoami",
+        "uname",
+        "hostname",
+        "ifconfig",
+        "ip",
+        "netstat",
+        "ss",
+        "ps",
+        "w",
+        "last",
+        "lsb_release"
+      ]
+    },
+    "condition": "sel"
+  },
+  "correlation": {
+    "type": "value_count",
+    "field": "process.process_name",
+    "timespan_s": 60,
+    "gte": 4
+  },
+  "falsepositives": [
+    "Administrators logging in and looking around."
+  ],
+  "test": "SIQ-LNX-DISC-001"
+}

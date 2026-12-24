@@ -1,0 +1,31 @@
+{
+  "id": "SIQ-LNX-EXEC-003",
+  "title": "Base64-decoded payload piped into a shell",
+  "description": "base64 -d output piped into a shell, used to hide commands.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1140",
+    "technique_name": "Deobfuscate/Decode Files or Information"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.command_line|re": "base64\\s+(?:-d|--decode|-di)[^|;]*\\|\\s*(?:ba|da|z)?sh\\b"
+    },
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Configuration tools that ship scripts base64-encoded."
+  ],
+  "test": "SIQ-LNX-EXEC-003"
+}

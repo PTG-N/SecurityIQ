@@ -1,0 +1,61 @@
+{
+  "rule": "SIQ-WIN-EXEC-008",
+  "fire": [
+    {
+      "name": "local process call create",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic process call create \"cmd.exe /c exit\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "wmic process list",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic process list brief",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "remote node is a separate rule",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic /node:srv02 process call create \"cmd /c whoami\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-LAT-005"
+      ]
+    }
+  ]
+}

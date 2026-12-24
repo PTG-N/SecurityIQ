@@ -1,0 +1,54 @@
+{
+  "id": "SIQ-WIN-EXEC-006",
+  "title": "Script host ran a script from a user-writable folder",
+  "description": "wscript or cscript ran a VBScript or JScript file from Temp, Downloads, Public or ProgramData, where phishing payloads land.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.005",
+    "technique_name": "Visual Basic"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_host": {
+      "process.process_name": [
+        "wscript.exe",
+        "cscript.exe"
+      ]
+    },
+    "sel_dir": {
+      "process.command_line|contains": [
+        "\\appdata\\local\\temp\\",
+        "\\appdata\\roaming\\",
+        "\\downloads\\",
+        "\\users\\public\\",
+        "\\windows\\temp\\",
+        "\\programdata\\"
+      ]
+    },
+    "sel_ext": {
+      "process.command_line|contains": [
+        ".vbs",
+        ".vbe",
+        ".js",
+        ".jse",
+        ".wsf",
+        ".wsh"
+      ]
+    },
+    "condition": "sel_host and sel_dir and sel_ext"
+  },
+  "falsepositives": [
+    "Legacy logon scripts copied to Temp by installers."
+  ],
+  "test": "SIQ-WIN-EXEC-006"
+}

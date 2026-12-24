@@ -1,0 +1,38 @@
+{
+  "id": "SIQ-WIN-DISC-002",
+  "title": "Domain trust or domain controller discovery with nltest",
+  "description": "nltest listed domain trusts or domain controllers, a standard step before lateral movement.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "discovery",
+    "technique": "T1482",
+    "technique_name": "Domain Trust Discovery"
+  },
+  "severity": "medium",
+  "confidence": 0.65,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.process_name": "nltest.exe",
+      "process.command_line|contains": [
+        "/domain_trusts",
+        "/dclist",
+        "/dsgetdc",
+        "/all_trusts",
+        "/trusted_domains"
+      ]
+    },
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Domain administrators checking replication."
+  ],
+  "test": "SIQ-WIN-DISC-002"
+}

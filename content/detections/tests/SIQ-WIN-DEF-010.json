@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-DEF-010",
+  "fire": [
+    {
+      "name": "delete journal",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "fsutil.exe",
+            "command_line": "fsutil usn deletejournal /d C:",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\fsutil.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "query journal",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "fsutil.exe",
+            "command_line": "fsutil usn queryjournal C:",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\fsutil.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

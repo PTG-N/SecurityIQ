@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-LAT-006",
+  "fire": [
+    {
+      "name": "invoke-command",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c Invoke-Command -ComputerName srv02 -ScriptBlock { hostname }",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "local invoke-command",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c Invoke-Command -ScriptBlock { hostname }",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

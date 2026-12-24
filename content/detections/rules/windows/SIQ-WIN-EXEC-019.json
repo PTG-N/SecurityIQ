@@ -1,0 +1,54 @@
+{
+  "id": "SIQ-WIN-EXEC-019",
+  "title": "Encoded PowerShell started by Office, a script host or WMI",
+  "description": "An encoded PowerShell command whose parent is an Office program, a script host, mshta or the WMI provider host: a high-confidence malicious chain.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.001",
+    "technique_name": "PowerShell"
+  },
+  "severity": "critical",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_ps": {
+      "process.process_name": [
+        "powershell.exe",
+        "pwsh.exe",
+        "powershell_ise.exe"
+      ]
+    },
+    "sel_enc": {
+      "process.command_line|re": "\\s[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s+[\"']?[A-Za-z0-9+/]{20,}"
+    },
+    "sel_parent": {
+      "process.parent_name": [
+        "winword.exe",
+        "excel.exe",
+        "powerpnt.exe",
+        "outlook.exe",
+        "msaccess.exe",
+        "mspub.exe",
+        "onenote.exe",
+        "visio.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "mshta.exe",
+        "wmiprvse.exe"
+      ]
+    },
+    "condition": "sel_ps and sel_enc and sel_parent"
+  },
+  "falsepositives": [
+    "None known; Office add-ins do not normally start encoded PowerShell."
+  ],
+  "test": "SIQ-WIN-EXEC-019"
+}

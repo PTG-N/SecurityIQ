@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-DISC-004",
+  "fire": [
+    {
+      "name": "dsquery users",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "dsquery.exe",
+            "command_line": "dsquery user -limit 0",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\dsquery.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Get-ADUser all",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c Get-ADUser -Filter * -Properties *",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "single user lookup",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c Get-ADUser alice",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

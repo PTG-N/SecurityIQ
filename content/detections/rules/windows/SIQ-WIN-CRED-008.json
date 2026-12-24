@@ -1,0 +1,41 @@
+{
+  "id": "SIQ-WIN-CRED-008",
+  "title": "Saved credentials enumerated",
+  "description": "cmdkey /list or vaultcmd /listcreds listed saved Windows credentials.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1555.004",
+    "technique_name": "Windows Credential Manager"
+  },
+  "severity": "medium",
+  "confidence": 0.5,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.process_name": "cmdkey.exe",
+        "process.command_line|contains": "/list"
+      },
+      {
+        "process.process_name": "vaultcmd.exe",
+        "process.command_line|contains": [
+          "/listcreds",
+          "/list"
+        ]
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Helpdesk troubleshooting of mapped drives."
+  ],
+  "test": "SIQ-WIN-CRED-008"
+}

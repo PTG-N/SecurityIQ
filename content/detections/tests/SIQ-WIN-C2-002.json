@@ -1,0 +1,55 @@
+{
+  "rule": "SIQ-WIN-C2-002",
+  "fire": [
+    {
+      "name": "random label",
+      "events": [
+        {
+          "event_type": "dns_query",
+          "network": {
+            "domain": "x9k2q7m4z8w1v6b3.com",
+            "protocol": "dns"
+          },
+          "process": {
+            "process_name": "chrome.exe",
+            "pid": 5300
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "dictionary name",
+      "events": [
+        {
+          "event_type": "dns_query",
+          "network": {
+            "domain": "supportcenter.example.com",
+            "protocol": "dns"
+          },
+          "process": {
+            "process_name": "chrome.exe",
+            "pid": 5300
+          }
+        }
+      ]
+    },
+    {
+      "name": "cdn name",
+      "events": [
+        {
+          "event_type": "dns_query",
+          "network": {
+            "domain": "d3k9x7q2m4z8w1v6.cloudfront.net",
+            "protocol": "dns"
+          },
+          "process": {
+            "process_name": "chrome.exe",
+            "pid": 5300
+          }
+        }
+      ]
+    }
+  ]
+}

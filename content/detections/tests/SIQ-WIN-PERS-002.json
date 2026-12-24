@@ -1,0 +1,75 @@
+{
+  "rule": "SIQ-WIN-PERS-002",
+  "fire": [
+    {
+      "name": "reg add Run",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v SiqSim /t REG_SZ /d C:\\Windows\\System32\\notepad.exe /f",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "PowerShell New-ItemProperty",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c New-ItemProperty -Path HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run -Name x -Value C:\\x.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "reg query Run",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "reg delete Run",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v SiqSim /f",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

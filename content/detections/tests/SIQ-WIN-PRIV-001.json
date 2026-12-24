@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-PRIV-001",
+  "fire": [
+    {
+      "name": "net localgroup add",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net localgroup Administrators svc_backup /add",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "powershell",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c Add-LocalGroupMember -Group Administrators -Member QG\\bob",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "list admins",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net localgroup administrators",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

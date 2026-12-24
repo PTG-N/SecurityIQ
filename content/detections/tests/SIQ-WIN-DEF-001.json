@@ -1,0 +1,75 @@
+{
+  "rule": "SIQ-WIN-DEF-001",
+  "fire": [
+    {
+      "name": "wevtutil cl Security",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wevtutil.exe",
+            "command_line": "wevtutil cl Security",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wevtutil.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Clear-EventLog",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c Clear-EventLog -LogName Application,System",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "wevtutil query",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wevtutil.exe",
+            "command_line": "wevtutil qe Security /c:5 /f:text",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wevtutil.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "export log",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wevtutil.exe",
+            "command_line": "wevtutil epl System C:\\logs\\system.evtx",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wevtutil.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

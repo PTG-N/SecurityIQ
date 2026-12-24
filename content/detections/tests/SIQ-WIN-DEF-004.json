@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-DEF-004",
+  "fire": [
+    {
+      "name": "sc stop windefend",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc stop WinDefend",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "disable start",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc config WinDefend start= disabled",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "query windefend",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc query WinDefend",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

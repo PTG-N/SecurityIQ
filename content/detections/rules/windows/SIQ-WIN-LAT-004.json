@@ -1,0 +1,43 @@
+{
+  "id": "SIQ-WIN-LAT-004",
+  "title": "Admin share mapped",
+  "description": "net use mapped C$, ADMIN$ or IPC$ on another computer, typical before copying tools for lateral movement.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "lateral_movement",
+    "technique": "T1021.002",
+    "technique_name": "SMB/Windows Admin Shares"
+  },
+  "severity": "medium",
+  "confidence": 0.55,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.process_name": [
+        "net.exe",
+        "net1.exe"
+      ],
+      "process.command_line|contains": " use "
+    },
+    "sel_share": {
+      "process.command_line|contains": [
+        "\\c$",
+        "\\admin$",
+        "\\ipc$",
+        "\\d$"
+      ]
+    },
+    "condition": "sel and sel_share"
+  },
+  "falsepositives": [
+    "Helpdesk staff opening C$ to collect logs."
+  ],
+  "test": "SIQ-WIN-LAT-004"
+}

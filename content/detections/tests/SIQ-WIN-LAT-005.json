@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-LAT-005",
+  "fire": [
+    {
+      "name": "remote create",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic /node:srv02 /user:admin process call create \"cmd /c whoami\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "remote query",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic /node:srv02 os get caption",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

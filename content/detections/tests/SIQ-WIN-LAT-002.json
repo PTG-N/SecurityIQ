@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-LAT-002",
+  "fire": [
+    {
+      "name": "psexec to a server",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "psexec64.exe",
+            "command_line": "psexec64.exe \\\\srv02 -s cmd.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Tools\\psexec64.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "psexec locally",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "psexec.exe",
+            "command_line": "psexec.exe -s -i regedit.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Tools\\psexec.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

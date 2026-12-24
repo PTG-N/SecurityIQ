@@ -1,0 +1,46 @@
+{
+  "id": "SIQ-WIN-EXEC-018",
+  "title": ".NET build or install tool ran code from a user folder",
+  "description": "MSBuild, InstallUtil, RegAsm or RegSvcs ran a project or assembly from a user-writable folder, a way to run code through signed Microsoft binaries.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1127.001",
+    "technique_name": "MSBuild"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_tool": {
+      "process.process_name": [
+        "msbuild.exe",
+        "installutil.exe",
+        "regasm.exe",
+        "regsvcs.exe"
+      ]
+    },
+    "sel_dir": {
+      "process.command_line|contains": [
+        "\\appdata\\local\\temp\\",
+        "\\appdata\\roaming\\",
+        "\\downloads\\",
+        "\\users\\public\\",
+        "\\windows\\temp\\",
+        "\\programdata\\"
+      ]
+    },
+    "condition": "sel_tool and sel_dir"
+  },
+  "falsepositives": [
+    "Developers building projects under their profile; scope the exception to build machines."
+  ],
+  "test": "SIQ-WIN-EXEC-018"
+}

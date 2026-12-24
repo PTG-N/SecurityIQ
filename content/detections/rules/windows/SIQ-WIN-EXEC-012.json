@@ -1,0 +1,42 @@
+{
+  "id": "SIQ-WIN-EXEC-012",
+  "title": "Shell started by a program in a temp or public folder",
+  "description": "cmd or PowerShell was started by a program that lives in Temp, Public or ProgramData, a typical dropper chain.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.003",
+    "technique_name": "Windows Command Shell"
+  },
+  "severity": "medium",
+  "confidence": 0.55,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_child": {
+      "process.process_name": [
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe"
+      ]
+    },
+    "sel_parent_dir": {
+      "process.parent_path|contains": [
+        "\\appdata\\local\\temp\\",
+        "\\windows\\temp\\",
+        "\\users\\public\\"
+      ]
+    },
+    "condition": "sel_child and sel_parent_dir"
+  },
+  "falsepositives": [
+    "Installers unpacked to Temp that run shell commands."
+  ],
+  "test": "SIQ-WIN-EXEC-012"
+}

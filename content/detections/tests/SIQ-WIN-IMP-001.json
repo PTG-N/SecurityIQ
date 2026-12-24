@@ -1,0 +1,52 @@
+{
+  "rule": "SIQ-WIN-IMP-001",
+  "fire": [
+    {
+      "name": "note in Documents",
+      "events": [
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\HOW_TO_DECRYPT.txt"
+          },
+          "process": {
+            "process_name": "x.exe",
+            "pid": 5100
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "ordinary readme",
+      "events": [
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Program Files\\Vendor\\readme.txt"
+          },
+          "process": {
+            "process_name": "explorer.exe",
+            "pid": 5100
+          }
+        }
+      ]
+    },
+    {
+      "name": "decrypt in folder name only",
+      "events": [
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Projects\\decrypt-tool\\notes.md"
+          },
+          "process": {
+            "process_name": "explorer.exe",
+            "pid": 5100
+          }
+        }
+      ]
+    }
+  ]
+}

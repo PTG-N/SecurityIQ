@@ -1,0 +1,41 @@
+{
+  "id": "SIQ-WIN-EXEC-001",
+  "title": "Encoded PowerShell command line",
+  "description": "PowerShell started with -EncodedCommand (or a prefix of it) and a long base64 argument. Attackers encode commands to hide them from casual review and simple string matching.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.001",
+    "technique_name": "PowerShell"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_ps": {
+      "process.process_name": [
+        "powershell.exe",
+        "pwsh.exe",
+        "powershell_ise.exe"
+      ]
+    },
+    "sel_enc": {
+      "process.command_line|re": "\\s[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s+[\"']?[A-Za-z0-9+/]{20,}"
+    },
+    "condition": "sel_ps and sel_enc"
+  },
+  "falsepositives": [
+    "Some management agents and installers launch encoded commands; add a typed exception on their parent path."
+  ],
+  "supersedes": [
+    "R-EDR-002"
+  ],
+  "test": "SIQ-WIN-EXEC-001"
+}

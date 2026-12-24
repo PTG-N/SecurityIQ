@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-DEF-008",
+  "fire": [
+    {
+      "name": "hide payload",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "attrib.exe",
+            "command_line": "attrib +h +s C:\\Users\\Public\\svc.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\attrib.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "read-only",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "attrib.exe",
+            "command_line": "attrib +r C:\\data\\report.pdf",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\attrib.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

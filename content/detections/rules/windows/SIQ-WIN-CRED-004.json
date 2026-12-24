@@ -1,0 +1,38 @@
+{
+  "id": "SIQ-WIN-CRED-004",
+  "title": "Registry hives saved with reg.exe",
+  "description": "reg save or reg export of HKLM\\SAM, SYSTEM or SECURITY copies the local password hashes for offline cracking.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1003.002",
+    "technique_name": "Security Account Manager"
+  },
+  "severity": "critical",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_reg": {
+      "process.process_name": "reg.exe",
+      "process.command_line|contains": [
+        " save ",
+        " export "
+      ]
+    },
+    "sel_hive": {
+      "process.command_line|re": "(?:hklm|hkey_local_machine)\\\\(?:sam|system|security)(?:\\s|\"|$)"
+    },
+    "condition": "sel_reg and sel_hive"
+  },
+  "falsepositives": [
+    "None known outside forensics."
+  ],
+  "test": "SIQ-WIN-CRED-004"
+}

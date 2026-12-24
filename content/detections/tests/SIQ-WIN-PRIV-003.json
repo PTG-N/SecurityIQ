@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-PRIV-003",
+  "fire": [
+    {
+      "name": "fodhelper -> cmd",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd.exe",
+            "parent_name": "fodhelper.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "eventvwr -> mmc",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "mmc.exe",
+            "command_line": "mmc.exe eventvwr.msc",
+            "parent_name": "eventvwr.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\mmc.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

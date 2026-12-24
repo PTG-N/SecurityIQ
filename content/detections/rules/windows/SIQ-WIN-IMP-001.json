@@ -1,0 +1,31 @@
+{
+  "id": "SIQ-WIN-IMP-001",
+  "title": "Ransom note file created",
+  "description": "A file named like a ransom note (how_to_decrypt, restore_files, ransom...) was created.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "impact",
+    "technique": "T1486",
+    "technique_name": "Data Encrypted for Impact"
+  },
+  "severity": "high",
+  "confidence": 0.7,
+  "logsource": {
+    "event_types": [
+      "file_create"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "file.file_path|re": "\\\\[^\\\\]*(?:decrypt|ransom|recover_files|restore_files|how_to_back|readme_for_decrypt|your_files)[^\\\\]*\\.(?:txt|hta|html|htm)$"
+    },
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Documentation about ransomware written by the security team."
+  ],
+  "test": "SIQ-WIN-IMP-001"
+}

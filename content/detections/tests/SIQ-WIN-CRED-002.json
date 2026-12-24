@@ -1,0 +1,75 @@
+{
+  "rule": "SIQ-WIN-CRED-002",
+  "fire": [
+    {
+      "name": "procdump lsass",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "procdump64.exe",
+            "command_line": "procdump64.exe -accepteula -ma lsass.exe C:\\temp\\l.dmp",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Tools\\procdump64.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "renamed tool, -ma switch",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "pd.exe",
+            "command_line": "pd.exe -ma lsass.exe out.dmp",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Users\\Public\\pd.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "procdump another process",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "procdump.exe",
+            "command_line": "procdump.exe -ma 1234 app.dmp",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Tools\\procdump.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tasklist filter",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "tasklist.exe",
+            "command_line": "tasklist /fi \"imagename eq lsass.exe\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\tasklist.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

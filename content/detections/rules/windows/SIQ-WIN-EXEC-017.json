@@ -1,0 +1,39 @@
+{
+  "id": "SIQ-WIN-EXEC-017",
+  "title": "bitsadmin transfer job",
+  "description": "bitsadmin.exe created or ran a download job, or set a notify command line, which BITS runs when the job finishes.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1197",
+    "technique_name": "BITS Jobs"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_bits": {
+      "process.process_name": "bitsadmin.exe"
+    },
+    "sel_arg": {
+      "process.command_line|contains": [
+        "/transfer",
+        "/addfile",
+        "/download",
+        "/setnotifycmdline"
+      ]
+    },
+    "condition": "sel_bits and sel_arg"
+  },
+  "falsepositives": [
+    "Legacy software deployment scripts that still use bitsadmin."
+  ],
+  "test": "SIQ-WIN-EXEC-017"
+}

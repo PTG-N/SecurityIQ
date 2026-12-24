@@ -1,0 +1,239 @@
+{
+  "rule": "SIQ-WIN-DISC-001",
+  "fire": [
+    {
+      "name": "whoami, net, nltest, ipconfig",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "whoami.exe",
+            "command_line": "whoami /all",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\whoami.exe"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net group \"domain users\" /domain",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          },
+          "offset_s": 5
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "nltest.exe",
+            "command_line": "nltest /dclist:qg",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\nltest.exe"
+          },
+          "offset_s": 9
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ipconfig.exe",
+            "command_line": "ipconfig /all",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ipconfig.exe"
+          },
+          "offset_s": 14
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-DISC-002",
+        "SIQ-WIN-DISC-003"
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "3 commands",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "whoami.exe",
+            "command_line": "whoami",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\whoami.exe"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ipconfig.exe",
+            "command_line": "ipconfig",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ipconfig.exe"
+          },
+          "offset_s": 3
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "hostname.exe",
+            "command_line": "hostname",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\hostname.exe"
+          },
+          "offset_s": 6
+        }
+      ]
+    },
+    {
+      "name": "4 commands over 10 minutes",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "whoami.exe",
+            "command_line": "whoami",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\whoami.exe"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ipconfig.exe",
+            "command_line": "ipconfig",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ipconfig.exe"
+          },
+          "offset_s": 200
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "hostname.exe",
+            "command_line": "hostname",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\hostname.exe"
+          },
+          "offset_s": 400
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "tasklist.exe",
+            "command_line": "tasklist",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\tasklist.exe"
+          },
+          "offset_s": 600
+        }
+      ]
+    },
+    {
+      "name": "the same command 5 times",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ipconfig.exe",
+            "command_line": "ipconfig",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ipconfig.exe"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ipconfig.exe",
+            "command_line": "ipconfig",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ipconfig.exe"
+          },
+          "offset_s": 1
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ipconfig.exe",
+            "command_line": "ipconfig",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ipconfig.exe"
+          },
+          "offset_s": 2
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ipconfig.exe",
+            "command_line": "ipconfig",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ipconfig.exe"
+          },
+          "offset_s": 3
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "ipconfig.exe",
+            "command_line": "ipconfig",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\ipconfig.exe"
+          },
+          "offset_s": 4
+        }
+      ]
+    }
+  ]
+}

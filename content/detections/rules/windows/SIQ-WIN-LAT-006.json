@@ -1,0 +1,49 @@
+{
+  "id": "SIQ-WIN-LAT-006",
+  "title": "PowerShell remoting to another computer",
+  "description": "Invoke-Command -ComputerName, Enter-PSSession or New-PSSession opened a remote PowerShell session.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "lateral_movement",
+    "technique": "T1021.006",
+    "technique_name": "Windows Remote Management"
+  },
+  "severity": "low",
+  "confidence": 0.45,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_ps": {
+      "process.process_name": [
+        "powershell.exe",
+        "pwsh.exe",
+        "powershell_ise.exe"
+      ]
+    },
+    "sel_remote": [
+      {
+        "process.command_line|contains|all": [
+          "invoke-command",
+          "-computername"
+        ]
+      },
+      {
+        "process.command_line|contains": [
+          "enter-pssession",
+          "new-pssession"
+        ]
+      }
+    ],
+    "condition": "sel_ps and sel_remote"
+  },
+  "falsepositives": [
+    "Administrators managing servers; low severity on purpose."
+  ],
+  "test": "SIQ-WIN-LAT-006"
+}

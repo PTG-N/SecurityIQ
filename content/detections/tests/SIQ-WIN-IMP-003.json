@@ -1,0 +1,418 @@
+{
+  "rule": "SIQ-WIN-IMP-003",
+  "fire": [
+    {
+      "name": "12 renames",
+      "events": [
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f0.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f0.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f1.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f1.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 1
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f2.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f2.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 2
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f3.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f3.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 3
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f4.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f4.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 4
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f5.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f5.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 5
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f6.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f6.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 6
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f7.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f7.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 7
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f8.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f8.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 8
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f9.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f9.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 9
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f10.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f10.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 10
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f11.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f11.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 11
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "normal renames",
+      "events": [
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f0-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f0.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f1-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f1.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 1
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f2-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f2.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 2
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f3-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f3.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 3
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f4-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f4.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 4
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f5-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f5.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 5
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f6-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f6.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 6
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f7-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f7.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 7
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f8-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f8.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 8
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f9-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f9.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 9
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f10-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f10.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 10
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f11-final.docx",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f11.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 11
+        }
+      ]
+    },
+    {
+      "name": "9 renames",
+      "events": [
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f0.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f0.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f1.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f1.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 1
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f2.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f2.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 2
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f3.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f3.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 3
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f4.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f4.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 4
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f5.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f5.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 5
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f6.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f6.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 6
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f7.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f7.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 7
+        },
+        {
+          "event_type": "file_rename",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\f8.docx.locked",
+            "old_file_path": "C:\\Users\\alice\\Documents\\f8.docx"
+          },
+          "process": {
+            "process_name": "unknown.exe",
+            "pid": 5200
+          },
+          "offset_s": 8
+        }
+      ]
+    }
+  ]
+}

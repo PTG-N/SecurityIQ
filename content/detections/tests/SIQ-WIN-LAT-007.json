@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-LAT-007",
+  "fire": [
+    {
+      "name": "wmiprvse -> powershell",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -nop -c hostname",
+            "parent_name": "WmiPrvSE.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "wmiprvse -> werfault",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "werfault.exe",
+            "command_line": "werfault.exe -u -p 1234",
+            "parent_name": "wmiprvse.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\werfault.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

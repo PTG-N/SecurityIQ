@@ -1,0 +1,56 @@
+{
+  "rule": "SIQ-WIN-PERS-010",
+  "fire": [
+    {
+      "name": "sethc debugger",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\sethc.exe",
+            "registry_value": "Debugger"
+          },
+          "process": {
+            "process_name": "reg.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    },
+    {
+      "name": "reg add utilman debugger",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\utilman.exe\" /v Debugger /d cmd.exe /f",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "mitigation options",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\app.exe",
+            "registry_value": "MitigationOptions"
+          },
+          "process": {
+            "process_name": "svchost.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    }
+  ]
+}

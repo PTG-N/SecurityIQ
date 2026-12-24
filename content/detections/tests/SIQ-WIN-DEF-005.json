@@ -1,0 +1,75 @@
+{
+  "rule": "SIQ-WIN-DEF-005",
+  "fire": [
+    {
+      "name": "vssadmin delete",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "vssadmin.exe",
+            "command_line": "vssadmin.exe delete shadows /all /quiet",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\vssadmin.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wmic delete",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic shadowcopy delete",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "list shadows",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "vssadmin.exe",
+            "command_line": "vssadmin list shadows",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\vssadmin.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "create shadow",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic shadowcopy call create Volume=C:\\",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

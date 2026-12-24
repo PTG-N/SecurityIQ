@@ -1,0 +1,39 @@
+{
+  "id": "SIQ-WIN-EXEC-013",
+  "title": "rundll32 with script or remote arguments",
+  "description": "rundll32.exe was given javascript:, a URL or mshtml RunHTMLApplication, used to run script through a signed binary.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1218.011",
+    "technique_name": "Rundll32"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_rundll": {
+      "process.process_name": "rundll32.exe"
+    },
+    "sel_arg": {
+      "process.command_line|contains": [
+        "javascript:",
+        "http://",
+        "https://",
+        "runhtmlapplication"
+      ]
+    },
+    "condition": "sel_rundll and sel_arg"
+  },
+  "falsepositives": [
+    "Rare control-panel applets that pass a URL."
+  ],
+  "test": "SIQ-WIN-EXEC-013"
+}

@@ -1,0 +1,51 @@
+{
+  "id": "SIQ-WIN-DEF-004",
+  "title": "Microsoft Defender service stopped or disabled",
+  "description": "sc or net stopped or disabled WinDefend, Sense or WdNisSvc.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1562.001",
+    "technique_name": "Disable or Modify Tools"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_tool": {
+      "process.process_name": [
+        "sc.exe",
+        "net.exe",
+        "net1.exe"
+      ]
+    },
+    "sel_svc": {
+      "process.command_line|contains": [
+        "windefend",
+        " sense",
+        "wdnissvc",
+        "wdboot",
+        "wdfilter"
+      ]
+    },
+    "sel_act": {
+      "process.command_line|contains": [
+        "stop",
+        "delete",
+        "disabled"
+      ]
+    },
+    "condition": "sel_tool and sel_svc and sel_act"
+  },
+  "falsepositives": [
+    "None known; Defender cannot be stopped this way when tamper protection is on, but the attempt matters."
+  ],
+  "test": "SIQ-WIN-DEF-004"
+}

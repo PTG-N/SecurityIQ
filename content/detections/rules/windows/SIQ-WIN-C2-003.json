@@ -1,0 +1,38 @@
+{
+  "id": "SIQ-WIN-C2-003",
+  "title": "Network connection from a program in a temp or public folder",
+  "description": "A program that lives in Temp, Public or ProgramData opened an outbound connection, typical of a dropped implant calling home.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "command_and_control",
+    "technique": "T1071.001",
+    "technique_name": "Web Protocols"
+  },
+  "severity": "medium",
+  "confidence": 0.5,
+  "logsource": {
+    "event_types": [
+      "network_connect"
+    ]
+  },
+  "detection": {
+    "sel_dir": {
+      "process.process_path|contains": [
+        "\\appdata\\local\\temp\\",
+        "\\windows\\temp\\",
+        "\\users\\public\\"
+      ]
+    },
+    "sel_out": {
+      "network.direction": "outbound"
+    },
+    "condition": "sel_dir and sel_out"
+  },
+  "falsepositives": [
+    "Installers downloading their payload from Temp."
+  ],
+  "test": "SIQ-WIN-C2-003"
+}

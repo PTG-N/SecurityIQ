@@ -1,0 +1,278 @@
+{
+  "rule": "SIQ-WIN-CRED-011",
+  "fire": [
+    {
+      "name": "6 accounts",
+      "events": [
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user0",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.20"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user1",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.20"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 20
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user2",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.20"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 40
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user3",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.20"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 60
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user4",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.20"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 80
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user5",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.20"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 100
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "one account, many tries",
+      "events": [
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "alice",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.21"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "alice",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.21"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 20
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "alice",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.21"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 40
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "alice",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.21"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 60
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "alice",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.21"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 80
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "alice",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.21"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 100
+        }
+      ]
+    },
+    {
+      "name": "4 accounts",
+      "events": [
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user0",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.22"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user1",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.22"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 20
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user2",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.22"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 40
+        },
+        {
+          "event_type": "logon",
+          "severity": "low",
+          "user_name": "user3",
+          "network": {
+            "direction": "inbound",
+            "source_ip": "203.0.113.22"
+          },
+          "raw_event": {
+            "outcome": "failure",
+            "logon_type": "network",
+            "failure_reason": "bad_password",
+            "account_class": "user"
+          },
+          "offset_s": 60
+        }
+      ]
+    }
+  ]
+}

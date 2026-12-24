@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-EXEC-006",
+  "fire": [
+    {
+      "name": "vbs in Downloads",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wscript.exe",
+            "command_line": "\"C:\\Windows\\System32\\WScript.exe\" \"C:\\Users\\alice\\Downloads\\invoice.vbs\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wscript.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "script from the NETLOGON share",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cscript.exe",
+            "command_line": "cscript.exe //nologo \\\\dc01\\netlogon\\map-drives.vbs",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cscript.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "script host without a script",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wscript.exe",
+            "command_line": "wscript.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wscript.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

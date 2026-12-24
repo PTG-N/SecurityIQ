@@ -1,0 +1,53 @@
+{
+  "id": "SIQ-WIN-PERS-004",
+  "title": "Scheduled task runs a shell, script or user-folder program",
+  "description": "A task was created whose action runs cmd, PowerShell, mshta, a script host, a URL or a program in a user-writable folder.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "persistence",
+    "technique": "T1053.005",
+    "technique_name": "Scheduled Task"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_sch": {
+      "process.process_name": "schtasks.exe"
+    },
+    "sel_create": {
+      "process.command_line|contains": "/create"
+    },
+    "sel_action": {
+      "process.command_line|contains": [
+        "cmd.exe",
+        "cmd /c",
+        "powershell",
+        "pwsh",
+        "mshta",
+        "wscript",
+        "cscript",
+        "http://",
+        "https://",
+        "\\appdata\\local\\temp\\",
+        "\\appdata\\roaming\\",
+        "\\downloads\\",
+        "\\users\\public\\",
+        "\\windows\\temp\\",
+        "\\programdata\\"
+      ]
+    },
+    "condition": "sel_sch and sel_create and sel_action"
+  },
+  "falsepositives": [
+    "IT maintenance tasks that run PowerShell scripts from a fixed share."
+  ],
+  "test": "SIQ-WIN-PERS-004"
+}

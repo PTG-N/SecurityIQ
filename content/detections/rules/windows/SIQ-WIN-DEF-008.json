@@ -1,0 +1,37 @@
+{
+  "id": "SIQ-WIN-DEF-008",
+  "title": "File hidden with attrib +h +s",
+  "description": "attrib set both hidden and system attributes on a file, a cheap way to hide a payload from users.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1564.001",
+    "technique_name": "Hidden Files and Directories"
+  },
+  "severity": "low",
+  "confidence": 0.4,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_attrib": {
+      "process.process_name": "attrib.exe"
+    },
+    "sel_flags": {
+      "process.command_line|contains|all": [
+        "+h",
+        "+s"
+      ]
+    },
+    "condition": "sel_attrib and sel_flags"
+  },
+  "falsepositives": [
+    "Some installers hide their folders; keep low severity."
+  ],
+  "test": "SIQ-WIN-DEF-008"
+}

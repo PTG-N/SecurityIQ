@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-PERS-003",
+  "fire": [
+    {
+      "name": "create a task",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "schtasks.exe",
+            "command_line": "schtasks /create /tn Backup /tr \"C:\\Program Files\\Backup\\run.exe\" /sc daily",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\schtasks.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "query tasks",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "schtasks.exe",
+            "command_line": "schtasks /query /fo list",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\schtasks.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

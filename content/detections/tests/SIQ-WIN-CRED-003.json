@@ -1,0 +1,52 @@
+{
+  "rule": "SIQ-WIN-CRED-003",
+  "fire": [
+    {
+      "name": "lsass.dmp in Temp",
+      "events": [
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Users\\alice\\AppData\\Local\\Temp\\lsass.DMP"
+          },
+          "process": {
+            "process_name": "taskmgr.exe",
+            "pid": 5100
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "other dump",
+      "events": [
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Users\\alice\\AppData\\Local\\Temp\\chrome.dmp"
+          },
+          "process": {
+            "process_name": "explorer.exe",
+            "pid": 5100
+          }
+        }
+      ]
+    },
+    {
+      "name": "WER crash dump",
+      "events": [
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\CrashDumps\\lsass.exe.624.dmp"
+          },
+          "process": {
+            "process_name": "werfault.exe",
+            "pid": 5100
+          }
+        }
+      ]
+    }
+  ]
+}

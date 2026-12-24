@@ -1,0 +1,55 @@
+{
+  "rule": "SIQ-WIN-PERS-006",
+  "fire": [
+    {
+      "name": "ImagePath by PowerShell",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SYSTEM\\CurrentControlSet\\Services\\evil",
+            "registry_value": "ImagePath"
+          },
+          "process": {
+            "process_name": "powershell.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "services.exe updates",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SYSTEM\\CurrentControlSet\\Services\\wuauserv",
+            "registry_value": "ImagePath"
+          },
+          "process": {
+            "process_name": "services.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    },
+    {
+      "name": "other value",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SYSTEM\\CurrentControlSet\\Services\\evil",
+            "registry_value": "Start"
+          },
+          "process": {
+            "process_name": "powershell.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    }
+  ]
+}

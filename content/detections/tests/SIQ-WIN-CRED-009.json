@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-CRED-009",
+  "fire": [
+    {
+      "name": "findstr password",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "findstr.exe",
+            "command_line": "findstr /si password *.xml *.ini *.txt",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\findstr.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "type unattend",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd /c type C:\\Windows\\Panther\\Unattend.xml",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "findstr other word",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "findstr.exe",
+            "command_line": "findstr /i error C:\\logs\\app.log",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\findstr.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

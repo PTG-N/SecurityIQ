@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-LNX-DEF-001",
+  "fire": [
+    {
+      "name": "history -c (simulation)",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "bash",
+            "command_line": "bash -c history -c; unset HISTFILE; sleep 2",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/bash"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "read history",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "tail",
+            "command_line": "tail /root/.bash_history",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/tail"
+          }
+        }
+      ]
+    }
+  ]
+}

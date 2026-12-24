@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-LAT-001",
+  "fire": [
+    {
+      "name": "psexesvc starts cmd",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "NT AUTHORITY\\SYSTEM",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd.exe",
+            "parent_name": "PSEXESVC.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "service binary starts",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "PSEXESVC.exe",
+            "command_line": "C:\\Windows\\PSEXESVC.exe",
+            "parent_name": "services.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\PSEXESVC.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "services starts spooler",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "spoolsv.exe",
+            "command_line": "spoolsv.exe",
+            "parent_name": "services.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\spoolsv.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

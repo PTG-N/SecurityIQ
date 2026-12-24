@@ -1,0 +1,31 @@
+{
+  "id": "SIQ-LNX-EXEC-002",
+  "title": "Download piped into a shell",
+  "description": "curl or wget output piped straight into sh/bash: running unreviewed remote code.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.004",
+    "technique_name": "Unix Shell"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.command_line|re": "(?:curl|wget)[^|;]*\\|\\s*(?:sudo\\s)?\\s*(?:ba|da|z)?sh\\b"
+    },
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Vendor install instructions that use curl | sh; prefer packages."
+  ],
+  "test": "SIQ-LNX-EXEC-002"
+}

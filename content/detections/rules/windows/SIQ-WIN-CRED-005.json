@@ -1,0 +1,43 @@
+{
+  "id": "SIQ-WIN-CRED-005",
+  "title": "NTDS.dit copy attempt",
+  "description": "ntdsutil ifm or a command line naming ntds.dit: copying the Active Directory database.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1003.003",
+    "technique_name": "NTDS"
+  },
+  "severity": "critical",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.process_name": "ntdsutil.exe",
+        "process.command_line|contains": "ifm"
+      },
+      {
+        "process.command_line|contains": "\\ntds.dit"
+      }
+    ],
+    "filter_search": {
+      "process.process_name": [
+        "searchprotocolhost.exe",
+        "searchindexer.exe"
+      ]
+    },
+    "condition": "sel and not filter_search"
+  },
+  "falsepositives": [
+    "Domain controller backups that use IFM; scope the exception to the backup account."
+  ],
+  "test": "SIQ-WIN-CRED-005"
+}

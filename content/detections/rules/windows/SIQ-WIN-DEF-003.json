@@ -1,0 +1,53 @@
+{
+  "id": "SIQ-WIN-DEF-003",
+  "title": "Microsoft Defender disabled in the registry",
+  "description": "A Defender policy value (DisableAntiSpyware, DisableRealtimeMonitoring and similar) was written by registry or reg.exe.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1562.001",
+    "technique_name": "Disable or Modify Tools"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "registry_set",
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_reg": {
+      "event_type": "registry_set",
+      "registry.registry_key|contains": "\\policies\\microsoft\\windows defender",
+      "registry.registry_value": [
+        "disableantispyware",
+        "disablerealtimemonitoring",
+        "disablebehaviormonitoring",
+        "disableonaccessprotection",
+        "disableantivirus"
+      ]
+    },
+    "sel_cmd": {
+      "event_type": "process_start",
+      "process.process_name": "reg.exe",
+      "process.command_line|contains|all": [
+        " add ",
+        "windows defender"
+      ],
+      "process.command_line|contains": [
+        "disableantispyware",
+        "disablerealtimemonitoring",
+        "disableantivirus"
+      ]
+    },
+    "condition": "sel_reg or sel_cmd"
+  },
+  "falsepositives": [
+    "Machines moved to another antivirus product by IT."
+  ],
+  "test": "SIQ-WIN-DEF-003"
+}

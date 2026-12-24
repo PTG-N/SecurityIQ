@@ -1,0 +1,50 @@
+{
+  "id": "SIQ-LNX-CRED-001",
+  "title": "Shadow password file read",
+  "description": "A command line reads /etc/shadow or /etc/gshadow outside the password tools.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1003.008",
+    "technique_name": "/etc/passwd and /etc/shadow"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.command_line|contains": [
+        "/etc/shadow",
+        "/etc/gshadow"
+      ]
+    },
+    "filter_tools": {
+      "process.process_name": [
+        "passwd",
+        "chpasswd",
+        "useradd",
+        "usermod",
+        "unix_chkpwd",
+        "chage",
+        "pwck",
+        "grpck",
+        "shadowconfig"
+      ]
+    },
+    "condition": "sel and not filter_tools"
+  },
+  "falsepositives": [
+    "Backup jobs that copy /etc."
+  ],
+  "supersedes": [
+    "R-EDR-005"
+  ],
+  "test": "SIQ-LNX-CRED-001"
+}

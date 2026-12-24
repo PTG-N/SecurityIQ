@@ -1,0 +1,40 @@
+{
+  "id": "SIQ-WIN-PERS-005",
+  "title": "Service created with sc.exe",
+  "description": "sc.exe create registered a new local service, which runs as SYSTEM and survives reboots.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "persistence",
+    "technique": "T1543.003",
+    "technique_name": "Windows Service"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_sc": {
+      "process.process_name": "sc.exe"
+    },
+    "sel_create": {
+      "process.command_line|contains|all": [
+        "create",
+        "binpath"
+      ]
+    },
+    "filter_remote": {
+      "process.command_line|re": "\\\\\\\\[^\\\\\\s]+\\s+create"
+    },
+    "condition": "sel_sc and sel_create and not filter_remote"
+  },
+  "falsepositives": [
+    "Driver and agent installers that call sc.exe."
+  ],
+  "test": "SIQ-WIN-PERS-005"
+}

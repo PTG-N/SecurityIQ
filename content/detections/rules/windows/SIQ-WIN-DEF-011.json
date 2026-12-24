@@ -1,0 +1,47 @@
+{
+  "id": "SIQ-WIN-DEF-011",
+  "title": "rundll32 loaded a DLL from a user-writable folder",
+  "description": "rundll32.exe ran a DLL from Temp, Public, ProgramData or AppData, where droppers place payload DLLs.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1218.011",
+    "technique_name": "Rundll32"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_rundll": {
+      "process.process_name": "rundll32.exe"
+    },
+    "sel_dir": {
+      "process.command_line|contains": [
+        "\\appdata\\local\\temp\\",
+        "\\appdata\\roaming\\",
+        "\\downloads\\",
+        "\\users\\public\\",
+        "\\windows\\temp\\",
+        "\\programdata\\"
+      ]
+    },
+    "filter_known": {
+      "process.command_line|contains": [
+        "\\appdata\\local\\microsoft\\teams\\",
+        "\\appdata\\local\\microsoft\\onedrive\\"
+      ]
+    },
+    "condition": "sel_rundll and sel_dir and not filter_known"
+  },
+  "falsepositives": [
+    "Per-user applications (Teams, OneDrive) that ship DLLs under AppData; extend the filter for others."
+  ],
+  "test": "SIQ-WIN-DEF-011"
+}

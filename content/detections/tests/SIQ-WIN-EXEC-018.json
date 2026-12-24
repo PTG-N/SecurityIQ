@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-EXEC-018",
+  "fire": [
+    {
+      "name": "msbuild xml in Temp",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "msbuild.exe",
+            "command_line": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\MSBuild.exe C:\\Users\\alice\\AppData\\Local\\Temp\\p.xml",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\MSBuild.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "build from source tree",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "msbuild.exe",
+            "command_line": "MSBuild.exe D:\\src\\app\\app.sln /p:Configuration=Release",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Program Files\\Microsoft Visual Studio\\2022\\MSBuild\\Current\\Bin\\MSBuild.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

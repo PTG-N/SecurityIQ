@@ -1,0 +1,40 @@
+{
+  "id": "SIQ-WIN-EXEC-010",
+  "title": "SQL Server spawned a shell",
+  "description": "sqlservr.exe started cmd or PowerShell, typically through xp_cmdshell after an injection or a stolen SA account.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.003",
+    "technique_name": "Windows Command Shell"
+  },
+  "severity": "high",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_parent": {
+      "process.parent_name": "sqlservr.exe"
+    },
+    "sel_child": {
+      "process.process_name": [
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "certutil.exe",
+        "bitsadmin.exe"
+      ]
+    },
+    "condition": "sel_parent and sel_child"
+  },
+  "falsepositives": [
+    "Maintenance jobs that use xp_cmdshell on purpose."
+  ],
+  "test": "SIQ-WIN-EXEC-010"
+}

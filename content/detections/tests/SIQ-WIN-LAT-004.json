@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-LAT-004",
+  "fire": [
+    {
+      "name": "net use admin$",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net use \\\\srv02\\ADMIN$ /user:QG\\admin pass",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "map a department share",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net use H: \\\\files01\\home\\alice",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

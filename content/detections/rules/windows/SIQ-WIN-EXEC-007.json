@@ -1,0 +1,39 @@
+{
+  "id": "SIQ-WIN-EXEC-007",
+  "title": "mshta ran inline script or remote content",
+  "description": "mshta.exe was given a URL or an inline javascript:/vbscript: argument, a common way to proxy malicious script through a signed binary.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1218.005",
+    "technique_name": "Mshta"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_mshta": {
+      "process.process_name": "mshta.exe"
+    },
+    "sel_arg": {
+      "process.command_line|contains": [
+        "http://",
+        "https://",
+        "javascript:",
+        "vbscript:"
+      ]
+    },
+    "condition": "sel_mshta and sel_arg"
+  },
+  "falsepositives": [
+    "Very old intranet HTA applications served over HTTP."
+  ],
+  "test": "SIQ-WIN-EXEC-007"
+}

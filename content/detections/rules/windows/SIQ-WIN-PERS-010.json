@@ -1,0 +1,49 @@
+{
+  "id": "SIQ-WIN-PERS-010",
+  "title": "Image File Execution Options debugger set",
+  "description": "A Debugger or GlobalFlag value was set under Image File Execution Options, which hijacks the start of the named program (accessibility-tool backdoors).",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "privilege_escalation",
+    "technique": "T1546.012",
+    "technique_name": "Image File Execution Options Injection"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "registry_set",
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_reg": {
+      "event_type": "registry_set",
+      "registry.registry_key|contains": "\\image file execution options\\",
+      "registry.registry_value": [
+        "debugger",
+        "globalflag"
+      ]
+    },
+    "sel_cmd": {
+      "event_type": "process_start",
+      "process.process_name": "reg.exe",
+      "process.command_line|contains|all": [
+        " add ",
+        "image file execution options"
+      ],
+      "process.command_line|contains": [
+        "debugger",
+        "globalflag"
+      ]
+    },
+    "condition": "sel_reg or sel_cmd"
+  },
+  "falsepositives": [
+    "Developers attaching a debugger at start-up on their own machine."
+  ],
+  "test": "SIQ-WIN-PERS-010"
+}

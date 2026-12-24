@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-CRED-008",
+  "fire": [
+    {
+      "name": "cmdkey list",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmdkey.exe",
+            "command_line": "cmdkey /list",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmdkey.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "cmdkey add",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmdkey.exe",
+            "command_line": "cmdkey /add:server01 /user:QG\\alice",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmdkey.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

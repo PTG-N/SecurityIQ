@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-IMP-004",
+  "fire": [
+    {
+      "name": "delete catalog",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wbadmin.exe",
+            "command_line": "wbadmin delete catalog -quiet",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wbadmin.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "get versions",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wbadmin.exe",
+            "command_line": "wbadmin get versions",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wbadmin.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "id": "SIQ-WIN-CRED-009",
+  "title": "Search for passwords in files",
+  "description": "findstr searched for 'password' or 'cpassword', or a shell read unattend.xml, sysprep or Group Policy Preferences XML files.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1552.001",
+    "technique_name": "Credentials In Files"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.process_name": "findstr.exe",
+        "process.command_line|contains": [
+          "password",
+          "cpassword",
+          "pwd="
+        ]
+      },
+      {
+        "process.process_name": [
+          "cmd.exe",
+          "powershell.exe",
+          "pwsh.exe"
+        ],
+        "process.command_line|contains": [
+          "unattend.xml",
+          "sysprep.inf",
+          "sysprep.xml",
+          "\\groups.xml",
+          "\\services.xml"
+        ]
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Developers searching code for a config key."
+  ],
+  "test": "SIQ-WIN-CRED-009"
+}

@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-DISC-002",
+  "fire": [
+    {
+      "name": "domain trusts",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "nltest.exe",
+            "command_line": "nltest /domain_trusts /all_trusts",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\nltest.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "secure channel test",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "nltest.exe",
+            "command_line": "nltest /sc_query:qg",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\nltest.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

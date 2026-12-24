@@ -1,0 +1,75 @@
+{
+  "rule": "SIQ-WIN-EXEC-005",
+  "fire": [
+    {
+      "name": "winword -> powershell",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -nop -c Get-Date",
+            "parent_name": "WINWORD.EXE",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "excel -> cmd",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd.exe /c echo hi",
+            "parent_name": "excel.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "word opens a document",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "winword.exe",
+            "command_line": "\"C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE\" /n report.docx",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\winword.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "outlook starts a browser",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "msedge.exe",
+            "command_line": "msedge.exe https://intranet.example",
+            "parent_name": "outlook.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\msedge.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

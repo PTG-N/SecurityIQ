@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-CRED-004",
+  "fire": [
+    {
+      "name": "save SAM",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg save HKLM\\SAM C:\\Users\\Public\\sam.hiv",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "save SYSTEM",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg.exe save hklm\\system C:\\temp\\sys /y",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "export software key",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg export HKLM\\SOFTWARE\\Vendor C:\\backup\\vendor.reg",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

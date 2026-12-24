@@ -1,0 +1,41 @@
+{
+  "id": "SIQ-WIN-EXEC-008",
+  "title": "WMIC process call create",
+  "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1047",
+    "technique_name": "Windows Management Instrumentation"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_wmic": {
+      "process.process_name": "wmic.exe"
+    },
+    "sel_create": {
+      "process.command_line|contains|all": [
+        "process",
+        "call",
+        "create"
+      ]
+    },
+    "filter_remote": {
+      "process.command_line|contains": "/node:"
+    },
+    "condition": "sel_wmic and sel_create and not filter_remote"
+  },
+  "falsepositives": [
+    "Old administration scripts that start processes through WMI."
+  ],
+  "test": "SIQ-WIN-EXEC-008"
+}

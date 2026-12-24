@@ -1,0 +1,47 @@
+{
+  "id": "SIQ-WIN-DEF-001",
+  "title": "Event log cleared",
+  "description": "wevtutil cl, Clear-EventLog or Remove-EventLog cleared Windows event logs, hiding earlier activity.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1070.001",
+    "technique_name": "Clear Windows Event Logs"
+  },
+  "severity": "high",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.process_name": "wevtutil.exe",
+        "process.command_line|re": "\\s(?:cl|clear-log)\\s"
+      },
+      {
+        "process.process_name": [
+          "powershell.exe",
+          "pwsh.exe",
+          "powershell_ise.exe"
+        ],
+        "process.command_line|contains": [
+          "clear-eventlog",
+          "remove-eventlog",
+          "clear-winevent",
+          ".clear()"
+        ]
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Lab rebuilds that clear logs on purpose."
+  ],
+  "test": "SIQ-WIN-DEF-001"
+}

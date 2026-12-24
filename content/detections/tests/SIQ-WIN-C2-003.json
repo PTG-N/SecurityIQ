@@ -1,0 +1,45 @@
+{
+  "rule": "SIQ-WIN-C2-003",
+  "fire": [
+    {
+      "name": "implant beacon",
+      "events": [
+        {
+          "event_type": "network_connect",
+          "network": {
+            "protocol": "tcp",
+            "direction": "outbound",
+            "destination_ip": "198.51.100.20",
+            "destination_port": 443
+          },
+          "process": {
+            "process_name": "svch0st.exe",
+            "pid": 5400,
+            "process_path": "C:\\Users\\Public\\svch0st.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "browser connection",
+      "events": [
+        {
+          "event_type": "network_connect",
+          "network": {
+            "protocol": "tcp",
+            "direction": "outbound",
+            "destination_ip": "198.51.100.20",
+            "destination_port": 443
+          },
+          "process": {
+            "process_name": "chrome.exe",
+            "pid": 5400,
+            "process_path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

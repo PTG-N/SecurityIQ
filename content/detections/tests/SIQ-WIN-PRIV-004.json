@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-PRIV-004",
+  "fire": [
+    {
+      "name": "repoint a service",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc config upnphost binPath= \"C:\\Users\\Public\\x.exe\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "change start type",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc config wuauserv start= demand",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

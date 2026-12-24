@@ -1,0 +1,46 @@
+{
+  "id": "SIQ-LNX-EXEC-001",
+  "title": "Reverse shell command pattern",
+  "description": "A command line redirects a shell to /dev/tcp or /dev/udp, or starts an interactive shell through a socket tool, the usual reverse-shell one-liners.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.004",
+    "technique_name": "Unix Shell"
+  },
+  "severity": "critical",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.command_line|contains": [
+          "/dev/tcp/",
+          "/dev/udp/"
+        ]
+      },
+      {
+        "process.command_line|re": "\\s-e\\s+/bin/(?:ba|da|z)?sh\\b"
+      },
+      {
+        "process.command_line|contains|all": [
+          "socket",
+          "subprocess",
+          "/bin/sh"
+        ]
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Network diagnostics scripts that probe ports with /dev/tcp."
+  ],
+  "test": "SIQ-LNX-EXEC-001"
+}

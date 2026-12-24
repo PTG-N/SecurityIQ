@@ -1,0 +1,36 @@
+{
+  "id": "SIQ-WIN-C2-001",
+  "title": "Very long DNS name (possible tunnelling)",
+  "description": "A DNS query for a name of at least 120 characters or with a label of at least 50 characters, typical of data carried in DNS.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "command_and_control",
+    "technique": "T1071.004",
+    "technique_name": "DNS"
+  },
+  "severity": "medium",
+  "confidence": 0.55,
+  "logsource": {
+    "event_types": [
+      "dns_query"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "network.domain_length|gte": 120
+      },
+      {
+        "network.domain_max_label|gte": 50
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Some CDNs and anti-virus cloud lookups use long names; except their parent domain."
+  ],
+  "test": "SIQ-WIN-C2-001"
+}

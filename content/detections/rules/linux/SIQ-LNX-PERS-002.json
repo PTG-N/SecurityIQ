@@ -1,0 +1,46 @@
+{
+  "id": "SIQ-LNX-PERS-002",
+  "title": "systemd unit written from a shell",
+  "description": "A shell command writes a unit file into /etc/systemd/system or ~/.config/systemd/user.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "persistence",
+    "technique": "T1543.002",
+    "technique_name": "Systemd Service"
+  },
+  "severity": "medium",
+  "confidence": 0.55,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_path": {
+      "process.command_line|contains": [
+        "/etc/systemd/system/",
+        "/.config/systemd/user/",
+        "/lib/systemd/system/"
+      ]
+    },
+    "sel_write": {
+      "process.command_line|contains": [
+        ">",
+        "tee ",
+        "cp ",
+        "mv ",
+        "install ",
+        "printf ",
+        "echo "
+      ]
+    },
+    "condition": "sel_path and sel_write"
+  },
+  "falsepositives": [
+    "Package post-install scripts."
+  ],
+  "test": "SIQ-LNX-PERS-002"
+}

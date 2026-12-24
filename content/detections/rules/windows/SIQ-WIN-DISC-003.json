@@ -1,0 +1,53 @@
+{
+  "id": "SIQ-WIN-DISC-003",
+  "title": "Privileged domain group enumeration",
+  "description": "net group or Get-ADGroupMember listed Domain Admins or Enterprise Admins.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "discovery",
+    "technique": "T1069.002",
+    "technique_name": "Domain Groups"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.process_name": [
+          "net.exe",
+          "net1.exe"
+        ],
+        "process.command_line|contains": " group "
+      },
+      {
+        "process.process_name": [
+          "powershell.exe",
+          "pwsh.exe",
+          "powershell_ise.exe"
+        ],
+        "process.command_line|contains": "get-adgroupmember"
+      }
+    ],
+    "sel_group": {
+      "process.command_line|contains": [
+        "domain admins",
+        "enterprise admins",
+        "schema admins",
+        "domain users"
+      ]
+    },
+    "condition": "sel and sel_group"
+  },
+  "falsepositives": [
+    "Admins auditing group membership."
+  ],
+  "test": "SIQ-WIN-DISC-003"
+}

@@ -1,0 +1,56 @@
+{
+  "rule": "SIQ-WIN-PERS-009",
+  "fire": [
+    {
+      "name": "registry Userinit",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+            "registry_value": "Userinit"
+          },
+          "process": {
+            "process_name": "powershell.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    },
+    {
+      "name": "reg add Shell",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v Shell /d \"explorer.exe,evil.exe\" /f",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "other Winlogon value",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+            "registry_value": "AutoRestartShell"
+          },
+          "process": {
+            "process_name": "svchost.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    }
+  ]
+}

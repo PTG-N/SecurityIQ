@@ -1,0 +1,51 @@
+{
+  "id": "SIQ-WIN-IMP-003",
+  "title": "Mass rename to an encrypted-file extension",
+  "description": "At least 10 files renamed to a ransomware-style extension (.locked, .encrypted, .crypt...) by one process within 60 seconds.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "impact",
+    "technique": "T1486",
+    "technique_name": "Data Encrypted for Impact"
+  },
+  "severity": "critical",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "file_rename"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "file.file_path|endswith": [
+        ".locked",
+        ".encrypted",
+        ".crypt",
+        ".crypted",
+        ".enc",
+        ".locky",
+        ".cerber",
+        ".wncry",
+        ".ryk",
+        ".lockbit"
+      ]
+    },
+    "condition": "sel"
+  },
+  "correlation": {
+    "type": "value_count",
+    "field": "file.file_path",
+    "group_by": [
+      "process.process_name"
+    ],
+    "timespan_s": 60,
+    "gte": 10
+  },
+  "falsepositives": [
+    "Archive or encryption software used deliberately on many files."
+  ],
+  "test": "SIQ-WIN-IMP-003"
+}

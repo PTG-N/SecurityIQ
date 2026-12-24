@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-LAT-003",
+  "fire": [
+    {
+      "name": "remote create",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc \\\\srv02 create updsvc binPath= \"C:\\Windows\\Temp\\u.exe\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "remote query",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc \\\\srv02 query spooler",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

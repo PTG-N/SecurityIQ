@@ -1,0 +1,108 @@
+{
+  "rule": "SIQ-LNX-DISC-001",
+  "fire": [
+    {
+      "name": "4 commands",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "id",
+            "command_line": "id",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/id"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "uname",
+            "command_line": "uname -a",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/uname"
+          },
+          "offset_s": 2
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "hostname",
+            "command_line": "hostname",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/hostname"
+          },
+          "offset_s": 4
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "ip",
+            "command_line": "ip a",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/ip"
+          },
+          "offset_s": 6
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "3 commands",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "id",
+            "command_line": "id",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/id"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "uname",
+            "command_line": "uname -a",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/uname"
+          },
+          "offset_s": 2
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "hostname",
+            "command_line": "hostname",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/hostname"
+          },
+          "offset_s": 4
+        }
+      ]
+    }
+  ]
+}

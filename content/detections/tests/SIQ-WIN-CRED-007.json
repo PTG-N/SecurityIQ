@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-CRED-007",
+  "fire": [
+    {
+      "name": "copy Login Data",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd /c copy \"C:\\Users\\alice\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data\" C:\\Users\\Public\\ld",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "browser opens its profile",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "chrome.exe",
+            "command_line": "chrome.exe --user-data-dir=\"C:\\Users\\alice\\AppData\\Local\\Google\\Chrome\\User Data\" --profile-directory=Default \\login data",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

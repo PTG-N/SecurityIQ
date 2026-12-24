@@ -1,0 +1,54 @@
+{
+  "id": "SIQ-WIN-CRED-007",
+  "title": "Browser credential store read by a non-browser",
+  "description": "A command line references browser password or cookie databases (Login Data, Cookies, logins.json, key4.db) from a process that is not the browser.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1555.003",
+    "technique_name": "Credentials from Web Browsers"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_files": {
+      "process.command_line|contains": [
+        "\\login data",
+        "\\web data",
+        "\\network\\cookies",
+        "logins.json",
+        "key4.db",
+        "\\local state"
+      ]
+    },
+    "sel_profile": {
+      "process.command_line|contains": [
+        "\\google\\chrome\\user data",
+        "\\microsoft\\edge\\user data",
+        "\\mozilla\\firefox\\profiles",
+        "\\bravesoftware\\"
+      ]
+    },
+    "filter_browser": {
+      "process.process_name": [
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe"
+      ]
+    },
+    "condition": "sel_files and sel_profile and not filter_browser"
+  },
+  "falsepositives": [
+    "Browser profile backup tools."
+  ],
+  "test": "SIQ-WIN-CRED-007"
+}

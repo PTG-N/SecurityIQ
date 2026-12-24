@@ -1,0 +1,39 @@
+{
+  "id": "SIQ-WIN-EXEC-015",
+  "title": "certutil used to download a file",
+  "description": "certutil.exe with -urlcache or -verifyctl fetches content from a URL, a well-known way to download tools with a signed binary.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "command_and_control",
+    "technique": "T1105",
+    "technique_name": "Ingress Tool Transfer"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_cert": {
+      "process.process_name": "certutil.exe"
+    },
+    "sel_dl": {
+      "process.command_line|contains": [
+        "-urlcache",
+        "/urlcache",
+        "-verifyctl",
+        "/verifyctl"
+      ]
+    },
+    "condition": "sel_cert and sel_dl"
+  },
+  "falsepositives": [
+    "Administrators clearing the URL cache with 'certutil -urlcache * delete'."
+  ],
+  "test": "SIQ-WIN-EXEC-015"
+}

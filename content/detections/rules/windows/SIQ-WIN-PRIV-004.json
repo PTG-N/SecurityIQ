@@ -1,0 +1,37 @@
+{
+  "id": "SIQ-WIN-PRIV-004",
+  "title": "Service binary path changed with sc config",
+  "description": "sc config binPath= changed the program a service runs, a way to run code as SYSTEM through an existing service.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "privilege_escalation",
+    "technique": "T1574.011",
+    "technique_name": "Services Registry Permissions Weakness"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_sc": {
+      "process.process_name": "sc.exe"
+    },
+    "sel_cfg": {
+      "process.command_line|contains|all": [
+        "config",
+        "binpath"
+      ]
+    },
+    "condition": "sel_sc and sel_cfg"
+  },
+  "falsepositives": [
+    "Agent upgrades that repoint their service."
+  ],
+  "test": "SIQ-WIN-PRIV-004"
+}

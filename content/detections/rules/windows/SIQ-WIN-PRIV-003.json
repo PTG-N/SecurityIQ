@@ -1,0 +1,47 @@
+{
+  "id": "SIQ-WIN-PRIV-003",
+  "title": "Auto-elevating Windows binary spawned a shell",
+  "description": "fodhelper, computerdefaults, eventvwr or sdclt started cmd or PowerShell: the second step of a UAC bypass.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "privilege_escalation",
+    "technique": "T1548.002",
+    "technique_name": "Bypass User Account Control"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_parent": {
+      "process.parent_name": [
+        "fodhelper.exe",
+        "computerdefaults.exe",
+        "eventvwr.exe",
+        "sdclt.exe",
+        "slui.exe"
+      ]
+    },
+    "sel_child": {
+      "process.process_name": [
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "mshta.exe"
+      ]
+    },
+    "condition": "sel_parent and sel_child"
+  },
+  "falsepositives": [
+    "None known."
+  ],
+  "test": "SIQ-WIN-PRIV-003"
+}

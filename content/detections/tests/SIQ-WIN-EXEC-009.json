@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-EXEC-009",
+  "fire": [
+    {
+      "name": "w3wp -> cmd",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd.exe /c whoami",
+            "parent_name": "w3wp.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "w3wp -> whoami",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "whoami.exe",
+            "command_line": "whoami",
+            "parent_name": "w3wp.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\whoami.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "w3wp -> csc compile",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "csc.exe",
+            "command_line": "csc.exe /noconfig @temp.cmdline",
+            "parent_name": "w3wp.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\csc.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

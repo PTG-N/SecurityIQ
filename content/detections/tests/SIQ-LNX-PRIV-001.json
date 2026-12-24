@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-LNX-PRIV-001",
+  "fire": [
+    {
+      "name": "write sudoers.d (simulation)",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "sh",
+            "command_line": "sh -c echo 'siq ALL=(ALL) NOPASSWD:ALL' > /tmp/siq-sim/etc/sudoers.d/siq; sleep 2",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/sh"
+          }
+        }
+      ]
+    },
+    {
+      "name": "useradd",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "useradd",
+            "command_line": "useradd -m backdoor",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/sbin/useradd"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "visudo check",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "visudo",
+            "command_line": "visudo -c",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/sbin/visudo"
+          }
+        }
+      ]
+    }
+  ]
+}

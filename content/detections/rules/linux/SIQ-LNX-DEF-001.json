@@ -1,0 +1,56 @@
+{
+  "id": "SIQ-LNX-DEF-001",
+  "title": "Shell history or logs cleared",
+  "description": "history -c, unset HISTFILE, truncation of .bash_history or shredding of /var/log files.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1070.003",
+    "technique_name": "Clear Command History"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_hist": {
+      "process.command_line|contains": [
+        "history -c",
+        "unset histfile",
+        "histfile=/dev/null",
+        "histsize=0"
+      ]
+    },
+    "sel_histfile": {
+      "process.command_line|contains": ".bash_history"
+    },
+    "sel_histwipe": {
+      "process.command_line|contains": [
+        "rm ",
+        "> ",
+        "shred",
+        "truncate"
+      ]
+    },
+    "sel_logs": {
+      "process.command_line|contains": "/var/log/"
+    },
+    "sel_logwipe": {
+      "process.command_line|contains": [
+        "shred",
+        "truncate -s 0"
+      ]
+    },
+    "condition": "sel_hist or (sel_histfile and sel_histwipe) or (sel_logs and sel_logwipe)"
+  },
+  "falsepositives": [
+    "Users clearing their own history; low impact but worth review on servers."
+  ],
+  "test": "SIQ-LNX-DEF-001"
+}

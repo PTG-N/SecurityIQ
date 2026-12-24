@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-DEF-006",
+  "fire": [
+    {
+      "name": "recovery off",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "bcdedit.exe",
+            "command_line": "bcdedit /set {default} recoveryenabled No",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\bcdedit.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "enum",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "bcdedit.exe",
+            "command_line": "bcdedit /enum",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\bcdedit.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

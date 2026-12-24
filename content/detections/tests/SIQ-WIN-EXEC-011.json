@@ -1,0 +1,54 @@
+{
+  "rule": "SIQ-WIN-EXEC-011",
+  "fire": [
+    {
+      "name": "svchost from explorer",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "svchost.exe",
+            "command_line": "svchost.exe -k netsvcs",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\svchost.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "svchost from services",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "svchost.exe",
+            "command_line": "svchost.exe -k LocalService -p",
+            "parent_name": "services.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\svchost.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "parent unknown",
+      "events": [
+        {
+          "event_type": "process_start",
+          "process": {
+            "process_name": "svchost.exe",
+            "command_line": "svchost.exe -k netsvcs",
+            "pid": 900
+          }
+        }
+      ]
+    }
+  ]
+}

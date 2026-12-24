@@ -1,0 +1,46 @@
+{
+  "id": "SIQ-WIN-DEF-007",
+  "title": "Windows Firewall switched off with netsh",
+  "description": "netsh advfirewall set ... state off, or the old 'firewall set opmode disable', turned the host firewall off.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1562.004",
+    "technique_name": "Disable or Modify System Firewall"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_netsh": {
+      "process.process_name": "netsh.exe"
+    },
+    "sel_off": [
+      {
+        "process.command_line|contains|all": [
+          "advfirewall",
+          "state off"
+        ]
+      },
+      {
+        "process.command_line|contains|all": [
+          "firewall",
+          "opmode",
+          "disable"
+        ]
+      }
+    ],
+    "condition": "sel_netsh and sel_off"
+  },
+  "falsepositives": [
+    "Troubleshooting by IT on one machine; should be short-lived."
+  ],
+  "test": "SIQ-WIN-DEF-007"
+}

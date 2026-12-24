@@ -1,0 +1,48 @@
+{
+  "rule": "SIQ-WIN-EXEC-019",
+  "fire": [
+    {
+      "name": "excel -> encoded ps",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -enc VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAAxAA==",
+            "parent_name": "EXCEL.EXE",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-EXEC-001",
+        "SIQ-WIN-EXEC-005"
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "encoded ps from a scheduler",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -enc VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAAxAA==",
+            "parent_name": "svchost.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-EXEC-001"
+      ]
+    }
+  ]
+}

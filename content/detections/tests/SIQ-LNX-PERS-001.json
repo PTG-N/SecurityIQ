@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-LNX-PERS-001",
+  "fire": [
+    {
+      "name": "echo into cron.d (simulation)",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "sh",
+            "command_line": "sh -c echo '* * * * * root true' > /tmp/siq-sim/etc/cron.d/siq; sleep 2",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/sh"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "list cron.d",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "ls",
+            "command_line": "ls -l /etc/cron.d/",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/ls"
+          }
+        }
+      ]
+    }
+  ]
+}

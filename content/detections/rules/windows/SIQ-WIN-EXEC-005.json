@@ -1,0 +1,59 @@
+{
+  "id": "SIQ-WIN-EXEC-005",
+  "title": "Office application spawned a shell or script host",
+  "description": "Word, Excel, PowerPoint, Outlook or another Office program started a command shell, PowerShell, a script host or a LOLBin: the classic malicious-macro chain.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1204.002",
+    "technique_name": "Malicious File"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_parent": {
+      "process.parent_name": [
+        "winword.exe",
+        "excel.exe",
+        "powerpnt.exe",
+        "outlook.exe",
+        "msaccess.exe",
+        "mspub.exe",
+        "onenote.exe",
+        "visio.exe"
+      ]
+    },
+    "sel_child": {
+      "process.process_name": [
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "mshta.exe",
+        "rundll32.exe",
+        "regsvr32.exe",
+        "certutil.exe",
+        "bitsadmin.exe",
+        "schtasks.exe",
+        "msbuild.exe"
+      ]
+    },
+    "condition": "sel_parent and sel_child"
+  },
+  "falsepositives": [
+    "Rare add-ins that shell out; except the add-in's exact child command line."
+  ],
+  "supersedes": [
+    "R-EDR-001"
+  ],
+  "test": "SIQ-WIN-EXEC-005"
+}

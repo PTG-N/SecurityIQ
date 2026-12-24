@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-DEF-011",
+  "fire": [
+    {
+      "name": "dll in ProgramData",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "rundll32.exe",
+            "command_line": "rundll32.exe C:\\ProgramData\\x\\payload.dll,Start",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\rundll32.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "system DLL",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "rundll32.exe",
+            "command_line": "rundll32.exe C:\\Windows\\System32\\shell32.dll,Control_RunDLL",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\rundll32.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "OneDrive helper",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "rundll32.exe",
+            "command_line": "rundll32.exe C:\\Users\\alice\\AppData\\Local\\Microsoft\\OneDrive\\24.1\\FileSyncShell64.dll,Init",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\rundll32.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

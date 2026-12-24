@@ -1,0 +1,45 @@
+{
+  "id": "SIQ-WIN-CRED-001",
+  "title": "LSASS memory dump through comsvcs.dll MiniDump",
+  "description": "rundll32 called comsvcs.dll MiniDump (or its ordinal #24), the built-in way to dump LSASS memory and steal credentials.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1003.001",
+    "technique_name": "LSASS Memory"
+  },
+  "severity": "critical",
+  "confidence": 0.9,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_rundll": {
+      "process.process_name": "rundll32.exe"
+    },
+    "sel_comsvcs": {
+      "process.command_line|contains": "comsvcs"
+    },
+    "sel_dump": {
+      "process.command_line|contains": [
+        "minidump",
+        "#24",
+        "#+24",
+        "#-4294967272"
+      ]
+    },
+    "condition": "sel_rundll and sel_comsvcs and sel_dump"
+  },
+  "falsepositives": [
+    "None known."
+  ],
+  "supersedes": [
+    "R-EDR-003"
+  ],
+  "test": "SIQ-WIN-CRED-001"
+}

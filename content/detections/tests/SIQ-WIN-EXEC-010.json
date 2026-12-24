@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-EXEC-010",
+  "fire": [
+    {
+      "name": "sqlservr -> cmd",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd.exe /c dir C:\\",
+            "parent_name": "sqlservr.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "sqlservr -> sqlagent helper",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sqlceip.exe",
+            "command_line": "sqlceip.exe -Service",
+            "parent_name": "sqlservr.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sqlceip.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "id": "SIQ-LNX-PERS-003",
+  "title": "SSH authorized_keys modified from a shell",
+  "description": "A shell command appends to or replaces an authorized_keys file, adding SSH access.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "persistence",
+    "technique": "T1098.004",
+    "technique_name": "SSH Authorized Keys"
+  },
+  "severity": "high",
+  "confidence": 0.7,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.command_line|contains": "authorized_keys"
+    },
+    "sel_write": {
+      "process.command_line|contains": [
+        ">",
+        "tee ",
+        "cp ",
+        "mv ",
+        "install ",
+        "printf ",
+        "echo "
+      ]
+    },
+    "condition": "sel and sel_write"
+  },
+  "falsepositives": [
+    "Provisioning tools adding admin keys."
+  ],
+  "test": "SIQ-LNX-PERS-003"
+}

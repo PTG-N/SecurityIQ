@@ -1,0 +1,1800 @@
+{
+ "regex": [
+  {
+   "pattern": "abc",
+   "ok": true
+  },
+  {
+   "pattern": "^a.*b$",
+   "ok": true
+  },
+  {
+   "pattern": "(?:a|b)c",
+   "ok": true
+  },
+  {
+   "pattern": "[a-z]{2,10}",
+   "ok": true
+  },
+  {
+   "pattern": "\\d+\\.\\d+",
+   "ok": true
+  },
+  {
+   "pattern": "\\x41",
+   "ok": true
+  },
+  {
+   "pattern": "(?:ab)+",
+   "ok": true
+  },
+  {
+   "pattern": "a+?b",
+   "ok": true
+  },
+  {
+   "pattern": "[\\w.-]+@x",
+   "ok": true
+  },
+  {
+   "pattern": "(?:a|b)?c",
+   "ok": true
+  },
+  {
+   "pattern": "(a+)+",
+   "ok": false
+  },
+  {
+   "pattern": "(?:a*)*",
+   "ok": false
+  },
+  {
+   "pattern": "(?:a|b+){2}",
+   "ok": false
+  },
+  {
+   "pattern": "(?=a)",
+   "ok": false
+  },
+  {
+   "pattern": "(?!a)",
+   "ok": false
+  },
+  {
+   "pattern": "(?<n>a)",
+   "ok": false
+  },
+  {
+   "pattern": "(?i)a",
+   "ok": false
+  },
+  {
+   "pattern": "\\1",
+   "ok": false
+  },
+  {
+   "pattern": "\\k<a>",
+   "ok": false
+  },
+  {
+   "pattern": "\\p{L}",
+   "ok": false
+  },
+  {
+   "pattern": "\\z",
+   "ok": false
+  },
+  {
+   "pattern": "\\A",
+   "ok": false
+  },
+  {
+   "pattern": "[[:alpha:]]",
+   "ok": false
+  },
+  {
+   "pattern": "a{1,1000}",
+   "ok": false
+  },
+  {
+   "pattern": "a{5,2}",
+   "ok": false
+  },
+  {
+   "pattern": "[^]",
+   "ok": false
+  },
+  {
+   "pattern": "[]",
+   "ok": false
+  },
+  {
+   "pattern": "a)",
+   "ok": false
+  },
+  {
+   "pattern": "(a",
+   "ok": false
+  },
+  {
+   "pattern": "*a",
+   "ok": false
+  },
+  {
+   "pattern": "a**",
+   "ok": false
+  },
+  {
+   "pattern": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "ok": false
+  },
+  {
+   "pattern": "é",
+   "ok": false
+  },
+  {
+   "pattern": "a{",
+   "ok": false
+  },
+  {
+   "pattern": "}",
+   "ok": false
+  },
+  {
+   "pattern": "\\u0041",
+   "ok": false
+  },
+  {
+   "pattern": "[\\b]",
+   "ok": false
+  }
+ ],
+ "rules": [
+  {
+   "name": "valid base rule",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": true
+  },
+  {
+   "name": "unknown top-level key",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008",
+    "script": "cmd.exe /c calc"
+   },
+   "ok": false
+  },
+  {
+   "name": "unknown field",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.exec": "x"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "unknown modifier",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name|exec": "x"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "two comparison modifiers",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name|contains|endswith": "x"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "numeric compare on text",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name|gt": 3
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "unused selection",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote",
+     "sel_extra": {
+      "process.process_name": "x"
+     }
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "unknown selection in condition",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_nope"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "bad condition syntax",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and (sel_create"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "condition with code",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic; rm -rf /"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "missing test",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "wrong test id",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-999"
+   },
+   "ok": false
+  },
+  {
+   "name": "bad tactic",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "pwnage",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "bad technique",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T12",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "bad severity",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "urgent",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "confidence too high",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 1.5,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "confidence too precise",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.555,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "unknown event type",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "shell_exec"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "no false-positive notes",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "lifecycle outside a rule set",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008",
+    "lifecycle": "active"
+   },
+   "ok": false
+  },
+  {
+   "name": "bad id",
+   "rule": {
+    "id": "WIN-1",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "correlation timespan too long",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008",
+    "correlation": {
+     "type": "event_count",
+     "timespan_s": 3600,
+     "gte": 5
+    }
+   },
+   "ok": false
+  },
+  {
+   "name": "correlation gte too small",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008",
+    "correlation": {
+     "type": "event_count",
+     "timespan_s": 60,
+     "gte": 1
+    }
+   },
+   "ok": false
+  },
+  {
+   "name": "correlation unknown type",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008",
+    "correlation": {
+     "type": "sql",
+     "timespan_s": 60,
+     "gte": 5
+    }
+   },
+   "ok": false
+  },
+  {
+   "name": "value_count without field",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008",
+    "correlation": {
+     "type": "value_count",
+     "timespan_s": 60,
+     "gte": 5
+    }
+   },
+   "ok": false
+  },
+  {
+   "name": "weight_field not numeric",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008",
+    "correlation": {
+     "type": "event_count",
+     "timespan_s": 60,
+     "gte": 5,
+     "weight_field": "user_name"
+    }
+   },
+   "ok": false
+  },
+  {
+   "name": "sequence names unknown selection",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "wmic.exe"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008",
+    "correlation": {
+     "type": "temporal_ordered",
+     "timespan_s": 60,
+     "sequence": [
+      "sel_wmic",
+      "sel_x"
+     ]
+    }
+   },
+   "ok": false
+  },
+  {
+   "name": "value too long",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "exists with a string",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name|exists": "yes"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "all with one value",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.process_name|all": [
+       "x"
+      ]
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  },
+  {
+   "name": "bad regex",
+   "rule": {
+    "id": "SIQ-WIN-EXEC-008",
+    "title": "WMIC process call create",
+    "description": "wmic.exe created a process ('process call create'), used to launch payloads through WMI and to evade parent-child monitoring.",
+    "version": 1,
+    "platforms": [
+     "windows"
+    ],
+    "attack": {
+     "tactic": "execution",
+     "technique": "T1047",
+     "technique_name": "Windows Management Instrumentation"
+    },
+    "severity": "high",
+    "confidence": 0.75,
+    "logsource": {
+     "event_types": [
+      "process_start"
+     ]
+    },
+    "detection": {
+     "sel_wmic": {
+      "process.command_line|re": "(a+)+$"
+     },
+     "sel_create": {
+      "process.command_line|contains|all": [
+       "process",
+       "call",
+       "create"
+      ]
+     },
+     "filter_remote": {
+      "process.command_line|contains": "/node:"
+     },
+     "condition": "sel_wmic and sel_create and not filter_remote"
+    },
+    "falsepositives": [
+     "Old administration scripts that start processes through WMI."
+    ],
+    "test": "SIQ-WIN-EXEC-008"
+   },
+   "ok": false
+  }
+ ],
+ "fields": [
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "powershell.exe",
+     "command_line": "powershell -enc VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAAnAHMAaQBxACcA",
+     "pid": 1
+    }
+   },
+   "field": "process.encoded_command",
+   "value": "Write-Output 'siq'"
+  },
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "PowerShell.EXE",
+     "command_line": "powershell -EncodedCommand \"RwBlAHQALQBEAGEAdABlAA==\"",
+     "pid": 1
+    }
+   },
+   "field": "process.encoded_command",
+   "value": "Get-Date"
+  },
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "pwsh.exe",
+     "command_line": "pwsh -ec eAA=",
+     "pid": 1
+    }
+   },
+   "field": "process.encoded_command",
+   "value": "x"
+  },
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "powershell.exe",
+     "command_line": "powershell -enc notbase64!!",
+     "pid": 1
+    }
+   },
+   "field": "process.encoded_command",
+   "value": null
+  },
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "powershell.exe",
+     "command_line": "powershell -enc QUJD",
+     "pid": 1
+    }
+   },
+   "field": "process.encoded_command",
+   "value": null
+  },
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "grep",
+     "command_line": "grep -e eAA=",
+     "pid": 1
+    }
+   },
+   "field": "process.encoded_command",
+   "value": null
+  },
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "powershell.exe",
+     "command_line": "powershell -ExecutionPolicy Bypass eAA=",
+     "pid": 1
+    }
+   },
+   "field": "process.encoded_command",
+   "value": null
+  },
+  {
+   "event": {
+    "event_type": "dns_query",
+    "network": {
+     "domain": "x9k2q7m4z8w1v6b3.com"
+    }
+   },
+   "field": "network.domain_max_label",
+   "value": 16
+  },
+  {
+   "event": {
+    "event_type": "dns_query",
+    "network": {
+     "domain": "x9k2q7m4z8w1v6b3.com"
+    }
+   },
+   "field": "network.domain_length",
+   "value": 20
+  },
+  {
+   "event": {
+    "event_type": "dns_query",
+    "network": {
+     "domain": "x9k2q7m4z8w1v6b3.com"
+    }
+   },
+   "field": "network.domain_entropy",
+   "value": 4
+  },
+  {
+   "event": {
+    "event_type": "dns_query",
+    "network": {
+     "domain": "x9k2q7m4z8w1v6b3.com"
+    }
+   },
+   "field": "network.domain_digit_ratio",
+   "value": 0.5
+  },
+  {
+   "event": {
+    "event_type": "dns_query",
+    "network": {
+     "domain": "Login.MicrosoftOnline.com."
+    }
+   },
+   "field": "network.domain_entropy",
+   "value": 3.32
+  },
+  {
+   "event": {
+    "event_type": "dns_query",
+    "network": {
+     "domain": "Login.MicrosoftOnline.com."
+    }
+   },
+   "field": "network.domain_length",
+   "value": 25
+  },
+  {
+   "event": {
+    "event_type": "dns_query",
+    "network": {
+     "domain": "aaaa.bb"
+    }
+   },
+   "field": "network.domain_entropy",
+   "value": 0
+  },
+  {
+   "event": {
+    "event_type": "logon",
+    "raw_event": {
+     "outcome": "failure",
+     "repeat_count": 14,
+     "elevated": true
+    }
+   },
+   "field": "raw.repeat_count",
+   "value": 14
+  },
+  {
+   "event": {
+    "event_type": "logon",
+    "raw_event": {
+     "outcome": "failure",
+     "repeat_count": 14,
+     "elevated": true
+    }
+   },
+   "field": "raw.elevated",
+   "value": "true"
+  },
+  {
+   "event": {
+    "event_type": "logon",
+    "raw_event": {
+     "outcome": ""
+    }
+   },
+   "field": "raw.outcome",
+   "value": null
+  },
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "a.exe",
+     "command_line": "",
+     "pid": 1
+    }
+   },
+   "field": "process.command_line",
+   "value": null
+  },
+  {
+   "event": {
+    "event_type": "process_start",
+    "process": {
+     "process_name": "a.exe",
+     "pid": 0
+    }
+   },
+   "field": "process.pid",
+   "value": null
+  }
+ ]
+}

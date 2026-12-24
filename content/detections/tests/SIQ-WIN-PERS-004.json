@@ -1,0 +1,84 @@
+{
+  "rule": "SIQ-WIN-PERS-004",
+  "fire": [
+    {
+      "name": "task runs cmd (simulation)",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "schtasks.exe",
+            "command_line": "schtasks /create /tn SiqSimTask /tr \"cmd.exe /c exit\" /sc once /st 23:59 /f",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\schtasks.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-PERS-003"
+      ]
+    },
+    {
+      "name": "task runs a Temp binary",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "schtasks.exe",
+            "command_line": "schtasks /create /tn u /tr C:\\Users\\alice\\AppData\\Local\\Temp\\u.exe /sc onlogon",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\schtasks.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-PERS-003"
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "task runs a Program Files binary",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "schtasks.exe",
+            "command_line": "schtasks /create /tn Backup /tr \"C:\\Program Files\\Backup\\run.exe\" /sc daily",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\schtasks.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-PERS-003"
+      ]
+    },
+    {
+      "name": "delete a task",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "schtasks.exe",
+            "command_line": "schtasks /delete /tn SiqSimTask /f",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\schtasks.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

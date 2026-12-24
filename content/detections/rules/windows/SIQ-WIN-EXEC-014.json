@@ -1,0 +1,41 @@
+{
+  "id": "SIQ-WIN-EXEC-014",
+  "title": "regsvr32 loading a scriptlet",
+  "description": "regsvr32.exe was asked to load scrobj.dll or a remote /i: scriptlet, which runs script without writing a DLL.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1218.010",
+    "technique_name": "Regsvr32"
+  },
+  "severity": "high",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_reg": {
+      "process.process_name": "regsvr32.exe"
+    },
+    "sel_arg": {
+      "process.command_line|contains": [
+        "scrobj.dll",
+        "/i:http",
+        "-i:http",
+        "/i:\\\\",
+        "-i:\\\\",
+        ".sct"
+      ]
+    },
+    "condition": "sel_reg and sel_arg"
+  },
+  "falsepositives": [
+    "None known in normal administration."
+  ],
+  "test": "SIQ-WIN-EXEC-014"
+}

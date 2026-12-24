@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-DISC-003",
+  "fire": [
+    {
+      "name": "net group domain admins",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net group \"Domain Admins\" /domain",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "local group listing",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net localgroup administrators",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

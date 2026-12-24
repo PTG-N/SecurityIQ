@@ -1,0 +1,53 @@
+{
+  "id": "SIQ-WIN-EXEC-009",
+  "title": "Web server process spawned a shell",
+  "description": "An IIS worker, Apache, nginx, PHP or Tomcat process started cmd, PowerShell or a script host: a web shell or a server-side exploit.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "persistence",
+    "technique": "T1505.003",
+    "technique_name": "Web Shell"
+  },
+  "severity": "critical",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_parent": {
+      "process.parent_name": [
+        "w3wp.exe",
+        "httpd.exe",
+        "nginx.exe",
+        "php-cgi.exe",
+        "php.exe",
+        "tomcat.exe",
+        "tomcat9.exe",
+        "java.exe"
+      ]
+    },
+    "sel_child": {
+      "process.process_name": [
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "mshta.exe",
+        "whoami.exe",
+        "net.exe",
+        "net1.exe"
+      ]
+    },
+    "condition": "sel_parent and sel_child"
+  },
+  "falsepositives": [
+    "Web applications that legitimately call command-line tools; except their exact command line."
+  ],
+  "test": "SIQ-WIN-EXEC-009"
+}

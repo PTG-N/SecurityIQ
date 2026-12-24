@@ -1,0 +1,78 @@
+{
+  "rule": "SIQ-WIN-IMP-002",
+  "fire": [
+    {
+      "name": "three folders",
+      "events": [
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\HOW_TO_DECRYPT.txt"
+          },
+          "process": {
+            "process_name": "x.exe",
+            "pid": 5100
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Pictures\\HOW_TO_DECRYPT.txt"
+          },
+          "process": {
+            "process_name": "x.exe",
+            "pid": 5100
+          },
+          "offset_s": 2
+        },
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Desktop\\HOW_TO_DECRYPT.txt"
+          },
+          "process": {
+            "process_name": "x.exe",
+            "pid": 5100
+          },
+          "offset_s": 4
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-IMP-001"
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "one note twice",
+      "events": [
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\HOW_TO_DECRYPT.txt"
+          },
+          "process": {
+            "process_name": "explorer.exe",
+            "pid": 5100
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "file_create",
+          "file": {
+            "file_path": "C:\\Users\\alice\\Documents\\HOW_TO_DECRYPT.txt"
+          },
+          "process": {
+            "process_name": "explorer.exe",
+            "pid": 5100
+          },
+          "offset_s": 5
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-IMP-001"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "id": "SIQ-WIN-DEF-010",
+  "title": "USN journal deleted",
+  "description": "fsutil usn deletejournal removed the NTFS change journal, destroying forensic evidence.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1070",
+    "technique_name": "Indicator Removal"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.process_name": "fsutil.exe",
+      "process.command_line|contains|all": [
+        "usn",
+        "deletejournal"
+      ]
+    },
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Disk maintenance by storage administrators."
+  ],
+  "test": "SIQ-WIN-DEF-010"
+}

@@ -1,0 +1,42 @@
+{
+  "id": "SIQ-WIN-CRED-011",
+  "title": "Failed logons for many accounts from one source (password spraying)",
+  "description": "Failed logons for at least 5 different accounts from the same remote address within 5 minutes.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1110.003",
+    "technique_name": "Password Spraying"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "logon"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "raw.outcome": "failure",
+      "network.source_ip|exists": true,
+      "user_name|exists": true
+    },
+    "condition": "sel"
+  },
+  "correlation": {
+    "type": "value_count",
+    "field": "user_name",
+    "group_by": [
+      "network.source_ip"
+    ],
+    "timespan_s": 300,
+    "gte": 5
+  },
+  "falsepositives": [
+    "Shared kiosks where many users mistype passwords; except the kiosk address."
+  ],
+  "test": "SIQ-WIN-CRED-011"
+}

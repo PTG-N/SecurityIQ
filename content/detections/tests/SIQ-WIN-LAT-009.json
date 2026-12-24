@@ -1,0 +1,97 @@
+{
+  "rule": "SIQ-WIN-LAT-009",
+  "fire": [
+    {
+      "name": "net use then sc create",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net use \\\\srv02\\admin$ /user:QG\\admin pw",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc \\\\srv02 create upd binPath= C:\\Windows\\u.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          },
+          "offset_s": 40
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-LAT-004",
+        "SIQ-WIN-LAT-003"
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "remote exec without share",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc \\\\srv02 create upd binPath= C:\\Windows\\u.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-LAT-003"
+      ]
+    },
+    {
+      "name": "share then exec 10 minutes later",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "net.exe",
+            "command_line": "net use \\\\srv02\\admin$",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\net.exe"
+          },
+          "offset_s": 0
+        },
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "sc.exe",
+            "command_line": "sc \\\\srv02 create upd binPath= C:\\x.exe",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\sc.exe"
+          },
+          "offset_s": 600
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-LAT-004",
+        "SIQ-WIN-LAT-003"
+      ]
+    }
+  ]
+}

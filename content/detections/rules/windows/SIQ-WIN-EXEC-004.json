@@ -1,0 +1,54 @@
+{
+  "id": "SIQ-WIN-EXEC-004",
+  "title": "Hidden PowerShell with execution policy bypass",
+  "description": "PowerShell started with a hidden window and the execution policy bypassed, a common launcher pattern for malicious scripts.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.001",
+    "technique_name": "PowerShell"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_ps": {
+      "process.process_name": [
+        "powershell.exe",
+        "pwsh.exe",
+        "powershell_ise.exe"
+      ]
+    },
+    "sel_hidden": {
+      "process.command_line|contains": [
+        "-windowstyle hidden",
+        "-w hidden",
+        "-win hidden",
+        "-window hidden",
+        "-windowstyle h ",
+        "-w h "
+      ]
+    },
+    "sel_bypass": {
+      "process.command_line|contains": [
+        "-executionpolicy bypass",
+        "-ep bypass",
+        "-exec bypass",
+        "-ex bypass",
+        "-executionpolicy unrestricted"
+      ]
+    },
+    "condition": "sel_ps and sel_hidden and sel_bypass"
+  },
+  "falsepositives": [
+    "Login scripts and some management tools run hidden with bypass; except their exact script path."
+  ],
+  "test": "SIQ-WIN-EXEC-004"
+}

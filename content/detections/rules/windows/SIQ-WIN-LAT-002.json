@@ -1,0 +1,38 @@
+{
+  "id": "SIQ-WIN-LAT-002",
+  "title": "Remote execution started with PsExec",
+  "description": "psexec targeted another computer (\\\\host): remote command execution from this device.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "lateral_movement",
+    "technique": "T1021.002",
+    "technique_name": "SMB/Windows Admin Shares"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_tool": {
+      "process.process_name": [
+        "psexec.exe",
+        "psexec64.exe",
+        "paexec.exe"
+      ]
+    },
+    "sel_remote": {
+      "process.command_line|contains": "\\\\"
+    },
+    "condition": "sel_tool and sel_remote"
+  },
+  "falsepositives": [
+    "IT administrators; prefer approved remote tools."
+  ],
+  "test": "SIQ-WIN-LAT-002"
+}

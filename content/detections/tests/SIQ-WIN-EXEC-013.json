@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-EXEC-013",
+  "fire": [
+    {
+      "name": "javascript via mshtml",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "rundll32.exe",
+            "command_line": "rundll32.exe javascript:\"\\..\\mshtml,RunHTMLApplication \";alert(1)",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\rundll32.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "printer UI",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "rundll32.exe",
+            "command_line": "rundll32.exe printui.dll,PrintUIEntry /p /n \\\\print01\\floor2",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\rundll32.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "shell32 control panel",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "rundll32.exe",
+            "command_line": "rundll32.exe shell32.dll,Control_RunDLL desk.cpl",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\rundll32.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

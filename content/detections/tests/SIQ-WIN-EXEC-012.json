@@ -1,0 +1,43 @@
+{
+  "rule": "SIQ-WIN-EXEC-012",
+  "fire": [
+    {
+      "name": "dropper in Temp",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd.exe /c ping -n 1 127.0.0.1",
+            "parent_name": "upd.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe",
+            "parent_path": "C:\\Users\\alice\\AppData\\Local\\Temp\\upd.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "shell from Program Files",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cmd.exe",
+            "command_line": "cmd.exe /c ver",
+            "parent_name": "tool.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\cmd.exe",
+            "parent_path": "C:\\Program Files\\Tool\\tool.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

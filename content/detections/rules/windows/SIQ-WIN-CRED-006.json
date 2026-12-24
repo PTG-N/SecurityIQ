@@ -1,0 +1,49 @@
+{
+  "id": "SIQ-WIN-CRED-006",
+  "title": "Credential-dumping command keywords",
+  "description": "A command line or encoded command holds well-known credential-theft module keywords (sekurlsa::, lsadump::, kerberos::golden, dpapi::).",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1003",
+    "technique_name": "OS Credential Dumping"
+  },
+  "severity": "critical",
+  "confidence": 0.9,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.command_line|contains": [
+          "sekurlsa::",
+          "lsadump::",
+          "kerberos::golden",
+          "kerberos::ptt",
+          "dpapi::",
+          "privilege::debug",
+          "crypto::capi"
+        ]
+      },
+      {
+        "process.encoded_command|contains": [
+          "sekurlsa::",
+          "lsadump::",
+          "kerberos::golden",
+          "dpapi::"
+        ]
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Red-team exercises: record them as benign positives."
+  ],
+  "test": "SIQ-WIN-CRED-006"
+}

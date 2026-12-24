@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-PERS-007",
+  "fire": [
+    {
+      "name": "wmic consumer",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic /namespace:\\\\root\\subscription PATH __EventFilter CREATE Name=\"x\", EventNameSpace=\"root\\cimv2\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "wmic os query",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "wmic.exe",
+            "command_line": "wmic os get caption",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\wmic.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

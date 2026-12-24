@@ -1,0 +1,41 @@
+{
+  "id": "SIQ-WIN-LAT-007",
+  "title": "WMI provider host spawned a shell",
+  "description": "wmiprvse.exe started cmd, PowerShell or a script host: a process created through WMI, often remotely.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1047",
+    "technique_name": "Windows Management Instrumentation"
+  },
+  "severity": "high",
+  "confidence": 0.75,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_parent": {
+      "process.parent_name": "wmiprvse.exe"
+    },
+    "sel_child": {
+      "process.process_name": [
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "mshta.exe"
+      ]
+    },
+    "condition": "sel_parent and sel_child"
+  },
+  "falsepositives": [
+    "Configuration management that runs scripts through WMI."
+  ],
+  "test": "SIQ-WIN-LAT-007"
+}

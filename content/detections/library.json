@@ -1,0 +1,833 @@
+{
+  "format": "securityiq.detection-library/v1",
+  "version": "1.0.0",
+  "total": 88,
+  "counts": {
+    "windows": {
+      "reconnaissance": 0,
+      "resource_development": 0,
+      "initial_access": 0,
+      "execution": 10,
+      "persistence": 11,
+      "privilege_escalation": 5,
+      "defense_evasion": 18,
+      "credential_access": 11,
+      "discovery": 4,
+      "lateral_movement": 8,
+      "collection": 0,
+      "command_and_control": 4,
+      "exfiltration": 0,
+      "impact": 6
+    },
+    "linux": {
+      "reconnaissance": 0,
+      "resource_development": 0,
+      "initial_access": 0,
+      "execution": 2,
+      "persistence": 3,
+      "privilege_escalation": 1,
+      "defense_evasion": 2,
+      "credential_access": 2,
+      "discovery": 1,
+      "lateral_movement": 0,
+      "collection": 0,
+      "command_and_control": 0,
+      "exfiltration": 0,
+      "impact": 0
+    }
+  },
+  "rules": {
+    "SIQ-LNX-CRED-001": {
+      "rule": "rules/linux/SIQ-LNX-CRED-001.json",
+      "rule_sha256": "b7015a28c059cbec916f1b65779f6da80a7eb94310d908d2ee4a5258d1c1e20e",
+      "test": "tests/SIQ-LNX-CRED-001.json",
+      "test_sha256": "11477ef2cee9e8d4cbf59a601b2ac5e296a90759e662e7801838335dd75907c5",
+      "platform": "linux",
+      "tactic": "credential_access",
+      "technique": "T1003.008"
+    },
+    "SIQ-LNX-CRED-002": {
+      "rule": "rules/linux/SIQ-LNX-CRED-002.json",
+      "rule_sha256": "96644fb9e351ac5b3ce39ad461d9f6cd97666e2790bfb3d5115fedb5285caa9c",
+      "test": "tests/SIQ-LNX-CRED-002.json",
+      "test_sha256": "06fbd783840561ccf4ea6163780da2ff96b41cc607b16d18dadf681f6c941507",
+      "platform": "linux",
+      "tactic": "credential_access",
+      "technique": "T1110.001"
+    },
+    "SIQ-LNX-DEF-001": {
+      "rule": "rules/linux/SIQ-LNX-DEF-001.json",
+      "rule_sha256": "b5345a3f59fbcdcb84acd47e92fca1a08e58eef97be79bcfd8d68fd1bc580ae2",
+      "test": "tests/SIQ-LNX-DEF-001.json",
+      "test_sha256": "9c314573ddda824e8a0dbd414d4447ce630467a4c85ea79fbe3d353ee8aec920",
+      "platform": "linux",
+      "tactic": "defense_evasion",
+      "technique": "T1070.003"
+    },
+    "SIQ-LNX-DISC-001": {
+      "rule": "rules/linux/SIQ-LNX-DISC-001.json",
+      "rule_sha256": "670e1b99f75c9803c4ab447e527ac723f0fc8d8808c8821c60d3c0a16187cf81",
+      "test": "tests/SIQ-LNX-DISC-001.json",
+      "test_sha256": "0961e723f05bee0d4892984a2d60c964b63239db99ae211aa9dc25e35cb1f12d",
+      "platform": "linux",
+      "tactic": "discovery",
+      "technique": "T1082"
+    },
+    "SIQ-LNX-EXEC-001": {
+      "rule": "rules/linux/SIQ-LNX-EXEC-001.json",
+      "rule_sha256": "5bdacb69bcc7cdb2da4813662398683af7b6f2d31387437357e8480302db2608",
+      "test": "tests/SIQ-LNX-EXEC-001.json",
+      "test_sha256": "d46930162a5b6cb19ffaa09ed4ef02e0ef4c9685b9bebe7494cb0e29a3b78b84",
+      "platform": "linux",
+      "tactic": "execution",
+      "technique": "T1059.004"
+    },
+    "SIQ-LNX-EXEC-002": {
+      "rule": "rules/linux/SIQ-LNX-EXEC-002.json",
+      "rule_sha256": "d12f5c1152809b433111e6a9dc62fc172bf6126490e908fc192af1d6a84be5b7",
+      "test": "tests/SIQ-LNX-EXEC-002.json",
+      "test_sha256": "65b87f3900abde15f245be4c7e91472a5ba957d9bdccae1f0ef44f8ccf0753bf",
+      "platform": "linux",
+      "tactic": "execution",
+      "technique": "T1059.004"
+    },
+    "SIQ-LNX-EXEC-003": {
+      "rule": "rules/linux/SIQ-LNX-EXEC-003.json",
+      "rule_sha256": "146c090d60cf9ac55d7910d7be6facd9e15ddd56ebe2fa51671db3e0a5784414",
+      "test": "tests/SIQ-LNX-EXEC-003.json",
+      "test_sha256": "b85badb793269b27ab46eafb67a3b889d5c768503d4b4c07c4eae2e36f013902",
+      "platform": "linux",
+      "tactic": "defense_evasion",
+      "technique": "T1140"
+    },
+    "SIQ-LNX-PERS-001": {
+      "rule": "rules/linux/SIQ-LNX-PERS-001.json",
+      "rule_sha256": "30fcd45a8697baac809711356bd93b2cd5643cfaa9bf5ff8fcb29a0982f902d8",
+      "test": "tests/SIQ-LNX-PERS-001.json",
+      "test_sha256": "c02982539d010651285b4749d05914baa6c21896a3a216879a02d92a0577a5f9",
+      "platform": "linux",
+      "tactic": "persistence",
+      "technique": "T1053.003"
+    },
+    "SIQ-LNX-PERS-002": {
+      "rule": "rules/linux/SIQ-LNX-PERS-002.json",
+      "rule_sha256": "07256b6a7b13b9ca8c4d63e8fdba3be8ef6d14bdaf6eb49ccf5f5616da3820f0",
+      "test": "tests/SIQ-LNX-PERS-002.json",
+      "test_sha256": "91be5e45300fef0d5ed327ea2dc6ddf73f2d7aa43fafa8a115846edc76260e24",
+      "platform": "linux",
+      "tactic": "persistence",
+      "technique": "T1543.002"
+    },
+    "SIQ-LNX-PERS-003": {
+      "rule": "rules/linux/SIQ-LNX-PERS-003.json",
+      "rule_sha256": "4d78ea320d7ebc515190ee8158efab4220c80cf38e3665cb92020f8703f744d1",
+      "test": "tests/SIQ-LNX-PERS-003.json",
+      "test_sha256": "fb352b063e36d107f260944b2acd6c430971ae51e91722d0f565a51bf8a030cc",
+      "platform": "linux",
+      "tactic": "persistence",
+      "technique": "T1098.004"
+    },
+    "SIQ-LNX-PRIV-001": {
+      "rule": "rules/linux/SIQ-LNX-PRIV-001.json",
+      "rule_sha256": "9bc1372bf258829d95204e3d7ab35cadbc7a1dbf3f588347c7e8009bdad17c84",
+      "test": "tests/SIQ-LNX-PRIV-001.json",
+      "test_sha256": "21aae4286352a620ab300b88add52005373c199475749e868e71212f1bdec900",
+      "platform": "linux",
+      "tactic": "privilege_escalation",
+      "technique": "T1136.001"
+    },
+    "SIQ-WIN-C2-001": {
+      "rule": "rules/windows/SIQ-WIN-C2-001.json",
+      "rule_sha256": "232173c372bf12ec7f857950d584c658bd342ee16219e2f53f729f0f7de8e0d8",
+      "test": "tests/SIQ-WIN-C2-001.json",
+      "test_sha256": "9d4503db30aca76bbe5e7945b2f884bb06ebdd7aa6a95f2974c59202ea5521c6",
+      "platform": "windows",
+      "tactic": "command_and_control",
+      "technique": "T1071.004"
+    },
+    "SIQ-WIN-C2-002": {
+      "rule": "rules/windows/SIQ-WIN-C2-002.json",
+      "rule_sha256": "6b853e41f80b5efc95b52b7cc677c8bc75c3f3d43ec3829f553f6647272b8ad0",
+      "test": "tests/SIQ-WIN-C2-002.json",
+      "test_sha256": "4e938b8085e1f13e2514f6f52bc1ad35a84b6a010f07c3217b8fed11ff3ce896",
+      "platform": "windows",
+      "tactic": "command_and_control",
+      "technique": "T1568.002"
+    },
+    "SIQ-WIN-C2-003": {
+      "rule": "rules/windows/SIQ-WIN-C2-003.json",
+      "rule_sha256": "41f5f41a52f93133cf095780209d5e2b44e0a6ff3b27fce11fb6304d2a7e8a18",
+      "test": "tests/SIQ-WIN-C2-003.json",
+      "test_sha256": "d5fdb8e381307966b5c12974a5cc4c8bc30e05460d17bd682277e4b907bb20ff",
+      "platform": "windows",
+      "tactic": "command_and_control",
+      "technique": "T1071.001"
+    },
+    "SIQ-WIN-CRED-001": {
+      "rule": "rules/windows/SIQ-WIN-CRED-001.json",
+      "rule_sha256": "87be74669cfdc12f03a51e8e7b34f928e39d65353b3adab56eee2baeedb298e7",
+      "test": "tests/SIQ-WIN-CRED-001.json",
+      "test_sha256": "93d77655dac36493296f11435ca1dcd083adcb9e6e0eefec796507a09ff96f0c",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1003.001"
+    },
+    "SIQ-WIN-CRED-002": {
+      "rule": "rules/windows/SIQ-WIN-CRED-002.json",
+      "rule_sha256": "c1ac914a4b4eebb4aad1b705c5f4a1eb14b623d9971e7e30b8934dd4dc3cc585",
+      "test": "tests/SIQ-WIN-CRED-002.json",
+      "test_sha256": "d36a973e5586e7f68e317dc57b5c642368e6a8e668254771c3a42b29872949cb",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1003.001"
+    },
+    "SIQ-WIN-CRED-003": {
+      "rule": "rules/windows/SIQ-WIN-CRED-003.json",
+      "rule_sha256": "dc4fcd3cfb415c64840ad0a6a048be1d10d26225f68667d71eb48af918791dd0",
+      "test": "tests/SIQ-WIN-CRED-003.json",
+      "test_sha256": "823f23416734e6d06f2e56a5ab8246484d71e59c1998ee974791ca9942856057",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1003.001"
+    },
+    "SIQ-WIN-CRED-004": {
+      "rule": "rules/windows/SIQ-WIN-CRED-004.json",
+      "rule_sha256": "768b7237d00ff1ce30c334d660d00f50f0facc799777c8fe8d8f37f258b8e05c",
+      "test": "tests/SIQ-WIN-CRED-004.json",
+      "test_sha256": "32bbe92dd6ee7bcdbf10866a457576b974760a89c05bb2b2591542d20dd3c3f7",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1003.002"
+    },
+    "SIQ-WIN-CRED-005": {
+      "rule": "rules/windows/SIQ-WIN-CRED-005.json",
+      "rule_sha256": "ae99c18e1d6e801df1755fe9aeac10c7c7d554fec37dfbb595d6f59cc3f11596",
+      "test": "tests/SIQ-WIN-CRED-005.json",
+      "test_sha256": "88fe73c02531a1d1fbc7476e2a767010cd6db1be490875882cc55ff9411b1562",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1003.003"
+    },
+    "SIQ-WIN-CRED-006": {
+      "rule": "rules/windows/SIQ-WIN-CRED-006.json",
+      "rule_sha256": "a582cae2956e7de1c435c9f576c76efba5e1cf41a2174c5df2cefee46b638797",
+      "test": "tests/SIQ-WIN-CRED-006.json",
+      "test_sha256": "61cdf639f60365e20e198749df3f47d4de401050db58bf5b238e837c9ca427d0",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1003"
+    },
+    "SIQ-WIN-CRED-007": {
+      "rule": "rules/windows/SIQ-WIN-CRED-007.json",
+      "rule_sha256": "78c1aaa64c6065176da95319b314946e8015846365db1a86c569de2274050404",
+      "test": "tests/SIQ-WIN-CRED-007.json",
+      "test_sha256": "956d0be1962207cd4d782e76958fa0f4d0081801064b654960dfb7c107e2b31e",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1555.003"
+    },
+    "SIQ-WIN-CRED-008": {
+      "rule": "rules/windows/SIQ-WIN-CRED-008.json",
+      "rule_sha256": "d7444af2870fad50ab8d10d920475a9650532953794223cc0a6d039bbaec0b3e",
+      "test": "tests/SIQ-WIN-CRED-008.json",
+      "test_sha256": "5920f5a1dffd3c3cbdd6569333c35175ea465172be8a5fdacda46329f31757ce",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1555.004"
+    },
+    "SIQ-WIN-CRED-009": {
+      "rule": "rules/windows/SIQ-WIN-CRED-009.json",
+      "rule_sha256": "92bed765fc5735fd626f7766e3a5f20f71e72384ad5c103d40d6f845d282122b",
+      "test": "tests/SIQ-WIN-CRED-009.json",
+      "test_sha256": "b73d55b052b024b3651fac18dc94881b2fe5e55f29d4d023528d7210480d04f6",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1552.001"
+    },
+    "SIQ-WIN-CRED-010": {
+      "rule": "rules/windows/SIQ-WIN-CRED-010.json",
+      "rule_sha256": "82b25e11c1cf7efba1727adab8d3beac2f6e9ef9565a82e1ff0d38ec87045ed3",
+      "test": "tests/SIQ-WIN-CRED-010.json",
+      "test_sha256": "0e9d20cbb031acaf731e82516ae3b4cb478517a830f583f0619c9b21e74d800e",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1110.001"
+    },
+    "SIQ-WIN-CRED-011": {
+      "rule": "rules/windows/SIQ-WIN-CRED-011.json",
+      "rule_sha256": "e2ce5ca7d5ddcf6789835051c9bd0c7bb614be83f5b152067ec5d348776dd6b1",
+      "test": "tests/SIQ-WIN-CRED-011.json",
+      "test_sha256": "b9b4ed4232906cd7d465af39d0cadc81236bb25b191bf49a1065045d1210c446",
+      "platform": "windows",
+      "tactic": "credential_access",
+      "technique": "T1110.003"
+    },
+    "SIQ-WIN-DEF-001": {
+      "rule": "rules/windows/SIQ-WIN-DEF-001.json",
+      "rule_sha256": "cdff5d309596f0487b9c7969fde561df562d98bcb1bcce0ccb11c13f0ff44f1d",
+      "test": "tests/SIQ-WIN-DEF-001.json",
+      "test_sha256": "145a0e78e5efe267e24563d5ad0fab0a6d6130f204471f0017e55321d1ba11c1",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1070.001"
+    },
+    "SIQ-WIN-DEF-002": {
+      "rule": "rules/windows/SIQ-WIN-DEF-002.json",
+      "rule_sha256": "f2f41bff9078c1df406f9a17fe4807ebbbfd754068c10f4c74ebc4f1b86af539",
+      "test": "tests/SIQ-WIN-DEF-002.json",
+      "test_sha256": "ab7a2a185367a7443c19f4d13a45067e55f41e644e45bc5b186d1cefacb6024a",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1562.001"
+    },
+    "SIQ-WIN-DEF-003": {
+      "rule": "rules/windows/SIQ-WIN-DEF-003.json",
+      "rule_sha256": "2f55335f1a691fe93cc44761499df278b1104d5785eb0522af5c6d9233a55ec0",
+      "test": "tests/SIQ-WIN-DEF-003.json",
+      "test_sha256": "6a46f0f2cc73aeee1563583e52cc6f0dc3649c9c2f02f0bf50f83659c91d4667",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1562.001"
+    },
+    "SIQ-WIN-DEF-004": {
+      "rule": "rules/windows/SIQ-WIN-DEF-004.json",
+      "rule_sha256": "03a67666062b5258da9a9aa39a2fca949c38e6cf0ccb2264918c281eb4b901a4",
+      "test": "tests/SIQ-WIN-DEF-004.json",
+      "test_sha256": "cfe047f6cfa6f9532a24370b22f6795ea8165041ed14e1b0c68f3a706966db7c",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1562.001"
+    },
+    "SIQ-WIN-DEF-005": {
+      "rule": "rules/windows/SIQ-WIN-DEF-005.json",
+      "rule_sha256": "fbbd401eff7eadcf101686a8a9a56d7e2b1c1a3e4d2feca2a6c8866c1a5cb455",
+      "test": "tests/SIQ-WIN-DEF-005.json",
+      "test_sha256": "ecd177b183ee5eecd4d0aa47241da822396056dcd6dac65fae0814ed24c987c6",
+      "platform": "windows",
+      "tactic": "impact",
+      "technique": "T1490"
+    },
+    "SIQ-WIN-DEF-006": {
+      "rule": "rules/windows/SIQ-WIN-DEF-006.json",
+      "rule_sha256": "cdd07522319f10b7558ae6a2bf4759bdd134e4c3293dea4ee43929dd4f28b084",
+      "test": "tests/SIQ-WIN-DEF-006.json",
+      "test_sha256": "22624e68e78cf2fe3097d98477f97a3cdc3a958b16563e553b238243a712f956",
+      "platform": "windows",
+      "tactic": "impact",
+      "technique": "T1490"
+    },
+    "SIQ-WIN-DEF-007": {
+      "rule": "rules/windows/SIQ-WIN-DEF-007.json",
+      "rule_sha256": "efea1a52e39adc4e3eedaf864879087e0236f7aa6f7846eef619d3f76429f459",
+      "test": "tests/SIQ-WIN-DEF-007.json",
+      "test_sha256": "82829dc78f04f9d6e73857d6331a7d4c56e559e446ae94ab0eda4685e478ed1b",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1562.004"
+    },
+    "SIQ-WIN-DEF-008": {
+      "rule": "rules/windows/SIQ-WIN-DEF-008.json",
+      "rule_sha256": "5fb6f782f713b5018142962a58f40a25777516f008cb2c06d817351b5b2f8d27",
+      "test": "tests/SIQ-WIN-DEF-008.json",
+      "test_sha256": "765f22a5f8b62bedeb4101d256aa09c3ff9c61869db79fd73b94aee1ec755731",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1564.001"
+    },
+    "SIQ-WIN-DEF-009": {
+      "rule": "rules/windows/SIQ-WIN-DEF-009.json",
+      "rule_sha256": "a76e7884f416e2d82d174f87a989ed260facf8bff8084fb76002e7e7d3ed4bba",
+      "test": "tests/SIQ-WIN-DEF-009.json",
+      "test_sha256": "9669c6ac2070fb72f8bb79c383b5f5fd29a0779dfe33d65cb00c5121cc383592",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1036.005"
+    },
+    "SIQ-WIN-DEF-010": {
+      "rule": "rules/windows/SIQ-WIN-DEF-010.json",
+      "rule_sha256": "5a7f301348751f153a5002cc3f34cac1762cb200534e989fb876437fcc3c9a49",
+      "test": "tests/SIQ-WIN-DEF-010.json",
+      "test_sha256": "4ce15c26479bc79e27bcf04ce179ea5c50259b54a658f4edc3ad5f9495c7872a",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1070"
+    },
+    "SIQ-WIN-DEF-011": {
+      "rule": "rules/windows/SIQ-WIN-DEF-011.json",
+      "rule_sha256": "52ded1afa635e4436cacb59c1b2d65d8478a3b13c70953e7510bd49c82312ba9",
+      "test": "tests/SIQ-WIN-DEF-011.json",
+      "test_sha256": "3ab4688c27b7c3c48b0373ffb5f0cd67e951f02a9a2a06bcd0d1dbce244f5dcb",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1218.011"
+    },
+    "SIQ-WIN-DEF-012": {
+      "rule": "rules/windows/SIQ-WIN-DEF-012.json",
+      "rule_sha256": "8caec451a2380da7a7185bb35fcc86a719a6ab39107d0bbfd4c3ca17f68ad603",
+      "test": "tests/SIQ-WIN-DEF-012.json",
+      "test_sha256": "e467734d54ef95421d9991c0df63864ab655d1119bbfaa782e6b17f4669e66a2",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1564.004"
+    },
+    "SIQ-WIN-DISC-001": {
+      "rule": "rules/windows/SIQ-WIN-DISC-001.json",
+      "rule_sha256": "cb0b4c1d4579bae876d160a582e11b5629a378bfa6580cd1b2611e3bb297a8b8",
+      "test": "tests/SIQ-WIN-DISC-001.json",
+      "test_sha256": "e1c6eebd146bf6523afeaa30def4b51452623c382695f7c833e43ecf2420f9bf",
+      "platform": "windows",
+      "tactic": "discovery",
+      "technique": "T1087"
+    },
+    "SIQ-WIN-DISC-002": {
+      "rule": "rules/windows/SIQ-WIN-DISC-002.json",
+      "rule_sha256": "4d6e6e68b01ed15188d7a709ad942e892e2655def00ae0a141d4a99e5e4c88bd",
+      "test": "tests/SIQ-WIN-DISC-002.json",
+      "test_sha256": "b38b32bc1c2d3615ab9c5ec57949d30fce4c6b0b87de5d0e9228b1496a9716b0",
+      "platform": "windows",
+      "tactic": "discovery",
+      "technique": "T1482"
+    },
+    "SIQ-WIN-DISC-003": {
+      "rule": "rules/windows/SIQ-WIN-DISC-003.json",
+      "rule_sha256": "3ef20e430be8927e014d795331b0ed0c933ce0ce4c6953205fcf4dedac95fcf9",
+      "test": "tests/SIQ-WIN-DISC-003.json",
+      "test_sha256": "6f4f7de8caad5a419c9952feef1a986b2e4bcee08cf6853932fecc0104ce1fb8",
+      "platform": "windows",
+      "tactic": "discovery",
+      "technique": "T1069.002"
+    },
+    "SIQ-WIN-DISC-004": {
+      "rule": "rules/windows/SIQ-WIN-DISC-004.json",
+      "rule_sha256": "4b65d8ce340f4c9d4db3bad5e39e658a9a26164ef452cb63128897d377ae40a1",
+      "test": "tests/SIQ-WIN-DISC-004.json",
+      "test_sha256": "6b4107aa8466b945bfd3d9de68b919e64c8931791c69034821115034873c82aa",
+      "platform": "windows",
+      "tactic": "discovery",
+      "technique": "T1087.002"
+    },
+    "SIQ-WIN-EXEC-001": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-001.json",
+      "rule_sha256": "a1267343b858d1b7c58f85d30fea21eba72d35fdd1725daeab69430d58adbec4",
+      "test": "tests/SIQ-WIN-EXEC-001.json",
+      "test_sha256": "233a6e45a4209f15c256d8d12417e98ca985a4be3279e1bed4169ba00e43cea5",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1059.001"
+    },
+    "SIQ-WIN-EXEC-002": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-002.json",
+      "rule_sha256": "fc26cb5f4b240081220f75154372565d2bc8d62d0be5f40fe6eccc7b1c2eb50d",
+      "test": "tests/SIQ-WIN-EXEC-002.json",
+      "test_sha256": "b428c16cb1c5c66fb316399ba5768a3a50bf399cfe3dfd01255dc1cfd2de5ee4",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1059.001"
+    },
+    "SIQ-WIN-EXEC-003": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-003.json",
+      "rule_sha256": "0af2461a8355bae7bbf9a9c1610c20e50c6379ee0e4a31a161c0cc8aae5474f9",
+      "test": "tests/SIQ-WIN-EXEC-003.json",
+      "test_sha256": "aef87c14ca25f97fde741ee86f10668c14246ac20fba5c20bbff965330b2d69c",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1562.001"
+    },
+    "SIQ-WIN-EXEC-004": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-004.json",
+      "rule_sha256": "5888993b983ad6f8730b2c4f31cecf456b607b0b6fcd34e197eade8b6084bedd",
+      "test": "tests/SIQ-WIN-EXEC-004.json",
+      "test_sha256": "932320f9520675a858c907ab3663fe5a93323efc0a13a37c29e35e630750f89d",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1059.001"
+    },
+    "SIQ-WIN-EXEC-005": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-005.json",
+      "rule_sha256": "cdd1f08add6a176c700c6bac645ec7b7a9c31f579279e87a12199bd3de8fd4ac",
+      "test": "tests/SIQ-WIN-EXEC-005.json",
+      "test_sha256": "699e29b5faf07930de6758df0116889a6d508b3a8e04ddba0ef41e5752d38b4b",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1204.002"
+    },
+    "SIQ-WIN-EXEC-006": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-006.json",
+      "rule_sha256": "0b562255f1ce451de30ff88d5a9824431fcac68d6e2c730ca4ec63844fb1bfb3",
+      "test": "tests/SIQ-WIN-EXEC-006.json",
+      "test_sha256": "872a0b28b9a540976a37a88e42970835aac21ae84d083610054d95e6820098ee",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1059.005"
+    },
+    "SIQ-WIN-EXEC-007": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-007.json",
+      "rule_sha256": "05c9721caff62301cdea2bb08661b609d9559687054269999413ecde084b513c",
+      "test": "tests/SIQ-WIN-EXEC-007.json",
+      "test_sha256": "4d5b74fcb43f2fbf546f6dcf25371d9b22b474ec400c8cde30076170da2c67c7",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1218.005"
+    },
+    "SIQ-WIN-EXEC-008": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-008.json",
+      "rule_sha256": "2d2f3bbf2e599090dcd936b00119b8ef8bc3f92926c1895c1600184ceccc3f52",
+      "test": "tests/SIQ-WIN-EXEC-008.json",
+      "test_sha256": "0a0f68e2424a2da713d45e72ff2c240e7ca459d41cd8efa530118e149c95536e",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1047"
+    },
+    "SIQ-WIN-EXEC-009": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-009.json",
+      "rule_sha256": "a04855c37c44f7c11721ef131527384b2d8bc48872b0aa89f415eb787968bde6",
+      "test": "tests/SIQ-WIN-EXEC-009.json",
+      "test_sha256": "7fbbb1fd24c20e7b354e0467644ea350e8feb400fc97377a15419733dffc4c71",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1505.003"
+    },
+    "SIQ-WIN-EXEC-010": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-010.json",
+      "rule_sha256": "cd9aa71f5930f472688696c9a518c5e3f83331af3206505d02e70734723a7330",
+      "test": "tests/SIQ-WIN-EXEC-010.json",
+      "test_sha256": "7e4ad7519675f3c8a3a79b611c92a1fb25aa9b83c9502e82f107166e6956e9b8",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1059.003"
+    },
+    "SIQ-WIN-EXEC-011": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-011.json",
+      "rule_sha256": "497bb08026c887aff0cb37e9c839ea0dfcfc2dcaa09eb265ee3fa6fe99ee4d5b",
+      "test": "tests/SIQ-WIN-EXEC-011.json",
+      "test_sha256": "25da2a522657dc5b7466b1858ff6ba8de1c72ffee2dc522b24bb1be5424074f1",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1036.005"
+    },
+    "SIQ-WIN-EXEC-012": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-012.json",
+      "rule_sha256": "e8c2215e052efc008bf92cf464a528d3442dbf2bdbae0664037ae21853cdff59",
+      "test": "tests/SIQ-WIN-EXEC-012.json",
+      "test_sha256": "cf86cc0a01fa171a0ca02989610a2c9db9287ded89928055b34ab1611a194a28",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1059.003"
+    },
+    "SIQ-WIN-EXEC-013": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-013.json",
+      "rule_sha256": "dcef32c4682121f7490b0507f150da8833e47e084534503b2d842defc7c9885b",
+      "test": "tests/SIQ-WIN-EXEC-013.json",
+      "test_sha256": "976fb74502fc9fb2e5ea1ef79944ffd4ef452b2837ffd43154b413bcb3b5e471",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1218.011"
+    },
+    "SIQ-WIN-EXEC-014": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-014.json",
+      "rule_sha256": "059f1bb3064f63ff5bfc0500f4fee797f0215afcaa3a79cecbf7df845c0c1f1a",
+      "test": "tests/SIQ-WIN-EXEC-014.json",
+      "test_sha256": "7bd4e173a756112595a441729d2f44d8562d4ca11dc6ba93c8c1ada5aa10c9ed",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1218.010"
+    },
+    "SIQ-WIN-EXEC-015": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-015.json",
+      "rule_sha256": "d7ab135f7dd610f577e6c5c87fd311a5c029c4ab0ccfd1cde827f657b6c6c830",
+      "test": "tests/SIQ-WIN-EXEC-015.json",
+      "test_sha256": "f657bd3910c83aae05e2c9297137677ffa3fbf1f7d2abac521b780f90a1a7f52",
+      "platform": "windows",
+      "tactic": "command_and_control",
+      "technique": "T1105"
+    },
+    "SIQ-WIN-EXEC-016": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-016.json",
+      "rule_sha256": "ca24c36be251ff96cbafa27977dba19d112930555168e3ce6806b9d061f1c5cb",
+      "test": "tests/SIQ-WIN-EXEC-016.json",
+      "test_sha256": "4a8699e044ae7218adb4875ff8dfd6b3f17ea8ee1f7a41755fbc16c00b331d18",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1140"
+    },
+    "SIQ-WIN-EXEC-017": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-017.json",
+      "rule_sha256": "9e1e38f37bf3d845ff65d59754eac246b13e138dc324e568861eac8350965398",
+      "test": "tests/SIQ-WIN-EXEC-017.json",
+      "test_sha256": "f34a6d112ccb29319860ba9897b74e1abe3ced8486bc0ac8102943a29e520294",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1197"
+    },
+    "SIQ-WIN-EXEC-018": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-018.json",
+      "rule_sha256": "16a354e7a8858adea9ec59a1a30844386bd7d45afae230434e8188f64394faf7",
+      "test": "tests/SIQ-WIN-EXEC-018.json",
+      "test_sha256": "b4218fcb88f8e2fc618b8048cec76495a3f7d66d0001d6fe98c1910f54e8af51",
+      "platform": "windows",
+      "tactic": "defense_evasion",
+      "technique": "T1127.001"
+    },
+    "SIQ-WIN-EXEC-019": {
+      "rule": "rules/windows/SIQ-WIN-EXEC-019.json",
+      "rule_sha256": "8fad0d1c4e57f500bbb1669a8ef2542dfc46235c8c2615afcda99eb4f50db9b3",
+      "test": "tests/SIQ-WIN-EXEC-019.json",
+      "test_sha256": "7d5944ad85baf25055c7be06669f0539e3bcdd85b64bc0cce99ddd3055fd84b8",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1059.001"
+    },
+    "SIQ-WIN-IMP-001": {
+      "rule": "rules/windows/SIQ-WIN-IMP-001.json",
+      "rule_sha256": "062b5f7e8460e40ceb23666e3f7d40bfbecdb70fea5057e3cb8fad46be69534f",
+      "test": "tests/SIQ-WIN-IMP-001.json",
+      "test_sha256": "9008a95b39f372bb4ee79687f22030cd3f6b4c8b750d0670f4ad02a6cd0eb230",
+      "platform": "windows",
+      "tactic": "impact",
+      "technique": "T1486"
+    },
+    "SIQ-WIN-IMP-002": {
+      "rule": "rules/windows/SIQ-WIN-IMP-002.json",
+      "rule_sha256": "1f8960b4bf42f0eaeddf0e31c352474daa637e491fea22cb5c7726d62e329fc4",
+      "test": "tests/SIQ-WIN-IMP-002.json",
+      "test_sha256": "6171a96edfaf27de5c3e062b2f9907ee61705af0b8e6d39b5ff4908036b47f96",
+      "platform": "windows",
+      "tactic": "impact",
+      "technique": "T1486"
+    },
+    "SIQ-WIN-IMP-003": {
+      "rule": "rules/windows/SIQ-WIN-IMP-003.json",
+      "rule_sha256": "2d81b1f5a79225ef7aea53a44252a630bfc007a448832402badfcff98799520f",
+      "test": "tests/SIQ-WIN-IMP-003.json",
+      "test_sha256": "25697929666e9797f3b4226d4ad87ef5156da2df5f26e57c4c0b6bb1e34a5c73",
+      "platform": "windows",
+      "tactic": "impact",
+      "technique": "T1486"
+    },
+    "SIQ-WIN-IMP-004": {
+      "rule": "rules/windows/SIQ-WIN-IMP-004.json",
+      "rule_sha256": "7954f58c2b006d95f3ed1a85c5d5b281e2f48ead150d821b3668bf7dc2f6f8bd",
+      "test": "tests/SIQ-WIN-IMP-004.json",
+      "test_sha256": "4cd6685c5c99930288e8f2c159e5a7338ceee470d87811a8bb7321e758b0b90e",
+      "platform": "windows",
+      "tactic": "impact",
+      "technique": "T1490"
+    },
+    "SIQ-WIN-LAT-001": {
+      "rule": "rules/windows/SIQ-WIN-LAT-001.json",
+      "rule_sha256": "36e2efb97743fa6498ec73f7072e5cbbef62770e18083e72fb73b08008b8d2e6",
+      "test": "tests/SIQ-WIN-LAT-001.json",
+      "test_sha256": "afe9fd84043ed28dc08a0dde92111ca7f52e5da2ee49067c289fef0ccccb1d55",
+      "platform": "windows",
+      "tactic": "lateral_movement",
+      "technique": "T1021.002"
+    },
+    "SIQ-WIN-LAT-002": {
+      "rule": "rules/windows/SIQ-WIN-LAT-002.json",
+      "rule_sha256": "8bf72fb49149751f3608189cfdb9ffb399dc6d79ae08d2445a608e150106977a",
+      "test": "tests/SIQ-WIN-LAT-002.json",
+      "test_sha256": "03c70188506a0726fadd0f5c99af9f05205fb7830df1660c0d358dda4a9005bc",
+      "platform": "windows",
+      "tactic": "lateral_movement",
+      "technique": "T1021.002"
+    },
+    "SIQ-WIN-LAT-003": {
+      "rule": "rules/windows/SIQ-WIN-LAT-003.json",
+      "rule_sha256": "6e2be3d997da545d41adadfd93e99f90024003ace2d0cf825c20d2f062b463fd",
+      "test": "tests/SIQ-WIN-LAT-003.json",
+      "test_sha256": "62b83043f9a7b46c1433272a9e966bcecd605da16b1b3d0faf8f1add490a507b",
+      "platform": "windows",
+      "tactic": "lateral_movement",
+      "technique": "T1021.002"
+    },
+    "SIQ-WIN-LAT-004": {
+      "rule": "rules/windows/SIQ-WIN-LAT-004.json",
+      "rule_sha256": "f06236e01e73e25b97a66c157c2357923579b4417600b299eac3bd964d51ad52",
+      "test": "tests/SIQ-WIN-LAT-004.json",
+      "test_sha256": "fbeb258c915e25b1ac2b5e79757d69d82c7cbbe59f1e4116b650f02ec0e8fa2f",
+      "platform": "windows",
+      "tactic": "lateral_movement",
+      "technique": "T1021.002"
+    },
+    "SIQ-WIN-LAT-005": {
+      "rule": "rules/windows/SIQ-WIN-LAT-005.json",
+      "rule_sha256": "c499f73bfaad1171d5d27a3feef1e90c845c2b3a73f5ca7d28d0e3da3fb0545f",
+      "test": "tests/SIQ-WIN-LAT-005.json",
+      "test_sha256": "6bbc284f9db75009cfa733ac9412667fc9977d81b053caf44a6d13e650a1e36e",
+      "platform": "windows",
+      "tactic": "lateral_movement",
+      "technique": "T1047"
+    },
+    "SIQ-WIN-LAT-006": {
+      "rule": "rules/windows/SIQ-WIN-LAT-006.json",
+      "rule_sha256": "77a8ea094c4330149e1a55e3ff1ca3751614ee5d682fca0cfd4552bfdde41d6b",
+      "test": "tests/SIQ-WIN-LAT-006.json",
+      "test_sha256": "d46bbd1d722fa6d95db7e13fa7b857942cfb7086b4fb9457fc0176bc29d914c0",
+      "platform": "windows",
+      "tactic": "lateral_movement",
+      "technique": "T1021.006"
+    },
+    "SIQ-WIN-LAT-007": {
+      "rule": "rules/windows/SIQ-WIN-LAT-007.json",
+      "rule_sha256": "a8ac5150e925d53cb3f27002cae39dda546ff15a6aad9b32559b717b202cf38e",
+      "test": "tests/SIQ-WIN-LAT-007.json",
+      "test_sha256": "ee34bf322abf1b3171caae659c1f1ec264c64c42e5f5dcce9a072e3b7a595051",
+      "platform": "windows",
+      "tactic": "execution",
+      "technique": "T1047"
+    },
+    "SIQ-WIN-LAT-008": {
+      "rule": "rules/windows/SIQ-WIN-LAT-008.json",
+      "rule_sha256": "51d44ea03f8a7b16e79ee1393f56ef8d58512ad4a9c9fa0f4eb35b1f722abce9",
+      "test": "tests/SIQ-WIN-LAT-008.json",
+      "test_sha256": "b434e8db3d7a9bd151fb7c9c7d99eb58138bea1b1e2f9613a7182806174e3784",
+      "platform": "windows",
+      "tactic": "lateral_movement",
+      "technique": "T1021.001"
+    },
+    "SIQ-WIN-LAT-009": {
+      "rule": "rules/windows/SIQ-WIN-LAT-009.json",
+      "rule_sha256": "6a5fae614655dd73e3eb5bfe123f830614c961f9c27ae3749f430f89ade13a0e",
+      "test": "tests/SIQ-WIN-LAT-009.json",
+      "test_sha256": "39d672de9cf7d9ba0fe93050aeadf577069e2d5eb51527cd2c1fedee8a55bf95",
+      "platform": "windows",
+      "tactic": "lateral_movement",
+      "technique": "T1021.002"
+    },
+    "SIQ-WIN-PERS-001": {
+      "rule": "rules/windows/SIQ-WIN-PERS-001.json",
+      "rule_sha256": "eaeafd8aaad7e94383b22af382a9b30cc0ef00c3814bc7203a9a7a5242e160fb",
+      "test": "tests/SIQ-WIN-PERS-001.json",
+      "test_sha256": "66f3cc0a86076f2cc313be9677a453193eca33a48f5634df16f26338bd2680c9",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1547.001"
+    },
+    "SIQ-WIN-PERS-002": {
+      "rule": "rules/windows/SIQ-WIN-PERS-002.json",
+      "rule_sha256": "824e57ced8b5ab9bb8a9c98265b6ca2b752f775bcf19ecc666351cfa2656f3ae",
+      "test": "tests/SIQ-WIN-PERS-002.json",
+      "test_sha256": "e052786e346cd87d348583788bf839d4f684fbad1424c19347ea52fd5483a342",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1547.001"
+    },
+    "SIQ-WIN-PERS-003": {
+      "rule": "rules/windows/SIQ-WIN-PERS-003.json",
+      "rule_sha256": "5e05140348b0626b83b9ff6f0fb0cd4e2824e7c9d5341f15ffba3d1d92e2e436",
+      "test": "tests/SIQ-WIN-PERS-003.json",
+      "test_sha256": "5aa30184c15733766edb23c9eaf596882ba054dc764de60d4ec899467bff8f0e",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1053.005"
+    },
+    "SIQ-WIN-PERS-004": {
+      "rule": "rules/windows/SIQ-WIN-PERS-004.json",
+      "rule_sha256": "7b9721238c3b05275e523ed7d8f8dabd3111d61bc0aafaf28a03dccfb37bb3de",
+      "test": "tests/SIQ-WIN-PERS-004.json",
+      "test_sha256": "6ab1a7f67677d911aa8f5dcb3bedc25af7982d8626b15ade10b540b1541c3ede",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1053.005"
+    },
+    "SIQ-WIN-PERS-005": {
+      "rule": "rules/windows/SIQ-WIN-PERS-005.json",
+      "rule_sha256": "c30d55978a82906ea6e420d48c0991f59c96f6d0d4c196d1c1e17fc1d3513b12",
+      "test": "tests/SIQ-WIN-PERS-005.json",
+      "test_sha256": "eb3a5154d52623b5f711c474becbb4ea232d3236dabf84b81fbd4208d6b60f91",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1543.003"
+    },
+    "SIQ-WIN-PERS-006": {
+      "rule": "rules/windows/SIQ-WIN-PERS-006.json",
+      "rule_sha256": "f33d66cbce7a66c1e8f41b8747de57b1ad2c91fa686b1382781c0bc473ea2e1d",
+      "test": "tests/SIQ-WIN-PERS-006.json",
+      "test_sha256": "a4b6af49dc65ee84d9cd9783f8c6e4a3a0ac6f2845ebb68fb1a0116f6dbb4898",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1543.003"
+    },
+    "SIQ-WIN-PERS-007": {
+      "rule": "rules/windows/SIQ-WIN-PERS-007.json",
+      "rule_sha256": "820d5a17a7fd0e0494c4e8888b8665e449b898a5703c06cefe585e4975a6a7a9",
+      "test": "tests/SIQ-WIN-PERS-007.json",
+      "test_sha256": "e47b7d13b1e994bad3bf4fa6a88c4e38728c6602bb9e4d6cbb26e007f949359b",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1546.003"
+    },
+    "SIQ-WIN-PERS-008": {
+      "rule": "rules/windows/SIQ-WIN-PERS-008.json",
+      "rule_sha256": "1e9756d81497d2dc74ee7e6dc910dfc1efd70e81af790633c9682213477d5d5f",
+      "test": "tests/SIQ-WIN-PERS-008.json",
+      "test_sha256": "9db6e24ef5f43f251f2b9da45e2add65764f261b8e472ecdf1f4c2786c8d8da7",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1547.001"
+    },
+    "SIQ-WIN-PERS-009": {
+      "rule": "rules/windows/SIQ-WIN-PERS-009.json",
+      "rule_sha256": "f1edfc69e4a23aa9e1a542746f21a5eabc4a246da996edfbb9a833b26386a1de",
+      "test": "tests/SIQ-WIN-PERS-009.json",
+      "test_sha256": "dd660e8ac45ab9547a2582d51d1a005e4caa95b810be4df84848b427054d9399",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1547.004"
+    },
+    "SIQ-WIN-PERS-010": {
+      "rule": "rules/windows/SIQ-WIN-PERS-010.json",
+      "rule_sha256": "9c528fd97b4a58edf865968ae39b8daa6babba4663311fc92a610f48da7729c6",
+      "test": "tests/SIQ-WIN-PERS-010.json",
+      "test_sha256": "ebc1ea27fcbe8c72b1feba9d5c813d4f118ea08d4d666ad3da18aab540503031",
+      "platform": "windows",
+      "tactic": "privilege_escalation",
+      "technique": "T1546.012"
+    },
+    "SIQ-WIN-PERS-011": {
+      "rule": "rules/windows/SIQ-WIN-PERS-011.json",
+      "rule_sha256": "f54059ff5b6d25a3e31146ce7340bafc25b52982a4566055aaf8359f56b4baa5",
+      "test": "tests/SIQ-WIN-PERS-011.json",
+      "test_sha256": "cc5826690010d774728e7c0d6ef76d9b6eb7d20d9f3e2f27db1ed52f27952d9d",
+      "platform": "windows",
+      "tactic": "persistence",
+      "technique": "T1136.001"
+    },
+    "SIQ-WIN-PRIV-001": {
+      "rule": "rules/windows/SIQ-WIN-PRIV-001.json",
+      "rule_sha256": "dba28657def58cec5575d8d3fe42b1322532c40a5bc4674f9f6535913674917c",
+      "test": "tests/SIQ-WIN-PRIV-001.json",
+      "test_sha256": "02cf29739d02779d1844b4f10b24ce4a86b037fcac1e9d32640e1ad2fb3b1bfa",
+      "platform": "windows",
+      "tactic": "privilege_escalation",
+      "technique": "T1098"
+    },
+    "SIQ-WIN-PRIV-002": {
+      "rule": "rules/windows/SIQ-WIN-PRIV-002.json",
+      "rule_sha256": "3a4e7b944c6c358601ce0f864768739e35a09eebe3244a12d5c0427deaecdb85",
+      "test": "tests/SIQ-WIN-PRIV-002.json",
+      "test_sha256": "9ebacf2032123e6af209be28e83b9e01480c7d728d132ae3428c1025fe5b7f3a",
+      "platform": "windows",
+      "tactic": "privilege_escalation",
+      "technique": "T1548.002"
+    },
+    "SIQ-WIN-PRIV-003": {
+      "rule": "rules/windows/SIQ-WIN-PRIV-003.json",
+      "rule_sha256": "bbfc0a282999c83d0fd3f76a1cd0cdb2f2ad94548ad170a7a1b05de04cdaf89d",
+      "test": "tests/SIQ-WIN-PRIV-003.json",
+      "test_sha256": "b00767065013421179d4e6a31c7cfbf6193d202e1824d8d82b94f4dfc5e720b2",
+      "platform": "windows",
+      "tactic": "privilege_escalation",
+      "technique": "T1548.002"
+    },
+    "SIQ-WIN-PRIV-004": {
+      "rule": "rules/windows/SIQ-WIN-PRIV-004.json",
+      "rule_sha256": "1327a6d7467be87c3454988d7d8dc1f397963969061456f1cd7e5c4428ea2c07",
+      "test": "tests/SIQ-WIN-PRIV-004.json",
+      "test_sha256": "98360bbafbb856f17c2ee69ad689e57894f785d9f5ab6bf260189fb89cb0ab53",
+      "platform": "windows",
+      "tactic": "privilege_escalation",
+      "technique": "T1574.011"
+    }
+  }
+}

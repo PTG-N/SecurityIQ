@@ -1,0 +1,54 @@
+{
+  "id": "SIQ-WIN-DISC-001",
+  "title": "Burst of discovery commands",
+  "description": "At least 4 different reconnaissance commands (whoami, net, nltest, ipconfig, systeminfo, quser, arp, tasklist...) by one user within 2 minutes.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "discovery",
+    "technique": "T1087",
+    "technique_name": "Account Discovery"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.process_name": [
+        "whoami.exe",
+        "net.exe",
+        "net1.exe",
+        "nltest.exe",
+        "ipconfig.exe",
+        "systeminfo.exe",
+        "quser.exe",
+        "arp.exe",
+        "tasklist.exe",
+        "hostname.exe",
+        "netstat.exe",
+        "route.exe",
+        "nbtstat.exe"
+      ]
+    },
+    "condition": "sel"
+  },
+  "correlation": {
+    "type": "value_count",
+    "field": "process.process_name",
+    "group_by": [
+      "user_name"
+    ],
+    "timespan_s": 120,
+    "gte": 4
+  },
+  "falsepositives": [
+    "IT staff troubleshooting a machine interactively."
+  ],
+  "test": "SIQ-WIN-DISC-001"
+}

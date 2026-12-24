@@ -1,0 +1,36 @@
+{
+  "id": "SIQ-WIN-LAT-005",
+  "title": "Remote WMI process creation",
+  "description": "wmic /node: process call create started a process on another computer.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "lateral_movement",
+    "technique": "T1047",
+    "technique_name": "Windows Management Instrumentation"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "process.process_name": "wmic.exe",
+      "process.command_line|contains|all": [
+        "/node:",
+        "process",
+        "create"
+      ]
+    },
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Legacy inventory scripts."
+  ],
+  "test": "SIQ-WIN-LAT-005"
+}

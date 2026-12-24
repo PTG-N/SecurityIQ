@@ -1,0 +1,41 @@
+{
+  "id": "SIQ-WIN-EXEC-011",
+  "title": "svchost.exe with an unexpected parent",
+  "description": "svchost.exe is started by services.exe. Any other parent suggests a process masquerading as a service host.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1036.005",
+    "technique_name": "Match Legitimate Name or Location"
+  },
+  "severity": "high",
+  "confidence": 0.7,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_svc": {
+      "process.process_name": "svchost.exe"
+    },
+    "sel_has_parent": {
+      "process.parent_name|exists": true
+    },
+    "filter_parent": {
+      "process.parent_name": [
+        "services.exe",
+        "msmpeng.exe",
+        "svchost.exe"
+      ]
+    },
+    "condition": "sel_svc and sel_has_parent and not filter_parent"
+  },
+  "falsepositives": [
+    "Debuggers or crash handlers restarting a service host."
+  ],
+  "test": "SIQ-WIN-EXEC-011"
+}

@@ -1,0 +1,83 @@
+{
+  "id": "SIQ-WIN-EXEC-002",
+  "title": "PowerShell download cradle",
+  "description": "PowerShell downloads content and executes it in memory (download plus Invoke-Expression), in the command line or inside an encoded command.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "execution",
+    "technique": "T1059.001",
+    "technique_name": "PowerShell"
+  },
+  "severity": "high",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_ps": {
+      "process.process_name": [
+        "powershell.exe",
+        "pwsh.exe",
+        "powershell_ise.exe"
+      ]
+    },
+    "sel_dl": [
+      {
+        "process.command_line|contains": [
+          "downloadstring(",
+          "downloadfile(",
+          "downloaddata(",
+          "net.webclient",
+          "invoke-webrequest",
+          "invoke-restmethod",
+          "start-bitstransfer",
+          "iwr ",
+          "irm "
+        ]
+      },
+      {
+        "process.encoded_command|contains": [
+          "downloadstring(",
+          "downloadfile(",
+          "downloaddata(",
+          "net.webclient",
+          "invoke-webrequest",
+          "invoke-restmethod",
+          "start-bitstransfer",
+          "iwr ",
+          "irm "
+        ]
+      }
+    ],
+    "sel_exec": [
+      {
+        "process.command_line|contains": [
+          "iex",
+          "invoke-expression",
+          ".invoke(",
+          "| iex",
+          "|iex"
+        ]
+      },
+      {
+        "process.encoded_command|contains": [
+          "iex",
+          "invoke-expression",
+          ".invoke(",
+          "| iex",
+          "|iex"
+        ]
+      }
+    ],
+    "condition": "sel_ps and sel_dl and sel_exec"
+  },
+  "falsepositives": [
+    "Bootstrap scripts of some package managers use download-and-run; prefer signed installers or except the exact parent."
+  ],
+  "test": "SIQ-WIN-EXEC-002"
+}

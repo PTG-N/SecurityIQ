@@ -1,0 +1,55 @@
+{
+  "id": "SIQ-WIN-EXEC-003",
+  "title": "AMSI bypass strings in a PowerShell command",
+  "description": "A PowerShell command line (or its encoded command) references AMSI internals used to switch off script scanning (AmsiUtils, amsiInitFailed, AmsiScanBuffer).",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "defense_evasion",
+    "technique": "T1562.001",
+    "technique_name": "Disable or Modify Tools"
+  },
+  "severity": "critical",
+  "confidence": 0.9,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_ps": {
+      "process.process_name": [
+        "powershell.exe",
+        "pwsh.exe",
+        "powershell_ise.exe"
+      ]
+    },
+    "sel_amsi": [
+      {
+        "process.command_line|contains": [
+          "amsiutils",
+          "amsiinitfailed",
+          "amsiscanbuffer",
+          "amsicontext",
+          "amsi.dll"
+        ]
+      },
+      {
+        "process.encoded_command|contains": [
+          "amsiutils",
+          "amsiinitfailed",
+          "amsiscanbuffer",
+          "amsicontext",
+          "amsi.dll"
+        ]
+      }
+    ],
+    "condition": "sel_ps and sel_amsi"
+  },
+  "falsepositives": [
+    "Security research or AMSI troubleshooting on a lab machine."
+  ],
+  "test": "SIQ-WIN-EXEC-003"
+}

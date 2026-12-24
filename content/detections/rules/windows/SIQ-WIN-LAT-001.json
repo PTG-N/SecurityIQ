@@ -1,0 +1,44 @@
+{
+  "id": "SIQ-WIN-LAT-001",
+  "title": "PsExec service activity on this device",
+  "description": "The PsExec service (PSEXESVC) ran or started a child process: someone executed commands on this device remotely.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "lateral_movement",
+    "technique": "T1021.002",
+    "technique_name": "SMB/Windows Admin Shares"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.process_name": [
+          "psexesvc.exe",
+          "paexec.exe",
+          "csexecsvc.exe"
+        ]
+      },
+      {
+        "process.parent_name": [
+          "psexesvc.exe",
+          "paexec.exe",
+          "csexecsvc.exe"
+        ]
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Software deployment by IT through PsExec; except the deployment account through user_name."
+  ],
+  "test": "SIQ-WIN-LAT-001"
+}

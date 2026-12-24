@@ -1,0 +1,58 @@
+{
+  "rule": "SIQ-WIN-DEF-007",
+  "fire": [
+    {
+      "name": "allprofiles off",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "netsh.exe",
+            "command_line": "netsh advfirewall set allprofiles state off",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\netsh.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "show state",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "netsh.exe",
+            "command_line": "netsh advfirewall show allprofiles state",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\netsh.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "turn on",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "netsh.exe",
+            "command_line": "netsh advfirewall set allprofiles state on",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\netsh.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

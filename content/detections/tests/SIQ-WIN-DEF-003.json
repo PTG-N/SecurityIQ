@@ -1,0 +1,56 @@
+{
+  "rule": "SIQ-WIN-DEF-003",
+  "fire": [
+    {
+      "name": "policy value",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender",
+            "registry_value": "DisableAntiSpyware"
+          },
+          "process": {
+            "process_name": "reg.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    },
+    {
+      "name": "reg add",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "reg.exe",
+            "command_line": "reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection\" /v DisableRealtimeMonitoring /t REG_DWORD /d 1 /f",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\reg.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "signature policy",
+      "events": [
+        {
+          "event_type": "registry_set",
+          "registry": {
+            "registry_key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Signature Updates",
+            "registry_value": "SignatureUpdateInterval"
+          },
+          "process": {
+            "process_name": "svchost.exe",
+            "pid": 5000
+          }
+        }
+      ]
+    }
+  ]
+}

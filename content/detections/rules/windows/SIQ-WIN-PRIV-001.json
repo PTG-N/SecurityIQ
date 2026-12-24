@@ -1,0 +1,52 @@
+{
+  "id": "SIQ-WIN-PRIV-001",
+  "title": "Account added to the local Administrators group",
+  "description": "net localgroup administrators /add or Add-LocalGroupMember Administrators granted local admin rights.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "privilege_escalation",
+    "technique": "T1098",
+    "technique_name": "Account Manipulation"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel": [
+      {
+        "process.process_name": [
+          "net.exe",
+          "net1.exe"
+        ],
+        "process.command_line|contains|all": [
+          "localgroup",
+          "administrators",
+          "/add"
+        ]
+      },
+      {
+        "process.process_name": [
+          "powershell.exe",
+          "pwsh.exe",
+          "powershell_ise.exe"
+        ],
+        "process.command_line|contains|all": [
+          "add-localgroupmember",
+          "administrators"
+        ]
+      }
+    ],
+    "condition": "sel"
+  },
+  "falsepositives": [
+    "Helpdesk granting temporary admin rights; prefer a time-limited exception."
+  ],
+  "test": "SIQ-WIN-PRIV-001"
+}

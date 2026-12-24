@@ -1,0 +1,78 @@
+{
+  "rule": "SIQ-WIN-EXEC-003",
+  "fire": [
+    {
+      "name": "amsiInitFailed reflection",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c \"[Ref].Assembly.GetType('System.Management.Automation.AmsiUtils').GetField('amsiInitFailed','NonPublic,Static').SetValue($null,$true)\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "encoded AmsiScanBuffer patch",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -e JABhAD0AJwBBAG0AcwBpAFMAYwBhAG4AQgB1AGYAZgBlAHIAJwA7ACAAVwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAAkAGEA",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ],
+      "also_fires": [
+        "SIQ-WIN-EXEC-001"
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "unrelated reflection",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "powershell.exe",
+            "command_line": "powershell -c \"[Ref].Assembly.GetType('System.Text.Encoding')\"",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\powershell.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "amsi word outside PowerShell",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "notepad.exe",
+            "command_line": "notepad.exe C:\\notes\\amsi.txt",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Windows\\System32\\notepad.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "id": "SIQ-WIN-CRED-003",
+  "title": "LSASS dump file written",
+  "description": "A file whose name starts with lsass and ends in .dmp was created: an LSASS memory dump on disk.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "credential_access",
+    "technique": "T1003.001",
+    "technique_name": "LSASS Memory"
+  },
+  "severity": "high",
+  "confidence": 0.8,
+  "logsource": {
+    "event_types": [
+      "file_create"
+    ]
+  },
+  "detection": {
+    "sel": {
+      "file.file_path|re": "\\\\lsass[^\\\\]*\\.dmp$"
+    },
+    "filter_wer": {
+      "file.file_path|contains": "\\windows\\system32\\config\\systemprofile\\appdata\\local\\crashdumps\\"
+    },
+    "condition": "sel and not filter_wer"
+  },
+  "falsepositives": [
+    "Windows Error Reporting crash dumps of LSASS (filtered)."
+  ],
+  "test": "SIQ-WIN-CRED-003"
+}

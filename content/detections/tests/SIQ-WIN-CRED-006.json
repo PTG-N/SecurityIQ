@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-WIN-CRED-006",
+  "fire": [
+    {
+      "name": "sekurlsa",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "x.exe",
+            "command_line": "x.exe \"privilege::debug\" \"sekurlsa::logonpasswords\" exit",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\Users\\Public\\x.exe"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "double colon in C++ build",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "QG\\alice",
+          "process": {
+            "process_name": "cl.exe",
+            "command_line": "cl.exe /c std::vector.cpp",
+            "parent_name": "explorer.exe",
+            "pid": 4100,
+            "ppid": 3900,
+            "process_path": "C:\\VS\\cl.exe"
+          }
+        }
+      ]
+    }
+  ]
+}

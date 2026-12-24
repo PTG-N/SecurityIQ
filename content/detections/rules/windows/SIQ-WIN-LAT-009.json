@@ -1,0 +1,70 @@
+{
+  "id": "SIQ-WIN-LAT-009",
+  "title": "Admin share mapped, then remote execution",
+  "description": "An admin share was mapped and, within 5 minutes, a remote service, PsExec or remote WMI process creation followed: a PsExec-style lateral movement sequence.",
+  "version": 1,
+  "platforms": [
+    "windows"
+  ],
+  "attack": {
+    "tactic": "lateral_movement",
+    "technique": "T1021.002",
+    "technique_name": "SMB/Windows Admin Shares"
+  },
+  "severity": "critical",
+  "confidence": 0.85,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_share": {
+      "process.process_name": [
+        "net.exe",
+        "net1.exe"
+      ],
+      "process.command_line|contains": [
+        "\\admin$",
+        "\\c$",
+        "\\ipc$"
+      ]
+    },
+    "sel_exec": [
+      {
+        "process.process_name": "sc.exe",
+        "process.command_line|re": "\\\\\\\\[^\\\\\\s]+\\s+create"
+      },
+      {
+        "process.process_name": [
+          "psexec.exe",
+          "psexec64.exe"
+        ],
+        "process.command_line|contains": "\\\\"
+      },
+      {
+        "process.process_name": "wmic.exe",
+        "process.command_line|contains|all": [
+          "/node:",
+          "create"
+        ]
+      }
+    ],
+    "condition": "sel_share or sel_exec"
+  },
+  "correlation": {
+    "type": "temporal_ordered",
+    "sequence": [
+      "sel_share",
+      "sel_exec"
+    ],
+    "group_by": [
+      "user_name"
+    ],
+    "timespan_s": 300
+  },
+  "falsepositives": [
+    "Software deployment that copies and starts an installer remotely."
+  ],
+  "test": "SIQ-WIN-LAT-009"
+}

@@ -1,0 +1,41 @@
+{
+  "rule": "SIQ-LNX-CRED-001",
+  "fire": [
+    {
+      "name": "cat shadow (simulation)",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "sh",
+            "command_line": "sh -c head -c 0 /etc/shadow; sleep 2",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/sh"
+          }
+        }
+      ]
+    }
+  ],
+  "benign": [
+    {
+      "name": "passwd",
+      "events": [
+        {
+          "event_type": "process_start",
+          "user_name": "root",
+          "process": {
+            "process_name": "passwd",
+            "command_line": "passwd alice /etc/shadow",
+            "parent_name": "bash",
+            "pid": 2100,
+            "ppid": 2000,
+            "process_path": "/usr/bin/passwd"
+          }
+        }
+      ]
+    }
+  ]
+}

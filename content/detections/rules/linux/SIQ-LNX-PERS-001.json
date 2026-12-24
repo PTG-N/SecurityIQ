@@ -1,0 +1,48 @@
+{
+  "id": "SIQ-LNX-PERS-001",
+  "title": "Cron entry written from a shell",
+  "description": "A shell command writes into /etc/cron.d, /etc/crontab or a user crontab spool: scheduled persistence.",
+  "version": 1,
+  "platforms": [
+    "linux"
+  ],
+  "attack": {
+    "tactic": "persistence",
+    "technique": "T1053.003",
+    "technique_name": "Cron"
+  },
+  "severity": "medium",
+  "confidence": 0.6,
+  "logsource": {
+    "event_types": [
+      "process_start"
+    ]
+  },
+  "detection": {
+    "sel_path": {
+      "process.command_line|contains": [
+        "/etc/cron.d/",
+        "/etc/crontab",
+        "/var/spool/cron/",
+        "/etc/cron.hourly/",
+        "/etc/cron.daily/"
+      ]
+    },
+    "sel_write": {
+      "process.command_line|contains": [
+        ">",
+        "tee ",
+        "cp ",
+        "mv ",
+        "install ",
+        "printf ",
+        "echo "
+      ]
+    },
+    "condition": "sel_path and sel_write"
+  },
+  "falsepositives": [
+    "Configuration management writing cron files; except its process."
+  ],
+  "test": "SIQ-LNX-PERS-001"
+}
