@@ -35,6 +35,9 @@ func isEnforcement(e events.Event) bool {
 		return e.ResponseStatus == events.RespQuarantined
 	case events.ConfigChange:
 		return e.Raw["trigger"] == "drift" && e.Raw["outcome"] == "applied"
+	case events.Detection:
+		// Decision 17: the ransomware guard stopped a process tree.
+		return e.Module == "ransomguard" && e.ResponseStatus == events.RespBlocked
 	}
 	return false
 }

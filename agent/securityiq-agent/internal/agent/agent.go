@@ -239,6 +239,20 @@ func New(cfg Config) (*Agent, error) {
 		}
 		return a.registry.QuarantineDetected(ctx, caller, path, sha256, d)
 	}
+	// Decision 17: bitlocker → escrow; ransomguard → respond, behind the guard.
+	a.host.Escrow = a.escrowRecoveryKey
+	a.host.Terminate = func(ctx context.Context, caller string, root module.ProcessRef, d module.Detection) ([]module.TreeKill, error) {
+		if err := a.guard.AllowAutoTerminate([]string{root.Name}); err != nil {
+			return nil, err
+		}
+		return a.registry.TerminateTreeDetected(ctx, caller, root, d)
+	}
+	a.host.Isolate = func(ctx context.Context, caller string, d module.Detection) error {
+		if err := a.guard.AllowAutoIsolate(); err != nil {
+			return err
+		}
+		return a.registry.IsolateDetected(ctx, caller, d)
+	}
 	a.host.Gateways = a.dialGateway               // decision 14: access → gateway
 	a.host.Isolation = a.registry.IsolationStatus // decision 14: access refuses while isolated
 	a.host.UserSignIn = userSignIn{a: a}          // lane idp: access → user sign-in (IDENTITY.md 8)

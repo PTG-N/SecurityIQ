@@ -473,6 +473,51 @@ func (g *Guard) AllowAutoQuarantine(path string) error {
 	return nil
 }
 
+// AllowAutoTerminate is checked before the ransomware guard stops a process
+// tree (module.LocalTerminate, decision 17). names are the image names of
+// the tree; a protected process anywhere in it refuses the whole stop. A
+// non-nil error refuses it: the guard then detects and alerts only.
+func (g *Guard) AllowAutoTerminate(names []string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	off := g.offFeaturesLocked()
+	for _, f := range []Feature{FeatRansomware, FeatProcessBlock} {
+		if reasons := off[f]; len(reasons) > 0 {
+			return &Refusal{Rule: reasons[0], Detail: "automatic process termination is off on this device (" + string(f) + ")"}
+		}
+	}
+	if g.pol.protectedDevices[g.cfg.DeviceID] {
+		return &Refusal{Rule: "protected_device", Detail: "this device is a protected asset; a process tree is never stopped automatically"}
+	}
+	if isDomainController() {
+		return &Refusal{Rule: "protected_device", Detail: "this device is a domain controller; a process tree is never stopped automatically"}
+	}
+	for _, n := range names {
+		if n != "" && g.pol.protectedProcs[strings.ToLower(n)] {
+			return &Refusal{Rule: "protected_process", Detail: n + " is a protected process"}
+		}
+	}
+	return nil
+}
+
+// AllowAutoIsolate is checked before an automatic isolation
+// (module.LocalIsolate, decision 17): isolation and the ransomware guard on,
+// and not a protected device.
+func (g *Guard) AllowAutoIsolate() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	off := g.offFeaturesLocked()
+	for _, f := range []Feature{FeatRansomware, FeatIsolation} {
+		if reasons := off[f]; len(reasons) > 0 {
+			return &Refusal{Rule: reasons[0], Detail: "automatic isolation is off on this device (" + string(f) + ")"}
+		}
+	}
+	if g.pol.protectedDevices[g.cfg.DeviceID] || isDomainController() {
+		return &Refusal{Rule: "protected_device", Detail: "this device is a protected asset; it is never isolated automatically"}
+	}
+	return nil
+}
+
 // ── State report ────────────────────────────────────────────────────────
 
 // State is the guard's state as reported in guard_state events.

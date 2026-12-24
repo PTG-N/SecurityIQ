@@ -43,15 +43,20 @@ const (
 	// FeatAppControl: App Control enforce mode (decision 17, APP-CONTROL.md
 	// 5.5). Off means the SecurityIQ policy runs in audit mode.
 	FeatAppControl Feature = "app_control"
+	// FeatRansomware: the ransomware guard's automatic actions (decision
+	// 17, BITLOCKER-RANSOMWARE.md 3.4): stopping the process tree,
+	// quarantining its binary and automatic isolation. Off means the guard
+	// detects and alerts only.
+	FeatRansomware Feature = "ransomware_guard"
 )
 
 // Features lists every feature, in a fixed order.
 var Features = []Feature{FeatProcessBlock, FeatQuarantine, FeatIsolation, FeatFirewall, FeatDeviceControl,
-	FeatDLPBlock, FeatConfigEnforce, FeatWebFilter, FeatSoftware, FeatAppControl}
+	FeatDLPBlock, FeatConfigEnforce, FeatWebFilter, FeatSoftware, FeatAppControl, FeatRansomware}
 
 // SafeModeFeatures are the features safe mode turns off: all but isolation.
 var SafeModeFeatures = []Feature{FeatProcessBlock, FeatQuarantine, FeatFirewall, FeatDeviceControl,
-	FeatDLPBlock, FeatConfigEnforce, FeatWebFilter, FeatSoftware, FeatAppControl}
+	FeatDLPBlock, FeatConfigEnforce, FeatWebFilter, FeatSoftware, FeatAppControl, FeatRansomware}
 
 // commandFeature maps each enforcing command to its feature. Commands not
 // listed (reversals, read-only commands, the guard's own) are never refused
@@ -72,6 +77,8 @@ var commandFeature = map[command.Type]Feature{
 	command.InstallPatches:      FeatSoftware,
 	// Gated only with mode enforce (enforceOnly); audit applies always.
 	command.ApplyAppControlPolicy: FeatAppControl,
+	// Decision 17: turning BitLocker on is a configuration enforcement.
+	command.EnableBitLocker: FeatConfigEnforce,
 }
 
 // enforceOnly: commands the gate checks only when they enforce (decision
@@ -94,6 +101,7 @@ var moduleFeatures = map[string][]Feature{
 	"dlp":           {FeatDLPBlock},
 	"config":        {FeatConfigEnforce},
 	"appcontrol":    {FeatAppControl},
+	"ransomguard":   {FeatRansomware},
 }
 
 // EnforcingModules lists the modules a circuit breaker can trip, sorted.

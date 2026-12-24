@@ -57,10 +57,16 @@ func TestTerminateAndIsolateRouteToTheProvider(t *testing.T) {
 	low := d
 	low.Severity = events.SevMedium
 	for name, call := range map[string]func() error{
-		"self":     func() error { _, e := r.TerminateTreeDetected(ctx, "respond", root, d); return e },
-		"medium":   func() error { _, e := r.TerminateTreeDetected(ctx, "ransomguard", root, low); return e },
-		"pid 4":    func() error { _, e := r.TerminateTreeDetected(ctx, "ransomguard", module.ProcessRef{PID: 4, Path: "x"}, d); return e },
-		"no path":  func() error { _, e := r.TerminateTreeDetected(ctx, "ransomguard", module.ProcessRef{PID: 99}, d); return e },
+		"self":   func() error { _, e := r.TerminateTreeDetected(ctx, "respond", root, d); return e },
+		"medium": func() error { _, e := r.TerminateTreeDetected(ctx, "ransomguard", root, low); return e },
+		"pid 4": func() error {
+			_, e := r.TerminateTreeDetected(ctx, "ransomguard", module.ProcessRef{PID: 4, Path: "x"}, d)
+			return e
+		},
+		"no path": func() error {
+			_, e := r.TerminateTreeDetected(ctx, "ransomguard", module.ProcessRef{PID: 99}, d)
+			return e
+		},
 		"iso self": func() error { return r.IsolateDetected(ctx, "respond", d) },
 		"iso low":  func() error { return r.IsolateDetected(ctx, "ransomguard", low) },
 	} {

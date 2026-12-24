@@ -28,7 +28,7 @@ type Registry struct {
 	// terminator and isolator implement TerminateProvider and
 	// IsolateProvider (decision 17, respond), if any.
 	terminator, isolator string
-	log         *log.Logger
+	log                  *log.Logger
 	// disabled holds modules turned off by policy (agentctl.modules):
 	// StartAll skips them and they report Disabled.
 	disabled map[string]string

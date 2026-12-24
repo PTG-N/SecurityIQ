@@ -10,7 +10,9 @@ import { lengthPrefixed } from '../agent-control/wire/canonical';
 export const FEATURES = ['process_block', 'quarantine', 'isolation', 'firewall', 'device_control', 'dlp_block',
   'config_enforce', 'web_filter', 'software_changes',
   // Decision 17: App Control enforce mode (off = the policy runs in audit mode).
-  'app_control'] as const;
+  'app_control',
+  // Decision 17: the ransomware guard's automatic stop, quarantine and isolation (off = detect only).
+  'ransomware_guard'] as const;
 export type Feature = typeof FEATURES[number];
 
 /** All but isolation (Go guard.SafeModeFeatures). */
@@ -25,6 +27,8 @@ export const COMMAND_FEATURE: Record<string, Feature> = {
   INSTALL_PATCHES: 'software_changes',
   // Gated only with params.mode enforce (enforceOnly).
   APPLY_APP_CONTROL_POLICY: 'app_control',
+  // Decision 17: turning BitLocker on is configuration enforcement.
+  ENABLE_BITLOCKER: 'config_enforce',
 };
 
 /**

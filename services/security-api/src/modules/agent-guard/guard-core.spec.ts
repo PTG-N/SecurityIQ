@@ -117,3 +117,13 @@ describe('App Control enforce-only gate (decision 17)', () => {
     expect(FEATURES).toContain('app_control');
   });
 });
+
+describe('ransomware guard and BitLocker (decision 17)', () => {
+  it('ransomware_guard is a feature safe mode turns off; ENABLE_BITLOCKER is config_enforce', () => {
+    const { COMMAND_FEATURE, FEATURES, SAFE_MODE_FEATURES } = require('./guard-core');
+    expect(FEATURES).toContain('ransomware_guard');
+    expect(SAFE_MODE_FEATURES).toContain('ransomware_guard');
+    expect(COMMAND_FEATURE.ENABLE_BITLOCKER).toBe('config_enforce');
+    expect(COMMAND_FEATURE.ESCROW_BITLOCKER_KEY).toBeUndefined();
+  });
+});

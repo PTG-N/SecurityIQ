@@ -618,3 +618,49 @@ func TestAppControlEnforceOnlyGate(t *testing.T) {
 		t.Fatal("appcontrol is not wired as a suspender with its breaker")
 	}
 }
+
+// Decision 17: the ransomware guard's automatic stop and isolation are
+// refused in safe mode, under a kill switch, on a protected device and for
+// protected processes; ENABLE_BITLOCKER is a config_enforce command; a
+// ransomguard detection that stopped a tree counts for its breaker.
+func TestRansomwareGuardrails(t *testing.T) {
+	g, _, _ := newGuard(t, newFakeRegistry())
+	if err := g.AllowAutoTerminate([]string{"evil.exe"}); err != nil {
+		t.Fatalf("default: %v", err)
+	}
+	if err := g.AllowAutoIsolate(); err != nil {
+		t.Fatalf("default isolate: %v", err)
+	}
+	for policy, wantRule := range map[string]string{
+		`{"kill_switches": ["ransomware_guard"]}`:    "kill_switch",
+		`{"kill_switches": ["process_block"]}`:       "kill_switch",
+		`{"safe_mode": true}`:                        "safe_mode",
+		`{"protected": {"devices": ["dev-1"]}}`:      "protected_device",
+		`{"protected": {"processes": ["evil.exe"]}}`: "protected_process",
+	} {
+		if err := g.ApplyPolicy(json.RawMessage(policy)); err != nil {
+			t.Fatal(err)
+		}
+		err := g.AllowAutoTerminate([]string{"Evil.exe"})
+		if err == nil || !strings.HasPrefix(err.(*Refusal).Rule, wantRule) {
+			t.Errorf("%s: AllowAutoTerminate = %v, want rule %s", policy, err, wantRule)
+		}
+	}
+	for _, policy := range []string{`{"kill_switches": ["isolation"]}`, `{"kill_switches": ["ransomware_guard"]}`, `{"protected": {"devices": ["dev-1"]}}`} {
+		_ = g.ApplyPolicy(json.RawMessage(policy))
+		if g.AllowAutoIsolate() == nil {
+			t.Errorf("%s: automatic isolation allowed", policy)
+		}
+	}
+	if FeatureOf(command.EnableBitLocker) != FeatConfigEnforce || FeatureOf(command.EscrowBitLockerKey) != "" {
+		t.Fatal("BitLocker command features")
+	}
+	stop := events.Event{Type: events.Detection, Module: "ransomguard", ResponseStatus: events.RespBlocked}
+	if !isEnforcement(stop) {
+		t.Fatal("a stopped tree is not counted")
+	}
+	stop.ResponseStatus = events.RespDetected
+	if isEnforcement(stop) {
+		t.Fatal("a detection without a stop is counted")
+	}
+}
