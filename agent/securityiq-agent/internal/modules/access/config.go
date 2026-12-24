@@ -31,6 +31,24 @@ type Gateway struct {
 	Address        string `json:"address"`         // host:port
 	ServerName     string `json:"server_name"`     // name or IP in the gateway certificate
 	CertificatePEM string `json:"certificate_pem"` // the gateway's own certificate: the only root trusted
+	// Kind is "gateway" (default: direct mode, ZTNA-SWG-DESIGN.md) or
+	// "broker" (the internet-facing access broker, ZTA-BROKER.md). The
+	// tunnel is the same; the kind names who decided in events.
+	Kind string `json:"kind,omitempty"`
+}
+
+// Gateway kinds.
+const (
+	KindGateway = "gateway"
+	KindBroker  = "broker"
+)
+
+// decider is the decided_by value for connections through g.
+func (g Gateway) decider() string {
+	if g.Kind == KindBroker {
+		return KindBroker
+	}
+	return KindGateway
 }
 
 // Forward is a per-app loopback forward for clients that cannot use a proxy.
@@ -141,6 +159,9 @@ func parseConfig(raw json.RawMessage) (*compiled, error) {
 		}
 		if g.ServerName == "" {
 			return nil, fmt.Errorf("gateway %s: server_name is required", g.ID)
+		}
+		if g.Kind != "" && g.Kind != KindGateway && g.Kind != KindBroker {
+			return nil, fmt.Errorf("gateway %s: kind %q must be gateway or broker", g.ID, g.Kind)
 		}
 		if blk, _ := pem.Decode([]byte(g.CertificatePEM)); blk == nil || blk.Type != "CERTIFICATE" {
 			return nil, fmt.Errorf("gateway %s: certificate_pem holds no certificate (refusing a gateway without a pin)", g.ID)

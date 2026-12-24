@@ -232,7 +232,7 @@ func (m *Module) dial(ctx context.Context, info *connInfo) (*tunnelConn, error) 
 		tc, rule, err := gc.open(ctx, app.App.ID, info.host, info.port, cfg.connectTimeout, m.currentTicket())
 		info.rule = rule
 		if err == nil {
-			info.reason, info.by = accesspolicy.ReasonAllowed, "gateway"
+			info.reason, info.by = accesspolicy.ReasonAllowed, gw.decider()
 			m.mu.Lock()
 			if m.health.State == module.Degraded {
 				m.setHealth(module.Healthy, "gateway reachable again")
@@ -243,7 +243,7 @@ func (m *Module) dial(ctx context.Context, info *connInfo) (*tunnelConn, error) 
 		}
 		var de *denyError
 		if errors.As(err, &de) {
-			info.reason, info.by = de.reason, "gateway"
+			info.reason, info.by = de.reason, gw.decider()
 			return nil, err // a decision: do not ask another gateway
 		}
 		lastErr = err

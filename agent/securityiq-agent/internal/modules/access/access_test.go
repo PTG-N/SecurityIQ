@@ -37,6 +37,13 @@ func TestPolicyValidation(t *testing.T) {
 	if _, err := parseConfig(section(t, goodConfig())); err != nil {
 		t.Fatalf("good config: %v", err)
 	}
+	// ZTA-BROKER.md: an access broker is a gateway entry of kind "broker".
+	b := goodConfig()
+	b["gateways"] = []map[string]string{{"id": "brk-1", "kind": KindBroker, "address": "broker.example.com:443", "server_name": "broker.example.com",
+		"certificate_pem": string(accesstest.NewGateway("broker.example.com").PEM)}}
+	if bc, err := parseConfig(section(t, b)); err != nil || bc.gateways["brk-1"].decider() != KindBroker {
+		t.Fatalf("broker entry: %v", err)
+	}
 	c, err := parseConfig(nil)
 	if err != nil || c.cfg.Enabled || c.cfg.HTTPListen != DefaultHTTPListen {
 		t.Fatalf("missing section must be the disabled default: %+v %v", c, err)
@@ -70,7 +77,10 @@ func TestPolicyValidation(t *testing.T) {
 			m["forwards"] = []map[string]string{{"listen": DefaultHTTPListen, "app": "wiki", "target": "wiki.corp.test:443"}}
 		},
 		"connect timeout out of range": func(m map[string]interface{}) { m["connect_timeout"] = "1h" },
-		"unknown key type":             func(m map[string]interface{}) { m["enabled"] = "yes" },
+		"unknown gateway kind": func(m map[string]interface{}) {
+			m["gateways"] = []map[string]string{{"id": "gw-1", "kind": "relay", "address": "gw:1", "server_name": "gw", "certificate_pem": string(accesstest.NewGateway("gw").PEM)}}
+		},
+		"unknown key type": func(m map[string]interface{}) { m["enabled"] = "yes" },
 	}
 	for name, mutate := range cases {
 		m := goodConfig()

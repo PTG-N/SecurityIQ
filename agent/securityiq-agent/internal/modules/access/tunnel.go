@@ -48,7 +48,7 @@ func (g *gatewayClient) close() { g.tr.CloseIdleConnections() }
 type denyError struct {
 	reason string
 	rule   string
-	by     string // "agent" or "gateway"
+	by     string // "agent", "gateway" or "broker"
 }
 
 func (e *denyError) Error() string { return "access denied by " + e.by + ": " + e.reason }
@@ -117,7 +117,7 @@ func (g *gatewayClient) open(ctx context.Context, app, host string, port uint16,
 			return nil, "", &dialError{accesspolicy.ReasonGatewayDown, errors.New("gateway answered without HTTP/2")}
 		}
 		return &tunnelConn{body: r.resp.Body, pw: pw, cancel: cancel}, rule, nil
-	case http.StatusForbidden, http.StatusServiceUnavailable:
+	case http.StatusForbidden, http.StatusServiceUnavailable, http.StatusTooManyRequests:
 		reason := r.resp.Header.Get(accesspolicy.HeaderDeny)
 		r.resp.Body.Close()
 		cancel()

@@ -175,6 +175,11 @@ export const SIGNING_DOMAINS = [
   // signature (agent-guard/guard-core.ts); neither is ever sent as a command.
   'securityiq-uninstall-token-v1',
   'securityiq-offline-code-key-v1',
+  // Decision 17 item 6 (ZTA-BROKER.md): the broker document each access broker
+  // receives and the configuration each app connector receives
+  // (access/zta-wire.ts, Go internal/ztawire).
+  'securityiq-access-broker-v1',
+  'securityiq-access-connector-v1',
 ] as const;
 
 export function hasSigningDomain(data: Buffer): boolean {

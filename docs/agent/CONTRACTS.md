@@ -148,7 +148,7 @@ use is one chunk whatever the size.
 | `policy_drift` | — | posture, software |
 | `inventory_change` | — (`raw_event.table`, `change`, `key` by convention) | inventory, collect (scheduled query diffs, `raw_event.source: "collect"`) |
 | `inventory_snapshot` | — (`raw_event` as in "Software inventory snapshot" below; severity `info`) | inventory |
-| `access_connection` | `network` (the target: `domain` or `destination_ip`, `destination_port`, `protocol: tcp`) | access, accessgw (one per connection; `response_status` `allowed` \| `blocked`; `raw_event.decision`, `reason`, `app_id`, `gateway_id`, `rule_id`, `bytes_up`, `bytes_down`, `duration_ms`; the gateway adds `decided_by: "gateway"` and `client_device_id`) |
+| `access_connection` | `network` (the target: `domain` or `destination_ip`, `destination_port`, `protocol: tcp`) | access, accessgw, accessbroker, accessconnector (one per connection; `response_status` `allowed` \| `blocked`; `raw_event.decision`, `reason`, `app_id`, `gateway_id`, `rule_id`, `bytes_up`, `bytes_down`, `duration_ms`; the gateway adds `decided_by: "gateway"` and `client_device_id`; the access broker (`ZTA-BROKER.md` 4.5) adds `decided_by: "broker"`, `broker_id`, `client_device_id`, `user`, `mfa`, `connector_id`, `setup_ms`; the app connector logs only its refusals and dial errors with `decided_by: "connector"`) |
 | `web_block` | `network` (`domain` the blocked name, `protocol` `dns` \| `tls`) | webfilter (`response_status` `blocked`; `raw_event.method` `dns` \| `sni` \| `connect`, `reason` `block_list` \| `category` \| `cname`, `category`, `qtype`; at most one per name and reason per minute) |
 | `config_change` | `rule.rule_id` (the posture check the remediation fixes) | config (one per baseline item applied, verified or reverted: `raw_event.remediation_id`, `mode`, `outcome` `applied` \| `compliant` \| `audit_pass` \| `audit_fail` \| `failed` \| `not_applicable` \| `unsupported` \| `reverted` \| `nothing_to_revert`, `post_check` `pass` \| `fail` \| `error` \| `not_applicable`, `rolled_back`, `reason`, `command_id`, `trigger` `command` \| `drift`; `response_status` `allowed` or `failed`) |
 | `config_drift` | `rule.rule_id` | config (a baseline item whose check stopped passing: `raw_event.remediation_id`, `mode`, `reapplied` true \| false, `outcome` of the re-apply, `reason` `enforce_once` \| `audit` \| `rate_limited` \| `unsafe` \| `failed`; severity of the check) |
@@ -719,6 +719,7 @@ bundle (WIRE.md "Artefact upload").
 | `gateways.address` | — | `host:port` the device dials |
 | `gateways.server_name` | — | Name or IP the gateway certificate must hold |
 | `gateways.certificate_pem` | — | The gateway's own certificate, registered with the control plane; the **only** trust anchor for that gateway (`module.GatewayDialer`). Missing refuses the section |
+| `gateways.kind` | `gateway` | `gateway` (direct mode, `ZTNA-SWG-DESIGN.md`) or `broker` (the internet-facing access broker, `ZTA-BROKER.md`, decision 17 item 6); anything else refuses the section. Same tunnel and pinning; events say `decided_by: broker` |
 | `apps` | `[]` | ≤ 512 |
 | `apps.id` | — | Same shape as gateway ids, unique |
 | `apps.name` | — | Display name |
