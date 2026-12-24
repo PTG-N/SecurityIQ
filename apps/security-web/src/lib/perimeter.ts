@@ -60,7 +60,7 @@ export const perimeter = {
   async downloadZone(): Promise<void> {
     const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
     const token = getToken();
-    const res = await fetch(`${base}${INT}/dns-security/rpz-zone`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const res = await fetch(`${base}${INT}/dns-security/rpz-zone`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, credentials: 'include' });
     if (!res.ok) throw new Error(`Could not download the zone (${res.status})`);
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');

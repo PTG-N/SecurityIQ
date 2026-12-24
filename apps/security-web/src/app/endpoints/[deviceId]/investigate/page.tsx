@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
-import { api, getToken } from '@/lib/api';
+import { api, authHeaders } from '@/lib/api';
 import { PageHeader, Shell } from '@/components/Shell';
 import { Card, Loading } from '@/components/ui';
 import { DataTable, ErrorLine, Pill, Tabs, buttonClass, fmt, inputClass, primaryButtonClass } from '@/components/detect/kit';
@@ -34,7 +34,7 @@ export default function InvestigatePage() {
 
   async function download() {
     setExportErr(null);
-    const res = await fetch(`${BASE}${base}/export`, { headers: { Authorization: `Bearer ${getToken() ?? ''}` } });
+    const res = await fetch(`${BASE}${base}/export`, { headers: authHeaders(), credentials: 'include' });
     if (!res.ok) { setExportErr(`Export failed (${res.status}): ${(await res.text()).slice(0, 300)}`); return; }
     const blob = await res.blob();
     const a = document.createElement('a');

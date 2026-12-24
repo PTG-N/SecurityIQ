@@ -1,16 +1,26 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { login } from '@/lib/api';
+import { authConfig, login, startSignIn } from '@/lib/api';
 
 /**
- * Development sign-in.
+ * Sign-in (lane idp, docs/agent/IDENTITY.md 3).
  *
- * There is no password because there is none to have: the API mints a local
- * token so the stack runs without an Entra tenant, and refuses to do so outside
- * development. Production replaces this screen with an MSAL redirect.
+ * Production: one button, "Sign in with <provider>", which sends the browser
+ * to the identity provider (OIDC code + PKCE, MFA required, done by the API).
+ * Pilot mode only (AUTH_MODE=dev, never in production): the development
+ * users below as well; the API refuses that sign-in otherwise.
  */
+const ERRORS: Record<string, string> = {
+  mfa_required: 'Sign-in refused: multi-factor authentication is required. Sign in again and complete MFA.',
+  no_role: 'Sign-in refused: your account has no SecurityIQ role. Ask an administrator to assign one.',
+  user_disabled: 'Sign-in refused: your SecurityIQ account is disabled.',
+  signin_not_configured: 'Sign-in through the identity provider is not configured on this server.',
+  expired_or_used_state: 'The sign-in took too long or was already used. Try again.',
+  browser_mismatch: 'The sign-in was started in another browser. Try again.',
+  provider_error: 'The identity provider refused the sign-in.',
+};
 const SEED_USERS = [
   { email: 'analyst@securityiq.dev', role: 'SOC Analyst' },
   { email: 'endpoint@securityiq.dev', role: 'Endpoint Security' },
@@ -37,6 +47,18 @@ export default function LoginPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [cfg, setCfg] = useState<any>(null);
+  const [cfgError, setCfgError] = useState(false);
+
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get('error');
+    if (code) setError(ERRORS[code] ?? `Sign-in refused (${code}).`);
+    authConfig().then(setCfg).catch(() => setCfgError(true));
+  }, []);
+
+  // Pilot mode lists the development users; without /auth/config (an older
+  // API) the local pilot build still shows them, as before.
+  const showDev = cfg ? cfg.dev_login === true : (cfgError || process.env.NEXT_PUBLIC_LOCAL_PILOT === '1');
 
   async function signIn(email: string) {
     setBusy(email);
@@ -60,9 +82,39 @@ export default function LoginPage() {
           <p className="text-slate-400 text-sm mt-1">Endpoint + AI Agent Security Intelligence</p>
         </div>
 
+        {cfg?.oidc?.enabled && (
+          <div className="bg-white rounded-lg shadow-xl overflow-hidden mb-6">
+            <div className="px-6 py-5">
+              <h2 className="text-sm font-semibold">Sign in</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                With your organisation account. Multi-factor authentication is required.
+              </p>
+              <button
+                onClick={() => { setBusy('oidc'); startSignIn('/'); }}
+                disabled={!!busy}
+                className="mt-4 w-full rounded-md bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-sm font-medium py-2.5"
+              >
+                {busy === 'oidc' ? 'Redirecting…' : `Sign in with ${cfg.oidc.provider_name}`}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {cfg && !cfg.oidc?.enabled && !cfg.dev_login && (
+          <div className="bg-white rounded-lg shadow-xl px-6 py-5 text-sm text-slate-700 mb-6">
+            Sign-in is not configured on this server{cfg.oidc?.reason ? ` (${cfg.oidc.reason})` : ''}.
+            An administrator must set up the identity provider (docs/agent/IDENTITY.md).
+          </div>
+        )}
+
+        {error && !showDev && (
+          <div className="px-6 py-3 mb-6 rounded-md bg-red-50 border border-red-200 text-sm text-red-700">{error}</div>
+        )}
+
+        {showDev && (
         <div className="bg-white rounded-lg shadow-xl overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200">
-            <h2 className="text-sm font-semibold">Development sign-in</h2>
+            <h2 className="text-sm font-semibold">Development sign-in (pilot mode)</h2>
             <p className="text-xs text-slate-500 mt-1">
               Choose a role to see how capabilities change what is visible and what is permitted.
             </p>
@@ -96,10 +148,13 @@ export default function LoginPage() {
             </div>
           )}
         </div>
+        )}
 
-        <p className="text-center text-xs text-slate-500 mt-6">
-          Development authentication only. Disabled when NODE_ENV=production.
-        </p>
+        {showDev && (
+          <p className="text-center text-xs text-slate-500 mt-6">
+            Development sign-in: local pilot only (AUTH_MODE=dev). Refused when NODE_ENV=production.
+          </p>
+        )}
       </div>
     </div>
   );

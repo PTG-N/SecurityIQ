@@ -3,8 +3,8 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { api, clearToken, getToken } from '@/lib/api';
-import { useEffect } from 'react';
+import { api, getToken, isSignedIn, loadSession, signOut } from '@/lib/api';
+import { useEffect, useState } from 'react';
 
 /**
  * Navigation is capability-driven, not role-driven: a link appears because the
@@ -34,20 +34,25 @@ const NAV = [
   { href: '/compliance', label: 'Compliance', capability: 'report:read' },
   { href: '/governance', label: 'Governance', capability: 'policy:read' },
   { href: '/audit', label: 'Audit', capability: 'audit:read' },
+  { href: '/identity', label: 'Identity', capability: 'user:write' },
 ];
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
 
+  // Lane idp: a development token (pilot mode) or an identity-provider session cookie.
+  const [ready, setReady] = useState(false);
   const { data: me, isError } = useQuery({
     queryKey: ['me'],
     queryFn: () => api('/api/v1/auth/me'),
-    enabled: typeof window !== 'undefined' && !!getToken(),
+    enabled: ready && isSignedIn(),
   });
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && !getToken()) router.replace('/login');
+    if (typeof window === 'undefined') return;
+    if (getToken()) { setReady(true); return; }
+    loadSession().then((s) => (s ? setReady(true) : router.replace('/login')));
   }, [router]);
 
   if (isError) return null;
@@ -89,7 +94,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="text-slate-400 mt-0.5">{me?.roleLabels?.join(', ') ?? ''}</div>
           <div className="text-slate-500 mt-1">{caps.length} capabilities</div>
           <button
-            onClick={() => { clearToken(); router.replace('/login'); }}
+            onClick={async () => {
+              const idpLogout = await signOut();
+              if (idpLogout) window.location.href = idpLogout; else router.replace('/login');
+            }}
             className="mt-3 text-slate-400 hover:text-white underline underline-offset-2"
           >
             Sign out
