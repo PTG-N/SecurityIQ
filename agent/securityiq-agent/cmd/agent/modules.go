@@ -17,6 +17,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/netdetect"
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/prevent"
+	"github.com/securityiq/agent/internal/modules/ransomguard"
 	"github.com/securityiq/agent/internal/modules/respond"
 	"github.com/securityiq/agent/internal/modules/software"
 	"github.com/securityiq/agent/internal/modules/telemetry"
@@ -50,5 +51,6 @@ func laneModules() []module.Module {
 		containers.New(),    // vulnmgmt lane (decision 15): container image inventory, Linux
 		appcontrol.New(),    // appctl lane (decision 17, SME EPP-01): Windows App Control, audit then enforce
 		bitlocker.New(),     // bitransom lane (decision 17, SME MGT-02.1): BitLocker status and recovery-key escrow
+		ransomguard.New(),   // bitransom lane (decision 17, SME EPP-04): ransomware guard, stops the process tree
 	}
 }

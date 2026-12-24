@@ -29,6 +29,7 @@ import (
 	"github.com/securityiq/agent/internal/modules/patch"
 	"github.com/securityiq/agent/internal/modules/posture"
 	"github.com/securityiq/agent/internal/modules/prevent"
+	"github.com/securityiq/agent/internal/modules/ransomguard"
 	"github.com/securityiq/agent/internal/modules/respond"
 	"github.com/securityiq/agent/internal/modules/software"
 	"github.com/securityiq/agent/internal/modules/telemetry"
@@ -125,6 +126,7 @@ func TestPolicyKeysDocumented(t *testing.T) {
 		"assist":        assist.Config{},
 		"appcontrol":    appcontrol.Config{},
 		"bitlocker":     bitlocker.Policy{},
+		"ransomguard":   ransomguard.Policy{},
 	}
 	consumers := map[string]bool{}
 	for _, m := range append(laneModules(), &posture.Module{}) {
