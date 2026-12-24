@@ -7,6 +7,8 @@ export const ACCESS = '/api/v1/agent-control/admin/access';
 
 export interface AccessApp {
   app_key: string; name: string; hosts: string[]; ports: string[]; gateways: string[]; enabled: boolean; updated_at?: string;
+  /** gateway (direct) or broker (zero-trust access without VPN, ZTA-BROKER.md). */
+  route?: 'gateway' | 'broker';
 }
 export interface AccessRule {
   rule_key: string; app_key: string; priority: number; action: 'allow' | 'deny'; device_groups: string[]; users: string[];

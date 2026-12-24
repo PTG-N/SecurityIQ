@@ -10,8 +10,9 @@ import {
 } from '@/components/fleet/parts';
 import { CAP, formatTime } from '@/lib/fleet-core';
 import { ACCESS, type AccessEvent, type CreatedGateway, access, splitList } from '@/lib/access';
+import { AccessLogTab, ZeroTrustTab } from '@/components/access/ZeroTrust';
 
-const TABS = ['Apps', 'Gateways', 'Policy', 'Connections', 'Web blocks'] as const;
+const TABS = ['Apps', 'Zero trust', 'Gateways', 'Policy', 'Access log', 'Connections', 'Web blocks'] as const;
 type Tab = (typeof TABS)[number];
 
 /**
@@ -33,7 +34,7 @@ export default function AccessPage() {
   return (
     <Shell>
       <PageHeader title="Access"
-        subtitle="Private access to internal apps through SecurityIQ gateways, and web filtering on the device. No TLS interception; managed devices only." />
+        subtitle="Private access to internal apps without VPN through the SecurityIQ access broker and app connectors (or a gateway on the corporate network), and web filtering on the device. No TLS interception; managed devices only." />
       <div role="tablist" aria-label="Access" className="px-8 bg-white border-b border-slate-200 flex gap-1 overflow-x-auto">
         {TABS.map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
@@ -45,8 +46,10 @@ export default function AccessPage() {
       </div>
       <div className="p-8 space-y-6">
         {tab === 'Apps' && <AppsTab canManage={can(CAP.manage)} />}
+        {tab === 'Zero trust' && <ZeroTrustTab canManage={can(CAP.manage)} canPublish={can(CAP.publishPolicy)} />}
         {tab === 'Gateways' && <GatewaysTab canManage={can(CAP.manage)} />}
         {tab === 'Policy' && <PolicyTab canPublish={can(CAP.publishPolicy)} />}
+        {tab === 'Access log' && <AccessLogTab />}
         {tab === 'Connections' && <EventsTab kind="connections" />}
         {tab === 'Web blocks' && <EventsTab kind="web-blocks" />}
       </div>
@@ -57,11 +60,11 @@ export default function AccessPage() {
 function AppsTab({ canManage }: { canManage: boolean }) {
   const qc = useQueryClient();
   const apps = useQuery({ queryKey: ['access', 'apps'], queryFn: access.apps, retry: false });
-  const [f, setF] = useState({ app_key: '', name: '', hosts: '', ports: '', gateways: '' });
+  const [f, setF] = useState({ app_key: '', name: '', hosts: '', ports: '', gateways: '', route: 'gateway' as 'gateway' | 'broker' });
   const save = useMutation({
     mutationFn: () => access.saveApp({ app_key: f.app_key, name: f.name || undefined, hosts: splitList(f.hosts),
-      ports: splitList(f.ports), gateways: splitList(f.gateways) }),
-    onSuccess: () => { setF({ app_key: '', name: '', hosts: '', ports: '', gateways: '' }); qc.invalidateQueries({ queryKey: ['access'] }); },
+      ports: splitList(f.ports), gateways: f.route === 'broker' ? [] : splitList(f.gateways), route: f.route }),
+    onSuccess: () => { setF({ app_key: '', name: '', hosts: '', ports: '', gateways: '', route: 'gateway' }); qc.invalidateQueries({ queryKey: ['access'] }); },
   });
   const del = useMutation({ mutationFn: access.deleteApp, onSuccess: () => qc.invalidateQueries({ queryKey: ['access'] }) });
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -79,7 +82,12 @@ function AppsTab({ canManage }: { canManage: boolean }) {
             <div><label htmlFor="a-ports" className={labelCls}>Ports</label>
               <input id="a-ports" className={`${input} mono`} value={f.ports} onChange={set('ports')} placeholder="443, 8000-8100" required /></div>
             <div><label htmlFor="a-gws" className={labelCls}>Gateways (optional)</label>
-              <input id="a-gws" className={`${input} mono`} value={f.gateways} onChange={set('gateways')} placeholder="any" /></div>
+              <input id="a-gws" className={`${input} mono`} value={f.gateways} onChange={set('gateways')} placeholder="any" disabled={f.route === 'broker'} /></div>
+            <div className="col-span-2"><label htmlFor="a-route" className={labelCls}>Route</label>
+              <select id="a-route" className={input} value={f.route} onChange={(e) => setF((x) => ({ ...x, route: e.target.value as 'gateway' | 'broker' }))}>
+                <option value="gateway">Gateway (corporate network or VPN)</option>
+                <option value="broker">Access broker (no VPN; served by app connectors)</option>
+              </select></div>
             <div className="col-span-6"><ErrorText error={save.error} />
               <button type="submit" className={btnPrimary} disabled={save.isPending}>Save app</button></div>
           </form>
@@ -89,11 +97,12 @@ function AppsTab({ canManage }: { canManage: boolean }) {
         <QueryState q={apps} route={`GET ${ACCESS}/apps`} capability={CAP.read} />
         {apps.data && (apps.data.length === 0 ? <Empty message="No private apps yet." /> : (
           <table className="w-full text-sm"><thead><tr className="text-left text-slate-500">
-            <th className="py-1">Id</th><th>Name</th><th>Hosts</th><th>Ports</th><th>Gateways</th><th>State</th><th /></tr></thead>
+            <th className="py-1">Id</th><th>Name</th><th>Hosts</th><th>Ports</th><th>Route</th><th>Gateways</th><th>State</th><th /></tr></thead>
           <tbody>{apps.data.map((a) => (
             <tr key={a.app_key} className="border-t border-slate-100">
               <td className="py-1.5 mono">{a.app_key}</td><td>{a.name}</td><td className="mono">{a.hosts.join(', ')}</td>
-              <td className="mono">{a.ports.join(', ')}</td><td className="mono">{a.gateways.length ? a.gateways.join(', ') : 'any'}</td>
+              <td className="mono">{a.ports.join(', ')}</td><td>{a.route === 'broker' ? 'access broker' : 'gateway'}</td>
+              <td className="mono">{a.route === 'broker' ? '—' : a.gateways.length ? a.gateways.join(', ') : 'any'}</td>
               <td><StatusPill status={a.enabled ? 'active' : 'revoked'} /></td>
               <td>{canManage && <button className={btn} onClick={() => del.mutate(a.app_key)}>Delete</button>}</td>
             </tr>))}</tbody></table>
@@ -120,8 +129,9 @@ function GatewaysTab({ canManage }: { canManage: boolean }) {
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
   return (
     <>
-      <Notice tone="info" title="Direct mode (phase 1)">
-        Devices connect to the gateway&apos;s address on the corporate network or VPN. The relay that needs no inbound port is phase 2.
+      <Notice tone="info" title="Direct mode">
+        Devices connect to the gateway&apos;s address on the corporate network or VPN. For access without VPN and with no inbound port into
+        the internal network, use the access broker and app connectors (Zero trust tab).
       </Notice>
       {canManage && (
         <Card title="Add a gateway">
@@ -284,7 +294,8 @@ function EventsTab({ kind }: { kind: 'connections' | 'web-blocks' }) {
               {kind === 'connections' ? <>
                 <td><StatusPill status={decisionStatus(e)} /> {String(r.decision ?? '')}</td>
                 <td className="mono">{String(r.reason ?? '')}</td><td className="mono">{String(r.app_id ?? '')}</td>
-                <td>{r.decided_by === 'gateway' ? `gateway ${r.gateway_id ?? ''}` : 'agent'}</td>
+                <td>{r.decided_by === 'gateway' ? `gateway ${r.gateway_id ?? ''}` : r.decided_by === 'broker' ? `broker ${r.broker_id ?? r.gateway_id ?? ''}`
+                  : r.decided_by === 'connector' ? `connector ${r.connector_id ?? ''}` : 'agent'}</td>
               </> : <>
                 <td>{String(r.method ?? '')}</td><td className="mono">{String(r.reason ?? '')}</td><td>{String(r.category ?? '—')}</td>
               </>}
