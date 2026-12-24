@@ -411,6 +411,7 @@ and fails if a key is missing from the table of its section below.
 | `dlp` | netdata lane | **refused** | `netdata-contracts.md` |
 | `assist` | rassist lane | **refused** | `rassist-contracts.md` |
 | `agentctl` | agentctl lane | **refused** | `AGENT-CONTROL-GUARDRAILS.md` |
+| `appcontrol` | appctl lane | **refused** | `APP-CONTROL.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -1035,6 +1036,25 @@ the whole section.
 Only one session runs at a time per device. Nothing is captured before the
 user accepts. The module keeps the session ids it has used under its
 StateDir (a START with a used `sessionId` fails).
+### `appcontrol`
+
+Written only by the server's App Control rollout (decision 17, SME EPP-01;
+`APP-CONTROL.md` 5.1); admins edit typed rules, never this section. The
+section is only a candidate: Windows changes only through
+`APPLY_APP_CONTROL_POLICY` (this section's SHA-256 and its mode),
+`REMOVE_APP_CONTROL_POLICY`, the rollback that is part of an apply, and the
+guardrail suspension (the enforcing base replaced by its audit variant).
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | `false` (or no section): `APPLY_APP_CONTROL_POLICY` fails and the XML keys must be empty; a policy in force stays until `REMOVE_APP_CONTROL_POLICY` |
+| `mode` | `audit` | `audit` or `enforce`; must match the base XML's `Enabled:Audit Mode` option and the command's `mode` |
+| `policy_key` | `""` | Display; `[a-z0-9][a-z0-9._-]{0,63}` |
+| `policy_version` | — | Required when enabled: `a.b.c.d` (each 0–65535), equal to both documents' `VersionEx` |
+| `base_xml` | — | Required when enabled, ≤ 1 MiB: the SecurityIQ base policy (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A11}`), parsed strictly (schema subset of `APP-CONTROL.md` 3, unknown element or attribute refused) and checked: Microsoft roots `04`–`08` allowed in user mode, kernel scenario exactly the allow-all rule, the two SecurityIQ path rules, `Disabled:Script Enforcement`, `Enabled:Boot Audit On Failure`, no deny of a well-known root, a Microsoft publisher, a path or a wildcard |
+| `supplemental_xml` | `""` | ≤ 2 MiB, or empty: the supplemental (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A12}`, BasePolicyID the base) with only publisher (TBS + CertPublisher), Authenticode SHA-256 hash and admin-writable path allow rules; only the option `Enabled:Unsigned System Integrity Policy` |
+| `event_rate_per_minute` | 120 | 10–1000: cap on `app_control_event` per minute; beyond it one `app_control_status` `rate_limited` summary per minute |
+
 ### `agentctl`
 
 Agent control and guardrails (lane agentctl; `AGENT-CONTROL-GUARDRAILS.md`).
