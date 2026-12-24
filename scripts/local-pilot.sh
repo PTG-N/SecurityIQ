@@ -109,7 +109,7 @@ cmd_up() {
   echo "== generating local keys and secrets into $STATE"
   "${COMPOSE[@]}" run --rm local-pilot-init
   cp "$ROOT/scripts/install-agent.sh" "$ROOT/scripts/install-agent.ps1" \
-     "$ROOT/scripts/windows/release-isolation-breakglass.ps1" "$ROOT/scripts/linux/release-isolation-breakglass.sh" "$STATE/agent/" 2>/dev/null || true
+     "$ROOT/scripts/windows/release-isolation-breakglass.ps1" "$ROOT/scripts/windows/release-app-control-breakglass.ps1" "$ROOT/scripts/linux/release-isolation-breakglass.sh" "$STATE/agent/" 2>/dev/null || true
   cp "$STATE/agent/rules/baseline.json" "$STATE/agent/baseline.json" 2>/dev/null || true
   echo "== starting"
   "${COMPOSE[@]}" up -d

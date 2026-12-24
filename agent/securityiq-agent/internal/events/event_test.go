@@ -192,14 +192,14 @@ func TestAssistSessionTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.10.0: dlp_match, after
-// 2.9.0's container_inventory and 2.8.0's assist_session_* types).
+// The schema version is the one CONTRACTS.md states (2.11.0: app_control_event
+// and app_control_status, after 2.10.0's dlp_match and 2.9.0's container_inventory).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.10.0" {
+	if SchemaVersion != "2.11.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
 	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift, FirewallBlock, FirewallStatus,
-		ExperienceSample, ExperienceProbe, AssistSessionConsent, AssistSessionStart, AssistSessionEnd, ContainerInventory, DLPMatch} {
+		ExperienceSample, ExperienceProbe, AssistSessionConsent, AssistSessionStart, AssistSessionEnd, ContainerInventory, DLPMatch, AppControlEvent, AppControlStatus} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}
@@ -248,6 +248,28 @@ func TestDLPMatchType(t *testing.T) {
 	e.File = &File{Path: "/media/usb/report.csv", Size: 1200}
 	e.Raw = map[string]interface{}{"channel": "removable", "detectors": map[string]int{"card_number": 3}, "action": "audit"}
 	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Decision 17 (SME EPP-01): app_control_event names the program App Control
+// blocked or would have blocked; app_control_status needs no payload.
+func TestAppControlTypes(t *testing.T) {
+	e := valid()
+	e.Type, e.Process = AppControlEvent, nil
+	if err := e.Validate(); err == nil {
+		t.Fatal("app_control_event without file accepted")
+	}
+	e.File = &File{Path: `C:\Users\a\Downloads\tool.exe`}
+	e.ResponseStatus = RespBlocked
+	e.Raw = map[string]interface{}{"event_id": 3077, "mode": "enforce", "sha256_authenticode": strings.Repeat("ab", 32)}
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s := valid()
+	s.Type, s.Process = AppControlStatus, nil
+	s.Raw = map[string]interface{}{"state": "applied", "mode": "audit"}
+	if err := s.Validate(); err != nil {
 		t.Fatal(err)
 	}
 }

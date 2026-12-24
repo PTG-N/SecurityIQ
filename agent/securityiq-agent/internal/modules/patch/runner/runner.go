@@ -42,6 +42,11 @@ const (
 	// argument lists only.
 	Msiexec  Binary = "msiexec"
 	Shutdown Binary = "shutdown"
+	// CiTool deploys, removes and lists App Control policies for the
+	// appcontrol module (decision 17, docs/agent/APP-CONTROL.md 4) with
+	// fixed argument lists: --update-policy <own {GUID}.cip>,
+	// --remove-policy <SecurityIQ GUID>, -lp; always -json.
+	CiTool Binary = "citool"
 )
 
 // candidates lists, per GOOS, the only absolute paths each binary may be
@@ -63,6 +68,7 @@ var candidates = map[string]map[Binary][]string{
 		PowerShell: {`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`},
 		Msiexec:    {`C:\Windows\System32\msiexec.exe`},
 		Shutdown:   {`C:\Windows\System32\shutdown.exe`},
+		CiTool:     {`C:\Windows\System32\CiTool.exe`},
 	},
 }
 

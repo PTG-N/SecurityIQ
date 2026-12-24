@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.10.0';
+export const EVENT_SCHEMA_VERSION = '2.11.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -41,6 +41,8 @@ export const EVENT_TYPES = [
   'assist_session_consent', 'assist_session_start', 'assist_session_end',
   // Container image inventory (decision 15, docs/agent/scope/vulnmgmt.md; schema 2.9.0).
   'container_inventory',
+  // App Control (SME EPP-01, decision 17, docs/agent/APP-CONTROL.md; schema 2.11.0).
+  'app_control_event', 'app_control_status',
   'agent_health', 'agent_tamper',
 ] as const;
 
@@ -149,7 +151,7 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
     case 'process_start': case 'process_exit': case 'image_load':
       if (!proc) errs.push(`${e.event_type} requires process`);
       break;
-    case 'file_create': case 'file_modify': case 'file_delete': case 'file_rename': case 'fim_change': case 'dlp_match':
+    case 'file_create': case 'file_modify': case 'file_delete': case 'file_rename': case 'fim_change': case 'dlp_match': case 'app_control_event':
       if (!file || !str(file.file_path)) errs.push(`${e.event_type} requires file.file_path`);
       break;
     case 'network_connect': case 'network_listen': case 'dns_query': case 'access_connection': case 'web_block': case 'firewall_block':

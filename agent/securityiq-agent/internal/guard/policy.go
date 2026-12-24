@@ -40,15 +40,18 @@ const (
 	FeatConfigEnforce Feature = "config_enforce"
 	FeatWebFilter     Feature = "web_filter"
 	FeatSoftware      Feature = "software_changes"
+	// FeatAppControl: App Control enforce mode (decision 17, APP-CONTROL.md
+	// 5.5). Off means the SecurityIQ policy runs in audit mode.
+	FeatAppControl Feature = "app_control"
 )
 
 // Features lists every feature, in a fixed order.
 var Features = []Feature{FeatProcessBlock, FeatQuarantine, FeatIsolation, FeatFirewall, FeatDeviceControl,
-	FeatDLPBlock, FeatConfigEnforce, FeatWebFilter, FeatSoftware}
+	FeatDLPBlock, FeatConfigEnforce, FeatWebFilter, FeatSoftware, FeatAppControl}
 
 // SafeModeFeatures are the features safe mode turns off: all but isolation.
 var SafeModeFeatures = []Feature{FeatProcessBlock, FeatQuarantine, FeatFirewall, FeatDeviceControl,
-	FeatDLPBlock, FeatConfigEnforce, FeatWebFilter, FeatSoftware}
+	FeatDLPBlock, FeatConfigEnforce, FeatWebFilter, FeatSoftware, FeatAppControl}
 
 // commandFeature maps each enforcing command to its feature. Commands not
 // listed (reversals, read-only commands, the guard's own) are never refused
@@ -67,6 +70,15 @@ var commandFeature = map[command.Type]Feature{
 	command.InstallSoftware:     FeatSoftware,
 	command.UninstallSoftware:   FeatSoftware,
 	command.InstallPatches:      FeatSoftware,
+	// Gated only with mode enforce (enforceOnly); audit applies always.
+	command.ApplyAppControlPolicy: FeatAppControl,
+}
+
+// enforceOnly: commands the gate checks only when they enforce (decision
+// 17): APPLY_APP_CONTROL_POLICY with mode audit blocks nothing, so safe
+// mode, kill switches, breakers and protected devices do not refuse it.
+func enforceOnly(c command.Command) bool {
+	return c.Type == command.ApplyAppControlPolicy && c.Params["mode"] != "enforce"
 }
 
 // FeatureOf returns the feature a command type belongs to ("" for none).
@@ -81,6 +93,7 @@ var moduleFeatures = map[string][]Feature{
 	"firewall":      {FeatFirewall},
 	"dlp":           {FeatDLPBlock},
 	"config":        {FeatConfigEnforce},
+	"appcontrol":    {FeatAppControl},
 }
 
 // EnforcingModules lists the modules a circuit breaker can trip, sorted.
@@ -98,12 +111,14 @@ var suspenderModule = map[Feature]string{
 	FeatFirewall:      "firewall",
 	FeatDeviceControl: "devicecontrol",
 	FeatDLPBlock:      "dlp",
+	FeatAppControl:    "appcontrol",
 }
 
 // protectedTypes are refused on a protected device without guardOverride.
 var protectedTypes = map[command.Type]bool{
 	command.IsolateEndpoint: true, command.QuarantineFile: true, command.BlockHash: true,
 	command.BlockProcess: true, command.TerminateProcess: true, command.ApplyFirewallPolicy: true,
+	command.ApplyAppControlPolicy: true, // enforce mode only (enforceOnly)
 }
 
 // nonDisableable modules cannot be turned off by policy.

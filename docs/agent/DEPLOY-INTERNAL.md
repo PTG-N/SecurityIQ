@@ -300,6 +300,18 @@ signed), `rules\baseline.json`. The service runs as LocalSystem.
       Applications and Services → Microsoft → Windows → CodeIntegrity →
       Operational (3076 audit) for anything SecurityIQ before enforcing.
 
+**SecurityIQ's own App Control (decision 17, `APP-CONTROL.md`):** the
+console can deploy two App Control policies with fixed SecurityIQ IDs
+(base `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A11}`, supplemental
+`{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A12}`) in the multiple-policy format.
+They sit next to any App Control policy deployed by Intune or Group
+Policy, which SecurityIQ never touches; a program must be allowed by every
+base policy. Supported: Windows 10 1903+, Windows 11, Server 2022+, not
+Home. Break-glass for a device that cannot reach the console:
+`release-app-control-breakglass.ps1 -Reason "<ticket>"` from the agent kit,
+elevated; it removes only those two IDs and says whether a restart is
+needed.
+
 **AppLocker:**
 
 - [ ] Executable, Windows Installer and Script rules, **Publisher**

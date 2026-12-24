@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<SiPolicy xmlns="urn:schemas-microsoft-com:sipolicy" PolicyType="Supplemental Policy">
+  <VersionEx>10.1.4464.0</VersionEx>
+  <PlatformID>{2E07F7E4-194C-4D20-B7C9-6F44A6C5A234}</PlatformID>
+  <Rules>
+    <Rule>
+      <Option>Enabled:Unsigned System Integrity Policy</Option>
+    </Rule>
+  </Rules>
+  <EKUs />
+  <FileRules>
+    <Allow ID="ID_ALLOW_H_FINANCE_TOOL" FriendlyName="finance.tool (tool.exe)" Hash="1212121212121212121212121212121212121212121212121212121212121212" />
+    <Allow ID="ID_ALLOW_H_FINANCE_TOOL_SHA1" FriendlyName="finance.tool SHA-1" Hash="5656565656565656565656565656565656565656" />
+    <Allow ID="ID_ALLOW_P_PF_ACME" FriendlyName="pf-acme" FilePath="%OSDRIVE%\Program Files\Acme\*" />
+    <FileAttrib ID="ID_FILEATTRIB_A_ZOOM" FriendlyName="zoom" FileName="Zoom.exe" MinimumFileVersion="5.0.0.0" ProductName="Zoom&#39;s Meetings" />
+  </FileRules>
+  <Signers>
+    <Signer ID="ID_SIGNER_A_ZOOM" Name="DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1">
+      <CertRoot Type="TBS" Value="ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB" />
+      <CertPublisher Value="Zoom Video Communications, Inc." />
+      <FileAttribRef RuleID="ID_FILEATTRIB_A_ZOOM" />
+    </Signer>
+    <Signer ID="ID_SIGNER_A_ACME_ANY" Name="Acme CA">
+      <CertRoot Type="TBS" Value="CDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD" />
+      <CertPublisher Value="Acme Ltd" />
+    </Signer>
+  </Signers>
+  <SigningScenarios>
+    <SigningScenario Value="12" ID="ID_SIGNINGSCENARIO_SIQ_USER" FriendlyName="User mode">
+      <ProductSigners>
+        <AllowedSigners>
+          <AllowedSigner SignerId="ID_SIGNER_A_ZOOM" />
+          <AllowedSigner SignerId="ID_SIGNER_A_ACME_ANY" />
+        </AllowedSigners>
+        <FileRulesRef>
+          <FileRuleRef RuleID="ID_ALLOW_H_FINANCE_TOOL" />
+          <FileRuleRef RuleID="ID_ALLOW_H_FINANCE_TOOL_SHA1" />
+          <FileRuleRef RuleID="ID_ALLOW_P_PF_ACME" />
+        </FileRulesRef>
+      </ProductSigners>
+    </SigningScenario>
+  </SigningScenarios>
+  <UpdatePolicySigners />
+  <CiSigners>
+    <CiSigner SignerId="ID_SIGNER_A_ZOOM" />
+    <CiSigner SignerId="ID_SIGNER_A_ACME_ANY" />
+  </CiSigners>
+  <HvciOptions>0</HvciOptions>
+  <BasePolicyID>{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A11}</BasePolicyID>
+  <PolicyID>{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A12}</PolicyID>
+  <Settings>
+    <Setting Provider="PolicyInfo" Key="Information" ValueName="Name">
+      <Value>
+        <String>SecurityIQ App Control allow rules (pilot-laptops)</String>
+      </Value>
+    </Setting>
+    <Setting Provider="PolicyInfo" Key="Information" ValueName="Id">
+      <Value>
+        <String>siq-pilot-laptops-allow</String>
+      </Value>
+    </Setting>
+  </Settings>
+</SiPolicy>

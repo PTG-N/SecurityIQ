@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -577,5 +578,43 @@ func TestGoldenVectorsMatchServer(t *testing.T) {
 	want := "29:securityiq-uninstall-token-v1\n3:t-1\n5:DEV-1\n5:ten-1\n9:uninstall\n10:1800000000\n10:1800003600\n"
 	if got := string(TokenSigningBytes("t-1", "DEV-1", "ten-1", "uninstall", 1800000000, 1800003600)); got != want {
 		t.Fatalf("token bytes %q", got)
+	}
+}
+
+// Decision 17: the gate refuses APPLY_APP_CONTROL_POLICY only in enforce
+// mode; app_control_event blocks feed the appcontrol breaker.
+func TestAppControlEnforceOnlyGate(t *testing.T) {
+	g := New(Config{StateRoot: t.TempDir(), DeviceID: "DEV-1"})
+	c, err := ParsePolicy(json.RawMessage(`{"safe_mode": true, "protected": {"devices": ["DEV-1"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.pol = c
+	audit := command.Command{ID: "a", Type: command.ApplyAppControlPolicy, Params: map[string]string{"policySha256": strings.Repeat("ab", 32), "mode": "audit"}}
+	if r := g.gate(audit); r != nil {
+		t.Fatalf("audit refused: %v", r)
+	}
+	enf := command.Command{ID: "e", Type: command.ApplyAppControlPolicy, Params: map[string]string{"policySha256": strings.Repeat("ab", 32), "mode": "enforce"}}
+	if r := g.gate(enf); r == nil || r.Rule != "safe_mode" {
+		t.Fatalf("enforce in safe mode: %v", r)
+	}
+	c2, _ := ParsePolicy(json.RawMessage(`{"protected": {"devices": ["DEV-1"]}}`))
+	g.pol = c2
+	if r := g.gate(enf); r == nil || r.Rule != "protected_device" {
+		t.Fatalf("enforce on a protected device: %v", r)
+	}
+	enf.Params["guardOverride"] = "ovr-1"
+	if r := g.gate(enf); r != nil {
+		t.Fatalf("enforce with override: %v", r)
+	}
+	if r := g.gate(command.Command{ID: "r", Type: command.RemoveAppControlPolicy}); r != nil {
+		t.Fatalf("remove refused: %v", r)
+	}
+	if !isEnforcement(events.Event{Type: events.AppControlEvent, ResponseStatus: events.RespBlocked}) ||
+		isEnforcement(events.Event{Type: events.AppControlEvent, ResponseStatus: events.RespDetected}) {
+		t.Fatal("app_control_event enforcement classification")
+	}
+	if suspenderModule[FeatAppControl] != "appcontrol" || moduleFeatures["appcontrol"][0] != FeatAppControl {
+		t.Fatal("appcontrol is not wired as a suspender with its breaker")
 	}
 }

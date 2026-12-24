@@ -235,6 +235,9 @@ enum CommandType {
   RESET_CIRCUIT_BREAKER = 35;  // params.module (or "all"): leave audit-only after a circuit breaker tripped
   ROLLBACK_AGENT_UPDATE = 36;  // params.version, params.sha256: refuse that staged/installed binary, restore the previous one
   SET_UNINSTALL_CODE = 37;     // params.codeVerifier, params.generation: offline break-glass uninstall code verifier
+  // App Control (decision 17, SME EPP-01, APP-CONTROL.md); module appcontrol.
+  APPLY_APP_CONTROL_POLICY = 38;   // params.policySha256 (signed `appcontrol` section), params.mode audit|enforce, optional guardOverride
+  REMOVE_APP_CONTROL_POLICY = 39;  // remove the SecurityIQ App Control policy pair
 }
 
 message Command {
@@ -377,7 +380,7 @@ message Rule {
 
 message Event {
   string event_key = 1;
-  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift; 2.7.0 experience_sample, experience_probe; 2.8.0 assist_session_consent, _start, _end; 2.9.0 container_inventory; 2.10.0 dlp_match)
+  string event_type = 2;           // events.Type; closed set, validated on both ends (2.2.0 adds inventory_snapshot; 2.4.0 config_change, config_drift; 2.7.0 experience_sample, experience_probe; 2.8.0 assist_session_consent, _start, _end; 2.9.0 container_inventory; 2.10.0 dlp_match; 2.11.0 app_control_event, app_control_status)
   string severity = 3;
   google.protobuf.Timestamp occurred_at = 4;
   string device_id = 5;

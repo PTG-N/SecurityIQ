@@ -4,11 +4,11 @@ import { ACTION_CATALOGUE } from '../../response/action-catalogue';
 import {
   AGENT_COMMAND_CATALOGUE, AGENT_CONDITIONALLY_GATED, AGENT_GATED_OPERATIONS, AGENT_RESPONSE_ACTIONS, GATED_OPERATION_MODULE,
   HIGH_IMPACT_REMEDIATIONS, LONG_RUNNING_DEADLINE_SECONDS, commandNeedsApproval, formatConfigItems, parseConfigItems,
-  ROLLOUT_ONLY_COMMANDS, ASSIST_ONLY_COMMANDS, AGENTCTL_ONLY_COMMANDS, SAFE_MODE_STATES, SCAN_DEVICE_SCOPES, checkDisplayText, toAgentParams, validateAgentParams,
+  ROLLOUT_ONLY_COMMANDS, APP_CONTROL_MODES, ASSIST_ONLY_COMMANDS, AGENTCTL_ONLY_COMMANDS, SAFE_MODE_STATES, SCAN_DEVICE_SCOPES, checkDisplayText, toAgentParams, validateAgentParams,
 } from './catalogue';
 import { parseGoCatalogue, parseGoParamRegexes } from './go-sync';
 import {
-  AGENTCTL_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_AGENTCTL, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_AGENT_COMMAND_TYPES_ITOPS, ALL_RESPONSE_ACTION_TYPES_D2,
+  AGENTCTL_COMMAND_TYPES, APPCTL_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_APPCTL, ALL_AGENT_COMMAND_TYPES, ALL_AGENT_COMMAND_TYPES_AGENTCTL, ALL_AGENT_COMMAND_TYPES_D2, ALL_AGENT_COMMAND_TYPES_DLP, ALL_AGENT_COMMAND_TYPES_ITOPS, ALL_RESPONSE_ACTION_TYPES_D2,
   ASSIST_COMMAND_TYPES, DLP_COMMAND_TYPES, FIREWALL_COMMAND_TYPES, ITOPS_COMMAND_TYPES, SCAN_DEVICE_COMMAND_TYPES, checkValues,
 } from './check-values';
 
@@ -215,7 +215,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(FIREWALL_COMMAND_TYPES).toEqual(['APPLY_FIREWALL_POLICY', 'REMOVE_FIREWALL_POLICY']);
     // 1736064000000 listed every type known then; 1736099000000 (agentctl) lists every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('APPLY_DLP_POLICY');
-    expect([...ALL_AGENT_COMMAND_TYPES_AGENTCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES_APPCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
 
   it('DLP commands (decision 15): only the section hash, rollout only', () => {
@@ -232,7 +232,7 @@ describe('host firewall commands (decision 14, batch F2)', () => {
     expect(ALL_AGENT_COMMAND_TYPES_D2).not.toContain('APPLY_DLP_POLICY');
     // Decision 15: 1736091000000 (detect) adds SCAN_DEVICE, 1736093000000 (itops) ASSESS_PATCHES, 1736095000000 (netdata)
     // the DLP commands; 1736099000000 (agentctl) lists every catalogue type.
-    expect([...ALL_AGENT_COMMAND_TYPES_AGENTCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES_APPCTL].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
     expect(ALL_AGENT_COMMAND_TYPES_DLP).toEqual(expect.arrayContaining([...SCAN_DEVICE_COMMAND_TYPES, ...ITOPS_COMMAND_TYPES]));
     expect([...ALL_AGENT_COMMAND_TYPES_D2, ...SCAN_DEVICE_COMMAND_TYPES]).not.toContain('ASSESS_PATCHES');
     expect(ALL_AGENT_COMMAND_TYPES_ITOPS).not.toContain('APPLY_DLP_POLICY');
@@ -258,6 +258,30 @@ describe('agent control commands (lane agentctl)', () => {
       expect(AGENT_COMMAND_CATALOGUE[t].params).toContainEqual({ name: 'guardOverride', kind: 'catalog_id', required: false });
     }
     expect([...SAFE_MODE_STATES]).toEqual(['on', 'off']);
+  });
+});
+
+describe('App Control commands (decision 17, SME EPP-01)', () => {
+  it('APPLY binds the section hash and the mode; neither needs approval; rollout only; enforce gated by guardOverride', () => {
+    expect(APPCTL_COMMAND_TYPES).toEqual(['APPLY_APP_CONTROL_POLICY', 'REMOVE_APP_CONTROL_POLICY']);
+    const sha = 'ab'.repeat(32);
+    expect(validateAgentParams('APPLY_APP_CONTROL_POLICY', { policySha256: sha, mode: 'audit' })).toEqual([]);
+    expect(validateAgentParams('APPLY_APP_CONTROL_POLICY', { policySha256: sha, mode: 'enforce', guardOverride: 'o1' })).toEqual([]);
+    expect(validateAgentParams('APPLY_APP_CONTROL_POLICY', { policySha256: sha })).toEqual(['missing parameter "mode"']);
+    expect(validateAgentParams('APPLY_APP_CONTROL_POLICY', { policySha256: sha, mode: 'block' }))
+      .toEqual(['parameter "mode": must be one of audit, enforce']);
+    expect(validateAgentParams('APPLY_APP_CONTROL_POLICY', { policySha256: sha, mode: 'audit', xml: '<SiPolicy/>' }))
+      .toEqual(['undeclared parameter "xml"']);
+    expect(validateAgentParams('REMOVE_APP_CONTROL_POLICY', {})).toEqual([]);
+    for (const t of APPCTL_COMMAND_TYPES as ('APPLY_APP_CONTROL_POLICY' | 'REMOVE_APP_CONTROL_POLICY')[]) {
+      expect(AGENT_COMMAND_CATALOGUE[t].needsApproval).toBe(false);
+      expect(AGENT_RESPONSE_ACTIONS).not.toContain(t);
+      expect(AGENT_GATED_OPERATIONS).not.toContain(t);
+      expect(ROLLOUT_ONLY_COMMANDS).toContain(t);
+    }
+    expect([...APP_CONTROL_MODES]).toEqual(['audit', 'enforce']);
+    expect(AGENT_COMMAND_CATALOGUE.APPLY_APP_CONTROL_POLICY.reversedBy).toBe('REMOVE_APP_CONTROL_POLICY');
+    expect(ALL_AGENT_COMMAND_TYPES_AGENTCTL).not.toContain('APPLY_APP_CONTROL_POLICY');
   });
 });
 
@@ -289,7 +313,7 @@ describe('remote assistance commands (decision 14 D2)', () => {
     // 1736064000000 listed every type known then; 1736093000000 (itops) every type known then,
     // 1736095000000 (DLP) every type known then, and 1736099000000 (agentctl) every catalogue type.
     expect(ALL_AGENT_COMMAND_TYPES).not.toContain('ASSESS_PATCHES');
-    expect([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES, ...AGENTCTL_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
+    expect([...ALL_AGENT_COMMAND_TYPES_ITOPS, ...DLP_COMMAND_TYPES, ...AGENTCTL_COMMAND_TYPES, ...APPCTL_COMMAND_TYPES].sort()).toEqual(Object.keys(AGENT_COMMAND_CATALOGUE).sort());
   });
 });
 

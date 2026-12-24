@@ -439,3 +439,39 @@ func TestAgentctlCommands(t *testing.T) {
 		t.Fatal("short verifier accepted")
 	}
 }
+
+// Decision 17 (SME EPP-01): APPLY_APP_CONTROL_POLICY carries the section hash
+// and the mode (and optionally a guard override); REMOVE takes nothing.
+func TestAppControlCommandSpecs(t *testing.T) {
+	apply, ok := Lookup(ApplyAppControlPolicy)
+	if !ok || apply.NeedsApproval || !apply.Reversible || apply.ReversedBy != RemoveAppControlPolicy {
+		t.Fatalf("APPLY_APP_CONTROL_POLICY spec: %+v", apply)
+	}
+	good := strings.Repeat("ab", 32)
+	for _, ok := range []map[string]string{
+		{"policySha256": good, "mode": "audit"},
+		{"policySha256": good, "mode": "enforce", "guardOverride": "ovr-1"},
+	} {
+		if err := checkParams(apply, ok); err != nil {
+			t.Errorf("valid params %v refused: %v", ok, err)
+		}
+	}
+	for name, params := range map[string]map[string]string{
+		"missing mode": {"policySha256": good},
+		"missing hash": {"mode": "audit"},
+		"uppercase":    {"policySha256": strings.ToUpper(good), "mode": "audit"},
+		"xml":          {"policySha256": good, "mode": "audit", "xml": "<SiPolicy/>"},
+		"bad mode":     {"policySha256": good, "mode": "Enforce Now"},
+	} {
+		if err := checkParams(apply, params); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	rm, ok := Lookup(RemoveAppControlPolicy)
+	if !ok || rm.NeedsApproval || len(rm.Params) != 0 {
+		t.Fatalf("REMOVE_APP_CONTROL_POLICY spec: %+v", rm)
+	}
+	if len(AppControlModes) != 2 || AppControlModes[0] != "audit" || AppControlModes[1] != "enforce" {
+		t.Fatalf("AppControlModes = %v", AppControlModes)
+	}
+}

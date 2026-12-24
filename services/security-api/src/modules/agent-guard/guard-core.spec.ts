@@ -105,3 +105,15 @@ describe('agent guard core (lane agentctl)', () => {
     expect(offlineCodeVerifier('abcde fghij klmno pqrst', 'DEV-1', 'g1')).toBe('7c3429344e20d1855a6a439128cdd5d99c214c74e20ad02808664ef4aa508fcf');
   });
 });
+
+describe('App Control enforce-only gate (decision 17)', () => {
+  it('only enforce mode is a guarded, protected command', () => {
+    const { enforceOnly, COMMAND_FEATURE, PROTECTED_TYPES, FEATURES } = require('./guard-core');
+    expect(enforceOnly('APPLY_APP_CONTROL_POLICY', { mode: 'audit' })).toBe(true);
+    expect(enforceOnly('APPLY_APP_CONTROL_POLICY', { mode: 'enforce' })).toBe(false);
+    expect(enforceOnly('APPLY_FIREWALL_POLICY', {})).toBe(false);
+    expect(COMMAND_FEATURE.APPLY_APP_CONTROL_POLICY).toBe('app_control');
+    expect(PROTECTED_TYPES).toContain('APPLY_APP_CONTROL_POLICY');
+    expect(FEATURES).toContain('app_control');
+  });
+});

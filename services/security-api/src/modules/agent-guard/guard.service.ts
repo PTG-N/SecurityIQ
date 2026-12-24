@@ -15,7 +15,7 @@ import { checkLocalAbsPath } from '../agent-control/wire/pathsafe';
 import { CommandGuard, CommandGuardInput, GuardRefusedError } from '../agent-control/wire/guard-hooks';
 import {
   COMMAND_FEATURE, DESTRUCTIVE_TYPES, DEVICE_CHANGING_TYPES, FEATURES, Feature, GuardSettings, HARD_LIMITS, PROTECTED_TYPES,
-  SAFE_MODE_FEATURES, SYSTEM_ACTOR, decideBlastRadius, decideRate, formatToken, matchesProtected, offlineCode, offlineCodeVerifier,
+  SAFE_MODE_FEATURES, SYSTEM_ACTOR, decideBlastRadius, enforceOnly, decideRate, formatToken, matchesProtected, offlineCode, offlineCodeVerifier,
   offlineKeyBytes, settingsFromRow, tokenSigningBytes, validateSettings,
 } from './guard-core';
 import * as Q from './guard-sql';
@@ -136,7 +136,8 @@ export class AgentGuardService implements CommandGuard {
     if (params.guardOverride !== undefined) await refuse('override_forged', 'guardOverride is added only by an approved two-person override');
     if (actor === SYSTEM_ACTOR && (type === 'ROLLBACK_AGENT_UPDATE' || type === 'SET_UNINSTALL_CODE')) return undefined;
     const settings = await this.settingsOf(m, t);
-    const feature = COMMAND_FEATURE[type] as Feature | undefined;
+    const gated = !enforceOnly(type, params);
+    const feature = gated ? COMMAND_FEATURE[type] as Feature | undefined : undefined;
     if (feature) {
       const ks = (await m.query(Q.KILL_SWITCHES_SQL, [t])) ?? [];
       if (ks.some((k: any) => k.feature === feature && k.engaged)) await refuse('kill_switch', `the fleet kill switch for ${feature} is engaged`);
@@ -147,7 +148,7 @@ export class AgentGuardService implements CommandGuard {
       }
     }
     let addParams: Record<string, string> | undefined;
-    if (PROTECTED_TYPES.includes(type)) {
+    if (PROTECTED_TYPES.includes(type) && gated) {
       const live = (await m.query(Q.PROTECTED_LIVE_SQL, [t])) ?? [];
       const procs = live.filter((a: any) => a.kind === 'process').map((a: any) => a.value);
       const paths = live.filter((a: any) => a.kind === 'path').map((a: any) => a.value);

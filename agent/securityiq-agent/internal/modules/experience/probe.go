@@ -12,6 +12,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -147,30 +148,50 @@ func (p *prober) probe(ctx context.Context, t target, s settings) probeResult {
 		},
 	}
 
-	var start, dnsStart, connStart, tlsStart time.Time
+	// The trace callbacks can run on the transport's dial goroutines (a
+	// losing parallel dial may finish after Do returns), so they write only
+	// these locals under tmu; res takes a snapshot after Do.
+	var (
+		tmu                                  sync.Mutex
+		start, dnsStart, connStart, tlsStart time.Time
+		dnsMs, connectMs, tlsMs, ttfbMs      float64
+	)
+	snapshot := func() {
+		tmu.Lock()
+		res.DNSMs, res.ConnectMs, res.TLSMs, res.TTFBMs = dnsMs, connectMs, tlsMs, ttfbMs
+		tmu.Unlock()
+	}
 	trace := &httptrace.ClientTrace{
-		DNSStart: func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
+		DNSStart: func(httptrace.DNSStartInfo) { tmu.Lock(); dnsStart = time.Now(); tmu.Unlock() },
 		DNSDone: func(httptrace.DNSDoneInfo) {
+			tmu.Lock()
 			if !dnsStart.IsZero() {
-				res.DNSMs += ms(time.Since(dnsStart))
+				dnsMs += ms(time.Since(dnsStart))
 			}
+			tmu.Unlock()
 		},
-		ConnectStart: func(string, string) { connStart = time.Now() },
+		ConnectStart: func(string, string) { tmu.Lock(); connStart = time.Now(); tmu.Unlock() },
 		ConnectDone: func(_, _ string, err error) {
+			tmu.Lock()
 			if err == nil && !connStart.IsZero() {
-				res.ConnectMs += ms(time.Since(connStart))
+				connectMs += ms(time.Since(connStart))
 			}
+			tmu.Unlock()
 		},
-		TLSHandshakeStart: func() { tlsStart = time.Now() },
+		TLSHandshakeStart: func() { tmu.Lock(); tlsStart = time.Now(); tmu.Unlock() },
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			tmu.Lock()
 			if err == nil && !tlsStart.IsZero() {
-				res.TLSMs += ms(time.Since(tlsStart))
+				tlsMs += ms(time.Since(tlsStart))
 			}
+			tmu.Unlock()
 		},
 		GotFirstResponseByte: func() {
-			if res.TTFBMs == 0 {
-				res.TTFBMs = ms(time.Since(start))
+			tmu.Lock()
+			if ttfbMs == 0 {
+				ttfbMs = ms(time.Since(start))
 			}
+			tmu.Unlock()
 		},
 	}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), t.Method, t.URL.String(), nil)
@@ -179,10 +200,14 @@ func (p *prober) probe(ctx context.Context, t target, s settings) probeResult {
 		return res
 	}
 	req.Header.Set("User-Agent", UserAgent)
+	tmu.Lock()
 	start = time.Now()
+	t0 := start
+	tmu.Unlock()
 	resp, err := client.Do(req)
+	snapshot()
 	if err != nil {
-		res.TotalMs = ms(time.Since(start))
+		res.TotalMs = ms(time.Since(t0))
 		res.Error = classify(ctx, err, t.ViaAccess)
 		return res
 	}
@@ -192,7 +217,7 @@ func (p *prober) probe(ctx context.Context, t target, s settings) probeResult {
 		res.Bytes = n
 	}
 	resp.Body.Close()
-	res.TotalMs = ms(time.Since(start))
+	res.TotalMs = ms(time.Since(t0))
 	res.Slow = res.TTFBMs > float64(t.SlowMs)
 	switch {
 	case offHost:

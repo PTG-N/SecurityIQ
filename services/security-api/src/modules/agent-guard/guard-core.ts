@@ -8,7 +8,9 @@ import { createHash, createHmac, pbkdf2Sync } from 'crypto';
 import { lengthPrefixed } from '../agent-control/wire/canonical';
 
 export const FEATURES = ['process_block', 'quarantine', 'isolation', 'firewall', 'device_control', 'dlp_block',
-  'config_enforce', 'web_filter', 'software_changes'] as const;
+  'config_enforce', 'web_filter', 'software_changes',
+  // Decision 17: App Control enforce mode (off = the policy runs in audit mode).
+  'app_control'] as const;
 export type Feature = typeof FEATURES[number];
 
 /** All but isolation (Go guard.SafeModeFeatures). */
@@ -21,10 +23,23 @@ export const COMMAND_FEATURE: Record<string, Feature> = {
   APPLY_DEVICE_CONTROL: 'device_control', APPLY_DLP_POLICY: 'dlp_block', APPLY_CONFIG_BASELINE: 'config_enforce',
   APPLY_DNS_FILTER: 'web_filter', INSTALL_SOFTWARE: 'software_changes', UNINSTALL_SOFTWARE: 'software_changes',
   INSTALL_PATCHES: 'software_changes',
+  // Gated only with params.mode enforce (enforceOnly).
+  APPLY_APP_CONTROL_POLICY: 'app_control',
 };
 
+/**
+ * Mirrors Go guard.enforceOnly (decision 17): APPLY_APP_CONTROL_POLICY in
+ * audit mode blocks nothing, so kill switches, safe mode and protected
+ * devices do not refuse it.
+ */
+export function enforceOnly(type: string, params: Record<string, string>): boolean {
+  return type === 'APPLY_APP_CONTROL_POLICY' && params.mode !== 'enforce';
+}
+
 /** Refused on a protected device without a two-person override (C.2). */
-export const PROTECTED_TYPES = ['ISOLATE_ENDPOINT', 'QUARANTINE_FILE', 'BLOCK_HASH', 'BLOCK_PROCESS', 'TERMINATE_PROCESS', 'APPLY_FIREWALL_POLICY'];
+export const PROTECTED_TYPES = ['ISOLATE_ENDPOINT', 'QUARANTINE_FILE', 'BLOCK_HASH', 'BLOCK_PROCESS', 'TERMINATE_PROCESS', 'APPLY_FIREWALL_POLICY',
+  // Decision 17: enforce mode only (enforceOnly).
+  'APPLY_APP_CONTROL_POLICY'];
 
 /** Rate limited (C.3). */
 export const DESTRUCTIVE_TYPES = ['TERMINATE_PROCESS', 'BLOCK_PROCESS', 'BLOCK_HASH', 'QUARANTINE_FILE', 'ISOLATE_ENDPOINT',

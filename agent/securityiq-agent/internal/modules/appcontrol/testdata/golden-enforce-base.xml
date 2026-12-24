@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<SiPolicy xmlns="urn:schemas-microsoft-com:sipolicy" PolicyType="Base Policy">
+  <VersionEx>10.1.4464.0</VersionEx>
+  <PlatformID>{2E07F7E4-194C-4D20-B7C9-6F44A6C5A234}</PlatformID>
+  <Rules>
+    <Rule>
+      <Option>Enabled:UMCI</Option>
+    </Rule>
+    <Rule>
+      <Option>Enabled:Unsigned System Integrity Policy</Option>
+    </Rule>
+    <Rule>
+      <Option>Enabled:Advanced Boot Options Menu</Option>
+    </Rule>
+    <Rule>
+      <Option>Enabled:Boot Audit On Failure</Option>
+    </Rule>
+    <Rule>
+      <Option>Enabled:Update Policy No Reboot</Option>
+    </Rule>
+    <Rule>
+      <Option>Enabled:Allow Supplemental Policies</Option>
+    </Rule>
+    <Rule>
+      <Option>Disabled:Script Enforcement</Option>
+    </Rule>
+  </Rules>
+  <EKUs />
+  <FileRules>
+    <Allow ID="ID_ALLOW_SIQ_KERNEL_ALL" FriendlyName="SecurityIQ: drivers are never restricted" FileName="*" />
+    <Allow ID="ID_ALLOW_SIQ_AGENT_INSTALL" FriendlyName="SecurityIQ agent" FilePath="%OSDRIVE%\Program Files\SecurityIQ\*" />
+    <Allow ID="ID_ALLOW_SIQ_AGENT_STATE" FriendlyName="SecurityIQ agent state and staged updates" FilePath="%OSDRIVE%\ProgramData\SecurityIQ\*" />
+    <Deny ID="ID_DENY_H_OLD_PUTTY" FriendlyName="old-putty (putty.exe)" Hash="3434343434343434343434343434343434343434343434343434343434343434" />
+    <FileAttrib ID="ID_FILEATTRIB_D_REMOTE_TOOL" FriendlyName="remote-tool" FileName="rt.exe" MinimumFileVersion="0.0.0.0" />
+  </FileRules>
+  <Signers>
+    <Signer ID="ID_SIGNER_SIQ_MS_04" Name="Microsoft Product Root 1997">
+      <CertRoot Type="Wellknown" Value="04" />
+    </Signer>
+    <Signer ID="ID_SIGNER_SIQ_MS_05" Name="Microsoft Product Root 2001">
+      <CertRoot Type="Wellknown" Value="05" />
+    </Signer>
+    <Signer ID="ID_SIGNER_SIQ_MS_06" Name="Microsoft Product Root 2010">
+      <CertRoot Type="Wellknown" Value="06" />
+    </Signer>
+    <Signer ID="ID_SIGNER_SIQ_MS_07" Name="Microsoft Standard Root 2011">
+      <CertRoot Type="Wellknown" Value="07" />
+    </Signer>
+    <Signer ID="ID_SIGNER_SIQ_MS_08" Name="Microsoft Code Verification Root 2006">
+      <CertRoot Type="Wellknown" Value="08" />
+    </Signer>
+    <Signer ID="ID_SIGNER_D_REMOTE_TOOL" Name="Some CA">
+      <CertRoot Type="TBS" Value="EFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEF" />
+      <CertPublisher Value="Remote Tools GmbH" />
+      <FileAttribRef RuleID="ID_FILEATTRIB_D_REMOTE_TOOL" />
+    </Signer>
+  </Signers>
+  <SigningScenarios>
+    <SigningScenario Value="131" ID="ID_SIGNINGSCENARIO_SIQ_KERNEL" FriendlyName="Kernel mode (not restricted)">
+      <ProductSigners>
+        <FileRulesRef>
+          <FileRuleRef RuleID="ID_ALLOW_SIQ_KERNEL_ALL" />
+        </FileRulesRef>
+      </ProductSigners>
+    </SigningScenario>
+    <SigningScenario Value="12" ID="ID_SIGNINGSCENARIO_SIQ_USER" FriendlyName="User mode">
+      <ProductSigners>
+        <AllowedSigners>
+          <AllowedSigner SignerId="ID_SIGNER_SIQ_MS_04" />
+          <AllowedSigner SignerId="ID_SIGNER_SIQ_MS_05" />
+          <AllowedSigner SignerId="ID_SIGNER_SIQ_MS_06" />
+          <AllowedSigner SignerId="ID_SIGNER_SIQ_MS_07" />
+          <AllowedSigner SignerId="ID_SIGNER_SIQ_MS_08" />
+        </AllowedSigners>
+        <DeniedSigners>
+          <DeniedSigner SignerId="ID_SIGNER_D_REMOTE_TOOL" />
+        </DeniedSigners>
+        <FileRulesRef>
+          <FileRuleRef RuleID="ID_ALLOW_SIQ_AGENT_INSTALL" />
+          <FileRuleRef RuleID="ID_ALLOW_SIQ_AGENT_STATE" />
+          <FileRuleRef RuleID="ID_DENY_H_OLD_PUTTY" />
+        </FileRulesRef>
+      </ProductSigners>
+    </SigningScenario>
+  </SigningScenarios>
+  <UpdatePolicySigners />
+  <CiSigners>
+    <CiSigner SignerId="ID_SIGNER_SIQ_MS_04" />
+    <CiSigner SignerId="ID_SIGNER_SIQ_MS_05" />
+    <CiSigner SignerId="ID_SIGNER_SIQ_MS_06" />
+    <CiSigner SignerId="ID_SIGNER_SIQ_MS_07" />
+    <CiSigner SignerId="ID_SIGNER_SIQ_MS_08" />
+    <CiSigner SignerId="ID_SIGNER_D_REMOTE_TOOL" />
+  </CiSigners>
+  <HvciOptions>0</HvciOptions>
+  <BasePolicyID>{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A11}</BasePolicyID>
+  <PolicyID>{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A11}</PolicyID>
+  <Settings>
+    <Setting Provider="PolicyInfo" Key="Information" ValueName="Name">
+      <Value>
+        <String>SecurityIQ App Control base (pilot-laptops)</String>
+      </Value>
+    </Setting>
+    <Setting Provider="PolicyInfo" Key="Information" ValueName="Id">
+      <Value>
+        <String>siq-pilot-laptops</String>
+      </Value>
+    </Setting>
+  </Settings>
+</SiPolicy>

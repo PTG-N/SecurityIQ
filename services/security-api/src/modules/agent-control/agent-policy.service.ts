@@ -38,6 +38,8 @@ export const POLICY_SECTIONS = ['posture', 'telemetry', 'respond', 'prevent', 'i
   'netdetect', 'dlp',
   // Decision 14 (batch D2): remote assistance, view only (docs/agent/REMOTE-ASSISTANCE.md).
   'assist',
+  // Decision 17 (SME EPP-01): Windows App Control, written only by an App Control rollout (docs/agent/APP-CONTROL.md).
+  'appcontrol',
   // Lane agentctl: agent control and guardrails (docs/agent/AGENT-CONTROL-GUARDRAILS.md),
   // composed by the agent-guard module.
   'agentctl'];

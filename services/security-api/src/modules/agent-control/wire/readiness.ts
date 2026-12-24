@@ -239,6 +239,9 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   { name: '1736101700000-EventPipeline', marker: `to_regclass('public.agent_event_loss') IS NOT NULL AND to_regclass('public.event_store_cursor') IS NOT NULL` },
   // Lane idp: sessions, API tokens, access tickets (docs/agent/IDENTITY.md).
   { name: '1736101800000-IdentitySignIn', marker: `to_regclass('public.auth_session') IS NOT NULL AND to_regclass('public.access_user_ticket') IS NOT NULL` },
+  // Decision 17 (lane appctl): App Control commands, tables and the app_control kill switch.
+  { name: '1736101900000-AgentAppControlCommands', marker: checkMentions('agent_command', 'APPLY_APP_CONTROL_POLICY') },
+  { name: '1736101900100-AppControl', marker: `to_regclass('public.app_control_policy') IS NOT NULL AND to_regclass('public.app_control_rollout') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

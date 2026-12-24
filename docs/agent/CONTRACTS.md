@@ -1,6 +1,6 @@
 # Agent contracts reference
 
-Version: event schema 2.10.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `experience_sample` and `experience_probe`; 2.8.0 added `assist_session_consent`, `assist_session_start` and `assist_session_end`; 2.9.0 added `container_inventory`, 2.10.0 added `dlp_match`) · proto `securityiq.agent.v1`
+Version: event schema 2.11.0 (2.2.0 added `inventory_snapshot`; 2.3.0 added `access_connection` and `web_block`; 2.4.0 added the `device` payload and `device_disconnect`; 2.5.0 added `config_change` and `config_drift`; 2.6.0 added `firewall_block` and `firewall_status`; 2.7.0 added `experience_sample` and `experience_probe`; 2.8.0 added `assist_session_consent`, `assist_session_start` and `assist_session_end`; 2.9.0 added `container_inventory`, 2.10.0 added `dlp_match`; 2.11.0 added `app_control_event` and `app_control_status`) · proto `securityiq.agent.v1`
 
 This file lists what the code enforces. If it disagrees with the code, the
 code wins and this file is the bug.
@@ -27,6 +27,7 @@ code wins and this file is the bug.
 | `dlp` | netdata | Endpoint data loss prevention (decision 15; `scope/netdata.md`): typed detectors (built-in classifiers, keyword lists, bounded RE2 expressions) over files copied to removable media (mount points from `devicecontrol`) and files in policy-listed watched folders; `dlp_match` with counts only. Audit by default; removable-media blocking (moving the copy into the agent quarantine) only while `APPLY_DLP_POLICY` holds for the exact section | `APPLY_DLP_POLICY`, `REMOVE_DLP_POLICY` |
 | `assist` | rassist | Remote assistance, **view only** (ManageEngine Endpoint Central Remote Control replacement, decision 14 batch D2; `REMOTE-ASSISTANCE.md`): after the logged-in user accepts a consent prompt, periodic PNG tiles of the changed parts of the screen go outbound to a relay in the access gateway over TLS 1.3 HTTP/2 with a pinned certificate, with an always-on-top indicator and Stop button; no input, files or commands. Windows only (helper started in the user's session) | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` |
 | `containers` | vulnmgmt | Container image inventory for CVE matching (decision 15; Falcon Spotlight container images): reads the docker overlay2 and containers-storage image stores on Linux and the dpkg or apk database inside each image; contacts no daemon and runs nothing ("Container image inventory" below) | `COLLECT_CONTAINER_IMAGES` |
+| `appcontrol` | appctl | Windows App Control for Business (decision 17, SME EPP-01; `APP-CONTROL.md`): deploys the SecurityIQ-owned base and supplemental App Control policies (multiple-policy format, fixed IDs) compiled by the server from typed rules, audit or enforce, only by command; converts on the device with Windows' own ConfigCI and deploys with `CiTool` or the CodeIntegrity WMI provider (runner allow-list); reports CodeIntegrity audit and block events; audit-only under safe mode, kill switch or breaker. Windows 10 1903+ / 11 / Server 2022+ except Home | `APPLY_APP_CONTROL_POLICY`, `REMOVE_APP_CONTROL_POLICY` |
 | `agent` | core | The agent itself (session control) | `REFRESH_POLICY` |
 
 Each command type has exactly one owning module; the registry refuses a second.
@@ -158,6 +159,8 @@ use is one chunk whatever the size.
 | `dlp_match` | `file.file_path` (the inspected file; `file_size`; `file_hash` only when blocked) | dlp (decision 15; one per inspected file with at least one detector at or above its `min_matches`. `raw_event`: `channel` `removable` \| `watched_folder`, `detectors` (detector id → match count), `total_matches`, `bytes_scanned`, `truncated`, `extractor` `text` \| `ooxml`, `action` `audit` \| `blocked` \| `block_failed`, `quarantine_id` (blocked), `error` (block_failed), `released_by_restore` (true when an armed block was skipped because `RESTORE_FILE` put exactly this file back here), `policy_sha256`, `mount_point` (removable). `response_status` `detected`, `quarantined` or `failed`. Never content, a matched value or a snippet) |
 | `assist_session_consent`, `assist_session_start`, `assist_session_end` | `command_id` (the `START_ASSIST_SESSION` command; never `auto-`) | assist (remote assistance, view only; `REMOTE-ASSISTANCE.md`). All carry `raw_event.session_id`, `technician`, `relay_id`. Consent: `raw_event.outcome` `accepted` \| `declined` \| `timeout` \| `no_user` \| `error`. End: `raw_event.reason` `user_stop` \| `technician_end` \| `expired` \| `relay_closed` \| `policy_disabled` \| `agent_stop` \| `helper_exited` \| `error`, `duration_ms`, `frames`, `bytes`; `response_status` `allowed` (accepted, started, ended) or `blocked` (declined, timeout, no user) |
 | `container_inventory` | — (`raw_event` as in "Container image inventory" below; severity `info`) | containers (in answer to `COLLECT_CONTAINER_IMAGES`; the server stores it for CVE matching, never in `security_event`) |
+| `app_control_event` | `file.file_path` (the program App Control blocked or would have blocked, converted from the NT path) | appcontrol (decision 17, SME EPP-01, `APP-CONTROL.md` 5.7; one per CodeIntegrity 3076/3077/3033/3034 event of a SecurityIQ policy. `response_status` `detected` (audit, 3076) or `blocked` (enforce, 3077); `process` the requesting process; `file_hash` empty (App Control reports the Authenticode hash). `raw_event`: `event_id`, `mode`, `policy_id`, `policy_name`, `sha256_authenticode`, `sha1_authenticode`, `signers[]` {`publisher_cn`, `issuer_cn`, `issuer_tbs_sha256`}, `original_file_name`, `product_name`, `file_version`, `requested_signing_level`, `validated_signing_level`, `status`, `reason`; a rate summary carries `kind: summary`, `suppressed`) |
+| `app_control_status` | — (`raw_event.state` `applied` \| `refused` \| `failed` \| `rolled_back` \| `removed` \| `suspended` \| `resumed` \| `activated` \| `lost`, `policy_sha256`, `policy_key`, `mode`, `method` `citool` \| `wmi` \| `fixture`, `restart_required`, `command_id`, `reason`; severity `high` for `failed`, `rolled_back` and `lost`) | appcontrol |
 | `agent_health`, `agent_tamper` | — | core; telemetry also sends `agent_health` (60 s summary of shed counts) |
 
 The runtime redacts secret-looking command-line arguments (`TOKEN=…`,
@@ -245,7 +248,8 @@ pressure, and has its own rate limits.
   `APPLY_DNS_FILTER`, `REMOVE_DNS_FILTER`, `APPLY_DEVICE_CONTROL`,
   `REMOVE_DEVICE_CONTROL`, `REVOKE_DEVICE_EXCEPTION`, `REVERT_CONFIG`,
   `APPLY_FIREWALL_POLICY`, `REMOVE_FIREWALL_POLICY`, `START_ASSIST_SESSION`,
-  `END_ASSIST_SESSION`, `ASSESS_PATCHES` and `COLLECT_CONTAINER_IMAGES`
+  `END_ASSIST_SESSION`, `ASSESS_PATCHES`, `COLLECT_CONTAINER_IMAGES`,
+  `APPLY_APP_CONTROL_POLICY` and `REMOVE_APP_CONTROL_POLICY`
   (read-only) do not (the control
   plane requires a second person for a firewall rollout to more than one
   device, and issues the two firewall commands only from a rollout).
@@ -322,6 +326,20 @@ pressure, and has its own rate limits.
   the updater) and never installs an older release; `SET_UNINSTALL_CODE`
   {`codeVerifier` sha256, `generation` catalog_id} stores the verifier of
   the device's offline break-glass uninstall code.
+- App Control (decision 17, `APP-CONTROL.md` 5.2):
+  `APPLY_APP_CONTROL_POLICY` {`policySha256` sha256, `mode` catalog_id
+  `audit` \| `enforce` (`command.AppControlModes`; server mirror
+  `APP_CONTROL_MODES`), `guardOverride` optional} applies the SecurityIQ
+  App Control policy pair of the signed `appcontrol` section with that
+  SHA-256; the module refuses a `mode` that differs from the section's and
+  answers `accepted` for up to 5 minutes until the section arrives.
+  `REMOVE_APP_CONTROL_POLICY` {} removes the pair (switching an enforcing
+  policy to audit first). No `approval_ref`; the control plane issues both
+  only from an App Control rollout, which needs a second person for enforce
+  mode or more than five devices. The guard gates **enforce** only: safe
+  mode, the `app_control` kill switch, a tripped `appcontrol` breaker and a
+  protected device without `guardOverride` refuse `mode: enforce`; audit
+  and removal are never gated.
 - `guardOverride` (catalog_id, optional) on `TERMINATE_PROCESS`,
   `BLOCK_PROCESS`, `BLOCK_HASH`, `QUARANTINE_FILE`, `ISOLATE_ENDPOINT` and
   `APPLY_FIREWALL_POLICY` (`command.GuardOverrideParam`): the id of an
@@ -394,6 +412,7 @@ and fails if a key is missing from the table of its section below.
 | `dlp` | netdata lane | **refused** | `netdata-contracts.md` |
 | `assist` | rassist lane | **refused** | `rassist-contracts.md` |
 | `agentctl` | agentctl lane | **refused** | `AGENT-CONTROL-GUARDRAILS.md` |
+| `appcontrol` | appctl lane | **refused** | `APP-CONTROL.md` |
 
 Durations are Go duration strings (`"30s"`, `"24h"`). "Clamped" means an out
 of range value is moved into range; "refused" means the section is refused.
@@ -1018,6 +1037,25 @@ the whole section.
 Only one session runs at a time per device. Nothing is captured before the
 user accepts. The module keeps the session ids it has used under its
 StateDir (a START with a used `sessionId` fails).
+### `appcontrol`
+
+Written only by the server's App Control rollout (decision 17, SME EPP-01;
+`APP-CONTROL.md` 5.1); admins edit typed rules, never this section. The
+section is only a candidate: Windows changes only through
+`APPLY_APP_CONTROL_POLICY` (this section's SHA-256 and its mode),
+`REMOVE_APP_CONTROL_POLICY`, the rollback that is part of an apply, and the
+guardrail suspension (the enforcing base replaced by its audit variant).
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `enabled` | `false` | `false` (or no section): `APPLY_APP_CONTROL_POLICY` fails and the XML keys must be empty; a policy in force stays until `REMOVE_APP_CONTROL_POLICY` |
+| `mode` | `audit` | `audit` or `enforce`; must match the base XML's `Enabled:Audit Mode` option and the command's `mode` |
+| `policy_key` | `""` | Display; `[a-z0-9][a-z0-9._-]{0,63}` |
+| `policy_version` | — | Required when enabled: `a.b.c.d` (each 0–65535), equal to both documents' `VersionEx` |
+| `base_xml` | — | Required when enabled, ≤ 1 MiB: the SecurityIQ base policy (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A11}`), parsed strictly (schema subset of `APP-CONTROL.md` 3, unknown element or attribute refused) and checked: Microsoft roots `04`–`08` allowed in user mode, kernel scenario exactly the allow-all rule, the two SecurityIQ path rules, `Disabled:Script Enforcement`, `Enabled:Boot Audit On Failure`, no deny of a well-known root, a Microsoft publisher, a path or a wildcard |
+| `supplemental_xml` | `""` | ≤ 2 MiB, or empty: the supplemental (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A12}`, BasePolicyID the base) with only publisher (TBS + CertPublisher), Authenticode SHA-256 or SHA-1 hash and admin-writable path allow rules; only the option `Enabled:Unsigned System Integrity Policy` |
+| `event_rate_per_minute` | 120 | 10–1000: cap on `app_control_event` per minute; beyond it one `app_control_status` `rate_limited` summary per minute |
+
 ### `agentctl`
 
 Agent control and guardrails (lane agentctl; `AGENT-CONTROL-GUARDRAILS.md`).
@@ -1029,13 +1067,13 @@ removes enforcement or refuses commands.
 | Key | Default | Rule |
 | --- | --- | --- |
 | `safe_mode` | `false` | Monitoring only: every feature in `guard.SafeModeFeatures` is off (all but `isolation`). The device is in safe mode while this **or** a `SET_SAFE_MODE on` command says so |
-| `kill_switches` | `[]` | Features turned off: `process_block`, `quarantine`, `isolation`, `firewall`, `device_control`, `dlp_block`, `config_enforce`, `web_filter`, `software_changes`; anything else refuses the section |
+| `kill_switches` | `[]` | Features turned off: `process_block`, `quarantine`, `isolation`, `firewall`, `device_control`, `dlp_block`, `config_enforce`, `web_filter`, `software_changes`, `app_control` (decision 17: the App Control policy runs in audit mode; only `APPLY_APP_CONTROL_POLICY` with `mode: enforce` is refused); anything else refuses the section |
 | `modules` | `{}` | Module name → `true` \| `false` (≤ 64). `false`: not started, or stopped at run time (health `disabled`, commands `unsupported`); back to `true` restarts the agent (planned restart, exit 75). `agent`, `agentctl`, `posture` cannot be `false`; `respond` is not stopped while the device is isolated |
-| `protected.devices` | `[]` | ≤ 5000 device ids. On a listed device (or a Windows domain controller) `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `BLOCK_HASH`, `QUARANTINE_FILE`, `ISOLATE_ENDPOINT`, `APPLY_FIREWALL_POLICY` are refused without `guardOverride` |
+| `protected.devices` | `[]` | ≤ 5000 device ids. On a listed device (or a Windows domain controller) `TERMINATE_PROCESS`, `BLOCK_PROCESS`, `BLOCK_HASH`, `QUARANTINE_FILE`, `ISOLATE_ENDPOINT`, `APPLY_FIREWALL_POLICY` and `APPLY_APP_CONTROL_POLICY` with `mode: enforce` are refused without `guardOverride` |
 | `protected.processes` | `[]` | ≤ 256 bare executable names (case-insensitive): `TERMINATE_PROCESS` / `BLOCK_PROCESS` naming one are refused on every device |
 | `protected.paths` | `[]` | ≤ 256 absolute paths (`pathsafe.LocalAbs`): `QUARANTINE_FILE` and automatic quarantine at or under one are refused |
 | `circuit_breaker.enabled` | `true` | `false`: no module is tripped (crashes and rates still reported) |
-| `circuit_breaker.max_enforcements_per_minute` | 60 | 5–1000: a module emitting more enforcement events (`response_status` `blocked`/`quarantined`, automatic `response_action`, drift `config_change` `applied`) in one minute is tripped |
+| `circuit_breaker.max_enforcements_per_minute` | 60 | 5–1000: a module emitting more enforcement events (`response_status` `blocked`/`quarantined`, automatic `response_action`, drift `config_change` `applied`; `app_control_event` `blocked` for `appcontrol`) in one minute is tripped; a tripped `appcontrol` runs its policy in audit mode |
 | `circuit_breaker.max_crashes` | 3 | 1–20 panics (or failed starts) of one module within `crash_window`, persisted across restarts |
 | `circuit_breaker.crash_window` | `1h` | `10m`–`24h` |
 | `circuit_breaker.budget_window` | `5m` | `1m`–`1h`: CPU over twice the budget or memory over 150 MB for this long trips the enforcing module that emitted the most events meanwhile |
@@ -1157,6 +1195,7 @@ statically.
 | `START_ASSIST_SESSION`, `END_ASSIST_SESSION` | assist | yes (helper in the user's session, GDI capture) | no: no desktop capture without libraries (`REMOTE-ASSISTANCE.md` 8.3) | no: needs Screen Recording permission and a user-session agent (8.2) |
 | `COLLECT_CONTAINER_IMAGES` | containers | no: Linux container stores only | yes (docker overlay2, containers-storage overlay) | no: Linux container stores only |
 | `SET_SAFE_MODE`, `RESET_CIRCUIT_BREAKER`, `ROLLBACK_AGENT_UPDATE`, `SET_UNINSTALL_CODE` | agentctl | yes | yes | yes |
+| `APPLY_APP_CONTROL_POLICY`, `REMOVE_APP_CONTROL_POLICY` | appcontrol | yes (Windows 10 1903+, 11, Server 2022+, not Home: ConfigCI to convert, CiTool or the CodeIntegrity WMI provider to deploy; run on a CI runner only) | no: Windows App Control only | no: Windows App Control only |
 
 Within a supported command some catalogue ids are platform specific (for
 example query `dns_cache` exists only on Windows); those answer

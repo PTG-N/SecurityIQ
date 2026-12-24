@@ -141,6 +141,17 @@ describe('dlp_match (decision 15)', () => {
   });
 });
 
+describe('app control events (decision 17, SME EPP-01)', () => {
+  it('app_control_event requires file.file_path; app_control_status needs no payload', () => {
+    const e = { ...base, process: undefined, event_type: 'app_control_event', module: 'appcontrol', severity: 'medium',
+      response_status: 'blocked', raw_event: { event_id: 3077, mode: 'enforce' } };
+    expect(validateEvent(e, DEV)).toEqual(['app_control_event requires file.file_path']);
+    expect(validateEvent({ ...e, file: { file_path: 'C:\\Users\\a\\tool.exe' } }, DEV)).toEqual([]);
+    expect(validateEvent({ ...base, process: undefined, event_type: 'app_control_status', module: 'appcontrol',
+      raw_event: { state: 'applied', mode: 'audit' } }, DEV)).toEqual([]);
+  });
+});
+
 describe('assist_session_* (decision 14, batch D2)', () => {
   it('needs the START_ASSIST_SESSION command id', () => {
     for (const event_type of ['assist_session_consent', 'assist_session_start', 'assist_session_end']) {
