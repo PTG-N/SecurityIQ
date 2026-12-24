@@ -18,6 +18,7 @@ import { isPushedKind } from './artifacts/artifact-ref';
 import { parseSoftwareManifest } from './wire/software-manifest';
 import { POSTURE_MAX_BYTES } from './wire/posture';
 import { MAX_BATCH_BYTES } from './wire/events';
+import { PipelineUnavailableError } from '../event-store/ingest-publisher';
 
 /** JSON bodies of session polls (heartbeat + up to 200 command results): the documented 5 MiB. */
 const AGENT_JSON_BYTES = 5 * 1024 * 1024;
@@ -107,9 +108,16 @@ export class AgentControlController {
   @UseGuards(AgentRequestGuard)
   @AgentRate('events')
   @AgentJsonBody(MAX_BATCH_BYTES)
-  upload(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown, @Req() req: any) {
+  async upload(@AgentDevice() device: AgentDeviceContext, @Body() body: unknown, @Req() req: any, @Res({ passthrough: true }) res: Response) {
     const size = Buffer.isBuffer(req.rawBody) ? req.rawBody.length : Number(req.headers['content-length'] ?? 0);
-    return this.events.upload(device, body, size);
+    try {
+      return await this.events.upload(device, body, size);
+    } catch (err) {
+      // Event pipeline unavailable (EVENT-PIPELINE.md section 3): the agent
+      // keeps the batch in its spool and re-sends it after Retry-After.
+      if (err instanceof PipelineUnavailableError) res.setHeader?.('Retry-After', '5');
+      throw err;
+    }
   }
 
   @Get('artifacts/:kind/:version')

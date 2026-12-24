@@ -22,7 +22,8 @@ Keep one API instance for the pilot (see "Limits of the pilot set-up").
 
 ## 0. Checklist
 
-- [ ] 1. Azure resources: Key Vault (Premium) or Managed HSM + Key Vault, Blob storage, Postgres
+- [ ] 1. Azure resources: Key Vault (Premium) or Managed HSM + Key Vault, Blob storage, Postgres,
+      and the event pipeline (ClickHouse, NATS, ingest service; section 1d)
 - [ ] 2. Keys and the device CA certificate created per tenant
 - [ ] 3. Environment variables set (section 3); `.env.example` has every one
 - [ ] 4. Migrations run, in order
@@ -138,6 +139,64 @@ private access. Two roles, as in `.env.example`:
   (`ALTER ROLE securityiq_app PASSWORD '…'`) and store both URLs in Key Vault
   or the hosting platform's secret store, not in a file.
 
+### 1d. Event pipeline: ClickHouse, NATS JetStream, ingest service
+
+Decision 17 moves the high-volume agent telemetry off PostgreSQL
+(docs/agent/EVENT-PIPELINE.md). The API keeps terminating the agent
+session; it publishes each validated batch to the **ingest service**, which
+stores it in **NATS JetStream** and writes it to **ClickHouse**. Without
+these, run the API with `AGENT_EVENT_STORE=postgres` (everything in
+PostgreSQL, fine for a few dozen devices, not for the People Tech rollout
+beyond about 50 laptops).
+
+**The hosting choice is open** (SME section 13, "decision open"). The options:
+
+| Component | Option | Notes |
+| --- | --- | --- |
+| ClickHouse | **Self-hosted on Azure VMs** (e.g. `D8s_v5`/`E8s_v5`, Premium SSD v2), ClickHouse Keeper on 3 small VMs for replication | Cheapest at 10–25k devices; we run upgrades, backups and Keeper. Two availability zones per shard. |
+| | **AKS with the Altinity ClickHouse operator** (Apache-2.0) | Fits if the platform is already AKS; operator handles replicas, Keeper and rolling upgrades. Needs persistent volumes on Premium SSD v2 and careful node sizing. |
+| | **Managed ClickHouse** (ClickHouse Cloud on Azure, from the Azure Marketplace) | Least operations; data leaves our subscription to the vendor's Azure tenancy (private link available); cost scales with storage and compute. Needs a DPDP/data-residency review (Azure India regions availability to confirm). |
+| NATS JetStream | **3 VMs or 3 AKS pods** (official Helm chart), file storage on Premium SSD, replicas 3 | Small footprint (2–4 vCPU, 4–8 GB each). There is no Azure-managed NATS; Synadia Cloud is the vendor-managed option. |
+| Ingest service | Same platform as the API (Container Apps, AKS or VM scale set), 2+ replicas | Stateless; one writer replica per partition of the stream (section 7 of EVENT-PIPELINE.md). |
+
+Sizing for 1,500, 10,000 and 25,000 devices is in EVENT-PIPELINE.md
+section 7 and its "As built" measurements.
+
+Security, whatever the hosting:
+
+- Private network only (private endpoints / internal load balancers); only
+  the API reaches the ingest service, only the ingest service reaches NATS,
+  the API and the ingest service reach ClickHouse.
+- ClickHouse users (create them with an administrator account, then disable
+  `default`):
+
+  ```sql
+  CREATE USER siq_writer IDENTIFIED WITH sha256_password BY '…';
+  GRANT CREATE DATABASE, CREATE TABLE, ALTER TABLE, INSERT, SELECT ON siq.* TO siq_writer;
+  GRANT SELECT ON system.parts TO siq_writer;
+  CREATE USER siq_reader IDENTIFIED WITH sha256_password BY '…' SETTINGS readonly = 2, max_execution_time = 30;
+  GRANT SELECT ON siq.events, siq.event_loss TO siq_reader;
+  CREATE ROW POLICY siq_tenant_events ON siq.events
+    USING tenant_id = toUUIDOrZero(getSetting('SQL_siq_tenant')) TO siq_reader;
+  CREATE ROW POLICY siq_tenant_loss ON siq.event_loss
+    USING tenant_id = toUUIDOrZero(getSetting('SQL_siq_tenant')) TO siq_reader;
+  ```
+
+  and `<custom_settings_prefixes>SQL_</custom_settings_prefixes>` in the
+  server configuration. The row policy is the database-level guard behind the
+  API's own tenant predicate (EVENT-PIPELINE.md section 5). On ClickHouse
+  Cloud use the same statements from the SQL console.
+- TLS: ClickHouse HTTPS (8443) and NATS TLS. The API refuses plain `http://`
+  pipeline URLs in production unless `EVENT_PIPELINE_PRIVATE_HTTP=true` is set
+  for a private network you have reviewed.
+- Secrets (ingest token, NATS token, ClickHouse passwords) in Key Vault,
+  mounted as files (`*_FILE` variables); both services refuse to start
+  without them.
+- Back-ups: `BACKUP TABLE siq.events TO AzureBlobStorage(...)` daily (or the
+  managed service's back-ups), test restore quarterly. NATS holds at most 7
+  days of not-yet-stored events and needs no back-up.
+- Archive (12 months, SME section 10): not built; EVENT-PIPELINE.md section 4.
+
 ---
 
 ## 2. Before the first start: the tenant
@@ -179,6 +238,24 @@ the pilot:
 | `AGENT_STORAGE_BACKEND` | `azure-blob` (or `filesystem`, see 1b) |
 | `AGENT_AZURE_BLOB_ACCOUNT_URL` | `https://<account>.blob.core.windows.net` (azure-blob) |
 | `AGENT_ARTIFACT_DIR`, `AGENT_ARTEFACT_UPLOAD_DIR` | filesystem backend only |
+
+**Event pipeline** (section 1d; omit all of these for `AGENT_EVENT_STORE=postgres`)
+
+| Variable | Value |
+| --- | --- |
+| `AGENT_EVENT_STORE` | `pipeline` |
+| `INGEST_URL` | `https://ingest.<private zone>:8080` (the ingest service) |
+| `INGEST_TOKEN_FILE` | file with the bearer token shared with the ingest service |
+| `CLICKHOUSE_URL` | `https://<clickhouse host>:8443` |
+| `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD_FILE` | `siq_reader` and its password file |
+| `CLICKHOUSE_DATABASE` | `siq` (default) |
+| `CLICKHOUSE_QUERY_TIMEOUT_SECONDS` | `30` (default; at most 120) |
+
+The ingest service: `INGEST_LISTEN`, `INGEST_TOKEN_FILE`, `NATS_URL`,
+`NATS_TOKEN_FILE`, `CLICKHOUSE_URL`, `CLICKHOUSE_USER=siq_writer`,
+`CLICKHOUSE_PASSWORD_FILE`, `STREAM_MAX_BYTES` (from the disk you gave NATS),
+`STREAM_MAX_AGE=168h`, `STREAM_REPLICAS=3`, `WRITER_SINGLE` (`true` with one
+writer replica; enables expired-message counting).
 
 **Identity:** use the platform's managed identity. Set `AZURE_CLIENT_ID` only
 for a user-assigned identity. `IDENTITY_ENDPOINT` / `IDENTITY_HEADER` are set
@@ -577,11 +654,16 @@ must be published at a version higher than any device applied.
 | Rotation | `GET $API/command-key/rotations` | devices flagged for re-enrolment |
 | Rate limiting | 429 responses on agent paths at the proxy | sustained for one device |
 | Storage | Blob 403/5xx in the API log; disk space (filesystem backend) | any |
+| Event pipeline | `GET /api/v1/event-pipeline/status`; ingest `GET /status` | oldest pending message older than 2 minutes (NFR-04); any `queue_expired`; `natsConnected` or `clickhouseOk` false; `loss.totals` growing |
+| ClickHouse | disk use, parts count, merges, query errors | disk above 70 %; insert errors in the ingest log |
 
 ---
 
 ## Limits of the pilot set-up
 
+- **Event pipeline**: with `AGENT_EVENT_STORE=postgres` everything stays in
+  PostgreSQL; switch to `pipeline` (section 1d) before the rollout passes about
+  50 laptops (decision 17).
 - **One API instance.** The session wake-up is in memory per instance (other
   instances still deliver within the poll interval) and the filesystem
   backend is per machine; rate limits are per instance.

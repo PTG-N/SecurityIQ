@@ -230,6 +230,8 @@ export const AGENT_CONTROL_MIGRATIONS: Array<{ name: string; marker: string }> =
   // Lane agentctl: agent control and guardrails commands.
   { name: '1736099000000-AgentGuardCommands', marker: checkMentions('agent_command', 'SET_UNINSTALL_CODE') },
   { name: '1736099100000-AgentGuard', marker: `to_regclass('public.agent_guard_decision') IS NOT NULL AND to_regclass('public.agent_rollout') IS NOT NULL` },
+  // Lane pipeline: event loss counters and the event-store cursor (docs/agent/EVENT-PIPELINE.md).
+  { name: '1736101700000-EventPipeline', marker: `to_regclass('public.agent_event_loss') IS NOT NULL AND to_regclass('public.event_store_cursor') IS NOT NULL` },
 ];
 
 /** A CHECK constraint on `table` whose definition names `value` (widened closed sets). */

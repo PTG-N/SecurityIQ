@@ -36,7 +36,10 @@ describe('event upload', () => {
       device_id: device.deviceId, schema_version: '2.0.0', events: [event(1, { severity: 'apocalyptic' })],
     }, 100);
     expect(ack).toEqual({ accepted: 0, rejected: 1, rejection_reasons: [expect.stringMatching(/invalid severity/)] });
-    expect(queries.filter((q) => q.sql.includes('INSERT'))).toHaveLength(0);
+    expect(queries.filter((q) => q.sql.includes('INSERT INTO security_event'))).toHaveLength(0);
+    // ...but the refusal is counted (EDR-01.3).
+    const loss = queries.filter((q) => q.sql.includes('INSERT INTO agent_event_loss'));
+    expect(loss.map((q) => q.params[2])).toEqual(['server_rejected']);
   });
 
   it('enforces 1,000 events and 5 MB per batch', async () => {

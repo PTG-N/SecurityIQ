@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Brackets } from 'typeorm';
 import { Alert, Endpoint, SecurityEvent } from '../../entities';
 import { TenantContext } from '../../common/tenancy/tenant-context';
+import { AgentEventStore, PostgresEventStore } from '../event-store/event-store';
+import { EventQuery, toEntityShape } from '../event-store/event-query';
 
 /**
  * Threat hunting (Part 3 §10).
@@ -54,7 +56,8 @@ export interface VulnFindingRow {
 
 export interface HuntResults {
   query: HuntQuery;
-  events: DomainResult<SecurityEvent>;
+  /** Agent events from the event store (ClickHouse in pipeline mode), SecurityEvent entity shape. */
+  events: DomainResult<Record<string, unknown>>;
   alerts: DomainResult<Alert>;
   /** Agent CVE findings (`vuln_finding`), not the old scanner table (decision 15). */
   vulnerabilities: DomainResult<VulnFindingRow>;
@@ -74,7 +77,7 @@ function state(r: { total: number; notApplicable: string[] }): 'LIVE' | 'NO DATA
 export class HuntingService {
   private readonly logger = new Logger('hunting');
 
-  constructor(private readonly ctx: TenantContext) {}
+  constructor(private readonly ctx: TenantContext, private readonly store: AgentEventStore = new PostgresEventStore()) {}
 
   /**
    * Which filters each domain can actually express.
@@ -119,7 +122,7 @@ export class HuntingService {
       ({ total: 0, rows: [], notApplicable });
 
     const [events, alerts, vulnerabilities, assets] = await Promise.all([
-      skip.events.length ? empty<SecurityEvent>(skip.events)
+      skip.events.length ? empty<Record<string, unknown>>(skip.events)
         : this.searchEvents(query, limit, offset).then((r) => ({ ...r, notApplicable: [] })),
       skip.alerts.length ? empty<Alert>(skip.alerts)
         : this.searchAlerts(query, limit, offset).then((r) => ({ ...r, notApplicable: [] })),
@@ -142,43 +145,43 @@ export class HuntingService {
     };
   }
 
-  private async searchEvents(q: HuntQuery, limit: number, offset: number) {
-    const qb = this.ctx.manager.createQueryBuilder(SecurityEvent, 'e');
-
-    if (q.from) qb.andWhere('e.occurredAt >= :from', { from: new Date(q.from) });
-    if (q.to) qb.andWhere('e.occurredAt <= :to', { to: new Date(q.to) });
-    if (q.deviceId) qb.andWhere('e.deviceId = :deviceId', { deviceId: q.deviceId });
-    if (q.hostname) qb.andWhere('e.hostname ILIKE :hostname', { hostname: `%${q.hostname}%` });
-    if (q.severity) qb.andWhere('e.severity = :severity', { severity: q.severity });
-    if (q.source) qb.andWhere('e.source = :source', { source: q.source });
-    if (q.eventType) qb.andWhere('e.eventType = :eventType', { eventType: q.eventType });
-    if (q.user) qb.andWhere('e.userName ILIKE :user', { user: `%${q.user}%` });
-    if (q.process) {
-      qb.andWhere(new Brackets((w) => {
-        w.where('e.processName ILIKE :process', { process: `%${q.process}%` })
-          .orWhere('e.commandLine ILIKE :process', { process: `%${q.process}%` });
-      }));
-    }
-    if (q.ip) {
-      // inet columns compare cleanly against a text cast; an invalid address
-      // would otherwise raise rather than simply not matching.
-      qb.andWhere(new Brackets((w) => {
-        w.where('host(e.sourceIp) = :ip', { ip: q.ip })
-          .orWhere('host(e.destinationIp) = :ip', { ip: q.ip });
-      }));
-    }
-    if (q.technique) qb.andWhere('e.mitreTechnique = :technique', { technique: q.technique });
-    if (q.q) {
-      qb.andWhere(new Brackets((w) => {
-        w.where('e.ruleDescription ILIKE :text', { text: `%${q.q}%` })
-          .orWhere('e.eventType ILIKE :text', { text: `%${q.q}%` })
-          .orWhere('e.processName ILIKE :text', { text: `%${q.q}%` });
-      }));
-    }
-
-    const [rows, total] = await qb
-      .orderBy('e.occurredAt', 'DESC').take(limit).skip(offset).getManyAndCount();
-    return { total, rows };
+  /**
+   * Agent events through the event store (docs/agent/EVENT-PIPELINE.md):
+   * the same typed filters, bounded, every query scoped to the tenant.
+   * The store holds SecurityIQ agent events only, so a source other than
+   * AGENT matches nothing.
+   */
+  private async searchEvents(q: HuntQuery, limit: number, offset: number): Promise<{ total: number; rows: Record<string, unknown>[] }> {
+    const tenantId = this.ctx.tenantId;
+    if (!tenantId) return { total: 0, rows: [] };
+    if (q.source && q.source !== 'AGENT') return { total: 0, rows: [] };
+    const date = (v?: string) => { if (!v) return undefined; const d = new Date(v); return Number.isNaN(d.getTime()) ? undefined : d; };
+    const to = date(q.to);
+    const cut = (v?: string) => (v ? String(v).slice(0, 256) : undefined);
+    const eq: EventQuery = {
+      tenantId,
+      since: date(q.from),
+      until: to ? new Date(to.getTime() + 1) : undefined,
+      deviceIds: q.deviceId ? [String(q.deviceId).slice(0, 128)] : undefined,
+      hostnameContains: cut(q.hostname),
+      types: q.eventType && /^[a-z_]{1,40}$/.test(q.eventType) ? [q.eventType] : undefined,
+      userContains: cut(q.user),
+      processContains: cut(q.process),
+      ips: q.ip ? [String(q.ip).slice(0, 64)] : undefined,
+      mitreTechniques: q.technique ? [String(q.technique).slice(0, 32)] : undefined,
+      text: cut(q.q),
+      severities: q.severity && /^[a-z_]{1,40}$/.test(q.severity) ? [q.severity] : undefined,
+    };
+    if (q.severity && !eq.severities) return { total: 0, rows: [] };
+    if (q.eventType && !eq.types) return { total: 0, rows: [] };
+    if (q.deviceId && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(String(q.deviceId))) return { total: 0, rows: [] };
+    const off = Math.min(offset, 5000);
+    const m = this.ctx.manager;
+    const [found, count] = await Promise.all([
+      this.store.find({ ...eq, limit: off + limit }, m),
+      this.store.count({ ...eq, limit: 1 }, m),
+    ]);
+    return { total: count.events, rows: found.slice(off, off + limit).map((r) => toEntityShape(r, tenantId)) };
   }
 
   private async searchAlerts(q: HuntQuery, limit: number, offset: number) {
@@ -260,12 +263,15 @@ export class HuntingService {
                 first_seen_at, last_seen_at
            FROM vuln_finding WHERE device_id = $1 AND state = 'open' ORDER BY kev DESC, cvss_score DESC NULLS LAST LIMIT 50`, [deviceId],
       ).then((r: any[]) => r.map(vulnRow)),
-      manager.find(SecurityEvent, { where: { deviceId }, order: { occurredAt: 'DESC' }, take: 100 }),
+      this.ctx.tenantId && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(deviceId)
+        ? this.store.find({ tenantId: this.ctx.tenantId, deviceIds: [deviceId], limit: 100 }, manager)
+          .then((r) => r.map((e) => toEntityShape(e, this.ctx.tenantId as string)))
+        : Promise.resolve([] as Record<string, unknown>[]),
     ]);
 
     const techniques = [...new Set([
       ...alerts.map((a) => a.mitreTechnique),
-      ...events.map((e) => e.mitreTechnique),
+      ...events.map((e) => e.mitreTechnique as string | null),
     ].filter((t): t is string => !!t))];
 
     return {
@@ -285,11 +291,12 @@ export class HuntingService {
   /** Distinct filter values, so the UI offers only what actually exists. */
   async facets() {
     const manager = this.ctx.manager;
+    const tenantId = this.ctx.tenantId;
     const [eventSources, eventTypes, techniques] = await Promise.all([
-      manager.createQueryBuilder(SecurityEvent, 'e')
-        .select('DISTINCT e.source', 'v').getRawMany(),
-      manager.createQueryBuilder(SecurityEvent, 'e')
-        .select('DISTINCT e.eventType', 'v').getRawMany(),
+      Promise.resolve(tenantId ? [{ v: 'AGENT' }] : []),
+      tenantId
+        ? this.store.distinct({ tenantId, since: new Date(Date.now() - 30 * 86_400_000), limit: 100 }, 'event_type', manager).then((t) => t.map((v) => ({ v })))
+        : Promise.resolve([] as { v: string }[]),
       manager.createQueryBuilder(Alert, 'a')
         .select('DISTINCT a.mitreTechnique', 'v')
         .where('a.mitreTechnique IS NOT NULL').getRawMany(),

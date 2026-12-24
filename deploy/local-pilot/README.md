@@ -254,6 +254,15 @@ Stop the test agents on the VMs with Ctrl+C (or `install-agent.ps1 -Uninstall -P
   inert with `NODE_ENV=production`, the API refuses to start with it there,
   and readiness reports it as an error.
 - `ci/e2e.mjs` is the proof run by `.github/workflows/local-pilot.yml`.
+- Event pipeline (decision 17, `docs/agent/EVENT-PIPELINE.md`): `pipeline-init`
+  (tokens, NATS configuration and ClickHouse users into `.state/pipeline`, by
+  `ingest pilot-init`), `nats` (JetStream, 256 MB), `clickhouse` (1 GB, the
+  passwordless default user removed) and `ingest` (`services/ingest`). The API
+  runs with `AGENT_EVENT_STORE=pipeline`: agent telemetry goes through the
+  ingest service and NATS into ClickHouse, and the device timeline, hunting
+  and investigation views read it there. To run the old way (everything in
+  PostgreSQL), start with `SIQ_EVENT_STORE=postgres scripts/local-pilot.sh up`.
+  Status: `GET http://127.0.0.1:8000/api/v1/event-pipeline/status`.
 
 ## Private access and web filtering (decision 14)
 
