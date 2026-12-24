@@ -63,7 +63,8 @@ export interface PublisherRule {
   file_name?: string;
   min_version?: string;
 }
-export interface HashRule { id: string; sha256: string; file_name?: string; note?: string }
+/** sha1: the optional Authenticode SHA-1 (CodeIntegrity "SHA1 Hash"); compiled as a second rule, as Windows' own hash rules carry both. */
+export interface HashRule { id: string; sha256: string; sha1?: string; file_name?: string; note?: string }
 export interface PathRule { id: string; path: string }
 
 export interface AppControlDocument {
@@ -75,6 +76,7 @@ export interface AppControlDocument {
 export const RULE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const POLICY_KEY_RE = RULE_ID_RE;
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const SHA1_RE = /^[0-9a-f]{40}$/;
 const VERSION_RE = /^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$/;
 const FILE_NAME_RE = /^[A-Za-z0-9 ._()+,&'-]{1,128}$/;
 const PATH_CHAR_RE = /^[A-Za-z0-9 %\\._()+,&'-]+(\\\*)?$/;
@@ -170,11 +172,16 @@ function parsePublisher(v: unknown, where: string, deny: boolean): PublisherRule
 
 function parseHash(v: unknown, where: string, deny: boolean): HashRule {
   if (!isObj(v)) fail(`${where} must be an object`);
-  onlyKeys(v, ['id', 'sha256', 'file_name', 'note'], where);
+  onlyKeys(v, ['id', 'sha256', 'sha1', 'file_name', 'note'], where);
   const id = typeof v.id === 'string' && RULE_ID_RE.test(v.id) ? v.id : fail(`${where}.id must match [a-z0-9][a-z0-9._-]{0,63}`);
   const sha = typeof v.sha256 === 'string' ? v.sha256.trim().toLowerCase() : '';
   if (!SHA256_RE.test(sha)) fail(`${where}.sha256 must be the 64-hex Authenticode SHA-256 (CodeIntegrity "SHA256 Hash")`);
   const out: HashRule = { id, sha256: sha };
+  if (v.sha1 !== undefined && v.sha1 !== null && v.sha1 !== '') {
+    const s1 = typeof v.sha1 === 'string' ? v.sha1.trim().toLowerCase() : '';
+    if (!SHA1_RE.test(s1)) fail(`${where}.sha1 must be the 40-hex Authenticode SHA-1 (CodeIntegrity "SHA1 Hash")`);
+    out.sha1 = s1;
+  }
   const file = text(v.file_name, 128, `${where}.file_name`);
   if (file) {
     if (!FILE_NAME_RE.test(file)) fail(`${where}.file_name "${file}" must be a bare file name`);
@@ -371,6 +378,10 @@ export function compile(doc: AppControlDocument, policyKey: string, seq: number)
     const id = `ID_DENY_H_${xmlId(h.id)}`;
     bRules.push({ kind: 'Deny', id, friendly: h.file_name ? `${h.id} (${h.file_name})` : h.id, hash: h.sha256.toUpperCase() });
     denyRefs.push(id);
+    if (h.sha1) {
+      bRules.push({ kind: 'Deny', id: `${id}_SHA1`, friendly: `${h.id} SHA-1`, hash: h.sha1.toUpperCase() });
+      denyRefs.push(`${id}_SHA1`);
+    }
   }
   const deniedSigners: string[] = [];
   for (const pr of doc.deny.publishers) {
@@ -402,6 +413,10 @@ export function compile(doc: AppControlDocument, policyKey: string, seq: number)
     const id = `ID_ALLOW_H_${xmlId(h.id)}`;
     sRules.push({ kind: 'Allow', id, friendly: h.file_name ? `${h.id} (${h.file_name})` : h.id, hash: h.sha256.toUpperCase() });
     sRefs.push(id);
+    if (h.sha1) {
+      sRules.push({ kind: 'Allow', id: `${id}_SHA1`, friendly: `${h.id} SHA-1`, hash: h.sha1.toUpperCase() });
+      sRefs.push(`${id}_SHA1`);
+    }
   }
   for (const pth of doc.allow.paths) {
     const id = `ID_ALLOW_P_${xmlId(pth.id)}`;
@@ -542,7 +557,8 @@ export function suggest(rows: AuditRow[], existing: AppControlDocument | null, m
       if (!sha || allowedHashes.has(sha)) continue;
       key = `h|${sha}`;
       kind = 'hash';
-      rule = { id: suggestionId('hash', fileName || sha.slice(0, 12)), sha256: sha, ...(fileName ? { file_name: fileName } : {}) };
+      const sha1 = typeof raw.sha1_authenticode === 'string' && SHA1_RE.test(raw.sha1_authenticode) ? raw.sha1_authenticode : '';
+      rule = { id: suggestionId('hash', fileName || sha.slice(0, 12)), sha256: sha, ...(sha1 ? { sha1 } : {}), ...(fileName ? { file_name: fileName } : {}) };
     }
     let g = groups.get(key);
     if (!g) {

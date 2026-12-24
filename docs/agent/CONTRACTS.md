@@ -1052,7 +1052,7 @@ guardrail suspension (the enforcing base replaced by its audit variant).
 | `policy_key` | `""` | Display; `[a-z0-9][a-z0-9._-]{0,63}` |
 | `policy_version` | — | Required when enabled: `a.b.c.d` (each 0–65535), equal to both documents' `VersionEx` |
 | `base_xml` | — | Required when enabled, ≤ 1 MiB: the SecurityIQ base policy (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A11}`), parsed strictly (schema subset of `APP-CONTROL.md` 3, unknown element or attribute refused) and checked: Microsoft roots `04`–`08` allowed in user mode, kernel scenario exactly the allow-all rule, the two SecurityIQ path rules, `Disabled:Script Enforcement`, `Enabled:Boot Audit On Failure`, no deny of a well-known root, a Microsoft publisher, a path or a wildcard |
-| `supplemental_xml` | `""` | ≤ 2 MiB, or empty: the supplemental (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A12}`, BasePolicyID the base) with only publisher (TBS + CertPublisher), Authenticode SHA-256 hash and admin-writable path allow rules; only the option `Enabled:Unsigned System Integrity Policy` |
+| `supplemental_xml` | `""` | ≤ 2 MiB, or empty: the supplemental (PolicyID `{B7E4C2A1-5D3F-4E8B-9A61-3C5D2E7F0A12}`, BasePolicyID the base) with only publisher (TBS + CertPublisher), Authenticode SHA-256 or SHA-1 hash and admin-writable path allow rules; only the option `Enabled:Unsigned System Integrity Policy` |
 | `event_rate_per_minute` | 120 | 10–1000: cap on `app_control_event` per minute; beyond it one `app_control_status` `rate_limited` summary per minute |
 
 ### `agentctl`

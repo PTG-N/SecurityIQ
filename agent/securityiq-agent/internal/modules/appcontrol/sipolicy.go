@@ -130,7 +130,7 @@ var (
 	idRe       = regexp.MustCompile(`^ID_[A-Z0-9_]{1,96}$`)
 	guidRe     = regexp.MustCompile(`^\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}$`)
 	versionRe  = regexp.MustCompile(`^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$`)
-	hashRe     = regexp.MustCompile(`^[0-9A-F]{64}$`)
+	hashRe     = regexp.MustCompile(`^[0-9A-F]{64}$|^[0-9A-F]{40}$`) // Authenticode SHA-256 or SHA-1
 	tbsRe      = regexp.MustCompile(`^[0-9A-F]{64}$|^[0-9A-F]{40}$|^[0-9A-F]{96}$|^[0-9A-F]{128}$`)
 	wkRe       = regexp.MustCompile(`^[0-9A-F]{2}$`)
 	fileNameRe = regexp.MustCompile(`^[A-Za-z0-9 ._()+,&'-]{1,128}$`)
@@ -535,7 +535,7 @@ func readFileRule(r *node) (FileRule, error) {
 		switch {
 		case fr.Hash != "":
 			if !hashRe.MatchString(fr.Hash) {
-				return fr, fmt.Errorf("%s: Hash must be 64 upper-case hex digits (Authenticode SHA-256)", fr.ID)
+				return fr, fmt.Errorf("%s: Hash must be 64 or 40 upper-case hex digits (Authenticode SHA-256 or SHA-1)", fr.ID)
 			}
 		case fr.FilePath != "":
 			if fr.Kind == "Deny" {

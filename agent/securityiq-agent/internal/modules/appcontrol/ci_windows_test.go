@@ -135,7 +135,8 @@ func TestAppControlOnDisposableRunner(t *testing.T) {
 	}
 	ev := waitEvent(events.RespDetected)
 	hash, _ := ev.Raw["sha256_authenticode"].(string)
-	if hash == "" {
+	hash1, _ := ev.Raw["sha1_authenticode"].(string)
+	if hash == "" || hash1 == "" {
 		t.Fatalf("3076 without an Authenticode SHA-256: %+v", ev.Raw)
 	}
 
@@ -150,9 +151,15 @@ func TestAppControlOnDisposableRunner(t *testing.T) {
 	waitEvent(events.RespBlocked)
 
 	// 3. Enforce with the probe allowed by its hash (supplemental policy).
-	apply(ModeEnforce, "10.1.4464.0", hash)
+	apply(ModeEnforce, "10.1.4464.0", hash+","+hash1)
 	if err := runProbe(); err != nil {
-		t.Fatalf("the hash allow rule did not let the probe run: %v", err)
+		// Diagnose: a fresh copy has no cached verdict.
+		fresh := filepath.Join(probeDir, "siq-ci-probe2.exe")
+		copyFile(t, self, fresh)
+		_, ferr := exec.Command(fresh, "-test.run=^$").CombinedOutput()
+		t.Logf("fresh copy of the probe: %v", ferr)
+		dumpRecent(t, m)
+		t.Fatalf("the hash allow rules (Authenticode SHA-256 and SHA-1) did not let the probe run: %v", err)
 	}
 
 	// 4. Remove.
@@ -195,10 +202,13 @@ func ciSection(t *testing.T, mode, version, suppHash string) json.RawMessage {
 			t.Fatal(err)
 		}
 		supp.Version = version
+		h256, h1, _ := strings.Cut(suppHash, ",")
 		for i := range supp.FileRules {
-			if supp.FileRules[i].ID == "ID_ALLOW_H_FINANCE_TOOL" {
-				supp.FileRules[i].Hash = strings.ToUpper(suppHash)
-				supp.FileRules[i].FriendlyName = "ci probe"
+			switch supp.FileRules[i].ID {
+			case "ID_ALLOW_H_FINANCE_TOOL":
+				supp.FileRules[i].Hash, supp.FileRules[i].FriendlyName = strings.ToUpper(h256), "ci probe"
+			case "ID_ALLOW_H_FINANCE_TOOL_SHA1":
+				supp.FileRules[i].Hash, supp.FileRules[i].FriendlyName = strings.ToUpper(h1), "ci probe SHA-1"
 			}
 		}
 		sec["supplemental_xml"] = string(supp.Marshal())

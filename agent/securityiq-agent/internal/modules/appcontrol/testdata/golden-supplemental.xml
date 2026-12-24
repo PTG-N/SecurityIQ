@@ -10,6 +10,7 @@
   <EKUs />
   <FileRules>
     <Allow ID="ID_ALLOW_H_FINANCE_TOOL" FriendlyName="finance.tool (tool.exe)" Hash="1212121212121212121212121212121212121212121212121212121212121212" />
+    <Allow ID="ID_ALLOW_H_FINANCE_TOOL_SHA1" FriendlyName="finance.tool SHA-1" Hash="5656565656565656565656565656565656565656" />
     <Allow ID="ID_ALLOW_P_PF_ACME" FriendlyName="pf-acme" FilePath="%OSDRIVE%\Program Files\Acme\*" />
     <FileAttrib ID="ID_FILEATTRIB_A_ZOOM" FriendlyName="zoom" FileName="Zoom.exe" MinimumFileVersion="5.0.0.0" ProductName="Zoom&#39;s Meetings" />
   </FileRules>
@@ -33,6 +34,7 @@
         </AllowedSigners>
         <FileRulesRef>
           <FileRuleRef RuleID="ID_ALLOW_H_FINANCE_TOOL" />
+          <FileRuleRef RuleID="ID_ALLOW_H_FINANCE_TOOL_SHA1" />
           <FileRuleRef RuleID="ID_ALLOW_P_PF_ACME" />
         </FileRulesRef>
       </ProductSigners>

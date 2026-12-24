@@ -22,7 +22,7 @@ export const GOLDEN_DOC = {
     publishers: [{ id: 'zoom', issuer_cn: 'DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1', issuer_tbs_sha256: 'ab'.repeat(32),
       publisher_cn: 'Zoom Video Communications, Inc.', product_name: "Zoom's Meetings", file_name: 'Zoom.exe', min_version: '5.0.0.0' },
     { id: 'acme-any', issuer_cn: 'Acme CA', issuer_tbs_sha256: 'cd'.repeat(32), publisher_cn: 'Acme Ltd' }],
-    hashes: [{ id: 'finance.tool', sha256: '12'.repeat(32), file_name: 'tool.exe', note: 'Finance macro tool' }],
+    hashes: [{ id: 'finance.tool', sha256: '12'.repeat(32), sha1: '56'.repeat(20), file_name: 'tool.exe', note: 'Finance macro tool' }],
     paths: [{ id: 'pf-acme', path: '%OSDRIVE%\\Program Files\\Acme\\*' }],
   },
   deny: {
@@ -112,7 +112,7 @@ describe('App Control compiler (decision 17)', () => {
         raw_event: { original_file_name: 'Zoom.exe', signers: [{ publisher_cn: 'Zoom Video Communications, Inc.', issuer_cn: 'DigiCert CA', issuer_tbs_sha256: '99'.repeat(32) }] } },
       { device_id: 'D2', file_path: 'C:\\Users\\b\\AppData\\Local\\Zoom\\bin\\Zoom.exe',
         raw_event: { original_file_name: 'Zoom.exe', signers: [{ publisher_cn: 'Zoom Video Communications, Inc.', issuer_cn: 'DigiCert CA', issuer_tbs_sha256: '99'.repeat(32) }] } },
-      { device_id: 'D1', file_path: 'C:\\Users\\a\\Downloads\\tool.exe', raw_event: { original_file_name: 'tool.exe', sha256_authenticode: '77'.repeat(32), signers: [] } },
+      { device_id: 'D1', file_path: 'C:\\Users\\a\\Downloads\\tool.exe', raw_event: { original_file_name: 'tool.exe', sha256_authenticode: '77'.repeat(32), sha1_authenticode: '88'.repeat(20), signers: [] } },
       { device_id: 'D1', file_path: 'C:\\x\\allowed.exe', raw_event: { sha256_authenticode: '12'.repeat(32) } },
       { device_id: 'D1', file_path: 'C:\\x\\nothing.exe', raw_event: {} },
     ];
@@ -120,7 +120,8 @@ describe('App Control compiler (decision 17)', () => {
     expect(s.map((x) => x.kind)).toEqual(['publisher', 'hash']);
     expect(s[0].devices).toBe(2);
     expect(s[0].rule).toMatchObject({ id: 'pub-zoom.exe', publisher_cn: 'Zoom Video Communications, Inc.', file_name: 'Zoom.exe', issuer_tbs_sha256: '99'.repeat(32) });
-    expect(s[1].rule).toMatchObject({ id: 'hash-tool.exe', sha256: '77'.repeat(32) });
+    expect(s[1].rule).toMatchObject({ id: 'hash-tool.exe', sha256: '77'.repeat(32), sha1: '88'.repeat(20) });
+    expect(enforce.supplemental_xml).toContain(`Hash="${'56'.repeat(20).toUpperCase()}"`);
     // An accepted suggestion is a valid rule.
     expect(() => parseDocument({ allow: { publishers: [s[0].rule], hashes: [s[1].rule] } })).not.toThrow();
   });

@@ -9,7 +9,7 @@ export type Mode = 'audit' | 'enforce';
 export interface PublisherRule {
   id: string; issuer_cn: string; issuer_tbs_sha256: string; publisher_cn: string; product_name?: string; file_name?: string; min_version?: string;
 }
-export interface HashRule { id: string; sha256: string; file_name?: string; note?: string }
+export interface HashRule { id: string; sha256: string; sha1?: string; file_name?: string; note?: string }
 export interface PathRule { id: string; path: string }
 export interface AppControlDocument {
   mode: Mode;
