@@ -1,6 +1,6 @@
 # BitLocker key escrow (SME MGT-02.1) and ransomware guard (SME EPP-04)
 
-**Status:** design, 24 Dec 2026, lane `bitransom` (branch `lane/bitransom`).
+**Status:** built, 24 Dec 2026, lane `bitransom` (branch `lane/bitransom`).
 Written before the code; where they disagree the code wins and this file is
 then the bug. Decision 17, gap 5.
 
@@ -222,10 +222,13 @@ pilot must try it on one test laptop before any rollout (lane report).
   non-Windows. Shown on the BitLocker page and exported with the RPT-01
   compliance report (`GET bitlocker/compliance?format=csv`, formula-injection
   safe like the other exports).
-- ZTA-02 posture: the access policy document's device entry gains
-  `disk_encrypted` (the control above passes) and a rule may require it
-  (`require.disk_encrypted`, access v2). Small, additive edit to the access
-  wire and the gateway's decision (the lane `zta` works in the same files).
+- ZTA-02 posture: `GET bitlocker/posture-inputs` gives, per device,
+  `disk_encrypted` and `recovery_key_escrowed` (the control above). The
+  existing access rule `require.posture_pass` already fails a device whose
+  critical posture rule EP-ENC-001-WIN (C: encrypted) fails. Making the
+  access broker require "recovery key escrowed" too is left to the lane
+  `zta`, which owns the access document and the gateway's decision (not
+  edited here to avoid a conflict).
 
 ## 3. Ransomware guard (module `ransomguard`)
 
@@ -413,13 +416,15 @@ unless `SIQ_RANSOMSIM_DISPOSABLE=yes` is set, and:
   killed (the report is written by a watcher process outside the killed
   tree), so the CI can compare it with the agent's detection.
 
-CI: the agent workflow's Windows job runs the real Windows agent (ETW
-telemetry, `respond`, `ransomguard` in `protect`) against a fake control
-plane in-process test, starts the simulator as a child of a separate
-launcher, and asserts: the tree is stopped, `stop_ms` ≤ the test threshold,
-files changed < the test threshold, the shadow-copy pattern detected; then a
-7-Zip-free bulk `Compress-Archive` and a `robocopy` of 2,000 files with no
-detection. The local pilot does the same on the Linux agent (fanotify
+CI: `TestRansomwareSimulationOnDisposableRunner` wires the real
+telemetry, `respond` and `ransomguard` modules through `module.Registry`
+and `agentrt.Host` (as the agent does), starts the simulator as a child of
+the test process (its own tree root), and asserts: the tree is stopped,
+`stop_ms` ≤ the test threshold (10 s), files changed < 200, the
+shadow-copy pattern stopped; then `Compress-Archive`, `robocopy` and
+`Copy-Item` of 2,000 files (Linux: `tar`, `cp -r`, a Python copy) with no
+detection. It runs on the agent workflow's Windows job (ETW) and, as root,
+on its Linux job (fanotify). The local pilot does the same on the Linux agent (fanotify
 sensor, `/tmp` watch root) through the real control plane, and reads the
 numbers back from the console API.
 
@@ -437,9 +442,11 @@ numbers back from the console API.
   `module.LocalIsolate` and their providers.
 - Capability `bitlocker:recover`.
 - Migrations (additive, forced row-level security): widen
-  `agent_command_type_ck`; `bitlocker_volume_status`,
+  `agent_command_type_ck` and `response_action_type_ck`;
   `bitlocker_recovery_key`, `bitlocker_recovery_request`,
-  `ransomguard_stop`.
+  `bitlocker_settings`; the `ransomware_guard` kill-switch feature. Volume
+  status and guard detections are read from `security_event` (they are
+  signal events, kept in PostgreSQL in pipeline mode), so no copy table.
 
 ## 5. Console
 
