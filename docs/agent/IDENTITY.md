@@ -161,16 +161,24 @@ Two layers for Entra, both required for production:
 
 Handlers keep checking **capabilities**, never role names
 (`common/auth/capabilities.ts`). The SME's five roles are roles in that
-model; three are new (`ADMINISTRATOR`, `ANALYST`, `VIEWER`), two reuse
-existing roles with the SME's label:
+model; four roles are new (`ADMINISTRATOR`, `ANALYST`, `RESPONSE_APPROVER`,
+`VIEWER`) and two reuse existing roles:
 
 | SME role | SecurityIQ role | Can (B.2 and the console) | Cannot |
 | --- | --- | --- | --- |
-| Administrator | `ADMINISTRATOR` (new) | Users and roles, configuration, integrations, agent policy and releases, enrolment tokens, device revoke, API tokens, read and verify the audit log | Issue or approve response actions; approve rules, policies or exceptions |
-| Analyst | `ANALYST` (new) | Everything a viewer can, cases, dispositions, issue response actions, **approve another analyst's** high-impact action (B.2 "a second analyst"), live queries, forensic collection | Approve their own action (separation of duties, by identity); policy, users, audit log |
-| IT operator | `IT_OPERATIONS` (existing, label "IT Operator") | Device inventory and data edits, agent rollout, patch and software operations, view-only remote assistance, response execution of approved actions | Approve; audit log |
-| Auditor | `COMPLIANCE_AUDIT` (existing, label "Auditor") | Read everything evidential, **read and verify the audit chain**, reports | Change anything |
-| Viewer | `VIEWER` (new) | Devices, alerts, cases, response history, policies, releases, compliance, reports (read) | Change anything; the audit log (B.2: auditors and administrators only) |
+| Administrator | `ADMINISTRATOR` (new) | Users and roles, configuration, integrations, agent policy publishing, agent rollout, enrolment tokens, device revoke, API tokens, read and verify the audit log | Issue, approve or execute response actions; approve rules, policies or exceptions; edit device data |
+| Analyst | `ANALYST` (new) | Everything a viewer can, cases, dispositions, propose and **execute** response actions, live queries, malware scans, low-risk agent commands | Approve (no role holds both `response:approve` and `response:execute`); forensic collection (incident response, `ENDPOINT_SECURITY`); policy, users, audit log |
+| Analyst who approves ("a second analyst", B.2) | `RESPONSE_APPROVER` (new, app role `SecurityIQ.ResponseApprover`) | Approve another person's high-impact action (`response:approve`) and read the context | Execute; approve their own proposal (the approval checks identity) |
+| IT operator | `IT_OPERATIONS` (existing) | Device inventory and data edits, agent rollout, view-only remote assistance, response execution of approved actions | Approve; audit log |
+| Auditor | `COMPLIANCE_AUDIT` (existing) | Read everything evidential, **read and verify the audit chain**, reports | Change anything |
+| Viewer | `VIEWER` (new) | Devices, alerts, cases, response history, policies, compliance, reports (read) | Change anything; the audit log (B.2: auditors and administrators only) |
+
+Why the approver is a separate role: the existing RBAC pins that **no role
+holds both `response:approve` and `response:execute`**
+(`endpoint-management-rbac.spec.ts`), a separation-of-duties rule this lane
+keeps. A person can hold both `ANALYST` and `RESPONSE_APPROVER` (two app
+roles); they still cannot approve their own proposal, because
+`assertSeparationOfDuties` compares identities.
 
 The existing roles (SOC analyst, endpoint security, CISO, detection
 engineer, business owner, …) stay available as mapping targets, so the
@@ -212,6 +220,7 @@ field holds, see section 9.3):
 | `SecurityIQ.Auditor` | `COMPLIANCE_AUDIT` |
 | `SecurityIQ.Viewer` | `VIEWER` |
 | `SecurityIQ.DetectionEngineer` | `DETECTION_ENGINEER` |
+| `SecurityIQ.ResponseApprover` | `RESPONSE_APPROVER` |
 
 `AUTH_ROLE_MAP` replaces the default. It is JSON, e.g.
 `{"SecurityIQ.Analyst":"ANALYST","3f0c…-group-object-id":"VIEWER"}`, or the
@@ -478,7 +487,7 @@ environment file in git. Put the expiry in the operations calendar.
 
 ### 9.3 App roles
 
-**App roles → Create app role**, five (six) times, "Allowed member types:
+**App roles → Create app role**, seven times, "Allowed member types:
 Users/Groups", "Enable this app role":
 
 | Display name | Value | Description |
@@ -489,6 +498,7 @@ Users/Groups", "Enable this app role":
 | SecurityIQ Auditor | `SecurityIQ.Auditor` | Read-only plus audit log |
 | SecurityIQ Viewer | `SecurityIQ.Viewer` | Read-only |
 | SecurityIQ Detection Engineer | `SecurityIQ.DetectionEngineer` | Author and peer-approve detection rules |
+| SecurityIQ Response Approver | `SecurityIQ.ResponseApprover` | Second person who approves high-impact response actions |
 
 Then **Enterprise applications → SecurityIQ Console → Properties →
 Assignment required? = Yes**, and **Users and groups → Add assignment**:

@@ -80,6 +80,28 @@ Open **<http://localhost:3100>** in a browser **on this machine**. Choose:
 
 Switch user with **Sign out** (bottom left) and pick the other one.
 
+This password-less **development sign-in exists only in pilot mode**
+(`AUTH_MODE=dev` in `docker-compose.yml`). The API refuses it in production,
+where the console signs in through the identity provider with MFA
+(`docs/agent/IDENTITY.md`).
+
+**Optional: try the identity-provider sign-in in the pilot.** With a test
+app registration in your Entra tenant (redirect URI
+`http://localhost:8000/auth/callback`, app roles as in IDENTITY.md 9.3),
+set these before `local-pilot up`; the sign-in page then shows
+**Sign in with …** above the pilot users:
+
+```powershell
+$env:SIQ_OIDC_ISSUER = 'https://login.microsoftonline.com/<directory id>/v2.0'
+$env:SIQ_OIDC_CLIENT_ID = '<application id>'
+$env:SIQ_OIDC_CLIENT_SECRET = '<client secret>'   # test registration only
+$env:SIQ_OIDC_PROVIDER_NAME = 'People Tech'
+```
+
+Private access with your IdP user: on the agent machine open
+`http://127.0.0.1:3128/signin` in a browser, sign in (MFA), and the access
+gateway then knows who you are (`docs/agent/IDENTITY.md` section 8).
+
 Then click **Agent Fleet** in the left menu. The **Overview** shows a
 readiness card that says **Not ready**: for the local pilot that is
 expected (it lists "development mode", "AUTH_MODE is dev" and
