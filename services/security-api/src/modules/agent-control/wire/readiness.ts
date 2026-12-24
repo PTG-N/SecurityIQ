@@ -29,7 +29,7 @@ type Env = Record<string, string | undefined>;
 
 export const READINESS_CHECKS = [
   'environment', 'command_key', 'device_ca', 'mtls', 'approval_max_age', 'dev_flags', 'storage_config',
-  'storage_reachable', 'migrations', 'tenant_keys',
+  'storage_reachable', 'migrations', 'tenant_keys', 'identity',
 ] as const;
 export type ReadinessCheck = typeof READINESS_CHECKS[number];
 
@@ -110,8 +110,13 @@ export function configProblems(config: AgentControlConfig, env: Env): ReadinessP
   }
 
   // Development-only switches.
-  const authMode = (env.AUTH_MODE ?? 'dev').trim().toLowerCase();
-  if (authMode === 'dev') err('dev_flags', 'AUTH_MODE is dev (the default): locally issued development tokens are accepted.');
+  // Lane idp (IDENTITY.md 2): dev only when set explicitly; unset means oidc.
+  const authMode = (env.AUTH_MODE ?? '').trim().toLowerCase() === 'dev' ? 'dev' : 'oidc';
+  if (authMode === 'dev') err('dev_flags', 'AUTH_MODE is dev (pilot mode): locally issued development tokens are accepted.');
+  if (authMode === 'oidc' && (!set(env, 'OIDC_ISSUER') || !set(env, 'OIDC_CLIENT_ID') || !set(env, 'OIDC_REDIRECT_URI')
+    || (!set(env, 'OIDC_CLIENT_SECRET_FILE') && !set(env, 'OIDC_CLIENT_SECRET')))) {
+    err('identity', 'No identity provider configured (OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_REDIRECT_URI, OIDC_CLIENT_SECRET_FILE): nobody can sign in to the console.');
+  }
   if ((env.AGENT_REQUIRE_CLIENT_CERT ?? '').trim().toLowerCase() === 'false') err('dev_flags', 'AGENT_REQUIRE_CLIENT_CERT=false.');
   if ((env.AGENT_AZURE_KV_REQUIRE_HSM ?? '').trim().toLowerCase() === 'false') {
     err('dev_flags', 'AGENT_AZURE_KV_REQUIRE_HSM=false: software-protected Key Vault keys would be accepted outside production.');

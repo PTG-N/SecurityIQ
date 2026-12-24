@@ -81,5 +81,5 @@ func ValidLoopbackRedirect(u string) bool {
 	if err != nil || port < 1 || port > 65535 {
 		return false
 	}
-	return strings.HasPrefix(p.Path, "/") && len(u) <= 256
+	return strings.HasPrefix(p.Path, "/") && len(p.Path) > 1 && len(u) <= 256
 }

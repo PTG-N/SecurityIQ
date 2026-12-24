@@ -20,7 +20,8 @@ describe('the endpoint-security capabilities exist and are granted deliberately'
       .filter(([, caps]) => caps.includes('endpoint:live_query'))
       .map(([role]) => role)
       .sort();
-    expect(granted).toEqual(['DETECTION_ENGINEER', 'ENDPOINT_SECURITY', 'SOC_ANALYST']);
+    // Lane idp: the SME analyst investigates like the SOC analyst.
+    expect(granted).toEqual(['ANALYST', 'DETECTION_ENGINEER', 'ENDPOINT_SECURITY', 'SOC_ANALYST']);
   });
 
   it('restricts forensic acquisition to the incident-response function alone', () => {
@@ -55,7 +56,8 @@ describe('existing grants are unchanged', () => {
       .filter(([, caps]) => caps.includes('response:execute'))
       .map(([role]) => role)
       .sort();
-    expect(granted).toEqual(['ENDPOINT_SECURITY', 'IT_OPERATIONS']);
+    // Lane idp: the SME analyst issues response actions (B.2).
+    expect(granted).toEqual(['ANALYST', 'ENDPOINT_SECURITY', 'IT_OPERATIONS']);
   });
 
   it('keeps approval separated from execution', () => {

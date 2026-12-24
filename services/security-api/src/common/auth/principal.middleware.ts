@@ -5,14 +5,27 @@ import * as crypto from 'crypto';
 import { capabilitiesFor } from './capabilities';
 import { Principal } from './principal';
 
+/** Prefix of API tokens (modules/idp, IDENTITY.md 6). */
+export const API_TOKEN_PREFIX = 'siqat1.';
+
 /**
- * Resolves the caller into a Principal.
+ * AUTH_MODE resolution (lane idp, IDENTITY.md 2): `dev` only when set
+ * explicitly; unset, `oidc`, `entra` or anything else means `oidc`.
+ */
+export function authModeFrom(v: string | undefined | null): 'dev' | 'oidc' {
+  return (v ?? '').trim().toLowerCase() === 'dev' ? 'dev' : 'oidc';
+}
+
+/**
+ * Resolves a development token into a Principal (pilot mode only).
  *
- * AUTH_MODE=entra validates an Entra ID JWT against the tenant's JWKS.
- * AUTH_MODE=dev accepts a locally-signed development token so the stack runs
- * without an Entra tenant. The dev path refuses to activate when NODE_ENV is
- * production — a development auth bypass that survives to production is the
- * classic way this pattern goes wrong.
+ * AUTH_MODE=dev (explicit; lane idp: the default is now oidc) accepts a
+ * locally-signed development token so the local pilot runs without an
+ * identity provider. It refuses to activate when NODE_ENV is production.
+ * In AUTH_MODE=oidc a bearer that is not an API token is refused here.
+ *
+ * Identity-provider sessions (cookie) and API tokens (`siqat1.` bearer) are
+ * resolved by IdentityPrincipalMiddleware (modules/idp), which runs next.
  */
 @Injectable()
 export class PrincipalMiddleware implements NestMiddleware {
@@ -23,29 +36,15 @@ export class PrincipalMiddleware implements NestMiddleware {
     if (!header?.startsWith('Bearer ')) return next();
 
     const token = header.slice('Bearer '.length);
-    const mode = this.config.get<string>('AUTH_MODE', 'dev');
+    if (token.startsWith(API_TOKEN_PREFIX)) return next(); // modules/idp
 
-    if (mode === 'dev') {
-      if (this.config.get('NODE_ENV') === 'production') {
-        throw new UnauthorizedException('AUTH_MODE=dev is refused in production');
-      }
-      req.principal = this.verifyDevToken(token);
-      return next();
+    if (authModeFrom(this.config.get<string>('AUTH_MODE')) !== 'dev') {
+      throw new UnauthorizedException('Development tokens are refused: AUTH_MODE is oidc.');
     }
-
-    // Entra path: the JwtStrategy has already validated signature/audience and
-    // attached the claims; map them onto a Principal here.
-    const claims = (req as any).user;
-    if (claims) {
-      req.principal = {
-        userId: claims.oid ?? claims.sub,
-        tenantId: claims.tid,
-        email: claims.preferred_username,
-        displayName: claims.name,
-        roles: claims.roles ?? [],
-        capabilities: capabilitiesFor(claims.roles ?? []),
-      };
+    if (this.config.get('NODE_ENV') === 'production') {
+      throw new UnauthorizedException('AUTH_MODE=dev is refused in production');
     }
+    req.principal = { ...this.verifyDevToken(token), authMethod: 'dev_token' };
     return next();
   }
 

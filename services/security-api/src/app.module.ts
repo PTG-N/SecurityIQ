@@ -42,6 +42,8 @@ import { DetectModule } from './modules/detect/detect.module';
 import { SocModule } from './modules/soc/soc.module';
 import { ThreatIntelModule } from './modules/threat-intel/threat-intel.module';
 import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
+import { IdpModule } from './modules/idp/idp.module';
+import { IdentityPrincipalMiddleware } from './modules/idp/identity-principal.middleware';
 
 @Module({
   imports: [
@@ -99,11 +101,13 @@ import { VulnMgmtModule } from './modules/vuln-mgmt/vuln-mgmt.module';
     PerimeterModule,
     // Lane agentctl: agent control and guardrails (docs/agent/AGENT-CONTROL-GUARDRAILS.md).
     AgentGuardModule,
+    // Lane idp: identity-provider sign-in, sessions, API tokens (docs/agent/IDENTITY.md).
+    IdpModule,
   ],
   controllers: [HealthController],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(RequestIdMiddleware, PrincipalMiddleware).forRoutes('*');
+    consumer.apply(RequestIdMiddleware, PrincipalMiddleware, IdentityPrincipalMiddleware).forRoutes('*');
   }
 }
