@@ -66,7 +66,14 @@ func TestAppControlOnDisposableRunner(t *testing.T) {
 		t.Fatalf("the probe does not run before any policy: %v", err)
 	}
 
-	state := t.TempDir()
+	// A state folder like the agent's (C:\ProgramData\SecurityIQ\...): no 8.3
+	// short names, which the agent refuses to pass to a process.
+	state := filepath.Join(os.Getenv("SystemDrive")+`\`, "SecurityIQ-ci", "appcontrol")
+	_ = os.RemoveAll(state)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(state)) })
 	rt := &moduletest.Runtime{Dir: state, Module: Name}
 	m := New()
 	m.agentPath = `C:\Program Files\SecurityIQ\securityiq-agent.exe` // the agent's installed path (the self-check is unit-tested)
