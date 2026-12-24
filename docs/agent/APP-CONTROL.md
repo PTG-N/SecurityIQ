@@ -387,6 +387,11 @@ Each suggestion shows how many devices and events it covers and the
 example paths. Nothing is added until an admin accepts it; accepting
 creates a new policy version, which still needs a rollout.
 
+**Event store (lane pipeline, EVENT-PIPELINE.md):** `app_control_event`
+and `app_control_status` are signal events, not raw telemetry, so in
+pipeline mode they are still written to PostgreSQL `security_event` (and
+copied to ClickHouse); the App Control views read PostgreSQL.
+
 **Migrations (additive, forced RLS):** `app_control_policy`,
 `app_control_rollout` (two-person CHECKs), an index on `security_event`
 for the two new event types, the widened `agent_command` type CHECK, and
