@@ -241,6 +241,7 @@ func New(cfg Config) (*Agent, error) {
 	}
 	a.host.Gateways = a.dialGateway               // decision 14: access → gateway
 	a.host.Isolation = a.registry.IsolationStatus // decision 14: access refuses while isolated
+	a.host.UserSignIn = userSignIn{a: a}          // lane idp: access → user sign-in (IDENTITY.md 8)
 	if cp, err := agentrt.NewControlPlaneResolver(cfg.ServerURL); err == nil {
 		a.host.ControlPlane = cp.Endpoints // respond's isolation agent permit (SR2-03)
 	} else {

@@ -667,3 +667,23 @@ Ed25519 signature with the seed 32 × `0x07` (deterministic):
 `KbBz8ghSs55BKeSt3t+8gwwmMlV7qNAPe9bYEiqvuthEVAYdWAxYOfVaIub+UkJYYZsVj2ysj+A5YArBo0j1Bw==`.
 Go and Node give the same bytes and the same signature. The local pilot
 signs with ES256 (P-256), which the CI run proves end to end.
+
+## User sign-in for private access (lane idp)
+
+`docs/agent/IDENTITY.md` section 8. Three agent calls, authenticated like
+every other agent call (client certificate + request signature), JSON:
+
+| Path (`/api/v1/agent-control/…`) | Request | Answer |
+| --- | --- | --- |
+| `access-user/start` | `{code_challenge, state, redirect_uri}`: PKCE S256 challenge (43 base64url characters), `state` 16–128 base64url characters, a loopback `redirect_uri` (`module.ValidLoopbackRedirect`) | `{request_id, signin_url, expires_at}`; the request lives 10 minutes |
+| `access-user/redeem` | `{request_id, code, code_verifier}` | `{ticket, ticket_id, user, mfa, expires_at}`; 403 for any refusal (unknown, expired or used request or code, other device or certificate, PKCE mismatch) |
+| `access-user/logout` | `{ticket_id}` | `{revoked}`; only the device's own tickets |
+
+The browser leg (`GET /auth/device-login?request=<id>` → identity provider
+→ `/auth/callback`) ends with a redirect to
+`<redirect_uri>?code=<one-time code>&state=<state>` or
+`<redirect_uri>?error=<code>&state=<state>`. The code lives 2 minutes.
+The ticket is sent to gateways on every tunnel stream in
+`X-Siq-Access-Ticket`; the gateway's signed access policy lists the
+SHA-256 of each live ticket under its device (`ZTNA-SWG-DESIGN.md` 3.2,
+format v2).
