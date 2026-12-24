@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion versions the event contract. Recorded on every batch.
-const SchemaVersion = "2.11.0"
+const SchemaVersion = "2.12.0"
 
 // Source is the value written to security_event.source for agent telemetry.
 const Source = "AGENT"
@@ -142,6 +142,16 @@ const (
 	AppControlEvent  Type = "app_control_event"
 	AppControlStatus Type = "app_control_status"
 
+	// BitLocker (SME MGT-02.1, decision 17; schema 2.12.0;
+	// docs/agent/BITLOCKER-RANSOMWARE.md 2). bitlocker_status reports one
+	// volume (raw_event.volume, a drive letter such as "C:"): protection,
+	// method, protector ids and types, never a password. bitlocker_escrow
+	// reports one escrow outcome (raw_event.protector_id and the command).
+	// Validate refuses either when any raw_event string looks like a
+	// BitLocker recovery password (eight groups of six digits).
+	BitLockerStatus Type = "bitlocker_status"
+	BitLockerEscrow Type = "bitlocker_escrow"
+
 	// Agent self-reporting
 	AgentHealth Type = "agent_health"
 	AgentTamper Type = "agent_tamper"
@@ -163,6 +173,7 @@ var knownTypes = map[Type]bool{
 	AssistSessionConsent: true, AssistSessionStart: true, AssistSessionEnd: true,
 	ContainerInventory: true,
 	AppControlEvent:    true, AppControlStatus: true,
+	BitLockerStatus: true, BitLockerEscrow: true,
 	AgentHealth: true, AgentTamper: true,
 }
 
@@ -397,6 +408,21 @@ func (e *Event) Validate() error {
 		if e.Device == nil {
 			errs = append(errs, string(e.Type)+" requires device")
 		}
+	case BitLockerStatus, BitLockerEscrow:
+		if v, _ := e.Raw["volume"].(string); !volumeRe.MatchString(v) {
+			errs = append(errs, string(e.Type)+" requires raw_event.volume (a drive letter such as C:)")
+		}
+		if e.Type == BitLockerEscrow {
+			if v, _ := e.Raw["protector_id"].(string); v != "" && !protectorIDRe.MatchString(v) {
+				errs = append(errs, "bitlocker_escrow raw_event.protector_id must be a {GUID}")
+			}
+			if e.CommandID == "" {
+				errs = append(errs, "bitlocker_escrow requires command_id")
+			}
+		}
+		if holdsRecoveryPassword(e.Raw, 0) {
+			errs = append(errs, string(e.Type)+" raw_event holds a value shaped like a BitLocker recovery password")
+		}
 	}
 	if d := e.Device; d != nil {
 		if d.VendorID != "" && !usbIDRe.MatchString(d.VendorID) {
@@ -416,6 +442,43 @@ func (e *Event) Validate() error {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+var (
+	volumeRe           = regexp.MustCompile(`^[A-Z]:$`)
+	protectorIDRe      = regexp.MustCompile(`^\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}$`)
+	recoveryPasswordRe = regexp.MustCompile(`[0-9]{6}(?:-?[0-9]{6}){7}`)
+)
+
+// holdsRecoveryPassword reports whether any string in v (nested maps and
+// lists, depth-limited) looks like a BitLocker recovery password.
+func holdsRecoveryPassword(v interface{}, depth int) bool {
+	if depth > 8 {
+		return true // refuse what cannot be checked
+	}
+	switch x := v.(type) {
+	case string:
+		return recoveryPasswordRe.MatchString(x)
+	case map[string]interface{}:
+		for k, y := range x {
+			if recoveryPasswordRe.MatchString(k) || holdsRecoveryPassword(y, depth+1) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, y := range x {
+			if holdsRecoveryPassword(y, depth+1) {
+				return true
+			}
+		}
+	case []string:
+		for _, y := range x {
+			if recoveryPasswordRe.MatchString(y) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Batch is the unit shipped to the control plane.

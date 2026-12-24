@@ -192,14 +192,14 @@ func TestAssistSessionTypes(t *testing.T) {
 	}
 }
 
-// The schema version is the one CONTRACTS.md states (2.11.0: app_control_event
-// and app_control_status, after 2.10.0's dlp_match and 2.9.0's container_inventory).
+// The schema version is the one CONTRACTS.md states (2.12.0: bitlocker_status
+// and bitlocker_escrow, after 2.11.0's app_control_* and 2.10.0's dlp_match).
 func TestSchemaVersionDocumented(t *testing.T) {
-	if SchemaVersion != "2.11.0" {
+	if SchemaVersion != "2.12.0" {
 		t.Fatalf("SchemaVersion %s: update this test, CONTRACTS.md and the server's EVENT_SCHEMA_VERSION together", SchemaVersion)
 	}
 	for _, typ := range []Type{InventorySnapshot, AccessConnection, WebBlock, DeviceDisconnect, ConfigChange, ConfigDrift, FirewallBlock, FirewallStatus,
-		ExperienceSample, ExperienceProbe, AssistSessionConsent, AssistSessionStart, AssistSessionEnd, ContainerInventory, DLPMatch, AppControlEvent, AppControlStatus} {
+		ExperienceSample, ExperienceProbe, AssistSessionConsent, AssistSessionStart, AssistSessionEnd, ContainerInventory, DLPMatch, AppControlEvent, AppControlStatus, BitLockerStatus, BitLockerEscrow} {
 		if !Known(typ) {
 			t.Errorf("%s is not a known type", typ)
 		}
@@ -271,5 +271,47 @@ func TestAppControlTypes(t *testing.T) {
 	s.Raw = map[string]interface{}{"state": "applied", "mode": "audit"}
 	if err := s.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Decision 17 (SME MGT-02.1): bitlocker_status names its volume;
+// bitlocker_escrow its command and protector; neither may carry anything
+// shaped like a recovery password, anywhere in raw_event.
+func TestBitLockerTypes(t *testing.T) {
+	s := valid()
+	s.Type, s.Process, s.Module = BitLockerStatus, nil, "bitlocker"
+	if s.Validate() == nil {
+		t.Fatal("bitlocker_status without volume accepted")
+	}
+	s.Raw = map[string]interface{}{"volume": "C:", "protection": "on",
+		"protectors": []interface{}{map[string]interface{}{"id": "{6F1D2C3B-0000-4000-8000-00000000000A}", "type": "recovery_password"}}}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	pw := "123456-234567-345678-456789-567890-678901-789012-890123"
+	for _, raw := range []map[string]interface{}{
+		{"volume": "C:", "note": pw},
+		{"volume": "C:", "protectors": []interface{}{map[string]interface{}{"password": strings.ReplaceAll(pw, "-", "")}}},
+		{"volume": "C:", pw: true},
+		{"volume": "c:"},
+	} {
+		s.Raw = raw
+		if s.Validate() == nil {
+			t.Errorf("bitlocker_status accepted %v", raw)
+		}
+	}
+	e := valid()
+	e.Type, e.Process, e.Module = BitLockerEscrow, nil, "bitlocker"
+	e.Raw = map[string]interface{}{"volume": "C:", "protector_id": "{6F1D2C3B-0000-4000-8000-00000000000A}", "outcome": "escrowed"}
+	if e.Validate() == nil {
+		t.Fatal("bitlocker_escrow without command_id accepted")
+	}
+	e.CommandID = "cmd-1"
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	e.Raw["protector_id"] = "not-a-guid"
+	if e.Validate() == nil {
+		t.Fatal("bad protector id accepted")
 	}
 }

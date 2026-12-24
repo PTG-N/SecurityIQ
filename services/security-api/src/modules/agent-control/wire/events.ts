@@ -12,7 +12,7 @@
 import { isIP } from 'node:net';
 import { validateAutomatic } from './auto-quarantine';
 
-export const EVENT_SCHEMA_VERSION = '2.11.0';
+export const EVENT_SCHEMA_VERSION = '2.12.0';
 export const AGENT_EVENT_SOURCE = 'AGENT';
 
 /** The closed set from events.Type. `events.spec.ts` fails if it drifts. */
@@ -43,6 +43,8 @@ export const EVENT_TYPES = [
   'container_inventory',
   // App Control (SME EPP-01, decision 17, docs/agent/APP-CONTROL.md; schema 2.11.0).
   'app_control_event', 'app_control_status',
+  // BitLocker (SME MGT-02.1, decision 17, docs/agent/BITLOCKER-RANSOMWARE.md; schema 2.12.0).
+  'bitlocker_status', 'bitlocker_escrow',
   'agent_health', 'agent_tamper',
 ] as const;
 
@@ -110,6 +112,20 @@ function parseTime(v: unknown): Date | null {
   return new Date(t);
 }
 
+const VOLUME_RE = /^[A-Z]:$/;
+const PROTECTOR_ID_RE = /^\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}$/;
+/** Go events.recoveryPasswordRe: eight groups of six digits, dashes optional. */
+export const RECOVERY_PASSWORD_RE = /[0-9]{6}(?:-?[0-9]{6}){7}/;
+
+/** Go events.holdsRecoveryPassword: any string (or key) in v shaped like a recovery password. */
+export function holdsRecoveryPassword(v: unknown, depth: number): boolean {
+  if (depth > 8) return true;
+  if (typeof v === 'string') return RECOVERY_PASSWORD_RE.test(v);
+  if (Array.isArray(v)) return v.some((x) => holdsRecoveryPassword(x, depth + 1));
+  if (isObj(v)) return Object.entries(v).some(([k, x]) => RECOVERY_PASSWORD_RE.test(k) || holdsRecoveryPassword(x, depth + 1));
+  return false;
+}
+
 /**
  * Validate one event. `deviceId` is the authenticated device: a device may
  * only report about itself, so a mismatched device_id is a rejection.
@@ -166,6 +182,16 @@ export function validateEvent(e: unknown, deviceId: string): string[] {
     case 'config_change': case 'config_drift':
       if (!rule || !str(rule.rule_id)) errs.push(`${e.event_type} requires rule.rule_id`);
       break;
+    case 'bitlocker_status': case 'bitlocker_escrow': {
+      const raw = isObj(e.raw_event) ? e.raw_event : {};
+      if (!VOLUME_RE.test(str(raw.volume))) errs.push(`${e.event_type} requires raw_event.volume (a drive letter such as C:)`);
+      if (e.event_type === 'bitlocker_escrow') {
+        if (str(raw.protector_id) && !PROTECTOR_ID_RE.test(raw.protector_id)) errs.push('bitlocker_escrow raw_event.protector_id must be a {GUID}');
+        if (!str(e.command_id)) errs.push('bitlocker_escrow requires command_id');
+      }
+      if (holdsRecoveryPassword(raw, 0)) errs.push(`${e.event_type} raw_event holds a value shaped like a BitLocker recovery password`);
+      break;
+    }
     default:
       break;
   }

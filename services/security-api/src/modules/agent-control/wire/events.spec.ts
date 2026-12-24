@@ -152,6 +152,25 @@ describe('app control events (decision 17, SME EPP-01)', () => {
   });
 });
 
+describe('bitlocker events (decision 17, SME MGT-02.1)', () => {
+  const pw = '123456-234567-345678-456789-567890-678901-789012-890123';
+  it('bitlocker_status needs a volume and never a recovery password', () => {
+    const e = { ...base, process: undefined, event_type: 'bitlocker_status', module: 'bitlocker', raw_event: { protection: 'on' } };
+    expect(validateEvent(e, DEV)).toEqual(['bitlocker_status requires raw_event.volume (a drive letter such as C:)']);
+    expect(validateEvent({ ...e, raw_event: { volume: 'C:', protection: 'on' } }, DEV)).toEqual([]);
+    expect(validateEvent({ ...e, raw_event: { volume: 'C:', x: [{ y: pw }] } }, DEV))
+      .toEqual(['bitlocker_status raw_event holds a value shaped like a BitLocker recovery password']);
+    expect(validateEvent({ ...e, raw_event: { volume: 'C:', [pw.replace(/-/g, '')]: 1 } }, DEV)).toHaveLength(1);
+  });
+  it('bitlocker_escrow needs its command and a GUID protector id', () => {
+    const e = { ...base, process: undefined, event_type: 'bitlocker_escrow', module: 'bitlocker',
+      raw_event: { volume: 'C:', protector_id: '{6F1D2C3B-0000-4000-8000-00000000000A}', outcome: 'escrowed' } };
+    expect(validateEvent(e, DEV)).toEqual(['bitlocker_escrow requires command_id']);
+    expect(validateEvent({ ...e, command_id: 'c1' }, DEV)).toEqual([]);
+    expect(validateEvent({ ...e, command_id: 'c1', raw_event: { ...e.raw_event, protector_id: 'x' } }, DEV)).toHaveLength(1);
+  });
+});
+
 describe('assist_session_* (decision 14, batch D2)', () => {
   it('needs the START_ASSIST_SESSION command id', () => {
     for (const event_type of ['assist_session_consent', 'assist_session_start', 'assist_session_end']) {
