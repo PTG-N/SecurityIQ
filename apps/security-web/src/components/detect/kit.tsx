@@ -59,6 +59,7 @@ const SUBNAV = [
   { href: '/endpoint-security/av', label: 'Antivirus' },
   { href: '/endpoint-security/malware', label: 'Malware scanning' },
   { href: '/endpoint-security/protection', label: 'Protection' },
+  { href: '/endpoint-security/ransomware', label: 'Ransomware' },
   { href: '/endpoint-security/live-query', label: 'Live query' },
   { href: '/endpoint-security/telemetry-profiles', label: 'Telemetry profiles' },
   { href: '/endpoint-security/hunt', label: 'Threat hunting' },

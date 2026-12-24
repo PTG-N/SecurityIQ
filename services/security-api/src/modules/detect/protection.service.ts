@@ -9,7 +9,9 @@ export const SCRIPT_LOLBIN_RULES = ['R-EDR-001', 'R-EDR-002', 'R-EDR-003', 'R-ED
 /** prevent YARA rules (agent rules/yara) for script cradles. */
 export const SCRIPT_YARA_PREFIX = 'SIQ_PowerShell_';
 /** Ransomware: prevent canaries and mass modification, YARA ransom notes, engine R-EDR-009. */
-export const RANSOMWARE_AGENT_RULES = ['prevent.ransomware.canary', 'prevent.ransomware.mass_modification'];
+export const RANSOMWARE_AGENT_RULES = ['prevent.ransomware.canary', 'prevent.ransomware.mass_modification',
+  // Decision 17 (SME EPP-04): the ransomware guard (docs/agent/BITLOCKER-RANSOMWARE.md 3).
+  'ransomguard.mass_encryption', 'ransomguard.shadow_copy_deletion', 'ransomguard.canary'];
 export const RANSOMWARE_ENGINE_RULES = ['R-EDR-009'];
 
 /** Posture checks that reduce the attack surface, from the agent's rule bundle (rules/baseline.json). */
