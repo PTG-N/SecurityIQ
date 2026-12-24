@@ -31,7 +31,7 @@ part of Windows; the guard is SecurityIQ code.
 | `agent/securityiq-agent/internal/modules/bitlocker/` | New module `bitlocker` (Windows): volume status, escrow, rotation, gated enable; fixture backend for the local pilot (`-tags bitlockerfixture`) |
 | `agent/securityiq-agent/internal/modules/ransomguard/` | New module `ransomguard`: mass-encryption and shadow-copy-deletion detection, process-tree kill, binary quarantine, optional isolation; Linux close-write sensor (fanotify, notification class only) |
 | `agent/securityiq-agent/internal/escrow/` | Sealing the escrow message (ECDH P-256, HKDF-SHA256, AES-256-GCM), standard library only |
-| `agent/securityiq-agent/tools/ransomsim/` | The safe ransomware simulator (never shipped, `//go:build ransomsim`) |
+| `tools/ransomsim/` | The safe ransomware simulator: its own Go module outside the agent module, `//go:build ransomsim`, never shipped |
 | `services/security-api/src/modules/agent-control/bitlocker/` | Server: escrow endpoint, envelope encryption, fleet status, retrieval with two-person approval, gated enable, compliance control |
 | `services/security-api/src/modules/agent-control/ransomware/` | Server: guard policy, detections, stops, measured times |
 | `apps/security-web/src/app/bitlocker/`, `src/app/endpoint-security/ransomware/` | Console |
@@ -390,9 +390,9 @@ download (`.tmp` → real extension, a known type: not suspicious). None may
 trigger. The local pilot and the Windows runner also run a real bulk zip
 and a real bulk copy with the guard in `protect` mode (3.7).
 
-### 3.7 The safe simulator (`tools/ransomsim`)
+### 3.7 The safe simulator (`tools/ransomsim`, repository root)
 
-`go run -tags ransomsim ./tools/ransomsim` — never built into a release
+`cd tools/ransomsim && go build -tags ransomsim .` — never built into a release
 (the build tag; release scripts build only `./cmd/...`), refuses to run
 unless `SIQ_RANSOMSIM_DISPOSABLE=yes` is set, and:
 

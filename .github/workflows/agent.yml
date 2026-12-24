@@ -5,6 +5,7 @@ on:
     branches: [main, "feature/**", "lane/**"]
     paths:
       - "agent/**"
+      - "tools/ransomsim/**"
       - "proto/**"
       - "services/security-api/src/modules/response/action-catalogue.ts"
       - ".github/workflows/agent.yml"
@@ -17,6 +18,7 @@ on:
   pull_request:
     paths:
       - "agent/**"
+      - "tools/ransomsim/**"
       - "proto/**"
       - "services/security-api/src/modules/response/action-catalogue.ts"
       - ".github/workflows/agent.yml"
@@ -48,7 +50,9 @@ jobs:
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "Run gofmt on:"; echo "$unformatted"; exit 1; fi
       - run: go vet ./...
-      - run: go vet -tags ransomsim ./tools/ransomsim/
+      - name: vet the safe ransomware simulator (its own module, never shipped)
+        working-directory: tools/ransomsim
+        run: go vet -tags ransomsim . && test -z "$(gofmt -l .)"
       - run: go test -race -count=1 ./...
       - name: ransomware guard stops the safe simulator, benign bulk tar and copy do not trigger (decision 17, SME EPP-04; root for the close-write sensor)
         run: |

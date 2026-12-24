@@ -105,8 +105,13 @@ func TestRansomwareSimulationOnDisposableRunner(t *testing.T) {
 		t.Cleanup(func() { os.RemoveAll(work) })
 	}
 	sim := filepath.Join(t.TempDir(), "ransomsim"+map[bool]string{true: ".exe"}[runtime.GOOS == "windows"])
-	build := exec.Command("go", "build", "-tags", "ransomsim", "-o", sim, "../../../tools/ransomsim")
-	if out, err := build.CombinedOutput(); err != nil {
+	buildSim := func() ([]byte, error) {
+		// tools/ransomsim is its own module at the repository root (never part of the agent).
+		c := exec.Command("go", "build", "-tags", "ransomsim", "-o", sim, ".")
+		c.Dir = filepath.Join("..", "..", "..", "..", "..", "tools", "ransomsim")
+		return c.CombinedOutput()
+	}
+	if out, err := buildSim(); err != nil {
 		t.Fatalf("build simulator: %v\n%s", err, out)
 	}
 
@@ -237,7 +242,7 @@ func TestRansomwareSimulationOnDisposableRunner(t *testing.T) {
 	}
 	// The binary was quarantined: build it again for the next scenarios.
 	if _, err := os.Stat(sim); err != nil {
-		if out, err := exec.Command("go", "build", "-tags", "ransomsim", "-o", sim, "../../../tools/ransomsim").CombinedOutput(); err != nil {
+		if out, err := buildSim(); err != nil {
 			t.Fatalf("rebuild simulator: %v\n%s", err, out)
 		}
 	}
@@ -247,7 +252,7 @@ func TestRansomwareSimulationOnDisposableRunner(t *testing.T) {
 		t.Logf("fast run finished %d files before the stop (expected: user-mode reaction after telemetry)", r2.FilesChanged)
 	}
 	if _, err := os.Stat(sim); err != nil {
-		_, _ = exec.Command("go", "build", "-tags", "ransomsim", "-o", sim, "../../../tools/ransomsim").CombinedOutput()
+		_, _ = buildSim()
 	}
 	r3 := run("shadow copy deletion", "-files", "40", "-rate", "20", "-shadow", "first")
 	results = append(results, r3)
